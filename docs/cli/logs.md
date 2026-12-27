@@ -78,4 +78,4 @@ In JSON mode, terminal log-fetch errors use the same redacted failure reason for
 - [Logging overview](/logging)
 - [Gateway CLI](/cli/gateway)
 - [CLI reference](/cli)
-- [Gateway logging](/gateway/logging)
+- [Gateway logging](https://github.com/openclaw/openclaw/blob/main/docs/gateway/logging.md)

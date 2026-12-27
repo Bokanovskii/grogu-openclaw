@@ -546,7 +546,7 @@ Provider options:
 - `channels.signal.reactionLevel`: `off | ack | minimal | extensive` (default `minimal`). See [Reactions](#reactions-message-tool).
 - `channels.signal.reactionNotifications`: `off | own | all | allowlist` (default `own`) - when the agent is notified of incoming reactions from others.
 - `channels.signal.reactionAllowlist`: senders whose reactions notify the agent when `reactionNotifications: "allowlist"`.
-- `channels.signal.streaming.block.enabled`, `channels.signal.streaming.block.coalesce`: block-mode streaming controls shared across channels. See [Streaming](/concepts/streaming).
+- `channels.signal.streaming.block.enabled`, `channels.signal.streaming.block.coalesce`: block-mode streaming controls shared across channels. See [Streaming](https://github.com/openclaw/openclaw/blob/main/docs/concepts/streaming.md).
 
 Related global options:
 
@@ -559,7 +559,7 @@ Related global options:
 - [Channels Overview](/channels) - all supported channels
 - [Pairing](/channels/pairing) - DM authentication and pairing flow
 - [Groups](/channels/groups) - group chat behavior and mention gating
-- [Channel routing](/channels/channel-routing) - session routing for messages
-- [Reactions](/tools/reactions) - emoji reaction semantics for the `message` tool
-- [RPC adapters](/reference/rpc) - the signal-cli JSON-RPC-over-HTTP daemon pattern behind this channel
+- [Channel routing](https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md) - session routing for messages
+- [Reactions](https://github.com/openclaw/openclaw/blob/main/docs/tools/reactions.md) - emoji reaction semantics for the `message` tool
+- [RPC adapters](https://github.com/openclaw/openclaw/blob/main/docs/reference/rpc.md) - the signal-cli JSON-RPC-over-HTTP daemon pattern behind this channel
 - [Security](/gateway/security) - access model and hardening

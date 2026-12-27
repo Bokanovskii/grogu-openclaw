@@ -225,13 +225,13 @@ Notes:
   - `openclaw pairing list mattermost`
   - `openclaw pairing approve mattermost <CODE>`
 - Public DMs: `channels.mattermost.dmPolicy="open"` plus `channels.mattermost.allowFrom=["*"]` (the config schema enforces the wildcard).
-- `channels.mattermost.allowFrom` accepts user ids (recommended) and `accessGroup:<name>` entries. See [Access groups](/channels/access-groups).
+- `channels.mattermost.allowFrom` accepts user ids (recommended) and `accessGroup:<name>` entries. See [Access groups](https://github.com/openclaw/openclaw/blob/main/docs/channels/access-groups.md).
 
 ## Channels (groups)
 
 - Default: `channels.mattermost.groupPolicy = "allowlist"` (mention-gated).
 - Allowlist senders with `channels.mattermost.groupAllowFrom` (user IDs recommended).
-- `channels.mattermost.groupAllowFrom` accepts `accessGroup:<name>` entries. See [Access groups](/channels/access-groups).
+- `channels.mattermost.groupAllowFrom` accepts `accessGroup:<name>` entries. See [Access groups](https://github.com/openclaw/openclaw/blob/main/docs/channels/access-groups.md).
 - Per-channel mention overrides live under `channels.mattermost.groups.<channelId>.requireMention` or `channels.mattermost.groups["*"].requireMention` for a default.
 - Text commands can follow the mention: `@<bot-username> /new` runs `/new` while `commands.text` is enabled (the default). Mattermost itself executes a bare `/new` as a Mattermost slash command instead of posting it.
 - `@username` matching is mutable and only enabled when `channels.mattermost.dangerouslyAllowNameMatching: true`.
@@ -342,7 +342,7 @@ Preview streaming is **on by default** in `partial` mode. Configure via `channel
     - If the stream cannot be finalized in place (for example the post was deleted mid-stream), OpenClaw falls back to sending a fresh final post so the reply is never lost.
     - Clearing a plan removes an otherwise empty preview; a replacement plan gets a fresh preview even when its text is unchanged. At turn completion, failed deletions of old previews are attempted once more without deleting the finalized reply. If deletion still fails, the old preview may remain; verbose logs include the cleanup failure.
     - Thinking-only payloads are suppressed from channel posts, including text that arrives as a `> Thinking` blockquote. Set `/reasoning on` to see thinking in other surfaces; the Mattermost final post keeps the answer only.
-    - See [Streaming](/concepts/streaming#preview-streaming-modes) for the channel-mapping matrix.
+    - See [Streaming](https://github.com/openclaw/openclaw/blob/main/docs/concepts/streaming.md#preview-streaming-modes) for the channel-mapping matrix.
 
   </Accordion>
 </AccordionGroup>
@@ -622,7 +622,7 @@ Account values override top-level fields; `channels.mattermost.defaultAccount` p
 
 ## Related
 
-- [Channel routing](/channels/channel-routing) - session routing for messages
+- [Channel routing](https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md) - session routing for messages
 - [Channels Overview](/channels) - all supported channels
 - [Groups](/channels/groups) - group chat behavior and mention gating
 - [Pairing](/channels/pairing) - DM authentication and pairing flow

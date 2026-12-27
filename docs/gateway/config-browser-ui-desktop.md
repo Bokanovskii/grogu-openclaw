@@ -75,7 +75,7 @@ For the full key index and the other top-level config domains, see [Configuratio
   identity, and unresolved native targets remain fully process-local, so they
   are not automatically closed after a restart. Older untracked tabs require
   manual closure. Transient failures stay pending for a later retry. See
-  [Tab cleanup ownership](/tools/browser/configuration#tab-cleanup-ownership).
+  [Tab cleanup ownership](https://github.com/openclaw/openclaw/blob/main/docs/tools/browser/configuration.md#tab-cleanup-ownership).
 - `ssrfPolicy.dangerouslyAllowPrivateNetwork` is disabled when unset, so browser navigation stays strict by default.
 - Set `ssrfPolicy.dangerouslyAllowPrivateNetwork: true` only when you intentionally trust private-network browser navigation.
 - In strict mode, remote CDP profile endpoints (`profiles.*.cdpUrl`) are subject to the same private-network blocking during reachability/discovery checks.
@@ -93,7 +93,7 @@ For the full key index and the other top-level config domains, see [Configuratio
   the selected host or through a connected browser node.
 - `extension` profiles use the authenticated OpenClaw Chrome extension relay.
   The relay owns its loopback endpoint, so these profiles do not accept
-  `cdpUrl`. See [Chrome extension](/tools/chrome-extension).
+  `cdpUrl`. See [Chrome extension](https://github.com/openclaw/openclaw/blob/main/docs/tools/chrome-extension.md).
 - `existing-session` profiles can set `userDataDir` to target a specific
   Chromium-based browser profile such as Brave or Edge.
 - `existing-session` profiles can set `cdpUrl` when Chrome is already running
@@ -101,7 +101,7 @@ For the full key index and the other top-level config domains, see [Configuratio
   mode OpenClaw passes the endpoint to Chrome MCP instead of using auto-connect;
   `userDataDir` is ignored for Chrome MCP launch arguments.
   Valid endpoint arguments in `mcpArgs` take precedence over `cdpUrl`; see
-  [Custom Chrome MCP launch](/tools/browser/existing-session#custom-chrome-mcp-launch).
+  [Custom Chrome MCP launch](https://github.com/openclaw/openclaw/blob/main/docs/tools/browser/existing-session.md#custom-chrome-mcp-launch).
 - `existing-session` profiles keep the current Chrome MCP route limits:
   snapshot/ref-driven actions instead of CSS-selector targeting, one-file upload
   hooks, no dialog timeout overrides, no `wait --load networkidle`, and no
@@ -150,7 +150,7 @@ For the full key index and the other top-level config domains, see [Configuratio
 }
 ```
 
-Agent display names, emoji, and avatars belong to each agent's `identity` block under `agents.entries`; see [Agent configuration](/gateway/config-agents/entries-and-multi-agent#agentsentries-per-agent-overrides).
+Agent display names, emoji, and avatars belong to each agent's `identity` block under `agents.entries`; see [Agent configuration](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-agents/entries-and-multi-agent.md#agentsentries-per-agent-overrides).
 
 - `seamColor`: operator accent color for native app UI chrome (Talk Mode bubble
   tint, etc.). The Control UI user accent (`ui.prefs.accent`) takes precedence in
@@ -253,7 +253,7 @@ paired nodes reuse the same computer provider; the Gateway needs no paired node
 for its own desktop. Its helper receives the managed desktop's X11 display and
 private D-Bus address. Closing the Desktop panel keeps an active computer
 execution alive; stopping or restarting the desktop closes that execution before
-replacing the display. See [Computer use](/nodes/computer-use#gateway-desktop).
+replacing the display. See [Computer use](https://github.com/openclaw/openclaw/blob/main/docs/nodes/computer-use.md#gateway-desktop).
 
 An external VNC stream alone does not identify a native display that CUA can
 control. If an external listener takes precedence over managed mode, the managed
@@ -348,7 +348,7 @@ Control** controls agent screenshots and input separately; **Keep computer
 awake** controls idle sleep. Desktop sharing does not enable macOS Screen
 Sharing: turn that on under **System Settings → General → Sharing** first.
 
-The [Tauri companion](/platforms/linux#desktop-sharing) has the same sharing
+The [Tauri companion](https://github.com/openclaw/openclaw/blob/main/docs/platforms/linux.md#desktop-sharing) has the same sharing
 switch under **Settings → This computer → Capabilities** (**This Mac** on macOS).
 It uses the local CLI to connect a desktop-only node to its Primary Gateway.
 

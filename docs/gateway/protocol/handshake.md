@@ -269,7 +269,7 @@ Operator clients may advertise optional capabilities in `connect.params.caps`:
   Upgraded clients advertise this capability to retain the explicit selection;
   remove the legacy projection only when those released clients are no longer supported.
 - `chat-only-assistant-text`: renders assistant text from `chat` and omits the
-  redundant assistant-text `agent` stream. See [event families](/gateway/protocol/rpc-bootstrap-and-events#common-event-families).
+  redundant assistant-text `agent` stream. See [event families](https://github.com/openclaw/openclaw/blob/main/docs/gateway/protocol/rpc-bootstrap-and-events.md#common-event-families).
 
 Client capabilities describe the connected client, not authorization. Agent tools may declare required capabilities; the Gateway omits those tools unless every requirement appears in the originating client's `caps`. Channel-originated runs have no Gateway client capabilities, so capability-gated tools are unavailable even when tool policy explicitly allows them.
 

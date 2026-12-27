@@ -68,7 +68,7 @@ relay. Native base and catalog instructions remain unchanged; this new context
 is not written to native conversation history or automatically inherited by
 native subagents. Connections without that relay carry eligible skills, persona, and memory
 in thread developer instructions instead, preserving delivery when the model
-owns collaboration-mode instructions. Native children can inherit that fallback context; selected personal `users/<profile-id>/USER.md` overlays are excluded and require the managed parent-only relay. See [workspace bootstrap files](/plugins/codex-harness-reference/workspace-bootstrap-files)
+owns collaboration-mode instructions. Native children can inherit that fallback context; selected personal `users/<profile-id>/USER.md` overlays are excluded and require the managed parent-only relay. See [workspace bootstrap files](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-reference/workspace-bootstrap-files.md)
 for fallback refresh and inheritance semantics. Active `BOOTSTRAP.md` and, when memory tools are unavailable,
 bounded `MEMORY.md` content travel as plain turn input references. They are
 introduced on a new native thread, after a cold resume or native compaction,
@@ -142,60 +142,60 @@ nine child pages below. The anchors from the single-page version still resolve h
 
 ### Codex process recovery
 
-[Codex process recovery](/plugins/codex-harness-runtime/recovery) — Orphaned Codex app-server process detection and cleanup after a hard Gateway stop.
+[Codex process recovery](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/recovery.md) — Orphaned Codex app-server process detection and cleanup after a hard Gateway stop.
 
-- <a id="recovery-after-a-hard-gateway-stop"></a>[Recovery after a hard Gateway stop](/plugins/codex-harness-runtime/recovery#recovery-after-a-hard-gateway-stop)
+- <a id="recovery-after-a-hard-gateway-stop"></a>[Recovery after a hard Gateway stop](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/recovery.md#recovery-after-a-hard-gateway-stop)
 
 ### Codex thread bindings and supervision
 
-[Codex thread bindings and supervision](/plugins/codex-harness-runtime/threads) — How OpenClaw binds native Codex threads, changes models, and continues supervised sessions.
+[Codex thread bindings and supervision](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/threads.md) — How OpenClaw binds native Codex threads, changes models, and continues supervised sessions.
 
-- <a id="thread-bindings-and-model-changes"></a>[Thread bindings and model changes](/plugins/codex-harness-runtime/threads#thread-bindings-and-model-changes)
-- <a id="supervision-and-safe-continuation"></a>[Supervision and safe continuation](/plugins/codex-harness-runtime/threads#supervision-and-safe-continuation)
+- <a id="thread-bindings-and-model-changes"></a>[Thread bindings and model changes](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/threads.md#thread-bindings-and-model-changes)
+- <a id="supervision-and-safe-continuation"></a>[Supervision and safe continuation](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/threads.md#supervision-and-safe-continuation)
 
 ### Codex replies and final answers
 
-[Codex replies and final answers](/plugins/codex-harness-runtime/replies) — Visible reply delivery, heartbeat turns, and bounded final-answer recovery.
+[Codex replies and final answers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/replies.md) — Visible reply delivery, heartbeat turns, and bounded final-answer recovery.
 
-- <a id="visible-replies-and-heartbeats"></a>[Visible replies and heartbeats](/plugins/codex-harness-runtime/replies#visible-replies-and-heartbeats)
-- <a id="final-answers-after-settled-tool-work"></a>[Final answers after settled tool work](/plugins/codex-harness-runtime/replies#final-answers-after-settled-tool-work)
+- <a id="visible-replies-and-heartbeats"></a>[Visible replies and heartbeats](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/replies.md#visible-replies-and-heartbeats)
+- <a id="final-answers-after-settled-tool-work"></a>[Final answers after settled tool work](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/replies.md#final-answers-after-settled-tool-work)
 
 ### Codex hook boundaries
 
-[Codex hook boundaries](/plugins/codex-harness-runtime/hooks) — Which hook layer owns each Codex turn event, and what the native hook relay can do.
+[Codex hook boundaries](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/hooks.md) — Which hook layer owns each Codex turn event, and what the native hook relay can do.
 
-- <a id="hook-boundaries"></a>[Hook boundaries](/plugins/codex-harness-runtime/hooks#hook-boundaries)
+- <a id="hook-boundaries"></a>[Hook boundaries](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/hooks.md#hook-boundaries)
 
 ### Codex sandbox process streaming
 
-[Codex sandbox process streaming](/plugins/codex-harness-runtime/sandbox-streaming) — Experimental native sandbox execution streaming and node-backed remote exec.
+[Codex sandbox process streaming](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/sandbox-streaming.md) — Experimental native sandbox execution streaming and node-backed remote exec.
 
-- <a id="experimental-sandbox-process-streaming"></a>[Experimental sandbox process streaming](/plugins/codex-harness-runtime/sandbox-streaming#experimental-sandbox-process-streaming)
+- <a id="experimental-sandbox-process-streaming"></a>[Experimental sandbox process streaming](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/sandbox-streaming.md#experimental-sandbox-process-streaming)
 
 ### Codex runtime v1 support contract
 
-[Codex runtime v1 support contract](/plugins/codex-harness-runtime/v1-support-contract) — What is and is not supported in Codex runtime v1, with the reason for each boundary.
+[Codex runtime v1 support contract](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/v1-support-contract.md) — What is and is not supported in Codex runtime v1, with the reason for each boundary.
 
-- <a id="v1-support-contract"></a>[V1 support contract](/plugins/codex-harness-runtime/v1-support-contract#v1-support-contract)
+- <a id="v1-support-contract"></a>[V1 support contract](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/v1-support-contract.md#v1-support-contract)
 
 ### Codex native permissions and elicitations
 
-[Codex native permissions and elicitations](/plugins/codex-harness-runtime/permissions) — Native permission decisions, remembered approvals, and MCP elicitation limits.
+[Codex native permissions and elicitations](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/permissions.md) — Native permission decisions, remembered approvals, and MCP elicitation limits.
 
-- <a id="native-permissions-and-mcp-elicitations"></a>[Native permissions and MCP elicitations](/plugins/codex-harness-runtime/permissions#native-permissions-and-mcp-elicitations)
+- <a id="native-permissions-and-mcp-elicitations"></a>[Native permissions and MCP elicitations](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/permissions.md#native-permissions-and-mcp-elicitations)
 
 ### Codex queue steering and feedback upload
 
-[Codex queue steering and feedback upload](/plugins/codex-harness-runtime/queue-and-feedback) — Active-run queue steering on Codex turns and the Codex feedback upload path.
+[Codex queue steering and feedback upload](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/queue-and-feedback.md) — Active-run queue steering on Codex turns and the Codex feedback upload path.
 
-- <a id="queue-steering"></a>[Queue steering](/plugins/codex-harness-runtime/queue-and-feedback#queue-steering)
-- <a id="codex-feedback-upload"></a>[Codex feedback upload](/plugins/codex-harness-runtime/queue-and-feedback#codex-feedback-upload)
+- <a id="queue-steering"></a>[Queue steering](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/queue-and-feedback.md#queue-steering)
+- <a id="codex-feedback-upload"></a>[Codex feedback upload](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/queue-and-feedback.md#codex-feedback-upload)
 
 ### Codex compaction and transcript mirror
 
-[Codex compaction and transcript mirror](/plugins/codex-harness-runtime/compaction) — Native Codex compaction, the OpenClaw transcript mirror, and continuity projection.
+[Codex compaction and transcript mirror](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/compaction.md) — Native Codex compaction, the OpenClaw transcript mirror, and continuity projection.
 
-- <a id="compaction-and-transcript-mirror"></a>[Compaction and transcript mirror](/plugins/codex-harness-runtime/compaction#compaction-and-transcript-mirror)
+- <a id="compaction-and-transcript-mirror"></a>[Compaction and transcript mirror](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/compaction.md#compaction-and-transcript-mirror)
 
 ## Related
 
@@ -207,5 +207,5 @@ nine child pages below. The anchors from the single-page version still resolve h
 - [Agent harness plugins](/plugins/sdk-agent-harness)
 - [Agent runtimes](/concepts/agent-runtimes)
 - [Diagnostics export](/gateway/diagnostics)
-- [Trajectory export](/tools/trajectory)
+- [Trajectory export](https://github.com/openclaw/openclaw/blob/main/docs/tools/trajectory.md)
 - [ACP agents](/tools/acp-agents) — how ACP agents are configured and bound

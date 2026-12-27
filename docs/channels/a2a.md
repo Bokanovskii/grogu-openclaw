@@ -190,7 +190,7 @@ Tasks remain in memory only. Completed and other terminal tasks are retained for
 ## Related
 
 - [Channels overview](/channels)
-- [Channel routing](/channels/channel-routing)
+- [Channel routing](https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md)
 - [Gateway security](/gateway/security)
 - [Channel plugin SDK](/plugins/sdk-channel-plugins)
-- [A2A plugin reference](/plugins/reference/a2a) — manifest, config, and tool reference for the plugin
+- [A2A plugin reference](https://github.com/openclaw/openclaw/blob/main/docs/plugins/reference/a2a.md) — manifest, config, and tool reference for the plugin

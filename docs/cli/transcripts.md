@@ -12,8 +12,8 @@ title: "Transcripts CLI"
 # `openclaw transcripts`
 
 Inspector and export command for durable meeting transcripts.
-[Google Meet](/plugins/google-meet), [Microsoft Teams](/plugins/teams-meetings),
-[Slack huddles](/plugins/slack-huddles), and [Zoom](/plugins/zoom-meetings)
+[Google Meet](/plugins/google-meet), [Microsoft Teams](https://github.com/openclaw/openclaw/blob/main/docs/plugins/teams-meetings.md),
+[Slack huddles](https://github.com/openclaw/openclaw/blob/main/docs/plugins/slack-huddles.md), and [Zoom](https://github.com/openclaw/openclaw/blob/main/docs/plugins/zoom-meetings.md)
 browser participants capture notes automatically;
 the `transcripts` agent tool also supports provider capture and manual import.
 
@@ -503,7 +503,7 @@ provider logs a warning and skips the entry instead of capturing continuously.
 Configure at most one `whenOccupied: true` entry per Discord account and guild,
 even when the channel IDs differ: a Discord bot can occupy only one voice channel
 per guild. Later conflicting entries are skipped with a warning. For the complete
-listen-only setup, see [Discord meeting notes](/channels/discord/voice-transcripts#meeting-notes).
+listen-only setup, see [Discord meeting notes](https://github.com/openclaw/openclaw/blob/main/docs/channels/discord/voice-transcripts.md#meeting-notes).
 
 The meeting provider ids are `google-meet`, `teams`, `slack-huddle`, and `zoom`.
 Their aliases are `googlemeet`/`meet`, `teams-meetings`/`microsoft-teams`/`msteams`,
@@ -514,4 +514,4 @@ already-active meeting bot session; normal meeting joins do not need an
 ## Related
 
 - [CLI reference](/cli)
-- [Meeting plugins](/plugins/meeting-plugins) — the plugins that capture these transcripts
+- [Meeting plugins](https://github.com/openclaw/openclaw/blob/main/docs/plugins/meeting-plugins.md) — the plugins that capture these transcripts

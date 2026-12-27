@@ -6,6 +6,11 @@ read_when:
   - You are producing Testbox or Crabbox proof for a pull request
 ---
 
+This page describes upstream OpenClaw CI. This checkout does not contain the
+upstream Testbox workflows or Crabbox configuration. For Alcove, use
+`pnpm check:changed` and targeted tests for focused changes; use `pnpm check`
+for broad changes. Read `grogu-ci.yml` for the exact hosted commands.
+
 ## Local equivalents
 
 Strict managed commands join their process group and captured output before
@@ -414,7 +419,7 @@ Routine dispatched check leases request `blacksmith-16vcpu-ubuntu-2404` through
 hydration. The explicit `ci-check-high-memory-testbox.yml` workflow requests
 `blacksmith-32vcpu-ubuntu-2404` and retains 240 minutes for memory-heavy full-suite
 gates. Select it only for a justified memory need, not merely for more time; see
-[Testbox runner sizing](/reference/test/remote-proof#testbox-runner-sizing).
+[Testbox runner sizing](https://github.com/openclaw/openclaw/blob/main/docs/reference/test/remote-proof.md#testbox-runner-sizing).
 A native capacity check measured eight CPUs and 30.95 GiB of memory on the
 32-class, compared with 15.42 GiB on the 16-class. This supplies headroom for
 isolated runtime validation without increasing the number of jobs or workers.

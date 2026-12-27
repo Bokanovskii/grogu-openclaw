@@ -7,6 +7,11 @@ read_when:
 title: "Docker"
 ---
 
+This guide describes upstream OpenClaw. Run its repository-root Docker and
+Compose commands in an [upstream checkout](https://github.com/openclaw/openclaw),
+not in the Alcove backend. For Alcove deployment, use the
+[protected release cutover guide](https://github.com/Bokanovskii/grogu-openclaw/blob/main/grogu/protected/release-cutover.md).
+
 Docker is **optional**. Use it for an isolated, throwaway Gateway environment or a host without local installs. If you already develop on your own machine, use the normal install flow instead.
 
 The default Docker sandbox backend uses only the `docker` CLI. Set the backend to `"podman"` to select native Podman directly. Sandboxing is off by default and does not require the Gateway itself to run in a container. SSH and OpenShell sandbox backends are also available; see [Sandboxing](/gateway/sandboxing).
@@ -107,7 +112,7 @@ Hosting mutually untrusted users? Run a separate Gateway for each trust boundary
 
 ### Using the Control UI browser
 
-The [Control UI Browser panel](/web/control-ui/panels#browser-panel) displays a
+The [Control UI Browser panel](https://github.com/openclaw/openclaw/blob/main/docs/web/control-ui/panels.md#browser-panel) displays a
 browser controlled by the Gateway. It is separate from the browser on your laptop
 or phone that opens the dashboard. For a local managed browser with a Docker
 Gateway, Chromium must be available **inside the Gateway container**.
@@ -159,7 +164,7 @@ The image supplies Chromium, not a replacement for your browser configuration:
   binary inside the container; a path from your laptop will not work there.
 - A headless container needs headless browser operation. Check explicit
   `browser.headless`, profile headless settings, and `OPENCLAW_BROWSER_HEADLESS`
-  overrides if startup reports a missing display. See [Browser configuration](/tools/browser-control).
+  overrides if startup reports a missing display. See [Browser configuration](https://github.com/openclaw/openclaw/blob/main/docs/tools/browser-control.md).
 - Connect with `operator.admin` access to a Gateway advertising `browser.request`.
   Open **+ → Browser** in the Chat side panel, navigate to a page, and confirm that
   its snapshot loads and navigation works. Loading the dashboard alone does not
@@ -430,7 +435,7 @@ Prometheus metrics reuse the already-published Gateway port. Install `clawhub:@o
 http://<gateway-host>:18789/api/diagnostics/prometheus
 ```
 
-The route is protected by Gateway authentication; don't expose a separate public `/metrics` port or unauthenticated reverse-proxy path. See [Prometheus metrics](/gateway/prometheus).
+The route is protected by Gateway authentication; don't expose a separate public `/metrics` port or unauthenticated reverse-proxy path. See [Prometheus metrics](https://github.com/openclaw/openclaw/blob/main/docs/gateway/prometheus.md).
 
 ### Health checks
 
@@ -443,7 +448,7 @@ curl -fsS http://127.0.0.1:18789/readyz    # deep, channel-aware readiness
 ```
 
 The image's built-in `HEALTHCHECK` pings `/healthz`; repeated failures mark the container `unhealthy` so orchestrators can restart or replace it.
-Use `/startupz` for an orchestrator startup or readiness check so a failed channel account does not remove the otherwise healthy Gateway and Control UI from service. Use `/readyz` for monitoring that intentionally treats hard channel failures as not ready. See [Health checks](/gateway/health#http-probes) for response details.
+Use `/startupz` for an orchestrator startup or readiness check so a failed channel account does not remove the otherwise healthy Gateway and Control UI from service. Use `/readyz` for monitoring that intentionally treats hard channel failures as not ready. See [Health checks](https://github.com/openclaw/openclaw/blob/main/docs/gateway/health.md#http-probes) for response details.
 
 Authenticated deep health snapshot:
 
@@ -454,55 +459,55 @@ docker compose exec openclaw-gateway sh -lc 'node dist/index.js gateway health -
 ## Detailed topics
 
 <CardGroup cols={2}>
-  <Card title="Environment variables" href="/install/docker/environment-variables" icon="gear">
+  <Card title="Environment variables" href="https://github.com/openclaw/openclaw/blob/main/docs/install/docker/environment-variables.md" icon="gear">
     The full variable table, apt/pip build extras, and build-memory tuning.
   </Card>
-  <Card title="Networking and storage" href="/install/docker/networking-and-storage" icon="server">
+  <Card title="Networking and storage" href="https://github.com/openclaw/openclaw/blob/main/docs/install/docker/networking-and-storage.md" icon="server">
     LAN vs loopback, host.docker.internal, Claude CLI, Bonjour, and mounted state.
   </Card>
-  <Card title="Compose operations" href="/install/docker/compose-operations" icon="terminal">
+  <Card title="Compose operations" href="https://github.com/openclaw/openclaw/blob/main/docs/install/docker/compose-operations.md" icon="terminal">
     Compose command table, sandbox/CI/DNS/EACCES accordions, and image refreshes.
   </Card>
-  <Card title="Sandbox and troubleshooting" href="/install/docker/sandbox-and-troubleshooting" icon="shield">
+  <Card title="Sandbox and troubleshooting" href="https://github.com/openclaw/openclaw/blob/main/docs/install/docker/sandbox-and-troubleshooting.md" icon="shield">
     Enabling the agent sandbox plus the Docker troubleshooting accordions.
   </Card>
 </CardGroup>
 
-- <a id="environment-variables" />[Environment variables](/install/docker/environment-variables#environment-variables)
-- <a id="lan-vs-loopback" />[LAN vs loopback](/install/docker/networking-and-storage#lan-vs-loopback)
-- <a id="host-local-providers" />[Host local providers](/install/docker/networking-and-storage#host-local-providers)
-- <a id="claude-cli-backend-in-docker" />[Claude CLI backend in Docker](/install/docker/networking-and-storage#claude-cli-backend-in-docker)
-- <a id="bonjour-%2F-mdns" /><a id="bonjour-/-mdns" />[Bonjour / mDNS](/install/docker/networking-and-storage#bonjour-%2F-mdns)
-- <a id="storage-and-persistence" />[Storage and persistence](/install/docker/networking-and-storage#storage-and-persistence)
-- <a id="clawdock-migration" />[ClawDock migration](/install/docker/compose-operations#clawdock-migration)
-  - <a id="enable-agent-sandbox-for-docker-gateway" />[Enable agent sandbox for Docker gateway](/install/docker/compose-operations#enable-agent-sandbox-for-docker-gateway)
-  - <a id="automation-ci-non-interactive" />[Automation / CI (non-interactive)](/install/docker/compose-operations#automation-ci-non-interactive)
-  - <a id="shared-network-security-note" />[Shared-network security note](/install/docker/compose-operations#shared-network-security-note)
-  - <a id="docker-desktop-dns-failures-in-openclaw-cli" />[Docker Desktop DNS failures in openclaw-cli](/install/docker/compose-operations#docker-desktop-dns-failures-in-openclaw-cli)
-  - <a id="permissions-and-eacces" />[Permissions and EACCES](/install/docker/compose-operations#permissions-and-eacces)
-  - <a id="faster-rebuilds" />[Faster rebuilds](/install/docker/compose-operations#faster-rebuilds)
-  - <a id="power-user-container-options" />[Power-user container options](/install/docker/compose-operations#power-user-container-options)
-  - <a id="openai-codex-oauth-headless-docker" />[OpenAI Codex OAuth (headless Docker)](/install/docker/compose-operations#openai-codex-oauth-headless-docker)
-  - <a id="base-image-metadata" />[Base image metadata](/install/docker/compose-operations#base-image-metadata)
-- <a id="image-contents-and-security-scanning" />[Image contents and security scanning](/install/docker/compose-operations#image-contents-and-security-scanning)
-- <a id="weekly-image-refreshes" />[Weekly image refreshes](/install/docker/compose-operations#weekly-image-refreshes)
-- <a id="running-on-a-vps%3F" /><a id="running-on-a-vps" />[Running on a VPS?](/install/docker/compose-operations#running-on-a-vps%3F)
-- <a id="agent-sandbox" />[Agent sandbox](/install/docker/sandbox-and-troubleshooting#agent-sandbox)
-  - <a id="quick-enable" />[Quick enable](/install/docker/sandbox-and-troubleshooting#quick-enable)
-- <a id="troubleshooting" />[Troubleshooting](/install/docker/sandbox-and-troubleshooting#troubleshooting)
-  - <a id="image-missing-or-sandbox-container-not-starting" />[Image missing or sandbox container not starting](/install/docker/sandbox-and-troubleshooting#image-missing-or-sandbox-container-not-starting)
-  - <a id="permission-errors-in-sandbox" />[Permission errors in sandbox](/install/docker/sandbox-and-troubleshooting#permission-errors-in-sandbox)
-  - <a id="custom-tools-not-found-in-sandbox" />[Custom tools not found in sandbox](/install/docker/sandbox-and-troubleshooting#custom-tools-not-found-in-sandbox)
-  - <a id="oom-killed-during-image-build-exit-137" />[OOM-killed during image build (exit 137)](/install/docker/sandbox-and-troubleshooting#oom-killed-during-image-build-exit-137)
-  - <a id="unauthorized-or-pairing-required-in-control-ui" />[Unauthorized or pairing required in Control UI](/install/docker/sandbox-and-troubleshooting#unauthorized-or-pairing-required-in-control-ui)
-  - <a id="gateway-target-shows-ws-172-x-x-x-or-pairing-errors-from-docker-cli" />[Gateway target shows ws://172.x.x.x or pairing errors from Docker CLI](/install/docker/sandbox-and-troubleshooting#gateway-target-shows-ws-172-x-x-x-or-pairing-errors-from-docker-cli)
+- <a id="environment-variables" />[Environment variables](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/environment-variables.md#environment-variables)
+- <a id="lan-vs-loopback" />[LAN vs loopback](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/networking-and-storage.md#lan-vs-loopback)
+- <a id="host-local-providers" />[Host local providers](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/networking-and-storage.md#host-local-providers)
+- <a id="claude-cli-backend-in-docker" />[Claude CLI backend in Docker](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/networking-and-storage.md#claude-cli-backend-in-docker)
+- <a id="bonjour-%2F-mdns" /><a id="bonjour-/-mdns" />[Bonjour / mDNS](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/networking-and-storage.md#bonjour-%2F-mdns)
+- <a id="storage-and-persistence" />[Storage and persistence](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/networking-and-storage.md#storage-and-persistence)
+- <a id="clawdock-migration" />[ClawDock migration](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/compose-operations.md#clawdock-migration)
+  - <a id="enable-agent-sandbox-for-docker-gateway" />[Enable agent sandbox for Docker gateway](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/compose-operations.md#enable-agent-sandbox-for-docker-gateway)
+  - <a id="automation-ci-non-interactive" />[Automation / CI (non-interactive)](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/compose-operations.md#automation-ci-non-interactive)
+  - <a id="shared-network-security-note" />[Shared-network security note](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/compose-operations.md#shared-network-security-note)
+  - <a id="docker-desktop-dns-failures-in-openclaw-cli" />[Docker Desktop DNS failures in openclaw-cli](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/compose-operations.md#docker-desktop-dns-failures-in-openclaw-cli)
+  - <a id="permissions-and-eacces" />[Permissions and EACCES](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/compose-operations.md#permissions-and-eacces)
+  - <a id="faster-rebuilds" />[Faster rebuilds](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/compose-operations.md#faster-rebuilds)
+  - <a id="power-user-container-options" />[Power-user container options](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/compose-operations.md#power-user-container-options)
+  - <a id="openai-codex-oauth-headless-docker" />[OpenAI Codex OAuth (headless Docker)](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/compose-operations.md#openai-codex-oauth-headless-docker)
+  - <a id="base-image-metadata" />[Base image metadata](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/compose-operations.md#base-image-metadata)
+- <a id="image-contents-and-security-scanning" />[Image contents and security scanning](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/compose-operations.md#image-contents-and-security-scanning)
+- <a id="weekly-image-refreshes" />[Weekly image refreshes](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/compose-operations.md#weekly-image-refreshes)
+- <a id="running-on-a-vps%3F" /><a id="running-on-a-vps" />[Running on a VPS?](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/compose-operations.md#running-on-a-vps%3F)
+- <a id="agent-sandbox" />[Agent sandbox](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/sandbox-and-troubleshooting.md#agent-sandbox)
+  - <a id="quick-enable" />[Quick enable](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/sandbox-and-troubleshooting.md#quick-enable)
+- <a id="troubleshooting" />[Troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/sandbox-and-troubleshooting.md#troubleshooting)
+  - <a id="image-missing-or-sandbox-container-not-starting" />[Image missing or sandbox container not starting](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/sandbox-and-troubleshooting.md#image-missing-or-sandbox-container-not-starting)
+  - <a id="permission-errors-in-sandbox" />[Permission errors in sandbox](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/sandbox-and-troubleshooting.md#permission-errors-in-sandbox)
+  - <a id="custom-tools-not-found-in-sandbox" />[Custom tools not found in sandbox](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/sandbox-and-troubleshooting.md#custom-tools-not-found-in-sandbox)
+  - <a id="oom-killed-during-image-build-exit-137" />[OOM-killed during image build (exit 137)](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/sandbox-and-troubleshooting.md#oom-killed-during-image-build-exit-137)
+  - <a id="unauthorized-or-pairing-required-in-control-ui" />[Unauthorized or pairing required in Control UI](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/sandbox-and-troubleshooting.md#unauthorized-or-pairing-required-in-control-ui)
+  - <a id="gateway-target-shows-ws-172-x-x-x-or-pairing-errors-from-docker-cli" />[Gateway target shows ws://172.x.x.x or pairing errors from Docker CLI](https://github.com/openclaw/openclaw/blob/main/docs/install/docker/sandbox-and-troubleshooting.md#gateway-target-shows-ws-172-x-x-x-or-pairing-errors-from-docker-cli)
 
 ## Related
 
 - [Install Overview](/install) — all installation methods
-- [Podman](/install/podman) — Podman alternative to Docker
-- [Kubernetes](/install/kubernetes) — a minimal Kustomize starting point for running the Gateway on a cluster
-- [Ansible](/install/ansible) — automated server deployment with Tailscale VPN and firewall isolation
-- [Cloudflare Containers](/install/cloudflare) — experimental Worker plus container deployment with Litestream backups to R2
+- [Podman](https://github.com/openclaw/openclaw/blob/main/docs/install/podman.md) — Podman alternative to Docker
+- [Kubernetes](https://github.com/openclaw/openclaw/blob/main/docs/install/kubernetes.md) — a minimal Kustomize starting point for running the Gateway on a cluster
+- [Ansible](https://github.com/openclaw/openclaw/blob/main/docs/install/ansible.md) — automated server deployment with Tailscale VPN and firewall isolation
+- [Cloudflare Containers](https://github.com/openclaw/openclaw/blob/main/docs/install/cloudflare.md) — experimental Worker plus container deployment with Litestream backups to R2
 - [Updating](/install/updating) — keeping OpenClaw up to date
 - [Configuration](/gateway/configuration) — Gateway configuration after install

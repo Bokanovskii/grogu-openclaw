@@ -147,7 +147,7 @@ model or machine. Repeating the same import reuses the copy and appends only new
 items. Each import reads up to 50,000 items and 64 MiB, keeping the newest history
 when the bound is reached. Existing per-item text limits still apply. An
 incomplete result warns that older history was omitted. See
-[Session catalogs](/nodes/session-catalogs#import-transcripts).
+[Session catalogs](https://github.com/openclaw/openclaw/blob/main/docs/nodes/session-catalogs.md#import-transcripts).
 
 `--all` pages through visible catalog rows and imports them sequentially.
 New copies use the catalog row name as their title; re-importing preserves an
@@ -353,7 +353,7 @@ openclaw sessions cleanup --json
 ```
 
 `openclaw sessions cleanup` uses `session.maintenance` settings from config
-([Configuration reference](/gateway/config-agents/sessions#session)):
+([Configuration reference](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-agents/sessions.md#session)):
 
 - Scope note: `openclaw sessions cleanup` maintains session stores,
   transcripts, trajectory rows, and legacy trajectory sidecars. It does not
@@ -385,7 +385,7 @@ openclaw sessions cleanup --json
 
 Optional cold transcript extraction has its own background worker and
 **Run now** action in
-[Settings → Agent Defaults → Session](/gateway/config-agents/sessions#cold-storage).
+[Settings → Agent Defaults → Session](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-agents/sessions.md#cold-storage).
 It uses `session.maintenance.coldStorage.afterDays` and preserves inactive
 transcripts in authoritative compressed files. The cleanup command's
 reset/deletion archive retention does not delete those cold files.
@@ -516,7 +516,7 @@ Doctor's `compact` step then reclaims free database pages with `VACUUM` and
 reports before/after database and WAL sizes. It does not choose more history
 to delete. Compare physical sizes and retained history, not only session counts;
 protected data can keep usage above the configured budget. See
-[store maintenance and retention](/reference/session-management-compaction/maintenance)
+[store maintenance and retention](https://github.com/openclaw/openclaw/blob/main/docs/reference/session-management-compaction/maintenance.md)
 for the archive ownership and protection rules.
 
 ## Compact a session
@@ -589,9 +589,9 @@ Example truncate response (`--max-lines 200`):
 
 ## Related
 
-- [Session config](/gateway/config-agents/sessions#session)
+- [Session config](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-agents/sessions.md#session)
 - [Session management](/concepts/session)
-- [Compaction](/concepts/compaction)
+- [Compaction](https://github.com/openclaw/openclaw/blob/main/docs/concepts/compaction.md)
 - [CLI reference](/cli)
 - [`openclaw resume`](/cli/resume) — attach the TUI to a recent Gateway session
 - [Cloud Workers](/gateway/cloud-workers) — sessions hosted on remote workers

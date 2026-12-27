@@ -200,7 +200,7 @@ For multi-account setups, prefer setting `profile` on each account in config so 
 - OpenClaw sends a typing event before dispatching a reply (best-effort).
 - Message reaction action `react` is supported for `zalouser` in channel actions.
   - Use `remove: true` to remove a specific reaction emoji from a message.
-  - Reaction semantics: [Reactions](/tools/reactions)
+  - Reaction semantics: [Reactions](https://github.com/openclaw/openclaw/blob/main/docs/tools/reactions.md)
 - For inbound messages that include event metadata, OpenClaw sends delivered + seen acknowledgements (best-effort).
 
 ## Troubleshooting
@@ -227,5 +227,5 @@ For multi-account setups, prefer setting `profile` on each account in config so 
 - [Channels Overview](/channels) - all supported channels
 - [Pairing](/channels/pairing) - DM authentication and pairing flow
 - [Groups](/channels/groups) - group chat behavior and mention gating
-- [Channel routing](/channels/channel-routing) - session routing for messages
+- [Channel routing](https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md) - session routing for messages
 - [Security](/gateway/security) - access model and hardening

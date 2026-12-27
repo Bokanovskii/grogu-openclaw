@@ -148,8 +148,8 @@ read_when:
     - Omit `agents.defaults.skills` for unrestricted skills by default.
     - Omit `agents.entries.*.skills` to inherit the defaults.
     - Set `agents.entries.*.skills: []` for no skills.
-    - See [Skills](/tools/skills), [Skills config](/tools/skills-config), and
-      the [Configuration Reference](/gateway/config-agents/workspace-and-bootstrap#agents-defaults-skills).
+    - See [Skills](/tools/skills), [Skills config](https://github.com/openclaw/openclaw/blob/main/docs/tools/skills-config.md), and
+      the [Configuration Reference](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-agents/workspace-and-bootstrap.md#agents-defaults-skills).
 
   </Accordion>
 
@@ -172,7 +172,7 @@ read_when:
     ```
 
     - Use `channels.<provider>.healthMonitor.enabled` or `channels.<provider>.accounts.<id>.healthMonitor.enabled` to control auto-restarts for one channel or account.
-    - See [Health Checks](/gateway/health) for operational debugging and the [full reference](/gateway/config-gateway#gateway) for all fields.
+    - See [Health Checks](https://github.com/openclaw/openclaw/blob/main/docs/gateway/health.md) for operational debugging and the [full reference](/gateway/config-gateway#gateway) for all fields.
 
   </Accordion>
 
@@ -200,7 +200,7 @@ read_when:
     - `dmScope`: `main` (shared) | `per-peer` | `per-channel-peer` | `per-account-channel-peer`
     - `threadBindings`: global defaults for thread-bound session routing. Spawn with `sessions_spawn({ thread: true })` or `/acp spawn --thread auto`. Use `/session unbind`, `/agents`, `/session idle`, and `/session max-age` to detach, list, and tune bindings (Discord binds threads, Telegram binds topics/conversations).
     - See [Session Management](/concepts/session) for scoping, identity links, and send policy.
-    - See [full reference](/gateway/config-agents/sessions#session) for all fields.
+    - See [full reference](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-agents/sessions.md#session) for all fields.
 
   </Accordion>
 
@@ -222,7 +222,7 @@ read_when:
 
     Build the image first - from a source checkout run `scripts/sandbox-setup.sh`, or from an npm install see the inline `docker build` command in [Sandboxing § Images and setup](/gateway/sandboxing#images-and-setup).
 
-    See [Sandboxing](/gateway/sandboxing) for the full guide and [full reference](/gateway/config-agents/sandbox#agentsdefaultssandbox) for all options.
+    See [Sandboxing](/gateway/sandboxing) for the full guide and [full reference](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-agents/sandbox.md#agentsdefaultssandbox) for all options.
 
   </Accordion>
 
@@ -387,7 +387,7 @@ read_when:
     }
     ```
 
-    See [Multi-Agent](/concepts/multi-agent) and [full reference](/gateway/config-agents/entries-and-multi-agent#multi-agent-routing) for binding rules and per-agent access profiles.
+    See [Multi-Agent](https://github.com/openclaw/openclaw/blob/main/docs/concepts/multi-agent.md) and [full reference](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-agents/entries-and-multi-agent.md#multi-agent-routing) for binding rules and per-agent access profiles.
 
   </Accordion>
 

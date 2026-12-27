@@ -84,9 +84,9 @@ openclaw backup create --to offsite
 ```
 
 The built-in `filesystem` provider supports an existing disk or mounted directory.
-The [Cloudflare plugin](/plugins/cloudflare) provides R2 object storage. Storage
+The [Cloudflare plugin](https://github.com/openclaw/openclaw/blob/main/docs/plugins/cloudflare.md) provides R2 object storage. Storage
 configuration owns encryption and credentials; backup commands use the configured
-location without provider-specific flags. See [Storage CLI](/cli/storage).
+location without provider-specific flags. See [Storage CLI](https://github.com/openclaw/openclaw/blob/main/docs/cli/storage.md).
 
 `create --to` opens and checks the location before archiving, creates the archive
 in managed scratch, verifies its manifest and payload, uploads it, and confirms
@@ -663,7 +663,7 @@ temporary files, and downloaded runtimes rather than authoritative user state;
 reinstall or update the corresponding runtime or plugin after restore.
 Effectively activated, loadable plugins can declare additional durable or
 regenerable state- or agent-relative roots through
-[`backupResources`](/plugins/manifest/surfaces#backupresources-reference). Disabled or
+[`backupResources`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#backupresources-reference). Disabled or
 unloadable plugins cannot exclude data. Explicit config, credentials, workspace,
 agent, and plugin-included paths override exclusions, and any excluded parent
 remains traversable to reach those protected descendants. Names such as `tmp`
@@ -725,4 +725,4 @@ no-clobber move, so cleanup does not try to replace an existing directory.
 - [Migrating an OpenClaw install](/install/migrating)
 - [Restore a full archive](/install/backups#restore-a-full-archive)
 - [Storage locations](/concepts/storage-locations)
-- [Storage CLI](/cli/storage)
+- [Storage CLI](https://github.com/openclaw/openclaw/blob/main/docs/cli/storage.md)

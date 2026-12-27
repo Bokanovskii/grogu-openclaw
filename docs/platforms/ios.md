@@ -262,7 +262,7 @@ instead. The default loopback bind is not reachable from a phone. If the
 Gateway has not been configured yet, run `openclaw onboard` first so setup-code
 creation has a token or password auth path.
 
-2. Open the [Control UI](/web/control-ui), select **Nodes**, and click
+2. Open the [Control UI](https://github.com/openclaw/openclaw/blob/main/docs/web/control-ui.md), select **Nodes**, and click
    **Pair device** on the **Devices** page. Full access is recommended
    and selected by default; choose Limited access only when you want to omit
    administrative Gateway controls, then click **Create setup code**.
@@ -327,7 +327,7 @@ openclaw gateway call node.list --params "{}"
 
 The iOS node can return an opt-in, read-only HealthKit aggregate for the current
 calendar day. iOS device consent and explicit Gateway command authorization are
-independent gates. See [HealthKit summaries](/platforms/ios-healthkit) for
+independent gates. See [HealthKit summaries](https://github.com/openclaw/openclaw/blob/main/docs/platforms/ios-healthkit.md) for
 setup, invocation, payload fields, privacy behavior, and troubleshooting.
 
 ## Apple Watch voice and chat
@@ -558,7 +558,7 @@ Requirements:
 - The setup code advertises a `wss://` Gateway endpoint with a certificate trusted
   by watchOS; the watch polls the corresponding `https://` origin. Plain HTTP and
   self-signed or fingerprint-only trust are unsupported. See [Gateway-owned
-  pairing](/gateway/pairing) for endpoint configuration. Loopback, iPhone-only,
+  pairing](https://github.com/openclaw/openclaw/blob/main/docs/gateway/pairing.md) for endpoint configuration. Loopback, iPhone-only,
   and tailnet-only routes are not independently reachable by the watch.
 - Cellular use requires a cellular-capable Apple Watch with active service.
 - OpenClaw is active on the watch. The non-voice direct node uses short HTTPS
@@ -695,7 +695,7 @@ The iOS app browses `_openclaw-gw._tcp` on `local.` and, when configured, the sa
 
 ### Tailnet (cross-network)
 
-If mDNS is blocked, use a unicast DNS-SD zone (choose a domain; example: `openclaw.internal.`) and Tailscale split DNS. See [Bonjour](/gateway/bonjour) for the CoreDNS example.
+If mDNS is blocked, use a unicast DNS-SD zone (choose a domain; example: `openclaw.internal.`) and Tailscale split DNS. See [Bonjour](https://github.com/openclaw/openclaw/blob/main/docs/gateway/bonjour.md) for the CoreDNS example.
 
 ### Manual host/port
 
@@ -761,6 +761,6 @@ same iOS limits as Talk started inside the app.
 ## Related docs
 
 - [Pairing](/channels/pairing)
-- [Discovery](/gateway/discovery)
-- [Bonjour](/gateway/bonjour)
-- [Stable HTTPS URL](/gateway/stable-https-url) — give a loopback-only Gateway a stable, tailnet-only HTTPS URL with Tailscale Serve
+- [Discovery](https://github.com/openclaw/openclaw/blob/main/docs/gateway/discovery.md)
+- [Bonjour](https://github.com/openclaw/openclaw/blob/main/docs/gateway/bonjour.md)
+- [Stable HTTPS URL](https://github.com/openclaw/openclaw/blob/main/docs/gateway/stable-https-url.md) — give a loopback-only Gateway a stable, tailnet-only HTTPS URL with Tailscale Serve

@@ -118,7 +118,7 @@ Starting a guided setup flow also runs immediately: channel setup (`connect tele
 In direct OpenClaw chat, persistent operations require conversational approval (or `--yes` for a one-shot command): write config, `config set`, `config unset`, `config set-ref`, setup/onboarding bootstrap, change the default model, start/stop/restart the Gateway, create agents, and install plugins.
 
 Changes delegated by a regular agent, including requests from messaging channels,
-follow the requesting run's effective [session permission policy](/gateway/permission-modes).
+follow the requesting run's effective [session permission policy](https://github.com/openclaw/openclaw/blob/main/docs/gateway/permission-modes.md).
 Full Access applies the exact proposed operation automatically, including when
 Full Access comes from the configured default rather than an explicit session
 mode. Restricted runs from messaging channels ask for approval in the chat that

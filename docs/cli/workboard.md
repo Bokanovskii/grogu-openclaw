@@ -7,7 +7,7 @@ read_when:
 title: "Workboard CLI"
 ---
 
-`openclaw workboard` is the terminal surface for the bundled [Workboard plugin](/plugins/workboard). It lets an operator list cards, create a card, inspect one card, and ask the running Gateway to dispatch ready work into subagent worker runs.
+`openclaw workboard` is the terminal surface for the bundled [Workboard plugin](https://github.com/openclaw/openclaw/blob/main/docs/plugins/workboard.md). It lets an operator list cards, create a card, inspect one card, and ask the running Gateway to dispatch ready work into subagent worker runs.
 
 Enable the plugin before using the command:
 
@@ -211,7 +211,7 @@ Cards can also be skipped when the same owner already has running or review work
 
 ## Related
 
-- [Workboard plugin](/plugins/workboard)
+- [Workboard plugin](https://github.com/openclaw/openclaw/blob/main/docs/plugins/workboard.md)
 - [CLI reference](/cli)
 - [Slash commands](/tools/slash-commands)
-- [Control UI](/web/control-ui)
+- [Control UI](https://github.com/openclaw/openclaw/blob/main/docs/web/control-ui.md)

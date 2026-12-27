@@ -40,13 +40,13 @@ Exit codes for CI/gates:
 - Store validation and disclosure-policy failures return `2`.
 - `store get` returns `3` when the name is missing.
 
-Related: [Secrets Management](/gateway/secrets) · [1Password plugin](/plugins/onepassword) · [SecretRef Credential Surface](/reference/secretref-credential-surface) · [Security](/gateway/security)
+Related: [Secrets Management](/gateway/secrets) · [1Password plugin](https://github.com/openclaw/openclaw/blob/main/docs/plugins/onepassword.md) · [SecretRef Credential Surface](/reference/secretref-credential-surface) · [Security](/gateway/security)
 
 ## Shared secret store
 
 `openclaw secrets store` writes directly to the local shared state database. The store is Gateway-wide and team-scoped, and `--scope team` is the only accepted value. `--scope me` exits `2` with `Identity scope is not supported yet; use --scope team.`
 
-Entries also arrive from **Settings -> Secrets** in the Control UI, and from the agent's [`secrets` tool](/tools/secrets). That tool asks you to type a credential into a masked prompt. It stores the credential without the value reaching the model.
+Entries also arrive from **Settings -> Secrets** in the Control UI, and from the agent's [`secrets` tool](https://github.com/openclaw/openclaw/blob/main/docs/tools/secrets.md). That tool asks you to type a credential into a masked prompt. It stores the credential without the value reaching the model.
 
 ```bash
 openclaw secrets store list
@@ -96,7 +96,7 @@ openclaw secrets store set TLS_PRIVATE_KEY \
 `audit` reports previously stored or resolved placeholders as `PLACEHOLDER_VALUE`
 and counts them as unresolved credentials (exit `2`). For a corrupt store-backed
 Gateway token, run `openclaw doctor --fix`, restart the Gateway, and reconnect or
-re-pair devices. See [Gateway token recovery](/cli/doctor/recovery#invalid-gateway-tokens).
+re-pair devices. See [Gateway token recovery](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/recovery.md#invalid-gateway-tokens).
 
 Secret egress substitution fails closed until each secret has at least one exact allowed host. Bind or replace hosts with repeatable `--allow-host` flags. This policy-only form does not ask for or replace an existing secret value:
 
@@ -271,4 +271,4 @@ Plan contract details (allowed target paths, validation rules, failure semantics
 - [CLI reference](/cli)
 - [Secrets management](/gateway/secrets)
 - [Vault SecretRefs](/plugins/vault)
-- [1Password plugin](/plugins/onepassword)
+- [1Password plugin](https://github.com/openclaw/openclaw/blob/main/docs/plugins/onepassword.md)

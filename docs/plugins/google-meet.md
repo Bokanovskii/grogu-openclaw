@@ -18,7 +18,7 @@ The `google-meet` plugin joins explicit Meet URLs on behalf of an OpenClaw agent
 
 ## Quick start
 
-Install the plugin and the native audio dependencies for the Chrome host, then configure provider authentication. OpenAI is the default transcription provider for `agent` mode; `bidi` mode supports Google Gemini Live and OpenAI realtime voice, including GPT-Live. For GPT-Live with Cove, use the [explicit Live configuration](/plugins/google-meet/config#gpt-live-with-cove). The default agent path on macOS:
+Install the plugin and the native audio dependencies for the Chrome host, then configure provider authentication. OpenAI is the default transcription provider for `agent` mode; `bidi` mode supports Google Gemini Live and OpenAI realtime voice, including GPT-Live. For GPT-Live with Cove, use the [explicit Live configuration](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/config.md#gpt-live-with-cove). The default agent path on macOS:
 
 ```bash
 openclaw plugins install @openclaw/google-meet
@@ -187,66 +187,66 @@ resolve here.
 
 ### Google Meet transports and hosts
 
-[Google Meet transports and hosts](/plugins/google-meet/transports) — Chrome, Chrome node, and Twilio transports, the Parallels macOS VM topology, and the host audio tools they need.
+[Google Meet transports and hosts](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/transports.md) — Chrome, Chrome node, and Twilio transports, the Parallels macOS VM topology, and the host audio tools they need.
 
-- <a id="local-gateway-%2B-parallels-chrome"></a><a id="local-gateway-+-parallels-chrome"></a>[Local Gateway + Parallels Chrome](/plugins/google-meet/transports#local-gateway-%2B-parallels-chrome)
-- <a id="common-failure-checks"></a>[Common failure checks](/plugins/google-meet/transports#common-failure-checks)
-- <a id="install-notes"></a>[Install notes](/plugins/google-meet/transports#install-notes)
-- <a id="transports"></a>[Transports](/plugins/google-meet/transports#transports)
-- <a id="chrome"></a>[Chrome](/plugins/google-meet/transports#chrome)
-- <a id="twilio"></a>[Twilio](/plugins/google-meet/transports#twilio)
+- <a id="local-gateway-%2B-parallels-chrome"></a><a id="local-gateway-+-parallels-chrome"></a>[Local Gateway + Parallels Chrome](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/transports.md#local-gateway-%2B-parallels-chrome)
+- <a id="common-failure-checks"></a>[Common failure checks](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/transports.md#common-failure-checks)
+- <a id="install-notes"></a>[Install notes](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/transports.md#install-notes)
+- <a id="transports"></a>[Transports](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/transports.md#transports)
+- <a id="chrome"></a>[Chrome](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/transports.md#chrome)
+- <a id="twilio"></a>[Twilio](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/transports.md#twilio)
 
 ### Google Meet OAuth and artifacts
 
-[Google Meet OAuth and artifacts](/plugins/google-meet/oauth-and-artifacts) — Google Cloud credentials, the refresh token, OAuth verification, and reading Meet artifacts, attendance, and exports.
+[Google Meet OAuth and artifacts](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/oauth-and-artifacts.md) — Google Cloud credentials, the refresh token, OAuth verification, and reading Meet artifacts, attendance, and exports.
 
-- <a id="oauth-and-preflight"></a>[OAuth and preflight](/plugins/google-meet/oauth-and-artifacts#oauth-and-preflight)
-- <a id="create-google-credentials"></a>[Create Google credentials](/plugins/google-meet/oauth-and-artifacts#create-google-credentials)
-- <a id="create-or-select-a-project"></a>[Create or select a project](/plugins/google-meet/oauth-and-artifacts#create-or-select-a-project)
-- <a id="enable-the-google-meet-rest-api"></a>[Enable the Google Meet REST API](/plugins/google-meet/oauth-and-artifacts#enable-the-google-meet-rest-api)
-- <a id="configure-the-oauth-consent-screen"></a>[Configure the OAuth consent screen](/plugins/google-meet/oauth-and-artifacts#configure-the-oauth-consent-screen)
-- <a id="add-the-requested-scopes"></a>[Add the requested scopes](/plugins/google-meet/oauth-and-artifacts#add-the-requested-scopes)
-- <a id="create-an-oauth-client-id"></a>[Create an OAuth client ID](/plugins/google-meet/oauth-and-artifacts#create-an-oauth-client-id)
-- <a id="copy-the-client-id-and-client-secret"></a>[Copy the client ID and client secret](/plugins/google-meet/oauth-and-artifacts#copy-the-client-id-and-client-secret)
-- <a id="mint-the-refresh-token"></a>[Mint the refresh token](/plugins/google-meet/oauth-and-artifacts#mint-the-refresh-token)
-- <a id="verify-oauth-with-doctor"></a>[Verify OAuth with doctor](/plugins/google-meet/oauth-and-artifacts#verify-oauth-with-doctor)
-- <a id="resolve%2C-preflight%2C-and-read-artifacts"></a><a id="resolve-preflight-and-read-artifacts"></a>[Resolve, preflight, and read artifacts](/plugins/google-meet/oauth-and-artifacts#resolve%2C-preflight%2C-and-read-artifacts)
-- <a id="live-smoke-test"></a>[Live smoke test](/plugins/google-meet/oauth-and-artifacts#live-smoke-test)
-- <a id="create-examples"></a>[Create examples](/plugins/google-meet/oauth-and-artifacts#create-examples)
+- <a id="oauth-and-preflight"></a>[OAuth and preflight](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/oauth-and-artifacts.md#oauth-and-preflight)
+- <a id="create-google-credentials"></a>[Create Google credentials](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/oauth-and-artifacts.md#create-google-credentials)
+- <a id="create-or-select-a-project"></a>[Create or select a project](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/oauth-and-artifacts.md#create-or-select-a-project)
+- <a id="enable-the-google-meet-rest-api"></a>[Enable the Google Meet REST API](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/oauth-and-artifacts.md#enable-the-google-meet-rest-api)
+- <a id="configure-the-oauth-consent-screen"></a>[Configure the OAuth consent screen](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/oauth-and-artifacts.md#configure-the-oauth-consent-screen)
+- <a id="add-the-requested-scopes"></a>[Add the requested scopes](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/oauth-and-artifacts.md#add-the-requested-scopes)
+- <a id="create-an-oauth-client-id"></a>[Create an OAuth client ID](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/oauth-and-artifacts.md#create-an-oauth-client-id)
+- <a id="copy-the-client-id-and-client-secret"></a>[Copy the client ID and client secret](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/oauth-and-artifacts.md#copy-the-client-id-and-client-secret)
+- <a id="mint-the-refresh-token"></a>[Mint the refresh token](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/oauth-and-artifacts.md#mint-the-refresh-token)
+- <a id="verify-oauth-with-doctor"></a>[Verify OAuth with doctor](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/oauth-and-artifacts.md#verify-oauth-with-doctor)
+- <a id="resolve%2C-preflight%2C-and-read-artifacts"></a><a id="resolve-preflight-and-read-artifacts"></a>[Resolve, preflight, and read artifacts](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/oauth-and-artifacts.md#resolve%2C-preflight%2C-and-read-artifacts)
+- <a id="live-smoke-test"></a>[Live smoke test](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/oauth-and-artifacts.md#live-smoke-test)
+- <a id="create-examples"></a>[Create examples](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/oauth-and-artifacts.md#create-examples)
 
 ### Google Meet configuration
 
-[Google Meet configuration](/plugins/google-meet/config) — Plugin config defaults, optional overrides, and the ElevenLabs and Twilio config examples.
+[Google Meet configuration](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/config.md) — Plugin config defaults, optional overrides, and the ElevenLabs and Twilio config examples.
 
-- <a id="config"></a>[Config](/plugins/google-meet/config#config)
-- <a id="defaults"></a>[Defaults](/plugins/google-meet/config#defaults)
-- <a id="optional-overrides"></a>[Optional overrides](/plugins/google-meet/config#optional-overrides)
+- <a id="config"></a>[Config](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/config.md#config)
+- <a id="defaults"></a>[Defaults](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/config.md#defaults)
+- <a id="optional-overrides"></a>[Optional overrides](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/config.md#optional-overrides)
 
 ### Google Meet tool and modes
 
-[Google Meet tool and modes](/plugins/google-meet/tool-and-modes) — Tool actions for agents, session status fields, and the agent and bidi talk-back modes.
+[Google Meet tool and modes](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/tool-and-modes.md) — Tool actions for agents, session status fields, and the agent and bidi talk-back modes.
 
-- <a id="tool"></a>[Tool](/plugins/google-meet/tool-and-modes#tool)
-- <a id="agent-and-bidi-modes"></a>[Agent and bidi modes](/plugins/google-meet/tool-and-modes#agent-and-bidi-modes)
+- <a id="tool"></a>[Tool](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/tool-and-modes.md#tool)
+- <a id="agent-and-bidi-modes"></a>[Agent and bidi modes](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/tool-and-modes.md#agent-and-bidi-modes)
 
 ### Google Meet troubleshooting
 
-[Google Meet troubleshooting](/plugins/google-meet/troubleshooting) — The pre-flight live test checklist and fixes for join, speech, creation, and Twilio failures.
+[Google Meet troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/troubleshooting.md) — The pre-flight live test checklist and fixes for join, speech, creation, and Twilio failures.
 
-- <a id="live-test-checklist"></a>[Live test checklist](/plugins/google-meet/troubleshooting#live-test-checklist)
-- <a id="troubleshooting"></a>[Troubleshooting](/plugins/google-meet/troubleshooting#troubleshooting)
-- <a id="agent-cannot-see-the-google-meet-tool"></a>[Agent cannot see the Google Meet tool](/plugins/google-meet/troubleshooting#agent-cannot-see-the-google-meet-tool)
-- <a id="no-connected-google-meet-capable-node"></a>[No connected Google Meet-capable node](/plugins/google-meet/troubleshooting#no-connected-google-meet-capable-node)
-- <a id="browser-opens-but-agent-cannot-join"></a>[Browser opens but agent cannot join](/plugins/google-meet/troubleshooting#browser-opens-but-agent-cannot-join)
-- <a id="meeting-creation-fails"></a>[Meeting creation fails](/plugins/google-meet/troubleshooting#meeting-creation-fails)
-- <a id="agent-joins-but-does-not-talk"></a>[Agent joins but does not talk](/plugins/google-meet/troubleshooting#agent-joins-but-does-not-talk)
-- <a id="twilio-setup-checks-fail"></a>[Twilio setup checks fail](/plugins/google-meet/troubleshooting#twilio-setup-checks-fail)
-- <a id="twilio-call-starts-but-never-enters-the-meeting"></a>[Twilio call starts but never enters the meeting](/plugins/google-meet/troubleshooting#twilio-call-starts-but-never-enters-the-meeting)
+- <a id="live-test-checklist"></a>[Live test checklist](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/troubleshooting.md#live-test-checklist)
+- <a id="troubleshooting"></a>[Troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/troubleshooting.md#troubleshooting)
+- <a id="agent-cannot-see-the-google-meet-tool"></a>[Agent cannot see the Google Meet tool](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/troubleshooting.md#agent-cannot-see-the-google-meet-tool)
+- <a id="no-connected-google-meet-capable-node"></a>[No connected Google Meet-capable node](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/troubleshooting.md#no-connected-google-meet-capable-node)
+- <a id="browser-opens-but-agent-cannot-join"></a>[Browser opens but agent cannot join](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/troubleshooting.md#browser-opens-but-agent-cannot-join)
+- <a id="meeting-creation-fails"></a>[Meeting creation fails](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/troubleshooting.md#meeting-creation-fails)
+- <a id="agent-joins-but-does-not-talk"></a>[Agent joins but does not talk](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/troubleshooting.md#agent-joins-but-does-not-talk)
+- <a id="twilio-setup-checks-fail"></a>[Twilio setup checks fail](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/troubleshooting.md#twilio-setup-checks-fail)
+- <a id="twilio-call-starts-but-never-enters-the-meeting"></a>[Twilio call starts but never enters the meeting](https://github.com/openclaw/openclaw/blob/main/docs/plugins/google-meet/troubleshooting.md#twilio-call-starts-but-never-enters-the-meeting)
 
 ## Related
 
-- [Meeting plugins overview](/plugins/meeting-plugins)
+- [Meeting plugins overview](https://github.com/openclaw/openclaw/blob/main/docs/plugins/meeting-plugins.md)
 - [Voice call plugin](/plugins/voice-call)
 - [Talk mode](/nodes/talk)
-- [ElevenLabs](/providers/elevenlabs) — the speech and transcription provider used in the Meet config examples
+- [ElevenLabs](https://github.com/openclaw/openclaw/blob/main/docs/providers/elevenlabs.md) — the speech and transcription provider used in the Meet config examples
 - [Building plugins](/plugins/building-plugins)

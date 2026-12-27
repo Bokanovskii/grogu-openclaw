@@ -44,7 +44,7 @@ For declarative MCP tools, add the normal MCP server shape under
 node host. The node declares the approval-gated `mcp.tools.call.v1` command
 family and publishes listed tools after connecting; changing the server list
 later does not require re-pairing. See
-[Node-hosted MCP servers](/nodes/mcp-and-skills#node-hosted-mcp-servers).
+[Node-hosted MCP servers](https://github.com/openclaw/openclaw/blob/main/docs/nodes/mcp-and-skills.md#node-hosted-mcp-servers).
 
 ## Browser proxy (zero-config)
 
@@ -271,7 +271,7 @@ When the Gateway host can SSH to the node host non-interactively (same user,
 trusted host key), the pending request is approved automatically: the Gateway
 runs `openclaw node identity --json` on the node host over SSH and approves on
 an exact device-key match. This is on by default; see
-[SSH-verified device auto-approval](/gateway/pairing#ssh-verified-device-auto-approval-default)
+[SSH-verified device auto-approval](https://github.com/openclaw/openclaw/blob/main/docs/gateway/pairing.md#ssh-verified-device-auto-approval-default)
 for requirements and how to disable it (`gateway.nodes.pairing.sshVerify: false`).
 
 Otherwise approve manually via:

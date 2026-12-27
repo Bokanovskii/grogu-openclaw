@@ -345,7 +345,7 @@ paired-node wire tests provide the full Gateway dispatch and reconciliation proo
 <Accordion title="Gateway concurrency (scripts/bench-gateway-concurrency.ts)">
 
 For connected clients and fixed-duration closed-loop requests, see
-[Control UI protocol load](/help/testing/control-ui-load). That mode has separate
+[Control UI protocol load](https://github.com/openclaw/openclaw/blob/main/docs/help/testing/control-ui-load.md). That mode has separate
 client counts, coordinated driver processes, reply correlation, and Linux resource accounting.
 
 Runs synthetic streaming agent turns in parallel sessions on one isolated
@@ -386,7 +386,7 @@ tokens. It permits one run with no warmups and at most 96 turns, and checks
 streamed replies, terminal receipts, history, and persisted replies after
 shutdown. It does not report synthetic provider request counts. CPU profiles
 are instrumented observations; keep them separate from unprofiled latency
-measurements. The [manual workflow](/ci/scheduled-workflows#gateway-concurrency-benchmark)
+measurements. The [manual workflow](https://github.com/openclaw/openclaw/blob/main/docs/ci/scheduled-workflows.md#gateway-concurrency-benchmark)
 runs this workload with repository-managed credentials.
 
 `--concurrency` controls parallel sessions; `--turns-per-session` controls serial

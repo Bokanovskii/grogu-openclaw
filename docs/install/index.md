@@ -10,19 +10,19 @@ title: "Install"
 
 ## System requirements
 
-- **Node 24.22.1+ or 26.12.1+** - Node 26 is recommended; the installer provisions Node 26 on macOS and Node 24 LTS on Linux when Node is missing (see [Node.js compatibility](/install/node-compatibility)).
-- **macOS, Linux, or Windows** - Windows users can start with the native Windows Hub app, the PowerShell CLI installer, or a WSL2 Gateway. See [Windows](/platforms/windows).
+- **Node 24.22.1+ or 26.12.1+** - Node 26 is recommended; the installer provisions Node 26 on macOS and Node 24 LTS on Linux when Node is missing (see [Node.js compatibility](https://github.com/openclaw/openclaw/blob/main/docs/install/node-compatibility.md)).
+- **macOS, Linux, or Windows** - Windows users can start with the native Windows Hub app, the PowerShell CLI installer, or a WSL2 Gateway. See [Windows](https://github.com/openclaw/openclaw/blob/main/docs/platforms/windows.md).
 - `pnpm` is only needed if you build from source.
 
 ## Download the desktop app
 
 Prefer a normal app download over the CLI? OpenClaw ships desktop companions:
 
-- **Windows**: the [Windows Hub](/platforms/windows#recommended-windows-hub) companion app — a signed installer you download and run like any Windows app, with setup, tray status, chat, and node mode:
+- **Windows**: the [Windows Hub](https://github.com/openclaw/openclaw/blob/main/docs/platforms/windows.md#recommended-windows-hub) companion app — a signed installer you download and run like any Windows app, with setup, tray status, chat, and node mode:
   - [OpenClawCompanion-Setup-x64.exe](https://github.com/openclaw/openclaw-windows-node/releases/latest/download/OpenClawCompanion-Setup-x64.exe)
   - [OpenClawCompanion-Setup-arm64.exe](https://github.com/openclaw/openclaw-windows-node/releases/latest/download/OpenClawCompanion-Setup-arm64.exe)
   - All Hub releases: [Windows Hub releases page](https://github.com/openclaw/openclaw-windows-node/releases/latest)
-- **macOS**: the [macOS menu bar app](/platforms/macos) — download the `OpenClaw-<version>.dmg` (preferred) or `.zip` asset from [OpenClaw GitHub releases](https://github.com/openclaw/openclaw/releases), then install and launch **OpenClaw.app**. See the [macOS app page](/platforms/macos) for details, including what to do when the newest release ships no macOS asset.
+- **macOS**: the [macOS menu bar app](https://github.com/openclaw/openclaw/blob/main/docs/platforms/macos.md) — download the `OpenClaw-<version>.dmg` (preferred) or `.zip` asset from [OpenClaw GitHub releases](https://github.com/openclaw/openclaw/releases), then install and launch **OpenClaw.app**. See the [macOS app page](https://github.com/openclaw/openclaw/blob/main/docs/platforms/macos.md) for details, including what to do when the newest release ships no macOS asset.
 
 Both desktop apps can provision a local Gateway during first-run setup, or connect to an existing remote Gateway.
 
@@ -31,7 +31,7 @@ Both desktop apps can provision a local Gateway during first-run setup, or conne
 The fastest way to install. It detects your OS, installs Node if needed, installs OpenClaw, and launches onboarding.
 
 <Note>
-Windows desktop users can also install the native [Windows Hub](/platforms/windows#recommended-windows-hub) companion app, which includes setup, tray status, chat, node mode, and local MCP mode.
+Windows desktop users can also install the native [Windows Hub](https://github.com/openclaw/openclaw/blob/main/docs/platforms/windows.md#recommended-windows-hub) companion app, which includes setup, tray status, chat, node mode, and local MCP mode.
 </Note>
 
 <Tabs>
@@ -173,7 +173,7 @@ npm install -g "$pnpm_spec" --allow-scripts="$pnpm_spec"
 The `+` suffix records Corepack's integrity hash and is not part of the npm package specifier.
 Keep npm install scripts and optional dependencies enabled so pnpm can provision its native executable.
 
-Or skip the global install and use `pnpm openclaw ...` from inside the repo. See [Setup](/start/setup) for full development workflows.
+Or skip the global install and use `pnpm openclaw ...` from inside the repo. See [Setup](https://github.com/openclaw/openclaw/blob/main/docs/start/setup.md) for full development workflows.
 
 ### Install from the GitHub main checkout
 
@@ -184,19 +184,19 @@ curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash -s -
 ### Containers and package managers
 
 <CardGroup cols={2}>
-  <Card title="Ansible" href="/install/ansible" icon="server">
+  <Card title="Ansible" href="https://github.com/openclaw/openclaw/blob/main/docs/install/ansible.md" icon="server">
     Automated fleet provisioning.
   </Card>
-  <Card title="Bun" href="/install/bun" icon="zap">
+  <Card title="Bun" href="https://github.com/openclaw/openclaw/blob/main/docs/install/bun.md" icon="zap">
     Optional dependency installer and package-script runner.
   </Card>
   <Card title="Docker" href="/install/docker" icon="container">
     Containerized or headless deployments.
   </Card>
-  <Card title="Nix" href="/install/nix" icon="snowflake">
+  <Card title="Nix" href="https://github.com/openclaw/openclaw/blob/main/docs/install/nix.md" icon="snowflake">
     Declarative install via Nix flake.
   </Card>
-  <Card title="Podman" href="/install/podman" icon="container">
+  <Card title="Podman" href="https://github.com/openclaw/openclaw/blob/main/docs/install/podman.md" icon="container">
     Rootless container alternative to Docker.
   </Card>
 </CardGroup>
@@ -228,29 +228,29 @@ If you want managed startup after install:
 
 ## Hosting and deployment
 
-Deploy OpenClaw on a cloud server or VPS. See [Linux server](/vps) for the full
+Deploy OpenClaw on a cloud server or VPS. See [Linux server](https://github.com/openclaw/openclaw/blob/main/docs/vps.md) for the full
 provider picker (DigitalOcean, Hetzner, Hostinger, Fly.io, GCP, Azure, Railway,
 Northflank, Oracle Cloud, Raspberry Pi, and more), deploy declaratively on
-[Render](/install/render), or try the experimental [Cloudflare Containers](/install/cloudflare)
+[Render](https://github.com/openclaw/openclaw/blob/main/docs/install/render.mdx), or try the experimental [Cloudflare Containers](https://github.com/openclaw/openclaw/blob/main/docs/install/cloudflare.md)
 template.
 
 <CardGroup cols={3}>
-  <Card title="Cloudflare" href="/install/cloudflare">
+  <Card title="Cloudflare" href="https://github.com/openclaw/openclaw/blob/main/docs/install/cloudflare.md">
     Experimental Worker + Container deployment.
   </Card>
-  <Card title="Docker VM" href="/install/docker-vm-runtime">
+  <Card title="Docker VM" href="https://github.com/openclaw/openclaw/blob/main/docs/install/docker-vm-runtime.md">
     Shared Docker steps.
   </Card>
-  <Card title="Kubernetes" href="/install/kubernetes">
+  <Card title="Kubernetes" href="https://github.com/openclaw/openclaw/blob/main/docs/install/kubernetes.md">
     K8s deployment.
   </Card>
-  <Card title="macOS VM" href="/install/macos-vm">
+  <Card title="macOS VM" href="https://github.com/openclaw/openclaw/blob/main/docs/install/macos-vm.md">
     Isolated local or hosted macOS deployment.
   </Card>
-  <Card title="Upstash Box" href="/install/upstash">
+  <Card title="Upstash Box" href="https://github.com/openclaw/openclaw/blob/main/docs/install/upstash.md">
     Managed Linux host with SSH-tunneled access.
   </Card>
-  <Card title="VPS" href="/vps">
+  <Card title="VPS" href="https://github.com/openclaw/openclaw/blob/main/docs/vps.md">
     Pick a provider.
   </Card>
 </CardGroup>
@@ -267,7 +267,7 @@ template.
   <Card title="Migrating" href="/install/migrating" icon="arrow-right">
     Move to a new machine.
   </Card>
-  <Card title="Uninstall" href="/install/uninstall" icon="trash-2">
+  <Card title="Uninstall" href="https://github.com/openclaw/openclaw/blob/main/docs/install/uninstall.md" icon="trash-2">
     Remove OpenClaw completely.
   </Card>
 </CardGroup>

@@ -52,4 +52,4 @@ dispatches can overlap, so consumers must not depend on event completion order.
 Keep OpenClaw as the source of truth for due checks and execution.
 
 For a single-flight adapter with durable replacement, retry/backoff, and clean
-shutdown, see [Safe external cron projection](/plugins/hooks/lifecycle#safe-external-cron-projection).
+shutdown, see [Safe external cron projection](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/lifecycle.md#safe-external-cron-projection).

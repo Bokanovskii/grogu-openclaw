@@ -121,7 +121,7 @@ openclaw voicecall call -m "Heads up" --mode notify
 
 Use `--brief` for a task in plain text or a JSON object. `--brief-file` reads a
 JSON object from a file; the flags are mutually exclusive. The opening message
-is still spoken verbatim first. See [Per-call briefs](/plugins/voice-call/realtime-and-streaming#per-call-briefs-and-errands)
+is still spoken verbatim first. See [Per-call briefs](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/realtime-and-streaming.md#per-call-briefs-and-errands)
 for the schema, permissions, and duration cap.
 
 ### `start`

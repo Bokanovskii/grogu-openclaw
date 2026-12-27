@@ -23,68 +23,68 @@ Telegram is production-ready for bot DMs and groups via grammY. Long polling is 
 
 ## What each page covers
 
-- [Telegram setup](/channels/telegram/setup) — install the bot, set the token, approve the first DM, and add the bot to a group.
-- [Telegram access control](/channels/telegram/access-control) — DM policy, group allowlists, mention gating, and per-chat tool policy.
+- [Telegram setup](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/setup.md) — install the bot, set the token, approve the first DM, and add the bot to a group.
+- [Telegram access control](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/access-control.md) — DM policy, group allowlists, mention gating, and per-chat tool policy.
 - [Telegram message behavior](/channels/telegram/messaging) — runtime model, stream previews, native commands, reply tags, and send limits.
-- [Telegram threads and sessions](/channels/telegram/threads-and-sessions) — forum topic session keys, per-topic agents, and ACP bindings.
-- [Telegram rich messages and approvals](/channels/telegram/rich-messages) — Bot API 10.3 rich messages, inline buttons, message actions, and exec approvals.
-- [Telegram media and attachments](/channels/telegram/media) — photo albums, voice and video notes, locations, venues, and stickers.
-- [Telegram events and operations](/channels/telegram/events) — reaction notifications, config writes, and error reply policy.
-- [Telegram transports](/channels/telegram/transports) — long polling and webhook mode compared.
-- [Telegram Control UI Mini App](/channels/telegram/mini-app) — open the Control UI inside Telegram with `/controlui`.
-- [Telegram troubleshooting](/channels/telegram/troubleshooting) — silent groups, missing commands, rejected tokens, and unstable polling.
+- [Telegram threads and sessions](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/threads-and-sessions.md) — forum topic session keys, per-topic agents, and ACP bindings.
+- [Telegram rich messages and approvals](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/rich-messages.md) — Bot API 10.3 rich messages, inline buttons, message actions, and exec approvals.
+- [Telegram media and attachments](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/media.md) — photo albums, voice and video notes, locations, venues, and stickers.
+- [Telegram events and operations](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/events.md) — reaction notifications, config writes, and error reply policy.
+- [Telegram transports](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/transports.md) — long polling and webhook mode compared.
+- [Telegram Control UI Mini App](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/mini-app.md) — open the Control UI inside Telegram with `/controlui`.
+- [Telegram troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/troubleshooting.md) — silent groups, missing commands, rejected tokens, and unstable polling.
 
 ## Where each section moved
 
 Every section heading from the previous single-page version keeps its anchor here, so an existing link such as `/channels/telegram#troubleshooting` still resolves. Each entry points at the page that now holds the content.
 
-- <a id="quick-setup" />[Quick setup](/channels/telegram/setup#quick-setup)
-- <a id="telegram-side-settings" />[Telegram side settings](/channels/telegram/setup#telegram-side-settings)
-- <a id="dashboard-mini-app" />[Control UI Mini App](/channels/telegram/mini-app#dashboard-mini-app)
-- <a id="access-control-and-activation" />[Access control and activation](/channels/telegram/access-control#access-control-and-activation)
-- <a id="group-bot-identity" />[Group bot identity](/channels/telegram/access-control#group-bot-identity)
-- <a id="finding-your-telegram-user-id" />[Finding your Telegram user ID](/channels/telegram/access-control#finding-your-telegram-user-id)
+- <a id="quick-setup" />[Quick setup](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/setup.md#quick-setup)
+- <a id="telegram-side-settings" />[Telegram side settings](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/setup.md#telegram-side-settings)
+- <a id="dashboard-mini-app" />[Control UI Mini App](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/mini-app.md#dashboard-mini-app)
+- <a id="access-control-and-activation" />[Access control and activation](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/access-control.md#access-control-and-activation)
+- <a id="group-bot-identity" />[Group bot identity](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/access-control.md#group-bot-identity)
+- <a id="finding-your-telegram-user-id" />[Finding your Telegram user ID](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/access-control.md#finding-your-telegram-user-id)
 - <a id="runtime-behavior" />[Runtime behavior](/channels/telegram/messaging#runtime-behavior)
 - <a id="feature-reference" />[Feature reference](/channels/telegram#what-each-page-covers)
 - <a id="device-pairing-commands-(device-pair-plugin)" />[Device pairing commands (`device-pair` plugin)](</channels/telegram/messaging#device-pairing-commands-(device-pair-plugin)>)
-- <a id="photo-albums" />[Photo albums](/channels/telegram/media#photo-albums)
-- <a id="audio-messages" />[Audio messages](/channels/telegram/media#audio-messages)
-- <a id="video-messages" />[Video messages](/channels/telegram/media#video-messages)
-- <a id="locations-and-venues" />[Locations and venues](/channels/telegram/media#locations-and-venues)
-- <a id="stickers" />[Stickers](/channels/telegram/media#stickers)
-- <a id="error-reply-controls" />[Error reply controls](/channels/telegram/events#error-reply-controls)
-- <a id="troubleshooting" />[Troubleshooting](/channels/telegram/troubleshooting#troubleshooting)
+- <a id="photo-albums" />[Photo albums](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/media.md#photo-albums)
+- <a id="audio-messages" />[Audio messages](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/media.md#audio-messages)
+- <a id="video-messages" />[Video messages](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/media.md#video-messages)
+- <a id="locations-and-venues" />[Locations and venues](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/media.md#locations-and-venues)
+- <a id="stickers" />[Stickers](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/media.md#stickers)
+- <a id="error-reply-controls" />[Error reply controls](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/events.md#error-reply-controls)
+- <a id="troubleshooting" />[Troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/troubleshooting.md#troubleshooting)
 - <a id="device-pairing-commands-device-pair-plugin" />[Device pairing commands (`device-pair` plugin)](/channels/telegram/messaging#device-pairing-commands-device-pair-plugin)
-- <a id="create-the-bot-token-in-botfather" />[Create the bot token in BotFather](/channels/telegram/setup#create-the-bot-token-in-botfather)
-- <a id="configure-token-and-dm-policy" />[Configure token and DM policy](/channels/telegram/setup#configure-token-and-dm-policy)
-- <a id="restart-the-gateway" />[Verify the channel](/channels/telegram/setup#restart-the-gateway)
-- <a id="approve-your-first-dm" />[Approve your first DM](/channels/telegram/setup#approve-your-first-dm)
-- <a id="add-the-bot-to-a-group" />[Add the bot to a group](/channels/telegram/setup#add-the-bot-to-a-group)
-- <a id="privacy-mode-and-group-visibility" />[Privacy mode and group visibility](/channels/telegram/setup#privacy-mode-and-group-visibility)
-- <a id="group-permissions" />[Group permissions](/channels/telegram/setup#group-permissions)
-- <a id="helpful-botfather-toggles" />[Helpful BotFather toggles](/channels/telegram/setup#helpful-botfather-toggles)
-- <a id="dm-policy" />[DM policy](/channels/telegram/access-control#dm-policy)
-- <a id="group-policy-and-allowlists" />[Group policy and allowlists](/channels/telegram/access-control#group-policy-and-allowlists)
-- <a id="mention-behavior" />[Mention behavior](/channels/telegram/access-control#mention-behavior)
+- <a id="create-the-bot-token-in-botfather" />[Create the bot token in BotFather](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/setup.md#create-the-bot-token-in-botfather)
+- <a id="configure-token-and-dm-policy" />[Configure token and DM policy](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/setup.md#configure-token-and-dm-policy)
+- <a id="restart-the-gateway" />[Verify the channel](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/setup.md#restart-the-gateway)
+- <a id="approve-your-first-dm" />[Approve your first DM](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/setup.md#approve-your-first-dm)
+- <a id="add-the-bot-to-a-group" />[Add the bot to a group](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/setup.md#add-the-bot-to-a-group)
+- <a id="privacy-mode-and-group-visibility" />[Privacy mode and group visibility](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/setup.md#privacy-mode-and-group-visibility)
+- <a id="group-permissions" />[Group permissions](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/setup.md#group-permissions)
+- <a id="helpful-botfather-toggles" />[Helpful BotFather toggles](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/setup.md#helpful-botfather-toggles)
+- <a id="dm-policy" />[DM policy](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/access-control.md#dm-policy)
+- <a id="group-policy-and-allowlists" />[Group policy and allowlists](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/access-control.md#group-policy-and-allowlists)
+- <a id="mention-behavior" />[Mention behavior](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/access-control.md#mention-behavior)
 - <a id="live-stream-preview-message-edits" />[Live stream preview (message edits)](/channels/telegram/messaging#live-stream-preview-message-edits)
-- <a id="rich-message-formatting" />[Rich message formatting](/channels/telegram/rich-messages#rich-message-formatting)
+- <a id="rich-message-formatting" />[Rich message formatting](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/rich-messages.md#rich-message-formatting)
 - <a id="native-commands-and-custom-commands" />[Native commands and custom commands](/channels/telegram/messaging#native-commands-and-custom-commands)
-- <a id="inline-buttons" />[Inline buttons](/channels/telegram/rich-messages#inline-buttons)
-- <a id="telegram-message-actions-for-agents-and-automation" />[Telegram message actions for agents and automation](/channels/telegram/rich-messages#telegram-message-actions-for-agents-and-automation)
+- <a id="inline-buttons" />[Inline buttons](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/rich-messages.md#inline-buttons)
+- <a id="telegram-message-actions-for-agents-and-automation" />[Telegram message actions for agents and automation](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/rich-messages.md#telegram-message-actions-for-agents-and-automation)
 - <a id="reply-threading-tags" />[Reply threading tags](/channels/telegram/messaging#reply-threading-tags)
-- <a id="forum-topics-and-thread-behavior" />[Forum topics and thread behavior](/channels/telegram/threads-and-sessions#forum-topics-and-thread-behavior)
-- <a id="photo-albums-audio-video-and-stickers" />[Photo albums, audio, video, and stickers](/channels/telegram/media#photo-albums-audio-video-and-stickers)
-- <a id="reaction-notifications" />[Reaction notifications](/channels/telegram/events#reaction-notifications)
+- <a id="forum-topics-and-thread-behavior" />[Forum topics and thread behavior](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/threads-and-sessions.md#forum-topics-and-thread-behavior)
+- <a id="photo-albums-audio-video-and-stickers" />[Photo albums, audio, video, and stickers](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/media.md#photo-albums-audio-video-and-stickers)
+- <a id="reaction-notifications" />[Reaction notifications](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/events.md#reaction-notifications)
 - <a id="ack-reactions" />[Ack reactions](/channels/telegram/messaging#ack-reactions)
-- <a id="config-writes-from-telegram-events-and-commands" />[Config writes from Telegram events and commands](/channels/telegram/events#config-writes-from-telegram-events-and-commands)
-- <a id="long-polling-vs-webhook" />[Long polling vs webhook](/channels/telegram/transports#long-polling-vs-webhook)
+- <a id="config-writes-from-telegram-events-and-commands" />[Config writes from Telegram events and commands](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/events.md#config-writes-from-telegram-events-and-commands)
+- <a id="long-polling-vs-webhook" />[Long polling vs webhook](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/transports.md#long-polling-vs-webhook)
 - <a id="limits-and-cli-targets" />[Limits and CLI targets](/channels/telegram/messaging#limits-and-cli-targets)
-- <a id="exec-approvals-in-telegram" />[Exec approvals in Telegram](/channels/telegram/rich-messages#exec-approvals-in-telegram)
-- <a id="bot-does-not-respond-to-non-mention-group-messages" />[Bot does not respond to non mention group messages](/channels/telegram/troubleshooting#bot-does-not-respond-to-non-mention-group-messages)
-- <a id="bot-not-seeing-group-messages-at-all" />[Bot not seeing group messages at all](/channels/telegram/troubleshooting#bot-not-seeing-group-messages-at-all)
-- <a id="commands-work-partially-or-not-at-all" />[Commands work partially or not at all](/channels/telegram/troubleshooting#commands-work-partially-or-not-at-all)
-- <a id="startup-reports-unauthorized-token" />[Startup reports unauthorized token](/channels/telegram/troubleshooting#startup-reports-unauthorized-token)
-- <a id="polling-or-network-instability" />[Polling or network instability](/channels/telegram/troubleshooting#polling-or-network-instability)
+- <a id="exec-approvals-in-telegram" />[Exec approvals in Telegram](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/rich-messages.md#exec-approvals-in-telegram)
+- <a id="bot-does-not-respond-to-non-mention-group-messages" />[Bot does not respond to non mention group messages](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/troubleshooting.md#bot-does-not-respond-to-non-mention-group-messages)
+- <a id="bot-not-seeing-group-messages-at-all" />[Bot not seeing group messages at all](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/troubleshooting.md#bot-not-seeing-group-messages-at-all)
+- <a id="commands-work-partially-or-not-at-all" />[Commands work partially or not at all](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/troubleshooting.md#commands-work-partially-or-not-at-all)
+- <a id="startup-reports-unauthorized-token" />[Startup reports unauthorized token](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/troubleshooting.md#startup-reports-unauthorized-token)
+- <a id="polling-or-network-instability" />[Polling or network instability](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/troubleshooting.md#polling-or-network-instability)
 
 ## Configuration reference
 
@@ -143,19 +143,19 @@ See [migration repairs](/gateway/doctor/config-migrations#channel-ownership-duri
   <Card title="Pairing" icon="link" href="/channels/pairing">
     Pair a Telegram user to the gateway.
   </Card>
-  <Card title="Reactions" icon="thumbs-up" href="/tools/reactions">
+  <Card title="Reactions" icon="thumbs-up" href="https://github.com/openclaw/openclaw/blob/main/docs/tools/reactions.md">
     Emoji reaction semantics for the `message` tool.
   </Card>
   <Card title="Groups" icon="users" href="/channels/groups">
     Group and topic allowlist behavior.
   </Card>
-  <Card title="Channel routing" icon="route" href="/channels/channel-routing">
+  <Card title="Channel routing" icon="route" href="https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md">
     Route inbound messages to agents.
   </Card>
   <Card title="Security" icon="shield" href="/gateway/security">
     Threat model and hardening.
   </Card>
-  <Card title="Multi-agent routing" icon="sitemap" href="/concepts/multi-agent">
+  <Card title="Multi-agent routing" icon="sitemap" href="https://github.com/openclaw/openclaw/blob/main/docs/concepts/multi-agent.md">
     Map groups and topics to agents.
   </Card>
   <Card title="Troubleshooting" icon="wrench" href="/channels/troubleshooting">

@@ -14,9 +14,9 @@ Quick open (local Gateway):
 
 Key references:
 
-- [Control UI](/web/control-ui) for usage and UI capabilities.
+- [Control UI](https://github.com/openclaw/openclaw/blob/main/docs/web/control-ui.md) for usage and UI capabilities.
 - [Tailscale](/gateway/tailscale) for Serve/Funnel automation.
-- [Web surfaces](/web) for bind modes and security notes.
+- [Web surfaces](https://github.com/openclaw/openclaw/blob/main/docs/web/index.md) for bind modes and security notes.
 
 Auth is enforced at the WebSocket handshake via the configured gateway auth path:
 
@@ -59,7 +59,7 @@ The Control UI is an **admin surface** (chat, config, exec approvals). Do not ex
   terminal output, clipboard history, or browser-launch arguments.
 - **Shared-secret password**: use the configured `gateway.auth.password` (or `OPENCLAW_GATEWAY_PASSWORD`). The dashboard does not persist passwords across reloads.
 - **Identity-bearing modes**: Tailscale Serve satisfies Control UI/WebSocket auth via identity headers when `gateway.auth.allowTailscale: true`; a non-loopback identity-aware reverse proxy satisfies `gateway.auth.mode: "trusted-proxy"`. Neither needs a pasted shared secret for the WebSocket.
-- **Not localhost**: use Tailscale Serve, a non-loopback shared-secret bind, a non-loopback identity-aware reverse proxy with `gateway.auth.mode: "trusted-proxy"`, or an SSH tunnel. HTTP APIs still use shared-secret auth unless you intentionally run private-ingress `gateway.auth.mode: "none"` or trusted-proxy HTTP auth. See [Web surfaces](/web).
+- **Not localhost**: use Tailscale Serve, a non-loopback shared-secret bind, a non-loopback identity-aware reverse proxy with `gateway.auth.mode: "trusted-proxy"`, or an SSH tunnel. HTTP APIs still use shared-secret auth unless you intentionally run private-ingress `gateway.auth.mode: "none"` or trusted-proxy HTTP auth. See [Web surfaces](https://github.com/openclaw/openclaw/blob/main/docs/web/index.md).
 
 ## Automatic browser handoff
 
@@ -91,7 +91,7 @@ the host declines the request, the existing login instructions remain available.
 Telegram bots can open the Control UI as a Telegram Mini App with `/controlui`.
 The separate `/dashboard` chat command creates or updates a session dashboard.
 If you used `/dashboard` for the Mini App in an earlier release, see the
-[migration guidance](/channels/telegram/mini-app#upgrading-from-dashboard).
+[migration guidance](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/mini-app.md#upgrading-from-dashboard).
 
 Requirements:
 
@@ -130,6 +130,6 @@ Non-goals for v1:
 
 ## Related
 
-- [Control UI](/web/control-ui)
+- [Control UI](https://github.com/openclaw/openclaw/blob/main/docs/web/control-ui.md)
 - [WebChat](/web/webchat)
 - [`openclaw dashboard`](/cli/dashboard) — securely open the Control UI from the CLI

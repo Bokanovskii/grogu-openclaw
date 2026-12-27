@@ -58,7 +58,7 @@ OpenClaw always enables a free-text **Other** answer. The agent must not add an
 `Other` option to the authored option list.
 
 Never answer `ask_user` with a credential. When the agent needs an API key it
-uses the [`secrets` tool](/tools/secrets), whose masked prompt stores the value
+uses the [`secrets` tool](https://github.com/openclaw/openclaw/blob/main/docs/tools/secrets.md), whose masked prompt stores the value
 without it entering the chat, the transcript, or the model's context.
 
 ## Platform behavior
@@ -187,6 +187,6 @@ its own plan.
 
 ## Related
 
-- [Secrets](/tools/secrets) — the credential-safe path when the answer is a secret
-- [Control UI](/web/control-ui) — where the docked answer panel appears
-- [Tools overview](/tools) — the rest of the built-in tool surface
+- [Secrets](https://github.com/openclaw/openclaw/blob/main/docs/tools/secrets.md) — the credential-safe path when the answer is a secret
+- [Control UI](https://github.com/openclaw/openclaw/blob/main/docs/web/control-ui.md) — where the docked answer panel appears
+- [Tools overview](https://github.com/openclaw/openclaw/blob/main/docs/tools/index.md) — the rest of the built-in tool surface

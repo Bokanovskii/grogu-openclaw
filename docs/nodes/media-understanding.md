@@ -112,7 +112,7 @@ Each `models[]` entry is a **provider** entry (default) or a **CLI** entry:
 
     Placeholders are substituted literally into each argument, and an unset one becomes an **empty argument** rather than being dropped. `{{Language}}` is only populated for audio, when a language is resolved from the request, the entry's `language`, or `tools.media.audio.language`; with none set, `["--language", "{{Language}}"]` runs as `--language ""`. Transcribers that reject an empty language should omit the flag and its value together and rely on autodetection. `{{Prompt}}` falls back to the built-in default prompt, so it is normally populated. The same empty substitution applies to any other placeholder without a value, such as `{{AttachmentContentType}}` for an attachment with no MIME type.
 
-    CLI templates can also use `{{AttachmentUrl}}`, `{{AttachmentContentType}}`, `{{AttachmentDir}}`, `{{AttachmentIndex}}`, `{{OutputDir}}` (scratch dir created for this run), and `{{OutputBase}}` (scratch file base path, no extension). The `{{Attachment*}}` names replaced `{{MediaPath}}`, `{{MediaUrl}}`, `{{MediaType}}`, and `{{MediaDir}}` in 2026.8.1. The older names remain deprecated compatibility aliases under the `media-legacy-projection` record: its approved `removeAfter` date is 2026-10-01, with removal additionally gated on a clean published-plugin artifact sweep. Migrate before that date - see [Media legacy projection](/plugins/sdk-migration/compatibility-policy#media-legacy-projection).
+    CLI templates can also use `{{AttachmentUrl}}`, `{{AttachmentContentType}}`, `{{AttachmentDir}}`, `{{AttachmentIndex}}`, `{{OutputDir}}` (scratch dir created for this run), and `{{OutputBase}}` (scratch file base path, no extension). The `{{Attachment*}}` names replaced `{{MediaPath}}`, `{{MediaUrl}}`, `{{MediaType}}`, and `{{MediaDir}}` in 2026.8.1. The older names remain deprecated compatibility aliases under the `media-legacy-projection` record: its approved `removeAfter` date is 2026-10-01, with removal additionally gated on a clean published-plugin artifact sweep. Migrate before that date - see [Media legacy projection](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/compatibility-policy.md#media-legacy-projection).
 
   </Tab>
 </Tabs>
@@ -468,11 +468,11 @@ openclaw doctor --lint --only core/doctor/local-audio-acceleration --severity-mi
 ## Related
 
 - [Configuration](/gateway/configuration)
-- [Image & media support](/nodes/images)
+- [Image & media support](https://github.com/openclaw/openclaw/blob/main/docs/nodes/images.md)
 - [Audio and voice notes](/nodes/audio)
-- [Camera capture](/nodes/camera)
-- [Media playback](/nodes/media-playback)
+- [Camera capture](https://github.com/openclaw/openclaw/blob/main/docs/nodes/camera.md)
+- [Media playback](https://github.com/openclaw/openclaw/blob/main/docs/nodes/media-playback.md)
 - [Talk mode](/nodes/talk)
 - [Voice wake](/nodes/voicewake)
-- [Mistral](/providers/mistral) — Voxtral audio transcription, one of the audio-capable providers above
+- [Mistral](https://github.com/openclaw/openclaw/blob/main/docs/providers/mistral.md) — Voxtral audio transcription, one of the audio-capable providers above
 - [Media overview](/tools/media-overview) — how the media tools fit together

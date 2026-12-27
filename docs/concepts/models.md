@@ -63,12 +63,12 @@ Related model-config surfaces:
 - `agents.defaults.imageModel` is used only when the primary model cannot accept images.
 - `agents.defaults.pdfModel` is used by the `pdf` tool. If unset, the tool falls back to `imageModel`, then the resolved session/default model.
 - `agents.defaults.mediaModels.{image,music,video}` backs the shared media-generation tools. If unset, each tool infers an auth-backed provider default: current default provider first, then the remaining registered providers for that capability in provider-id order. Cross-provider fallback is the fixed default behavior.
-- Per-agent `agents.entries.*.model` (plus bindings) overrides `agents.defaults.model` — see [Multi-agent routing](/concepts/multi-agent).
+- Per-agent `agents.entries.*.model` (plus bindings) overrides `agents.defaults.model` — see [Multi-agent routing](https://github.com/openclaw/openclaw/blob/main/docs/concepts/multi-agent.md).
 
 Full key reference, defaults, and JSON5 examples: [Configuration reference](/gateway/config-agents#agent-defaults).
 
 For the typed decision model class, available models, rubrics, and plugin API,
-see [Decision models](/concepts/decision-models).
+see [Decision models](https://github.com/openclaw/openclaw/blob/main/docs/concepts/decision-models.md).
 
 Explicit `modelPolicy.allow` restrictions were introduced in v2026.8.1. For legacy model maps, `openclaw doctor --fix` copies the complete restriction into `modelPolicy.allow` when every ref is valid. When one supported include file owns the repair, Doctor updates that file and preserves its ancestor include directives, including during an update. Repairs spanning multiple owners still require editing the owning files. If any ref needs provider qualification, Doctor preserves the entire legacy restriction and reports how to set an explicit policy. Until then, model-map edits still change the legacy restriction. No keys are silently dropped, and no empty policy is substituted for an unresolved restriction.
 
@@ -96,7 +96,7 @@ Other selection rules:
 - The Control UI starts from the Gateway's prepared configured model view, so opening chat does not start provider discovery. Opening the chat model picker reads published rows, including rows matched by a trailing `provider/*` policy entry. Use its explicit Refresh action to request immediate provider discovery. Default and configured picker views hide catalog rows marked `deprecated` or `disabled`. There is one exception: a row stays visible when that exact model is configured as a primary, fallback, utility or tool model, alias or settings key, or exact policy entry. Hidden rows remain selectable by exact `provider/model` ref. The full built-in catalog, including hidden rows, is reserved for explicit browse views (`models.list` with `view: "all"`, or `openclaw models list --all`).
 - Configured models stay in the picker when their sign-in, key, or CLI login is missing: they show as unavailable instead of disappearing. This covers the primary, fallbacks, utility and tool models, and each `agents.defaults.models` or per-agent `models` entry.
 - Provider inventory UIs use `models.list` with `view: "provider-config"` to show source-authored `models.providers.*.models` rows without applying picker allowlists.
-- Chat and New Session keep the Default reset choice pinned in its provider group, then the selected model, then that provider's [recommended models](/concepts/recommended-models). The provider's other models wait behind **All models (N)**; providers without recommendations list every model. The terminal `/models` picker shows the current and recommended models with an **All models (N)** row for the rest. Text `/models <provider>` pages put the current model first, then the recommended models, instead of alphabetizing the catalog. Models settings puts the selected model first. Other rows keep the Gateway's catalog order. Picker search checks the full list, not just the visible rows.
+- Chat and New Session keep the Default reset choice pinned in its provider group, then the selected model, then that provider's [recommended models](https://github.com/openclaw/openclaw/blob/main/docs/concepts/recommended-models.md). The provider's other models wait behind **All models (N)**; providers without recommendations list every model. The terminal `/models` picker shows the current and recommended models with an **All models (N)** row for the rest. Text `/models <provider>` pages put the current model first, then the recommended models, instead of alphabetizing the catalog. Models settings puts the selected model first. Other rows keep the Gateway's catalog order. Picker search checks the full list, not just the visible rows.
 - Signing in to a provider keeps existing choices visible in open Control UI and terminal model pickers while discovery refreshes in the background. Changes to model restrictions, operator roles, or catalog mode still retire the old choices until the replacement catalog is ready.
 - The first catalog published after Gateway startup uses the same provider-owned model order as later refreshes. Captured rows inherit provider recommendations where available; rows without a provider rank keep the catalog's alphabetical fallback.
 
@@ -378,7 +378,7 @@ Retained reasoning is model-bound on current Claude models. Moving a session
 off Claude Fable 5.1 continues without Fable's earlier thinking, moving onto it
 keeps the thinking of Opus 5, Sonnet 5, Opus 4.8, and Fable 5, and switching
 away and back or changing `/think` invalidates the pre-switch Fable reasoning.
-See [Anthropic](/providers/anthropic#tool-calls-and-retained-thinking).
+See [Anthropic](https://github.com/openclaw/openclaw/blob/main/docs/providers/anthropic.md#tool-calls-and-retained-thinking).
 
 <a id="model-in-chat" />
 
@@ -496,7 +496,7 @@ The hosted file is published from the public
 [`openclaw/catalog`](https://github.com/openclaw/catalog) GitHub repository.
 At publish time, it also hydrates model ids and metadata from models.dev for
 providers whose owning plugin explicitly opts in with
-[`modelCatalog.modelsDev`](/plugins/manifest/models#modelcatalog-reference). Each mapping
+[`modelCatalog.modelsDev`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/models.md#modelcatalog-reference). Each mapping
 names the upstream provider once, rather than mapping individual models. There
 is no central provider fallback. Manifest values remain authoritative, so
 hydration only fills undefined metadata and never supplies transport settings
@@ -511,7 +511,7 @@ metadata follows the shared catalog generation publication described above.
 Its scheduled workflow checks OpenClaw's default-branch plugin manifests and
 public pricing sources every four hours. Every catalog content change is
 preserved as a public commit. Catalog v2 also lists each provider's matches from
-the [curated recommended models list](/concepts/recommended-models). Provider-owned
+the [curated recommended models list](https://github.com/openclaw/openclaw/blob/main/docs/concepts/recommended-models.md). Provider-owned
 policies select complete price schedules, including context tiers, without
 mixing rates from different sources.
 Declared native sources read the public Cerebras, Chutes, DeepInfra, OpenCode, and Venice
@@ -523,7 +523,7 @@ Explicit user costs still win. DeepInfra uses its agent projection for model
 metadata and its native
 `/models/list` feed for prices, including numeric discounts. Qualified schedules
 that cannot be represented as unconditional token costs stay unknown. Models
-remain available. See [DeepInfra price estimates](/providers/deepinfra#price-estimates).
+remain available. See [DeepInfra price estimates](https://github.com/openclaw/openclaw/blob/main/docs/providers/deepinfra.md#price-estimates).
 
 For providers with a public model list that needs no API key (Chutes, DeepInfra,
 Hugging Face, Kilo Gateway, Novita, NVIDIA, OpenCode Zen, OpenCode Go, and
@@ -591,11 +591,11 @@ Marker persistence is source-authoritative. OpenClaw writes markers from the act
 
 - [Agent runtimes](/concepts/agent-runtimes) — OpenClaw, Codex, and other agent loop runtimes
 - [Configuration reference](/gateway/config-agents#agent-defaults) — model config keys
-- [Image generation](/tools/image-generation) — image model configuration
+- [Image generation](https://github.com/openclaw/openclaw/blob/main/docs/tools/image-generation.md) — image model configuration
 - [Model failover](/concepts/model-failover) — fallback chains
 - [Model providers](/concepts/model-providers) — provider routing and auth
 - [Models CLI reference](/cli/models) — full command and flag reference
-- [Music generation](/tools/music-generation) — music model configuration
-- [Recommended models](/concepts/recommended-models) — curated list rules and publication
-- [Video generation](/tools/video-generation) — video model configuration
+- [Music generation](https://github.com/openclaw/openclaw/blob/main/docs/tools/music-generation.md) — music model configuration
+- [Recommended models](https://github.com/openclaw/openclaw/blob/main/docs/concepts/recommended-models.md) — curated list rules and publication
+- [Video generation](https://github.com/openclaw/openclaw/blob/main/docs/tools/video-generation.md) — video model configuration
 - [`openclaw infer`](/cli/infer) — infer-first CLI for provider-backed model, media, and embedding workflows

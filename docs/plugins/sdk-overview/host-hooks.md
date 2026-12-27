@@ -270,7 +270,7 @@ Use the grouped namespaces for new plugin code:
 The equivalent flat methods remain available as deprecated compatibility
 aliases for existing plugins. The compatibility registry deprecated them on
 2026-07-25 with a `removeAfter` date of 2026-10-01; see the
-[removal timeline](/plugins/sdk-migration/removal-timeline). Do not add new
+[removal timeline](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removal-timeline.md). Do not add new
 plugin code that calls
 `api.registerSessionExtension`, `api.enqueueNextTurnInjection`,
 `api.registerControlUiDescriptor`, `api.registerRuntimeLifecycle`,

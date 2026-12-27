@@ -305,7 +305,7 @@ Expected result:
   <Card title="Model providers" href="/concepts/model-providers" icon="layers">
     Configure provider refs, auth, and failover.
   </Card>
-  <Card title="DeepSeek" href="/providers/deepseek" icon="brain">
+  <Card title="DeepSeek" href="https://github.com/openclaw/openclaw/blob/main/docs/providers/deepseek.md" icon="brain">
     Native DeepSeek provider behavior and thinking controls.
   </Card>
 </CardGroup>

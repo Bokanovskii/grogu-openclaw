@@ -38,11 +38,11 @@ from a single entry point:
 The root SDK, compat barrel, extension bridge, embedded extension factory, and
 five channel/config/infrastructure compatibility facades have been removed.
 The latter retirement received explicit SDK-owner approval on September 30,
-2026; see the [removal timeline](/plugins/sdk-migration/removal-timeline).
+2026; see the [removal timeline](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removal-timeline.md).
 
 <Warning>
   Plugins importing the removed SDK or extension surfaces no longer
-  load. Follow the [import path mappings](/plugins/sdk-migration/import-paths) before upgrading.
+  load. Follow the [import path mappings](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/import-paths.md) before upgrading.
 </Warning>
 
 OpenClaw does not remove or reinterpret documented plugin behavior in the same
@@ -151,67 +151,67 @@ The anchors from the single-page version still resolve here.
 
 ### Import paths
 
-[Import path reference](/plugins/sdk-migration/import-paths) — which typed-public subpath replaces each legacy import.
+[Import path reference](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/import-paths.md) — which typed-public subpath replaces each legacy import.
 
-- <a id="import-path-reference"></a>[Import path reference](/plugins/sdk-migration/import-paths#import-path-reference)
-- <a id="retained-channel-facade-mappings"></a>[Removed channel facade mappings](/plugins/sdk-migration/import-paths#retained-channel-facade-mappings)
+- <a id="import-path-reference"></a>[Import path reference](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/import-paths.md#import-path-reference)
+- <a id="retained-channel-facade-mappings"></a>[Removed channel facade mappings](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/import-paths.md#retained-channel-facade-mappings)
 
 ### Removed surfaces and replacements
 
-[Removed surfaces and replacements](/plugins/sdk-migration/removed-surfaces) — what was removed, and the replacement for each legacy API.
+[Removed surfaces and replacements](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md) — what was removed, and the replacement for each legacy API.
 
-- <a id="removed-compatibility-surfaces"></a>[Removed compatibility surfaces](/plugins/sdk-migration/removed-surfaces#removed-compatibility-surfaces)
-- <a id="process-global-api-provider-publication"></a>[Process-global API-provider publication](/plugins/sdk-migration/removed-surfaces#process-global-api-provider-publication)
-- <a id="deactivate-hook-alias"></a>[Deactivate hook alias](/plugins/sdk-migration/removed-surfaces#deactivate-hook-alias)
-- <a id="private-testing-barrel"></a>[Private testing barrel](/plugins/sdk-migration/removed-surfaces#private-testing-barrel)
-- <a id="migration-reference"></a>[Migration reference](/plugins/sdk-migration/removed-surfaces#migration-reference)
-- <a id="command-auth"></a>[`command-auth` help builders -> `command-status`](/plugins/sdk-migration/removed-surfaces#command-auth-help-builders-command-status)
-- <a id="mention"></a>[Mention gating helpers -> `resolveInboundMentionDecision`](/plugins/sdk-migration/removed-surfaces#mention-gating-helpers-resolveinboundmentiondecision)
-- <a id="channel-runtime-shim-and-channel-actions-helpers"></a>[Channel runtime shim and channel actions helpers](/plugins/sdk-migration/removed-surfaces#channel-runtime-shim-and-channel-actions-helpers)
-- <a id="web"></a>[Web search provider `tool()` helper -> `createTool()` on the plugin](/plugins/sdk-migration/removed-surfaces#web-search-provider-tool-helper-createtool-on-the-plugin)
-- <a id="plaintext"></a>[Plaintext channel envelopes -> `BodyForAgent`](/plugins/sdk-migration/removed-surfaces#plaintext-channel-envelopes-bodyforagent)
-- <a id="subagent-spawning"></a>[`subagent_spawning` hook -> core thread binding](/plugins/sdk-migration/removed-surfaces#subagent-spawning-hook-core-thread-binding)
-- <a id="provider"></a>[Provider discovery types -> provider catalog types](/plugins/sdk-migration/removed-surfaces#provider-discovery-types-provider-catalog-types)
-- <a id="thinking"></a>[Thinking policy hooks -> `resolveThinkingProfile`](/plugins/sdk-migration/removed-surfaces#thinking-policy-hooks-resolvethinkingprofile)
-- <a id="external"></a>[External auth providers -> `contracts.externalAuthProviders`](/plugins/sdk-migration/removed-surfaces#external-auth-providers-contracts-externalauthproviders)
-- <a id="provider-1"></a>[Provider env-var lookup -> `setup.providers[].envVars`](/plugins/sdk-migration/removed-surfaces#provider-env-var-lookup-setup-providers-envvars)
-- <a id="memory"></a>[Memory plugin registration -> `registerMemoryCapability`](/plugins/sdk-migration/removed-surfaces#memory-plugin-registration-registermemorycapability)
-- <a id="memory-embedding-provider-api"></a>[Memory embedding provider API](/plugins/sdk-migration/removed-surfaces#memory-embedding-provider-api)
-- <a id="raw"></a>[Raw channel send results -> `OutboundDeliveryResult`](/plugins/sdk-migration/removed-surfaces#raw-channel-send-results-outbounddeliveryresult)
-- <a id="subagent-session-messages-types-renamed"></a>[Subagent session messages types renamed](/plugins/sdk-migration/removed-surfaces#subagent-session-messages-types-renamed)
-- <a id="removed-session-and-transcript-file-apis"></a>[Removed session and transcript file APIs](/plugins/sdk-migration/removed-surfaces#removed-session-and-transcript-file-apis)
-- <a id="agent"></a>[Agent harness attempt params -> V2 host-capability contract](/plugins/sdk-migration/removed-surfaces#agent-harness-attempt-params-v2-host-capability-contract)
-- <a id="embedded"></a>[Embedded extension factories -> agent tool-result middleware](/plugins/sdk-migration/removed-surfaces#embedded-extension-factories-agent-tool-result-middleware)
-- <a id="openclawschematype"></a>[`OpenClawSchemaType` alias -> `OpenClawConfig`](/plugins/sdk-migration/removed-surfaces#openclawschematype-alias-openclawconfig)
+- <a id="removed-compatibility-surfaces"></a>[Removed compatibility surfaces](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#removed-compatibility-surfaces)
+- <a id="process-global-api-provider-publication"></a>[Process-global API-provider publication](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#process-global-api-provider-publication)
+- <a id="deactivate-hook-alias"></a>[Deactivate hook alias](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#deactivate-hook-alias)
+- <a id="private-testing-barrel"></a>[Private testing barrel](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#private-testing-barrel)
+- <a id="migration-reference"></a>[Migration reference](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#migration-reference)
+- <a id="command-auth"></a>[`command-auth` help builders -> `command-status`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#command-auth-help-builders-command-status)
+- <a id="mention"></a>[Mention gating helpers -> `resolveInboundMentionDecision`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#mention-gating-helpers-resolveinboundmentiondecision)
+- <a id="channel-runtime-shim-and-channel-actions-helpers"></a>[Channel runtime shim and channel actions helpers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#channel-runtime-shim-and-channel-actions-helpers)
+- <a id="web"></a>[Web search provider `tool()` helper -> `createTool()` on the plugin](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#web-search-provider-tool-helper-createtool-on-the-plugin)
+- <a id="plaintext"></a>[Plaintext channel envelopes -> `BodyForAgent`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#plaintext-channel-envelopes-bodyforagent)
+- <a id="subagent-spawning"></a>[`subagent_spawning` hook -> core thread binding](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#subagent-spawning-hook-core-thread-binding)
+- <a id="provider"></a>[Provider discovery types -> provider catalog types](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#provider-discovery-types-provider-catalog-types)
+- <a id="thinking"></a>[Thinking policy hooks -> `resolveThinkingProfile`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#thinking-policy-hooks-resolvethinkingprofile)
+- <a id="external"></a>[External auth providers -> `contracts.externalAuthProviders`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#external-auth-providers-contracts-externalauthproviders)
+- <a id="provider-1"></a>[Provider env-var lookup -> `setup.providers[].envVars`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#provider-env-var-lookup-setup-providers-envvars)
+- <a id="memory"></a>[Memory plugin registration -> `registerMemoryCapability`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#memory-plugin-registration-registermemorycapability)
+- <a id="memory-embedding-provider-api"></a>[Memory embedding provider API](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#memory-embedding-provider-api)
+- <a id="raw"></a>[Raw channel send results -> `OutboundDeliveryResult`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#raw-channel-send-results-outbounddeliveryresult)
+- <a id="subagent-session-messages-types-renamed"></a>[Subagent session messages types renamed](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#subagent-session-messages-types-renamed)
+- <a id="removed-session-and-transcript-file-apis"></a>[Removed session and transcript file APIs](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#removed-session-and-transcript-file-apis)
+- <a id="agent"></a>[Agent harness attempt params -> V2 host-capability contract](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#agent-harness-attempt-params-v2-host-capability-contract)
+- <a id="embedded"></a>[Embedded extension factories -> agent tool-result middleware](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#embedded-extension-factories-agent-tool-result-middleware)
+- <a id="openclawschematype"></a>[`OpenClawSchemaType` alias -> `OpenClawConfig`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#openclawschematype-alias-openclawconfig)
 
 ### Talk and voice
 
-[Talk and realtime voice migration](/plugins/sdk-migration/talk) — the unified Talk session API and its method map.
+[Talk and realtime voice migration](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/talk.md) — the unified Talk session API and its method map.
 
-- <a id="talk-and-realtime-voice-migration"></a>[Talk and realtime voice migration](/plugins/sdk-migration/talk#talk-and-realtime-voice-migration)
+- <a id="talk-and-realtime-voice-migration"></a>[Talk and realtime voice migration](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/talk.md#talk-and-realtime-voice-migration)
 
 ### Compatibility records
 
-[Compatibility policy and records](/plugins/sdk-migration/compatibility-policy) — what is retained, why, and on what condition it can be removed.
+[Compatibility policy and records](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/compatibility-policy.md) — what is retained, why, and on what condition it can be removed.
 
-- <a id="compatibility-policy"></a>[Compatibility policy](/plugins/sdk-migration/compatibility-policy#compatibility-policy)
-- <a id="retained-helper-contracts"></a>[Retained helper contracts](/plugins/sdk-migration/compatibility-policy#retained-helper-contracts)
-- <a id="harness-attempt-result-migration"></a>[Harness attempt result migration](/plugins/sdk-migration/compatibility-policy#harness-attempt-result-migration)
-- <a id="model-provider-result-compatibility"></a>[Model-provider result compatibility](/plugins/sdk-migration/compatibility-policy#model-provider-result-compatibility)
-- <a id="memory-read-missing-results"></a>[Memory read missing results](/plugins/sdk-migration/compatibility-policy#memory-read-missing-results)
-- <a id="config-record-migrations"></a>[Config record migrations](/plugins/sdk-migration/compatibility-policy#config-record-migrations)
-- <a id="plugin-state-migration-declarations"></a>[Plugin state migration declarations](/plugins/sdk-migration/compatibility-policy#plugin-state-migration-declarations)
-- <a id="authstorage-sqlite-migration"></a>[AuthStorage SQLite migration](/plugins/sdk-migration/compatibility-policy#authstorage-sqlite-migration)
-- <a id="published-channel-setup-compatibility"></a>[Published channel setup compatibility](/plugins/sdk-migration/compatibility-policy#published-channel-setup-compatibility)
-- <a id="channel-setup-input-field-compatibility"></a>[Channel setup input field compatibility](/plugins/sdk-migration/compatibility-policy#channel-setup-input-field-compatibility)
-- <a id="verifying-readers"></a>[Verifying readers](/plugins/sdk-migration/compatibility-policy#verifying-readers)
-- <a id="media-legacy-projection"></a>[Media legacy projection](/plugins/sdk-migration/compatibility-policy#media-legacy-projection)
+- <a id="compatibility-policy"></a>[Compatibility policy](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/compatibility-policy.md#compatibility-policy)
+- <a id="retained-helper-contracts"></a>[Retained helper contracts](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/compatibility-policy.md#retained-helper-contracts)
+- <a id="harness-attempt-result-migration"></a>[Harness attempt result migration](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/compatibility-policy.md#harness-attempt-result-migration)
+- <a id="model-provider-result-compatibility"></a>[Model-provider result compatibility](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/compatibility-policy.md#model-provider-result-compatibility)
+- <a id="memory-read-missing-results"></a>[Memory read missing results](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/compatibility-policy.md#memory-read-missing-results)
+- <a id="config-record-migrations"></a>[Config record migrations](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/compatibility-policy.md#config-record-migrations)
+- <a id="plugin-state-migration-declarations"></a>[Plugin state migration declarations](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/compatibility-policy.md#plugin-state-migration-declarations)
+- <a id="authstorage-sqlite-migration"></a>[AuthStorage SQLite migration](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/compatibility-policy.md#authstorage-sqlite-migration)
+- <a id="published-channel-setup-compatibility"></a>[Published channel setup compatibility](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/compatibility-policy.md#published-channel-setup-compatibility)
+- <a id="channel-setup-input-field-compatibility"></a>[Channel setup input field compatibility](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/compatibility-policy.md#channel-setup-input-field-compatibility)
+- <a id="verifying-readers"></a>[Verifying readers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/compatibility-policy.md#verifying-readers)
+- <a id="media-legacy-projection"></a>[Media legacy projection](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/compatibility-policy.md#media-legacy-projection)
 
 ### Timeline
 
-[Removal timeline](/plugins/sdk-migration/removal-timeline) — when deprecated surfaces become eligible for removal.
+[Removal timeline](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removal-timeline.md) — when deprecated surfaces become eligible for removal.
 
-- <a id="removal-timeline"></a>[Removal timeline](/plugins/sdk-migration/removal-timeline#removal-timeline)
+- <a id="removal-timeline"></a>[Removal timeline](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removal-timeline.md#removal-timeline)
 
 ## Related
 
@@ -225,4 +225,4 @@ The anchors from the single-page version still resolve here.
 
 <a id="runtime-tasks-flow" />
 
-For the removed Tasks and TaskFlow surfaces, see [Tasks and TaskFlow API removal](/plugins/sdk-migration/removed-surfaces#tasks-and-taskflow-apis-removed).
+For the removed Tasks and TaskFlow surfaces, see [Tasks and TaskFlow API removal](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#tasks-and-taskflow-apis-removed).

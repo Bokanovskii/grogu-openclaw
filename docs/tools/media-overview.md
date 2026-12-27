@@ -23,20 +23,20 @@ telephony, meetings, browser realtime, and native push-to-talk clients.
 ## Capabilities
 
 <CardGroup cols={2}>
-  <Card title="Image generation" href="/tools/image-generation" icon="image">
+  <Card title="Image generation" href="https://github.com/openclaw/openclaw/blob/main/docs/tools/image-generation.md" icon="image">
     Create and edit images from text prompts or reference images via
     `image_generate`. Async in chat sessions — runs in the background and
     posts the result when ready.
   </Card>
-  <Card title="Video generation" href="/tools/video-generation" icon="video">
+  <Card title="Video generation" href="https://github.com/openclaw/openclaw/blob/main/docs/tools/video-generation.md" icon="video">
     Text-to-video, image-to-video, and video-to-video via `video_generate`.
     Async — runs in the background and posts the result when ready.
   </Card>
-  <Card title="Music generation" href="/tools/music-generation" icon="music">
+  <Card title="Music generation" href="https://github.com/openclaw/openclaw/blob/main/docs/tools/music-generation.md" icon="music">
     Generate music or audio tracks via `music_generate`. Async in chat
     sessions on the shared media-generation task lifecycle.
   </Card>
-  <Card title="Text-to-speech" href="/tools/tts" icon="microphone">
+  <Card title="Text-to-speech" href="https://github.com/openclaw/openclaw/blob/main/docs/tools/tts.md" icon="microphone">
     Convert outbound replies to spoken audio via the `tts` tool plus
     `tts` config. Synchronous.
   </Card>
@@ -48,7 +48,7 @@ telephony, meetings, browser realtime, and native push-to-talk clients.
     Transcribe inbound voice messages through batch STT or Voice Call
     streaming STT providers.
   </Card>
-  <Card title="Media playback" href="/nodes/media-playback" icon="play">
+  <Card title="Media playback" href="https://github.com/openclaw/openclaw/blob/main/docs/nodes/media-playback.md" icon="play">
     Play assistant audio and video inline across the Control UI and native
     apps, with managed access and portable playback renditions.
   </Card>
@@ -193,11 +193,11 @@ catalogs returned by the Gateway.
 
 ## Related
 
-- [Image generation](/tools/image-generation)
-- [Video generation](/tools/video-generation)
-- [Music generation](/tools/music-generation)
-- [Text-to-speech](/tools/tts)
-- [Media playback](/nodes/media-playback)
+- [Image generation](https://github.com/openclaw/openclaw/blob/main/docs/tools/image-generation.md)
+- [Video generation](https://github.com/openclaw/openclaw/blob/main/docs/tools/video-generation.md)
+- [Music generation](https://github.com/openclaw/openclaw/blob/main/docs/tools/music-generation.md)
+- [Text-to-speech](https://github.com/openclaw/openclaw/blob/main/docs/tools/tts.md)
+- [Media playback](https://github.com/openclaw/openclaw/blob/main/docs/nodes/media-playback.md)
 - [Media understanding](/nodes/media-understanding)
 - [Audio nodes](/nodes/audio)
 - [Talk mode](/nodes/talk)

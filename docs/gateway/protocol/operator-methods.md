@@ -130,7 +130,7 @@ Methods an operator client calls on behalf of a person: helper reads, exec appro
   diagnostics/discovery UIs, not normal model pickers.
 
 Outside the `"provider-config"` view, rows that the
-[recommended models list](/concepts/recommended-models) names for their provider
+[recommended models list](https://github.com/openclaw/openclaw/blob/main/docs/concepts/recommended-models.md) names for their provider
 carry `recommended: true`. Each provider's recommended rows come before its other
 rows, in list order, after the session's selected model. Pickers may collapse the
 remaining rows behind an "All models" control.

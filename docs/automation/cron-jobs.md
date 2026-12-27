@@ -46,24 +46,24 @@ This page is an index. Each section below moved to a child page, and every ancho
 
 ### Runtime model and promotion
 
-[How automations work](/automation/cron-jobs/how-it-works) — Runtime model, run lifecycle, and job promotion.
+[How automations work](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/how-it-works.md) — Runtime model, run lifecycle, and job promotion.
 
-- <a id="how-automations-work"></a>[How automations work](/automation/cron-jobs/how-it-works#how-automations-work)
-- <a id="isolated-run-hardening"></a>[Isolated run hardening](/automation/cron-jobs/how-it-works#isolated-run-hardening)
-- <a id="task-reconciliation"></a>[Run reconciliation](/automation/cron-jobs/how-it-works#task-reconciliation)
-- <a id="promoting-a-repeated-job-into-an-automation"></a>[Promoting a repeated job into an automation](/automation/cron-jobs/how-it-works#promoting-a-repeated-job-into-an-automation)
+- <a id="how-automations-work"></a>[How automations work](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/how-it-works.md#how-automations-work)
+- <a id="isolated-run-hardening"></a>[Isolated run hardening](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/how-it-works.md#isolated-run-hardening)
+- <a id="task-reconciliation"></a>[Run reconciliation](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/how-it-works.md#task-reconciliation)
+- <a id="promoting-a-repeated-job-into-an-automation"></a>[Promoting a repeated job into an automation](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/how-it-works.md#promoting-a-repeated-job-into-an-automation)
 
 ### Schedule and trigger sections
 
-[Automation schedules](/automation/cron-jobs/schedules) — Schedule kinds, cron rules, pacing, and condition watchers.
+[Automation schedules](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/schedules.md) — Schedule kinds, cron rules, pacing, and condition watchers.
 
-- <a id="schedule-types"></a>[Schedule types](/automation/cron-jobs/schedules#schedule-types)
-- <a id="heartbeat-task-migration"></a>[Heartbeat task migration](/automation/cron-jobs/schedules#heartbeat-task-migration)
-- <a id="stream-sources"></a>[Stream sources](/automation/cron-jobs/schedules#stream-sources)
-- <a id="dynamic-cadence-pacing"></a><a id="dynamic-cadence-(pacing)"></a>[Dynamic cadence (pacing)](/automation/cron-jobs/schedules#dynamic-cadence-pacing)
-- <a id="%2Floop-chat-shortcut"></a><a id="/loop-chat-shortcut"></a>[`/loop` chat shortcut](/automation/cron-jobs/schedules#%2Floop-chat-shortcut)
-- <a id="day-of-month-and-day-of-week-use-or-logic"></a>[Day-of-month and day-of-week use OR logic](/automation/cron-jobs/schedules#day-of-month-and-day-of-week-use-or-logic)
-- <a id="event-triggers-condition-watchers"></a><a id="event-triggers-(condition-watchers)"></a>[Event triggers (condition watchers)](/automation/cron-jobs/schedules#event-triggers-condition-watchers)
+- <a id="schedule-types"></a>[Schedule types](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/schedules.md#schedule-types)
+- <a id="heartbeat-task-migration"></a>[Heartbeat task migration](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/schedules.md#heartbeat-task-migration)
+- <a id="stream-sources"></a>[Stream sources](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/schedules.md#stream-sources)
+- <a id="dynamic-cadence-pacing"></a><a id="dynamic-cadence-(pacing)"></a>[Dynamic cadence (pacing)](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/schedules.md#dynamic-cadence-pacing)
+- <a id="%2Floop-chat-shortcut"></a><a id="/loop-chat-shortcut"></a>[`/loop` chat shortcut](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/schedules.md#%2Floop-chat-shortcut)
+- <a id="day-of-month-and-day-of-week-use-or-logic"></a>[Day-of-month and day-of-week use OR logic](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/schedules.md#day-of-month-and-day-of-week-use-or-logic)
+- <a id="event-triggers-condition-watchers"></a><a id="event-triggers-(condition-watchers)"></a>[Event triggers (condition watchers)](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/schedules.md#event-triggers-condition-watchers)
 
 ### Payload and execution sections
 
@@ -91,29 +91,29 @@ This page is an index. Each section below moved to a child page, and every ancho
 
 ### Delivery sections
 
-[Automation delivery](/automation/cron-jobs/delivery) — Delivery modes, failure notifications, and output language.
+[Automation delivery](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/delivery.md) — Delivery modes, failure notifications, and output language.
 
-- <a id="delivery-and-output"></a>[Delivery and output](/automation/cron-jobs/delivery#delivery-and-output)
-- <a id="failure-notifications"></a>[Failure notifications](/automation/cron-jobs/delivery#failure-notifications)
-- <a id="output-language"></a>[Output language](/automation/cron-jobs/delivery#output-language)
+- <a id="delivery-and-output"></a>[Delivery and output](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/delivery.md#delivery-and-output)
+- <a id="failure-notifications"></a>[Failure notifications](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/delivery.md#failure-notifications)
+- <a id="output-language"></a>[Output language](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/delivery.md#output-language)
 
 ### Management and configuration sections
 
-[Manage automations](/automation/cron-jobs/managing-jobs) — CLI examples, management commands, run history, and config keys.
+[Manage automations](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/managing-jobs.md) — CLI examples, management commands, run history, and config keys.
 
-- <a id="cli-examples"></a>[CLI examples](/automation/cron-jobs/managing-jobs#cli-examples)
-- <a id="one-shot-reminder"></a>[One-shot reminder](/automation/cron-jobs/managing-jobs#one-shot-reminder)
-- <a id="recurring-isolated-job"></a>[Recurring isolated job](/automation/cron-jobs/managing-jobs#recurring-isolated-job)
-- <a id="model-and-thinking-override"></a>[Model and thinking override](/automation/cron-jobs/managing-jobs#model-and-thinking-override)
-- <a id="webhook-output"></a>[Webhook output](/automation/cron-jobs/managing-jobs#webhook-output)
-- <a id="command-output"></a>[Command output](/automation/cron-jobs/managing-jobs#command-output)
-- <a id="managing-jobs"></a>[Managing jobs](/automation/cron-jobs/managing-jobs#managing-jobs)
-- <a id="conversational-management"></a>[Conversational management](/automation/cron-jobs/managing-jobs#conversational-management)
-- <a id="cli-management"></a>[CLI management](/automation/cron-jobs/managing-jobs#cli-management)
-- <a id="configuration"></a>[Configuration](/automation/cron-jobs/managing-jobs#configuration)
-- <a id="retry-behavior"></a>[Retry behavior](/automation/cron-jobs/managing-jobs#retry-behavior)
-- <a id="maintenance"></a>[Maintenance](/automation/cron-jobs/managing-jobs#maintenance)
-- <a id="legacy-store-migration"></a>[Legacy store migration](/automation/cron-jobs/managing-jobs#legacy-store-migration)
+- <a id="cli-examples"></a>[CLI examples](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/managing-jobs.md#cli-examples)
+- <a id="one-shot-reminder"></a>[One-shot reminder](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/managing-jobs.md#one-shot-reminder)
+- <a id="recurring-isolated-job"></a>[Recurring isolated job](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/managing-jobs.md#recurring-isolated-job)
+- <a id="model-and-thinking-override"></a>[Model and thinking override](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/managing-jobs.md#model-and-thinking-override)
+- <a id="webhook-output"></a>[Webhook output](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/managing-jobs.md#webhook-output)
+- <a id="command-output"></a>[Command output](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/managing-jobs.md#command-output)
+- <a id="managing-jobs"></a>[Managing jobs](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/managing-jobs.md#managing-jobs)
+- <a id="conversational-management"></a>[Conversational management](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/managing-jobs.md#conversational-management)
+- <a id="cli-management"></a>[CLI management](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/managing-jobs.md#cli-management)
+- <a id="configuration"></a>[Configuration](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/managing-jobs.md#configuration)
+- <a id="retry-behavior"></a>[Retry behavior](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/managing-jobs.md#retry-behavior)
+- <a id="maintenance"></a>[Maintenance](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/managing-jobs.md#maintenance)
+- <a id="legacy-store-migration"></a>[Legacy store migration](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/managing-jobs.md#legacy-store-migration)
 
 ### Inbound webhook sections
 
@@ -129,35 +129,35 @@ This page is an index. Each section below moved to a child page, and every ancho
 
 ### Gmail sections
 
-[Gmail PubSub triggers](/automation/cron-jobs/gmail) — Gmail inbox triggers through Google Pub/Sub.
+[Gmail PubSub triggers](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/gmail.md) — Gmail inbox triggers through Google Pub/Sub.
 
-- <a id="gmail-pubsub-integration"></a>[Gmail PubSub integration](/automation/cron-jobs/gmail#gmail-pubsub-integration)
-- <a id="configure-a-restricted-gmail-reader-recommended"></a><a id="configure-a-restricted-gmail-reader-(recommended)"></a>[Configure a restricted Gmail reader (recommended)](/automation/cron-jobs/gmail#configure-a-restricted-gmail-reader-recommended)
-- <a id="authenticate-the-reader-model"></a>[Authenticate the reader model](/automation/cron-jobs/gmail#authenticate-the-reader-model)
-- <a id="connect-gmail-transport"></a>[Connect Gmail transport](/automation/cron-jobs/gmail#connect-gmail-transport)
-- <a id="verify-the-reader-boundary"></a>[Verify the reader boundary](/automation/cron-jobs/gmail#verify-the-reader-boundary)
-- <a id="gateway-auto-start"></a>[Gateway auto-start](/automation/cron-jobs/gmail#gateway-auto-start)
-- <a id="manual-one-time-setup"></a>[Manual one-time setup](/automation/cron-jobs/gmail#manual-one-time-setup)
-- <a id="select-the-gcp-project"></a>[Select the GCP project](/automation/cron-jobs/gmail#select-the-gcp-project)
-- <a id="create-topic-and-grant-gmail-push-access"></a>[Create topic and grant Gmail push access](/automation/cron-jobs/gmail#create-topic-and-grant-gmail-push-access)
-- <a id="start-the-watch"></a>[Start the watch](/automation/cron-jobs/gmail#start-the-watch)
-- <a id="gmail-model-override"></a>[Gmail model override](/automation/cron-jobs/gmail#gmail-model-override)
+- <a id="gmail-pubsub-integration"></a>[Gmail PubSub integration](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/gmail.md#gmail-pubsub-integration)
+- <a id="configure-a-restricted-gmail-reader-recommended"></a><a id="configure-a-restricted-gmail-reader-(recommended)"></a>[Configure a restricted Gmail reader (recommended)](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/gmail.md#configure-a-restricted-gmail-reader-recommended)
+- <a id="authenticate-the-reader-model"></a>[Authenticate the reader model](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/gmail.md#authenticate-the-reader-model)
+- <a id="connect-gmail-transport"></a>[Connect Gmail transport](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/gmail.md#connect-gmail-transport)
+- <a id="verify-the-reader-boundary"></a>[Verify the reader boundary](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/gmail.md#verify-the-reader-boundary)
+- <a id="gateway-auto-start"></a>[Gateway auto-start](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/gmail.md#gateway-auto-start)
+- <a id="manual-one-time-setup"></a>[Manual one-time setup](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/gmail.md#manual-one-time-setup)
+- <a id="select-the-gcp-project"></a>[Select the GCP project](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/gmail.md#select-the-gcp-project)
+- <a id="create-topic-and-grant-gmail-push-access"></a>[Create topic and grant Gmail push access](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/gmail.md#create-topic-and-grant-gmail-push-access)
+- <a id="start-the-watch"></a>[Start the watch](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/gmail.md#start-the-watch)
+- <a id="gmail-model-override"></a>[Gmail model override](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/gmail.md#gmail-model-override)
 
 ### Troubleshooting sections
 
-[Automation troubleshooting](/automation/cron-jobs/troubleshooting) — Command ladder and common automation failure shapes.
+[Automation troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/troubleshooting.md) — Command ladder and common automation failure shapes.
 
-- <a id="troubleshooting"></a>[Troubleshooting](/automation/cron-jobs/troubleshooting#troubleshooting)
-- <a id="command-ladder"></a>[Command ladder](/automation/cron-jobs/troubleshooting#command-ladder)
-- <a id="automations-not-firing"></a>[Automations not firing](/automation/cron-jobs/troubleshooting#automations-not-firing)
-- <a id="job-fired-but-no-delivery"></a>[Job fired but no delivery](/automation/cron-jobs/troubleshooting#job-fired-but-no-delivery)
-- <a id="automations-or-heartbeat-appear-to-prevent-new-style-rollover"></a>[Automations or heartbeat appear to prevent /new-style rollover](/automation/cron-jobs/troubleshooting#automations-or-heartbeat-appear-to-prevent-new-style-rollover)
-- <a id="timezone-gotchas"></a>[Timezone gotchas](/automation/cron-jobs/troubleshooting#timezone-gotchas)
+- <a id="troubleshooting"></a>[Troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/troubleshooting.md#troubleshooting)
+- <a id="command-ladder"></a>[Command ladder](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/troubleshooting.md#command-ladder)
+- <a id="automations-not-firing"></a>[Automations not firing](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/troubleshooting.md#automations-not-firing)
+- <a id="job-fired-but-no-delivery"></a>[Job fired but no delivery](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/troubleshooting.md#job-fired-but-no-delivery)
+- <a id="automations-or-heartbeat-appear-to-prevent-new-style-rollover"></a>[Automations or heartbeat appear to prevent /new-style rollover](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/troubleshooting.md#automations-or-heartbeat-appear-to-prevent-new-style-rollover)
+- <a id="timezone-gotchas"></a>[Timezone gotchas](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/troubleshooting.md#timezone-gotchas)
 
 ## Related
 
 - [Automation](/automation) — all automation mechanisms at a glance
 - [Heartbeat](/gateway/heartbeat) — periodic main-session turns
-- [Standing intents](/concepts/standing-intents) — event-triggered work instead of a schedule
+- [Standing intents](https://github.com/openclaw/openclaw/blob/main/docs/concepts/standing-intents.md) — event-triggered work instead of a schedule
 - [Standing orders](/automation/standing-orders) — the operating authority a scheduled run acts under
-- [Timezone](/concepts/timezone) — timezone configuration
+- [Timezone](https://github.com/openclaw/openclaw/blob/main/docs/concepts/timezone.md) — timezone configuration

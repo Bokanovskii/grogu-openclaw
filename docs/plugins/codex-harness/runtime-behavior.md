@@ -70,7 +70,7 @@ JSON-looking results before reading fields. Codex also serializes nested
 dynamic calls; submit several `sessions_spawn` calls in a bounded loop rather
 than expecting `Promise.all` to launch them concurrently. Already-accepted
 children can still overlap while later calls are submitted. See
-[Swarm](/tools/swarm#use-swarm-from-other-harnesses) for a complete pattern.
+[Swarm](https://github.com/openclaw/openclaw/blob/main/docs/tools/swarm.md#use-swarm-from-other-harnesses) for a complete pattern.
 Scheduled heartbeat user messages identify `heartbeat_respond` when structured
 responses are enabled; the tool remains discoverable through Codex tool search.
 

@@ -33,53 +33,53 @@ execution is fully allowed, and filesystem tools are restricted to `--cwd`.
 ## Detailed topics
 
 <CardGroup cols={3}>
-  <Card title="Author a policy file" href="/cli/policy/authoring" icon="pen">
+  <Card title="Author a policy file" href="https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/authoring.md" icon="pen">
     Enable the plugin and write `policy.jsonc`, with an example covering every section.
   </Card>
-  <Card title="Policy rule reference" href="/cli/policy/rules" icon="table-list">
+  <Card title="Policy rule reference" href="https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/rules.md" icon="table-list">
     Every rule namespace, the OpenClaw state it observes, and when to use it.
   </Card>
-  <Card title="Scoped overlays" href="/cli/policy/scopes" icon="layer-group">
+  <Card title="Scoped overlays" href="https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/scopes.md" icon="layer-group">
     Hold named agents or channels to stricter rules than the baseline.
   </Card>
-  <Card title="Run checks" href="/cli/policy/running-checks" icon="play">
+  <Card title="Run checks" href="https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/running-checks.md" icon="play">
     `policy check`, `policy compare`, and the plugin config behind them.
   </Card>
-  <Card title="Accept policy state" href="/cli/policy/attestation" icon="stamp">
+  <Card title="Accept policy state" href="https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/attestation.md" icon="stamp">
     Evidence, attestation hashes, and `policy watch` drift detection.
   </Card>
-  <Card title="Findings and repair" href="/cli/policy/findings" icon="list-check">
+  <Card title="Findings and repair" href="https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/findings.md" icon="list-check">
     Every check id, what `doctor --fix` repairs, and exit codes.
   </Card>
 </CardGroup>
 
-- <a id="quick-start"></a>[Quick start](/cli/policy/authoring#quick-start)
-  - <a id="policy-rule-reference"></a>[Policy rule reference](/cli/policy/rules#policy-rule-reference)
-    - <a id="scoped-overlays"></a>[Scoped overlays](/cli/policy/scopes#scoped-overlays)
-    - <a id="channels"></a>[Channels](/cli/policy/rules#channels)
-    - <a id="mcp-servers"></a>[MCP servers](/cli/policy/rules#mcp-servers)
-    - <a id="model-providers"></a>[Model providers](/cli/policy/rules#model-providers)
-    - <a id="network"></a>[Network](/cli/policy/rules#network)
-    - <a id="message-routing"></a>[Message routing](/cli/policy/rules#message-routing)
-    - <a id="ingress-and-channel-access"></a>[Ingress and channel access](/cli/policy/rules#ingress-and-channel-access)
-    - <a id="gateway"></a>[Gateway](/cli/policy/rules#gateway)
-    - <a id="agent-workspace"></a>[Agent workspace](/cli/policy/rules#agent-workspace)
-    - <a id="sandbox-posture"></a>[Sandbox posture](/cli/policy/rules#sandbox-posture)
-    - <a id="data-handling"></a>[Data Handling](/cli/policy/rules#data-handling)
-    - <a id="secrets"></a>[Secrets](/cli/policy/rules#secrets)
-    - <a id="exec-approvals"></a>[Exec approvals](/cli/policy/rules#exec-approvals)
-    - <a id="auth-profiles"></a>[Auth profiles](/cli/policy/rules#auth-profiles)
-    - <a id="tool-metadata"></a>[Tool metadata](/cli/policy/rules#tool-metadata)
-    - <a id="tool-posture"></a>[Tool posture](/cli/policy/rules#tool-posture)
-- <a id="run-checks"></a>[Run checks](/cli/policy/running-checks#run-checks)
-- <a id="configure-policy"></a>[Configure policy](/cli/policy/running-checks#configure-policy)
-- <a id="accept-policy-state"></a>[Accept policy state](/cli/policy/attestation#accept-policy-state)
-- <a id="findings"></a>[Findings](/cli/policy/findings#findings)
-- <a id="repair"></a>[Repair](/cli/policy/findings#repair)
-- <a id="exit-codes"></a>[Exit codes](/cli/policy/findings#exit-codes)
+- <a id="quick-start"></a>[Quick start](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/authoring.md#quick-start)
+  - <a id="policy-rule-reference"></a>[Policy rule reference](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/rules.md#policy-rule-reference)
+    - <a id="scoped-overlays"></a>[Scoped overlays](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/scopes.md#scoped-overlays)
+    - <a id="channels"></a>[Channels](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/rules.md#channels)
+    - <a id="mcp-servers"></a>[MCP servers](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/rules.md#mcp-servers)
+    - <a id="model-providers"></a>[Model providers](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/rules.md#model-providers)
+    - <a id="network"></a>[Network](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/rules.md#network)
+    - <a id="message-routing"></a>[Message routing](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/rules.md#message-routing)
+    - <a id="ingress-and-channel-access"></a>[Ingress and channel access](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/rules.md#ingress-and-channel-access)
+    - <a id="gateway"></a>[Gateway](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/rules.md#gateway)
+    - <a id="agent-workspace"></a>[Agent workspace](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/rules.md#agent-workspace)
+    - <a id="sandbox-posture"></a>[Sandbox posture](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/rules.md#sandbox-posture)
+    - <a id="data-handling"></a>[Data Handling](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/rules.md#data-handling)
+    - <a id="secrets"></a>[Secrets](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/rules.md#secrets)
+    - <a id="exec-approvals"></a>[Exec approvals](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/rules.md#exec-approvals)
+    - <a id="auth-profiles"></a>[Auth profiles](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/rules.md#auth-profiles)
+    - <a id="tool-metadata"></a>[Tool metadata](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/rules.md#tool-metadata)
+    - <a id="tool-posture"></a>[Tool posture](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/rules.md#tool-posture)
+- <a id="run-checks"></a>[Run checks](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/running-checks.md#run-checks)
+- <a id="configure-policy"></a>[Configure policy](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/running-checks.md#configure-policy)
+- <a id="accept-policy-state"></a>[Accept policy state](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/attestation.md#accept-policy-state)
+- <a id="findings"></a>[Findings](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/findings.md#findings)
+- <a id="repair"></a>[Repair](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/findings.md#repair)
+- <a id="exit-codes"></a>[Exit codes](https://github.com/openclaw/openclaw/blob/main/docs/cli/policy/findings.md#exit-codes)
 
 ## Related
 
 - [Doctor lint mode](/cli/doctor#lint-mode)
 - [Path CLI](/cli/path)
-- [Policy plugin reference](/plugins/reference/policy) — the plugin that adds these policy-backed doctor checks
+- [Policy plugin reference](https://github.com/openclaw/openclaw/blob/main/docs/plugins/reference/policy.md) — the plugin that adds these policy-backed doctor checks

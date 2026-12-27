@@ -35,7 +35,7 @@ the Gateway client. Both paths use the same config handlers and read scopes.
 <Note>
 Control-plane writes (`config.apply`, `config.patch`, `update.run`) are
 rate-limited to 30 requests per 60 seconds, per method, per
-`deviceId+clientIp`; see [Rate limiting](/gateway/security/rate-limiting). Restart
+`deviceId+clientIp`; see [Rate limiting](https://github.com/openclaw/openclaw/blob/main/docs/gateway/security/rate-limiting.md). Restart
 requests coalesce and then enforce a 30-second cooldown between restart cycles.
 `update.status` is read-only but admin-scoped because the restart sentinel can
 include update step summaries and command output tails.

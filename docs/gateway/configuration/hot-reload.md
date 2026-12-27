@@ -403,7 +403,7 @@ previous code and configuration with fresh registrations. It restarts channels
 after successful restoration and preserves manual stops. Unfinished writes keep
 their resource ownership; they are never discarded to force a replacement.
 If recovery reaches its deadline or cleanup fails, the operation ends as failed
-and releases channel reload pauses. Detailed [`/ready`](/gateway/health#http-probes)
+and releases channel reload pauses. Detailed [`/ready`](https://github.com/openclaw/openclaw/blob/main/docs/gateway/health.md#http-probes)
 reports `plugin-reload` with the affected plugins and recovery instructions.
 Retry `openclaw plugins reload <id>` once the outstanding work settles, or restart
 the Gateway. See [Plugin lifecycle](/plugins/architecture#plugin-metadata-snapshot-and-lookup-table)

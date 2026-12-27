@@ -122,7 +122,7 @@ Static groups use `type: "message.senders"` and are referenced with
 }
 ```
 
-Access groups are documented in detail here: [Access groups](/channels/access-groups)
+Access groups are documented in detail here: [Access groups](https://github.com/openclaw/openclaw/blob/main/docs/channels/access-groups.md)
 
 ### Where the state lives
 
@@ -305,7 +305,7 @@ them with a `.migrated` suffix. Normal startup leaves legacy files unchanged.
 
 - The `node.pair.*` API (CLI: `openclaw nodes pending|approve|reject|remove|rename`) manages
   node capability approvals stored on the same paired device records. WS nodes
-  still require device pairing; see [Node pairing](/gateway/pairing).
+  still require device pairing; see [Node pairing](https://github.com/openclaw/openclaw/blob/main/docs/gateway/pairing.md).
 - The pairing record is the durable source of truth for approved roles. Active
   device tokens stay bounded to that approved role set; a stray token entry
   outside the approved roles does not create new access.

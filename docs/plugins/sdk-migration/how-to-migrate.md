@@ -379,7 +379,7 @@ by calling a synchronous method.
 Hydration follows the same naming convention: replace `open`, `openBounded`,
 `openDetachedBounded`, and `openModelContext` with their `Async` static methods;
 replace `setSessionTarget` and `reloadPersistedTranscript` with their `Async`
-instance methods. See [session transcript hydration](/plugins/sdk-runtime/agent#session-transcript-hydration)
+instance methods. See [session transcript hydration](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/agent.md#session-transcript-hydration)
 for read limits, cancellation, and target-binding rules. Synchronous getters read
 the prepared view. `inMemory()` and `fromEntries()` remain synchronous;
 `appendModelChange`, `appendThinkingLevelChange`, and `createBranchedSession`
@@ -832,7 +832,7 @@ write `agents.entries`. This compatibility window adds no runtime warnings.
 
     The explicit alias preserves existing `createChannelReplyPipeline(...)`
     call sites. The modern export is `createChannelMessageReplyPipeline`;
-    see [Removed channel facade mappings](/plugins/sdk-migration/import-paths#retained-channel-facade-mappings)
+    see [Removed channel facade mappings](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/import-paths.md#retained-channel-facade-mappings)
     for the remaining functions and named types.
 
     For host-side helpers, use the injected plugin runtime instead of

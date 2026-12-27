@@ -9,7 +9,7 @@ title: "Uninstall CLI"
 # `openclaw uninstall`
 
 Uninstall the Gateway service and/or local data. There is no separate CLI-removal scope.
-Remove any remaining CLI through the [installation-specific steps](/install/uninstall#remove-the-cli).
+Remove any remaining CLI through the [installation-specific steps](https://github.com/openclaw/openclaw/blob/main/docs/install/uninstall.md#remove-the-cli).
 
 ## Options
 
@@ -54,4 +54,4 @@ Uninstall reports each requested scope and exits nonzero if any requested cleanu
 ## Related
 
 - [CLI reference](/cli)
-- [Uninstall](/install/uninstall)
+- [Uninstall](https://github.com/openclaw/openclaw/blob/main/docs/install/uninstall.md)

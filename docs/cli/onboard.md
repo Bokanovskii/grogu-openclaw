@@ -18,16 +18,16 @@ writes the baseline config/workspace.
   <Card title="CLI onboarding hub" href="/start/wizard" icon="rocket">
     Walkthrough of the interactive CLI flow.
   </Card>
-  <Card title="Onboarding overview" href="/start/onboarding-overview" icon="map">
+  <Card title="Onboarding overview" href="https://github.com/openclaw/openclaw/blob/main/docs/start/onboarding-overview.md" icon="map">
     How OpenClaw onboarding fits together.
   </Card>
-  <Card title="CLI setup reference" href="/start/wizard-cli-reference" icon="book">
+  <Card title="CLI setup reference" href="https://github.com/openclaw/openclaw/blob/main/docs/start/wizard-cli-reference.md" icon="book">
     Outputs, internals, and per-step behavior.
   </Card>
   <Card title="CLI automation" href="/start/wizard-cli-automation" icon="terminal">
     Non-interactive flags and scripted setups.
   </Card>
-  <Card title="macOS app onboarding" href="/start/onboarding-overview#macos-app-onboarding" icon="apple">
+  <Card title="macOS app onboarding" href="https://github.com/openclaw/openclaw/blob/main/docs/start/onboarding-overview.md#macos-app-onboarding" icon="apple">
     Onboarding flow for the macOS menu bar app.
   </Card>
 </CardGroup>
@@ -173,7 +173,7 @@ tools: Claude Code auto-memory, Codex consolidated memories, and Hermes memory
 files. When it finds any, one page offers to copy them into the agent workspace
 under `memory/imports/` for indexed recall. Nothing is imported without
 confirmation, previously imported files are skipped, and you can always import
-later from the Control UI [Memory import page](/web/control-ui), which offers
+later from the Control UI [Memory import page](https://github.com/openclaw/openclaw/blob/main/docs/web/control-ui.md), which offers
 the same memory-only scope. (A full [`openclaw migrate`](/cli/migrate) run is
 broader: it can also import config, skills, and credentials.) The classic
 wizard shows the same page after it prepares the workspace.
@@ -515,7 +515,7 @@ Some web-search providers trigger provider-specific follow-up prompts during onb
 
 ## Other behaviors
 
-- Local onboarding DM scope behavior: [CLI setup reference](/start/wizard-cli-reference#outputs-and-internals).
+- Local onboarding DM scope behavior: [CLI setup reference](https://github.com/openclaw/openclaw/blob/main/docs/start/wizard-cli-reference.md#outputs-and-internals).
 - Fastest first chat: `openclaw dashboard` (Control UI, no channel setup).
 - Custom provider: connect any OpenAI- or Anthropic-compatible endpoint, including hosted providers not listed. Use **Unknown** compatibility to auto-detect via a live check.
 - If Hermes state is detected, onboarding offers a migration flow (see `--flow import` above).

@@ -480,7 +480,7 @@ Migrate those aliases to `openclaw/plugin-sdk/channel-inbound`:
 | `resolveChannelTurnDispatchCounts` | `resolveInboundReplyDispatchCounts` |
 
 The SDK owner approved early retirement on September 30, 2026. See the
-[removal timeline](/plugins/sdk-migration/removal-timeline) and update plugin
+[removal timeline](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removal-timeline.md) and update plugin
 imports before upgrading to a host containing this removal.
 
 ## Related

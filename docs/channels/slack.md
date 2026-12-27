@@ -21,21 +21,21 @@ Slack support covers DMs and channels via Slack app integrations. Default transp
 
 ## What each page covers
 
-- [Slack setup](/channels/slack/setup) — install the plugin, create the Slack app, and configure tokens.
-- [Slack transports](/channels/slack/transports) — Socket Mode, HTTP Request URLs, and relay mode compared.
-- [Slack Enterprise Grid](/channels/slack/enterprise-grid) — org-wide installs across a Grid organization.
-- [Slack manifest and scopes](/channels/slack/manifest-and-scopes) — the base app manifest, OAuth scopes, and optional settings.
-- [Slack access control](/channels/slack/access-control) — DM policy, channel allowlists, mention gating, and action gates.
-- [Slack threads and sessions](/channels/slack/threads-and-sessions) — session keys, reply threading, and Agent View DMs.
-- [Slack message behavior](/channels/slack/messaging) — ack reactions, streaming previews, and slash commands.
-- [Slack media and attachments](/channels/slack/media) — audio clips, inbound files, chunking, and delivery targets.
-- [Slack charts, tables, and approvals](/channels/slack/rich-messages) — native charts, tables, modals, and approval buttons.
-- [Slack events and operations](/channels/slack/events) — system events, interactions, and presence polling.
-- [Slack troubleshooting](/channels/slack/troubleshooting) — silent channels, ignored DMs, and dead transports.
+- [Slack setup](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/setup.md) — install the plugin, create the Slack app, and configure tokens.
+- [Slack transports](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/transports.md) — Socket Mode, HTTP Request URLs, and relay mode compared.
+- [Slack Enterprise Grid](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/enterprise-grid.md) — org-wide installs across a Grid organization.
+- [Slack manifest and scopes](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/manifest-and-scopes.md) — the base app manifest, OAuth scopes, and optional settings.
+- [Slack access control](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/access-control.md) — DM policy, channel allowlists, mention gating, and action gates.
+- [Slack threads and sessions](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/threads-and-sessions.md) — session keys, reply threading, and Agent View DMs.
+- [Slack message behavior](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/messaging.md) — ack reactions, streaming previews, and slash commands.
+- [Slack media and attachments](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/media.md) — audio clips, inbound files, chunking, and delivery targets.
+- [Slack charts, tables, and approvals](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/rich-messages.md) — native charts, tables, modals, and approval buttons.
+- [Slack events and operations](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/events.md) — system events, interactions, and presence polling.
+- [Slack troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/troubleshooting.md) — silent channels, ignored DMs, and dead transports.
 
 ## Huddles
 
-Use the separate [Slack huddles plugin](/plugins/slack-huddles) to call an agent
+Use the separate [Slack huddles plugin](https://github.com/openclaw/openclaw/blob/main/docs/plugins/slack-huddles.md) to call an agent
 into an active huddle. It drives Slack in the OpenClaw Chrome profile, signed in
 as a dedicated Slack user account. Slack app and bot tokens cannot join huddles
 or read their audio.
@@ -44,78 +44,78 @@ or read their audio.
 
 Every section heading from the previous single-page version keeps its anchor here, so an existing link such as `/channels/slack#text-streaming` still resolves. Each entry points at the page that now holds the content.
 
-- <a id="choosing-a-transport" />[Choosing a transport](/channels/slack/transports#choosing-a-transport)
-- <a id="relay-mode" />[Relay mode](/channels/slack/transports#relay-mode)
-- <a id="enterprise-grid-org-wide-installs" />[Enterprise Grid org-wide installs](/channels/slack/enterprise-grid#enterprise-grid-org-wide-installs)
-- <a id="socket-mode" />[Socket Mode](/channels/slack/enterprise-grid#socket-mode)
-- <a id="http-request-urls" />[HTTP Request URLs](/channels/slack/enterprise-grid#http-request-urls)
-- <a id="install" />[Install](/channels/slack/setup#install)
-- <a id="quick-setup" />[Quick setup](/channels/slack/setup#quick-setup)
-- <a id="user-identity-(post-as-a-real-person)" />[User identity (post as a real person)](</channels/slack/setup#user-identity-(post-as-a-real-person)>)
-- <a id="socket-mode-transport-tuning" />[Socket Mode transport tuning](/channels/slack/transports#socket-mode-transport-tuning)
-- <a id="manifest-and-scope-checklist" />[Manifest and scope checklist](/channels/slack/manifest-and-scopes#manifest-and-scope-checklist)
-- <a id="additional-manifest-settings" />[Additional manifest settings](/channels/slack/manifest-and-scopes#additional-manifest-settings)
-- <a id="token-model" />[Token model](/channels/slack/setup#token-model)
-- <a id="actions-and-gates" />[Actions and gates](/channels/slack/access-control#actions-and-gates)
-- <a id="access-control-and-routing" />[Access control and routing](/channels/slack/access-control#access-control-and-routing)
-- <a id="group-dms-(mpdms)-and-bots" />[Group DMs (MPDMs) and bots](</channels/slack/access-control#group-dms-(mpdms)-and-bots>)
-- <a id="threading%2C-sessions%2C-and-reply-tags" />[Threading, sessions, and reply tags](/channels/slack/threads-and-sessions#threading%2C-sessions%2C-and-reply-tags)
-- <a id="agent-view-dms" />[Agent View DMs](/channels/slack/threads-and-sessions#agent-view-dms)
-- <a id="ack-reactions" />[Ack reactions](/channels/slack/messaging#ack-reactions)
-- <a id="emoji-(ackreaction)" />[Emoji (ackReaction)](</channels/slack/messaging#emoji-(ackreaction)>)
-- <a id="scope-(messages.ackreactionscope)" />[Scope (messages.ackReactionScope)](</channels/slack/messaging#scope-(messages.ackreactionscope)>)
-- <a id="text-streaming" />[Text streaming](/channels/slack/messaging#text-streaming)
-- <a id="typing-reaction-fallback" />[Typing reaction fallback](/channels/slack/messaging#typing-reaction-fallback)
-- <a id="voice-input" />[Voice input](/channels/slack/media#voice-input)
-- <a id="media%2C-chunking%2C-and-delivery" />[Media, chunking, and delivery](/channels/slack/media#media%2C-chunking%2C-and-delivery)
-- <a id="commands-and-slash-behavior" />[Commands and slash behavior](/channels/slack/messaging#commands-and-slash-behavior)
-- <a id="native-charts" />[Native charts](/channels/slack/rich-messages#native-charts)
-- <a id="native-tables" />[Native tables](/channels/slack/rich-messages#native-tables)
-- <a id="plugin-owned-modal-submissions" />[Plugin-owned modal submissions](/channels/slack/rich-messages#plugin-owned-modal-submissions)
-- <a id="native-approvals-in-slack" />[Native approvals in Slack](/channels/slack/rich-messages#native-approvals-in-slack)
-- <a id="events-and-operational-behavior" />[Events and operational behavior](/channels/slack/events#events-and-operational-behavior)
-- <a id="presence-events" />[Presence events](/channels/slack/events#presence-events)
-- <a id="troubleshooting" />[Troubleshooting](/channels/slack/troubleshooting#troubleshooting)
-- <a id="attachment-media-reference" />[Attachment media reference](/channels/slack/media#attachment-media-reference)
-- <a id="supported-media-types" />[Supported media types](/channels/slack/media#supported-media-types)
-- <a id="inbound-pipeline" />[Inbound pipeline](/channels/slack/media#inbound-pipeline)
-- <a id="thread-root-attachment-inheritance" />[Thread-root attachment inheritance](/channels/slack/media#thread-root-attachment-inheritance)
-- <a id="multi-attachment-handling" />[Multi-attachment handling](/channels/slack/media#multi-attachment-handling)
-- <a id="size%2C-download%2C-and-model-limits" />[Size, download, and model limits](/channels/slack/media#size%2C-download%2C-and-model-limits)
-- <a id="known-limits" />[Known limits](/channels/slack/media#known-limits)
-- <a id="related-documentation" />[Related documentation](/channels/slack/media#related-documentation)
-- <a id="user-identity-post-as-a-real-person" />[User identity (post as a real person)](/channels/slack/setup#user-identity-post-as-a-real-person)
-- <a id="group-dms-mpdms-and-bots" />[Group DMs (MPDMs) and bots](/channels/slack/access-control#group-dms-mpdms-and-bots)
-- <a id="threading-sessions-and-reply-tags" />[Threading, sessions, and reply tags](/channels/slack/threads-and-sessions#threading-sessions-and-reply-tags)
-- <a id="emoji-ackreaction" />[Emoji (ackReaction)](/channels/slack/messaging#emoji-ackreaction)
-- <a id="scope-messages-ackreactionscope" />[Scope (messages.ackReactionScope)](/channels/slack/messaging#scope-messages-ackreactionscope)
-- <a id="media-chunking-and-delivery" />[Media, chunking, and delivery](/channels/slack/media#media-chunking-and-delivery)
-- <a id="size-download-and-model-limits" />[Size, download, and model limits](/channels/slack/media#size-download-and-model-limits)
-- <a id="socket-mode-default" />[Socket Mode (default)](/channels/slack/setup#socket-mode-default)
-- <a id="create-a-new-slack-app" />[Create a new Slack app](/channels/slack/setup#create-a-new-slack-app)
-- <a id="configure-openclaw" />[Configure OpenClaw](/channels/slack/setup#configure-openclaw)
-- <a id="start-gateway" />[Start gateway](/channels/slack/setup#start-gateway)
-- <a id="http-request-urls-1" />[HTTP Request URLs](/channels/slack/setup#http-request-urls)
-- <a id="create-a-new-slack-app-1" />[Create a new Slack app](/channels/slack/setup#create-a-new-slack-app-1)
-- <a id="configure-openclaw-1" />[Configure OpenClaw](/channels/slack/setup#configure-openclaw-1)
-- <a id="start-gateway-1" />[Start gateway](/channels/slack/setup#start-gateway-1)
-- <a id="optional-native-slash-commands" />[Optional native slash commands](/channels/slack/manifest-and-scopes#optional-native-slash-commands)
-- <a id="socket-mode-default-2" />[Socket Mode (default)](/channels/slack/manifest-and-scopes#socket-mode-default)
-- <a id="http-request-urls-2" />[HTTP Request URLs](/channels/slack/manifest-and-scopes#http-request-urls)
-- <a id="optional-authorship-scopes-write-operations" />[Optional authorship scopes (write operations)](/channels/slack/manifest-and-scopes#optional-authorship-scopes-write-operations)
-- <a id="optional-user-token-scopes-read-operations" />[Optional user-token scopes (read operations)](/channels/slack/manifest-and-scopes#optional-user-token-scopes-read-operations)
-- <a id="dm-policy" />[DM policy](/channels/slack/access-control#dm-policy)
-- <a id="channel-policy" />[Channel policy](/channels/slack/access-control#channel-policy)
-- <a id="mentions-and-channel-users" />[Mentions and channel users](/channels/slack/access-control#mentions-and-channel-users)
-- <a id="inbound-attachments" />[Inbound attachments](/channels/slack/media#inbound-attachments)
-- <a id="outbound-text-and-files" />[Outbound text and files](/channels/slack/media#outbound-text-and-files)
-- <a id="delivery-targets" />[Delivery targets](/channels/slack/media#delivery-targets)
-- <a id="no-replies-in-channels" />[No replies in channels](/channels/slack/troubleshooting#no-replies-in-channels)
-- <a id="dm-messages-ignored" />[DM messages ignored](/channels/slack/troubleshooting#dm-messages-ignored)
-- <a id="agent-view-dms-share-one-session" />[Agent View DMs share one session](/channels/slack/troubleshooting#agent-view-dms-share-one-session)
-- <a id="socket-mode-not-connecting" />[Socket mode not connecting](/channels/slack/troubleshooting#socket-mode-not-connecting)
-- <a id="http-mode-not-receiving-events" />[HTTP mode not receiving events](/channels/slack/troubleshooting#http-mode-not-receiving-events)
-- <a id="native-slash-commands-not-firing" />[Native/slash commands not firing](/channels/slack/troubleshooting#native-slash-commands-not-firing)
+- <a id="choosing-a-transport" />[Choosing a transport](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/transports.md#choosing-a-transport)
+- <a id="relay-mode" />[Relay mode](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/transports.md#relay-mode)
+- <a id="enterprise-grid-org-wide-installs" />[Enterprise Grid org-wide installs](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/enterprise-grid.md#enterprise-grid-org-wide-installs)
+- <a id="socket-mode" />[Socket Mode](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/enterprise-grid.md#socket-mode)
+- <a id="http-request-urls" />[HTTP Request URLs](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/enterprise-grid.md#http-request-urls)
+- <a id="install" />[Install](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/setup.md#install)
+- <a id="quick-setup" />[Quick setup](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/setup.md#quick-setup)
+- <a id="user-identity-(post-as-a-real-person)" />[User identity (post as a real person)](<https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/setup.md#user-identity-(post-as-a-real-person)>)
+- <a id="socket-mode-transport-tuning" />[Socket Mode transport tuning](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/transports.md#socket-mode-transport-tuning)
+- <a id="manifest-and-scope-checklist" />[Manifest and scope checklist](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/manifest-and-scopes.md#manifest-and-scope-checklist)
+- <a id="additional-manifest-settings" />[Additional manifest settings](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/manifest-and-scopes.md#additional-manifest-settings)
+- <a id="token-model" />[Token model](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/setup.md#token-model)
+- <a id="actions-and-gates" />[Actions and gates](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/access-control.md#actions-and-gates)
+- <a id="access-control-and-routing" />[Access control and routing](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/access-control.md#access-control-and-routing)
+- <a id="group-dms-(mpdms)-and-bots" />[Group DMs (MPDMs) and bots](<https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/access-control.md#group-dms-(mpdms)-and-bots>)
+- <a id="threading%2C-sessions%2C-and-reply-tags" />[Threading, sessions, and reply tags](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/threads-and-sessions.md#threading%2C-sessions%2C-and-reply-tags)
+- <a id="agent-view-dms" />[Agent View DMs](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/threads-and-sessions.md#agent-view-dms)
+- <a id="ack-reactions" />[Ack reactions](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/messaging.md#ack-reactions)
+- <a id="emoji-(ackreaction)" />[Emoji (ackReaction)](<https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/messaging.md#emoji-(ackreaction)>)
+- <a id="scope-(messages.ackreactionscope)" />[Scope (messages.ackReactionScope)](<https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/messaging.md#scope-(messages.ackreactionscope)>)
+- <a id="text-streaming" />[Text streaming](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/messaging.md#text-streaming)
+- <a id="typing-reaction-fallback" />[Typing reaction fallback](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/messaging.md#typing-reaction-fallback)
+- <a id="voice-input" />[Voice input](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/media.md#voice-input)
+- <a id="media%2C-chunking%2C-and-delivery" />[Media, chunking, and delivery](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/media.md#media%2C-chunking%2C-and-delivery)
+- <a id="commands-and-slash-behavior" />[Commands and slash behavior](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/messaging.md#commands-and-slash-behavior)
+- <a id="native-charts" />[Native charts](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/rich-messages.md#native-charts)
+- <a id="native-tables" />[Native tables](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/rich-messages.md#native-tables)
+- <a id="plugin-owned-modal-submissions" />[Plugin-owned modal submissions](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/rich-messages.md#plugin-owned-modal-submissions)
+- <a id="native-approvals-in-slack" />[Native approvals in Slack](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/rich-messages.md#native-approvals-in-slack)
+- <a id="events-and-operational-behavior" />[Events and operational behavior](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/events.md#events-and-operational-behavior)
+- <a id="presence-events" />[Presence events](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/events.md#presence-events)
+- <a id="troubleshooting" />[Troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/troubleshooting.md#troubleshooting)
+- <a id="attachment-media-reference" />[Attachment media reference](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/media.md#attachment-media-reference)
+- <a id="supported-media-types" />[Supported media types](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/media.md#supported-media-types)
+- <a id="inbound-pipeline" />[Inbound pipeline](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/media.md#inbound-pipeline)
+- <a id="thread-root-attachment-inheritance" />[Thread-root attachment inheritance](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/media.md#thread-root-attachment-inheritance)
+- <a id="multi-attachment-handling" />[Multi-attachment handling](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/media.md#multi-attachment-handling)
+- <a id="size%2C-download%2C-and-model-limits" />[Size, download, and model limits](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/media.md#size%2C-download%2C-and-model-limits)
+- <a id="known-limits" />[Known limits](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/media.md#known-limits)
+- <a id="related-documentation" />[Related documentation](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/media.md#related-documentation)
+- <a id="user-identity-post-as-a-real-person" />[User identity (post as a real person)](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/setup.md#user-identity-post-as-a-real-person)
+- <a id="group-dms-mpdms-and-bots" />[Group DMs (MPDMs) and bots](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/access-control.md#group-dms-mpdms-and-bots)
+- <a id="threading-sessions-and-reply-tags" />[Threading, sessions, and reply tags](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/threads-and-sessions.md#threading-sessions-and-reply-tags)
+- <a id="emoji-ackreaction" />[Emoji (ackReaction)](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/messaging.md#emoji-ackreaction)
+- <a id="scope-messages-ackreactionscope" />[Scope (messages.ackReactionScope)](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/messaging.md#scope-messages-ackreactionscope)
+- <a id="media-chunking-and-delivery" />[Media, chunking, and delivery](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/media.md#media-chunking-and-delivery)
+- <a id="size-download-and-model-limits" />[Size, download, and model limits](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/media.md#size-download-and-model-limits)
+- <a id="socket-mode-default" />[Socket Mode (default)](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/setup.md#socket-mode-default)
+- <a id="create-a-new-slack-app" />[Create a new Slack app](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/setup.md#create-a-new-slack-app)
+- <a id="configure-openclaw" />[Configure OpenClaw](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/setup.md#configure-openclaw)
+- <a id="start-gateway" />[Start gateway](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/setup.md#start-gateway)
+- <a id="http-request-urls-1" />[HTTP Request URLs](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/setup.md#http-request-urls)
+- <a id="create-a-new-slack-app-1" />[Create a new Slack app](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/setup.md#create-a-new-slack-app-1)
+- <a id="configure-openclaw-1" />[Configure OpenClaw](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/setup.md#configure-openclaw-1)
+- <a id="start-gateway-1" />[Start gateway](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/setup.md#start-gateway-1)
+- <a id="optional-native-slash-commands" />[Optional native slash commands](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/manifest-and-scopes.md#optional-native-slash-commands)
+- <a id="socket-mode-default-2" />[Socket Mode (default)](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/manifest-and-scopes.md#socket-mode-default)
+- <a id="http-request-urls-2" />[HTTP Request URLs](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/manifest-and-scopes.md#http-request-urls)
+- <a id="optional-authorship-scopes-write-operations" />[Optional authorship scopes (write operations)](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/manifest-and-scopes.md#optional-authorship-scopes-write-operations)
+- <a id="optional-user-token-scopes-read-operations" />[Optional user-token scopes (read operations)](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/manifest-and-scopes.md#optional-user-token-scopes-read-operations)
+- <a id="dm-policy" />[DM policy](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/access-control.md#dm-policy)
+- <a id="channel-policy" />[Channel policy](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/access-control.md#channel-policy)
+- <a id="mentions-and-channel-users" />[Mentions and channel users](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/access-control.md#mentions-and-channel-users)
+- <a id="inbound-attachments" />[Inbound attachments](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/media.md#inbound-attachments)
+- <a id="outbound-text-and-files" />[Outbound text and files](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/media.md#outbound-text-and-files)
+- <a id="delivery-targets" />[Delivery targets](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/media.md#delivery-targets)
+- <a id="no-replies-in-channels" />[No replies in channels](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/troubleshooting.md#no-replies-in-channels)
+- <a id="dm-messages-ignored" />[DM messages ignored](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/troubleshooting.md#dm-messages-ignored)
+- <a id="agent-view-dms-share-one-session" />[Agent View DMs share one session](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/troubleshooting.md#agent-view-dms-share-one-session)
+- <a id="socket-mode-not-connecting" />[Socket mode not connecting](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/troubleshooting.md#socket-mode-not-connecting)
+- <a id="http-mode-not-receiving-events" />[HTTP mode not receiving events](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/troubleshooting.md#http-mode-not-receiving-events)
+- <a id="native-slash-commands-not-firing" />[Native/slash commands not firing](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/troubleshooting.md#native-slash-commands-not-firing)
 
 ## Configuration reference
 
@@ -142,13 +142,13 @@ Primary reference: [Configuration reference - Slack](/gateway/config-channels#sl
   <Card title="Pairing" icon="link" href="/channels/pairing">
     Pair a Slack user to the gateway.
   </Card>
-  <Card title="Reactions" icon="thumbs-up" href="/tools/reactions">
+  <Card title="Reactions" icon="thumbs-up" href="https://github.com/openclaw/openclaw/blob/main/docs/tools/reactions.md">
     Emoji reaction semantics for the `message` tool.
   </Card>
   <Card title="Groups" icon="users" href="/channels/groups">
     Channel and group DM behavior.
   </Card>
-  <Card title="Channel routing" icon="route" href="/channels/channel-routing">
+  <Card title="Channel routing" icon="route" href="https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md">
     Route inbound messages to agents.
   </Card>
   <Card title="Security" icon="shield" href="/gateway/security">

@@ -144,7 +144,7 @@ label set is bounded by the registered catalog plus these fallback labels, not
 by caller-supplied names. The Prometheus exporter retains its shared 2,048-sample
 cap across counters, gauges, and histograms; a fully observed method uses up to
 five samples. Watch `openclaw_prometheus_series_dropped_total` for incomplete
-coverage. See [Prometheus metrics](/gateway/prometheus) for timing semantics.
+coverage. See [Prometheus metrics](https://github.com/openclaw/openclaw/blob/main/docs/gateway/prometheus.md) for timing semantics.
 
 The existing diagnostic heartbeat debug log includes `nextWakeAtMs`, the earliest
 pending wake time in the Gateway scheduler as a Unix timestamp in milliseconds
@@ -167,7 +167,7 @@ whole-process CPU timing, including worker and native threads. Phase CPU can
 include concurrent work outside that phase; it is not exclusive attribution.
 The `cpuCoreRatio` in phase and liveness events is measured in core equivalents
 and can exceed `1`. See
-[CPU pressure and event-loop delay](/gateway/health#cpu-pressure-and-event-loop-delay).
+[CPU pressure and event-loop delay](https://github.com/openclaw/openclaw/blob/main/docs/gateway/health.md#cpu-pressure-and-event-loop-delay).
 
 `sessions.patch` and `sessions.patchMany` calls lasting at least one second add
 an info-level `slow session patch` record even when diagnostics are disabled.
@@ -216,7 +216,7 @@ and asynchronous waits, so do not add them to the total. Unentered phases are
 absent. `template` is `warm`, `cold`, `unavailable`, or `reused` for an existing
 projection; records contain no repository paths, session keys, or setup output.
 With diagnostics enabled, the same observation feeds the
-[worktree preparation histogram](/gateway/prometheus#worktree-preparation).
+[worktree preparation histogram](https://github.com/openclaw/openclaw/blob/main/docs/gateway/prometheus.md#worktree-preparation).
 
 Two related info-level records help attribute slow worktree cleanup:
 `slow managed worktree removal` separates allocation admission, callback work,
@@ -491,7 +491,7 @@ statistics at the same boundaries as the memory readings: `space_name`,
 (sizes in bytes). Compare entries by name to locate growth in old, large-object,
 code, or other spaces on Node. Bun reports its JavaScriptCore heap in `old_space`;
 the other V8-named spaces are zero rather than separate JavaScriptCore regions.
-On Node, the [Prometheus exporter](/gateway/prometheus)
+On Node, the [Prometheus exporter](https://github.com/openclaw/openclaw/blob/main/docs/gateway/prometheus.md)
 also exposes `openclaw_heap_space_bytes{space="<space_name>",stat="used|size|available|physical"}`
 from the existing 30-second diagnostic memory heartbeat, with the same idle
 sample suppression, never per scrape. Names come from V8's finite space set,
@@ -632,7 +632,7 @@ paths. No configuration setting is needed.
 
 ## RPC response size and heap changes
 
-The [Prometheus exporter](/gateway/prometheus) records
+The [Prometheus exporter](https://github.com/openclaw/openclaw/blob/main/docs/gateway/prometheus.md) records
 `openclaw_gateway_rpc_response_bytes` for each encoded JSON response frame accepted
 by the WebSocket sender (UTF-8 bytes, excluding transport framing/compression),
 with power-of-two buckets from 1 KiB to 64 MiB. Slow-response journal lines include
@@ -670,10 +670,10 @@ new configuration; disabled or uninterested diagnostics skip heap sampling.
 
 ## Related
 
-- [Health checks](/gateway/health)
+- [Health checks](https://github.com/openclaw/openclaw/blob/main/docs/gateway/health.md)
 - [Gateway CLI](/cli/gateway#gateway-diagnostics-export)
 - [Gateway protocol](/gateway/protocol/rpc-methods#rpc-method-families)
 - [Logging](/logging)
 - [OpenTelemetry export](/gateway/opentelemetry) - separate flow for streaming diagnostics to a collector
 - [Codex harness runtime](/plugins/codex-harness-runtime) - runtime boundaries, permissions, and diagnostics for the Codex harness
-- [Diagnostics flags](/diagnostics/flags) - the named flags that turn on extra logging for one subsystem without raising `logging.level` globally
+- [Diagnostics flags](https://github.com/openclaw/openclaw/blob/main/docs/diagnostics/flags.md) - the named flags that turn on extra logging for one subsystem without raising `logging.level` globally

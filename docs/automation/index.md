@@ -72,11 +72,11 @@ See [Automations](/automation/cron-jobs).
 
 ### Background execution and workflows
 
-Use [Sub-agents](/tools/subagents) to launch and wait for delegated runs,
+Use [Sub-agents](https://github.com/openclaw/openclaw/blob/main/docs/tools/subagents.md) to launch and wait for delegated runs,
 [ACP](/tools/acp-agents) for coding harness sessions, and automation run history
 to inspect scheduled work. Each runtime owns execution and completion.
 
-[Lobster](/tools/lobster) runs local pipelines with resumable approvals.
+[Lobster](https://github.com/openclaw/openclaw/blob/main/docs/tools/lobster.md) runs local pipelines with resumable approvals.
 The shared Tasks ledger, TaskFlow orchestration API, and TaskFlow Webhooks plugin
 have been removed. Generic [Gateway HTTP hooks](/automation/cron-jobs#webhooks)
 remain available for authenticated external triggers.
@@ -129,7 +129,7 @@ schedule and instructions you choose; they do not restore inferred follow-ups.
 ## Related
 
 - [Automations](/automation/cron-jobs) — precise scheduling and one-shot reminders
-- [IMAP email trigger](/automation/imap) — sender-gated inbound email and isolated reader sessions
+- [IMAP email trigger](https://github.com/openclaw/openclaw/blob/main/docs/automation/imap.md) — sender-gated inbound email and isolated reader sessions
 - [Hooks](/automation/hooks) — event-driven lifecycle scripts
 - [Plugin hooks](/plugins/hooks) — in-process tool, prompt, message, and lifecycle hooks
 - [Standing Orders](/automation/standing-orders) — persistent agent instructions

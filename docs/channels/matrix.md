@@ -8,86 +8,86 @@ title: "Matrix"
 
 Matrix is a downloadable channel plugin (`@openclaw/matrix`) built on the official `matrix-js-sdk`. It supports DMs, rooms, threads, media, reactions, polls, location, and E2EE.
 
-Node remains the recommended runtime. Matrix also accepts the [opt-in Bun runtime](/install/bun); E2EE requires the Matrix SDK's native crypto bindings to be available for your platform.
+Node remains the recommended runtime. Matrix also accepts the [opt-in Bun runtime](https://github.com/openclaw/openclaw/blob/main/docs/install/bun.md); E2EE requires the Matrix SDK's native crypto bindings to be available for your platform.
 
 <CardGroup cols={3}>
-  <Card title="Setup" icon="download" href="/channels/matrix/setup">
+  <Card title="Setup" icon="download" href="https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/setup.md">
     Install the plugin and connect a homeserver account.
   </Card>
-  <Card title="Encryption" icon="lock" href="/channels/matrix/encryption">
+  <Card title="Encryption" icon="lock" href="https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/encryption.md">
     Enable E2EE and verify the gateway device.
   </Card>
-  <Card title="Matrix migration" icon="arrows-rotate" href="/channels/matrix-migration">
+  <Card title="Matrix migration" icon="arrows-rotate" href="https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix-migration.md">
     Encrypted-state recovery limits and the upgrade flow.
   </Card>
 </CardGroup>
 
 ## What each page covers
 
-- [Matrix setup](/channels/matrix/setup) — install the plugin, point it at a homeserver, choose auth, and control invites and allowlists.
-- [Matrix access control](/channels/matrix/access-control) — DM and room policy, allowlists, bot-to-bot traffic, context visibility, and command authorization.
-- [Matrix message behavior](/channels/matrix/messaging) — streaming previews, inbound voice-note transcription, and reactions.
-- [Matrix rich messages and approvals](/channels/matrix/rich-messages) — structured reply controls, approval event metadata, and exec approval prompts.
-- [Matrix encryption and verification](/channels/matrix/encryption) — E2EE setup, device verification, cross-signing repair, room-key backup, and crypto-store layout.
-- [Matrix threads and sessions](/channels/matrix/threads-and-sessions) — session routing, reply threading, ACP conversation bindings, and room history context.
-- [Matrix accounts and homeservers](/channels/matrix/accounts-and-homeservers) — multi-account layout, private/LAN homeservers, proxies, profiles, direct-room repair, and target resolution.
+- [Matrix setup](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/setup.md) — install the plugin, point it at a homeserver, choose auth, and control invites and allowlists.
+- [Matrix access control](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/access-control.md) — DM and room policy, allowlists, bot-to-bot traffic, context visibility, and command authorization.
+- [Matrix message behavior](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/messaging.md) — streaming previews, inbound voice-note transcription, and reactions.
+- [Matrix rich messages and approvals](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/rich-messages.md) — structured reply controls, approval event metadata, and exec approval prompts.
+- [Matrix encryption and verification](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/encryption.md) — E2EE setup, device verification, cross-signing repair, room-key backup, and crypto-store layout.
+- [Matrix threads and sessions](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/threads-and-sessions.md) — session routing, reply threading, ACP conversation bindings, and room history context.
+- [Matrix accounts and homeservers](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/accounts-and-homeservers.md) — multi-account layout, private/LAN homeservers, proxies, profiles, direct-room repair, and target resolution.
 
 ## Where each section moved
 
 Every section heading from the previous single-page version keeps its anchor here, so an existing link such as `/channels/matrix#streaming-previews` still resolves. Each entry points at the page that now holds the content.
 
-- <a id="install" />[Install](/channels/matrix/setup#install)
-- <a id="setup" />[Setup](/channels/matrix/setup#setup)
-- <a id="interactive-setup" />[Interactive setup](/channels/matrix/setup#interactive-setup)
-- <a id="minimal-config" />[Minimal config](/channels/matrix/setup#minimal-config)
-- <a id="auto-join" />[Auto-join](/channels/matrix/setup#auto-join)
-- <a id="group-join-introductions" />[Group join introductions](/channels/matrix/setup#group-join-introductions)
-- <a id="allowlist-target-formats" />[Allowlist target formats](/channels/matrix/setup#allowlist-target-formats)
-- <a id="account-id-normalization" />[Account ID normalization](/channels/matrix/setup#account-id-normalization)
-- <a id="cached-credentials" />[Cached credentials](/channels/matrix/setup#cached-credentials)
-- <a id="environment-variables" />[Environment variables](/channels/matrix/setup#environment-variables)
-- <a id="configuration-example" />[Configuration example](/channels/matrix/setup#configuration-example)
-- <a id="streaming-previews" />[Streaming previews](/channels/matrix/messaging#streaming-previews)
-- <a id="voice-messages" />[Voice messages](/channels/matrix/messaging#voice-messages)
-- <a id="reply-controls-and-presentations" />[Reply controls and presentations](/channels/matrix/rich-messages#reply-controls-and-presentations)
-- <a id="approval-metadata" />[Approval metadata](/channels/matrix/rich-messages#approval-metadata)
-- <a id="self-hosted-push-rules-for-quiet-finalized-previews" />[Self-hosted push rules for quiet finalized previews](/channels/matrix/rich-messages#self-hosted-push-rules-for-quiet-finalized-previews)
-- <a id="bot-to-bot-rooms" />[Bot-to-bot rooms](/channels/matrix/access-control#bot-to-bot-rooms)
-- <a id="encryption-and-verification" />[Encryption and verification](/channels/matrix/encryption#encryption-and-verification)
-- <a id="enable-encryption" />[Enable encryption](/channels/matrix/encryption#enable-encryption)
-- <a id="status-and-trust-signals" />[Status and trust signals](/channels/matrix/encryption#status-and-trust-signals)
-- <a id="verify-this-device-with-a-recovery-key" />[Verify this device with a recovery key](/channels/matrix/encryption#verify-this-device-with-a-recovery-key)
-- <a id="bootstrap-or-repair-cross-signing" />[Bootstrap or repair cross-signing](/channels/matrix/encryption#bootstrap-or-repair-cross-signing)
-- <a id="room-key-backup" />[Room-key backup](/channels/matrix/encryption#room-key-backup)
-- <a id="listing%2C-requesting%2C-and-responding-to-verifications" />[Listing, requesting, and responding to verifications](/channels/matrix/encryption#listing%2C-requesting%2C-and-responding-to-verifications)
-- <a id="multi-account-notes" />[Multi-account notes](/channels/matrix/encryption#multi-account-notes)
-- <a id="profile-management" />[Profile management](/channels/matrix/accounts-and-homeservers#profile-management)
-- <a id="threads" />[Threads](/channels/matrix/threads-and-sessions#threads)
-- <a id="session-routing-(sessionscope)" />[Session routing (`sessionScope`)](</channels/matrix/threads-and-sessions#session-routing-(sessionscope)>)
-- <a id="reply-threading-(threadreplies)" />[Reply threading (`threadReplies`)](</channels/matrix/threads-and-sessions#reply-threading-(threadreplies)>)
-- <a id="thread-inheritance-and-slash-commands" />[Thread inheritance and slash commands](/channels/matrix/threads-and-sessions#thread-inheritance-and-slash-commands)
-- <a id="acp-conversation-bindings" />[ACP conversation bindings](/channels/matrix/threads-and-sessions#acp-conversation-bindings)
-- <a id="thread-binding-config" />[Thread binding config](/channels/matrix/threads-and-sessions#thread-binding-config)
-- <a id="reactions" />[Reactions](/channels/matrix/messaging#reactions)
-- <a id="history-context" />[History context](/channels/matrix/threads-and-sessions#history-context)
-- <a id="context-visibility" />[Context visibility](/channels/matrix/access-control#context-visibility)
-- <a id="dm-and-room-policy" />[DM and room policy](/channels/matrix/access-control#dm-and-room-policy)
-- <a id="direct-room-repair" />[Direct room repair](/channels/matrix/accounts-and-homeservers#direct-room-repair)
-- <a id="exec-approvals" />[Exec approvals](/channels/matrix/rich-messages#exec-approvals)
-- <a id="slash-commands" />[Slash commands](/channels/matrix/access-control#slash-commands)
-- <a id="multi-account" />[Multi-account](/channels/matrix/accounts-and-homeservers#multi-account)
-- <a id="private%2Flan-homeservers" />[Private/LAN homeservers](/channels/matrix/accounts-and-homeservers#private%2Flan-homeservers)
-- <a id="proxying-matrix-traffic" />[Proxying Matrix traffic](/channels/matrix/accounts-and-homeservers#proxying-matrix-traffic)
-- <a id="target-resolution" />[Target resolution](/channels/matrix/accounts-and-homeservers#target-resolution)
-- <a id="listing-requesting-and-responding-to-verifications" />[Listing, requesting, and responding to verifications](/channels/matrix/encryption#listing-requesting-and-responding-to-verifications)
-- <a id="session-routing-sessionscope" />[Session routing (`sessionScope`)](/channels/matrix/threads-and-sessions#session-routing-sessionscope)
-- <a id="reply-threading-threadreplies" />[Reply threading (`threadReplies`)](/channels/matrix/threads-and-sessions#reply-threading-threadreplies)
-- <a id="private/lan-homeservers" />[Private/LAN homeservers](/channels/matrix/accounts-and-homeservers#private/lan-homeservers)
-- <a id="startup-behavior" />[Startup behavior](/channels/matrix/encryption#startup-behavior)
-- <a id="verification-notices" />[Verification notices](/channels/matrix/encryption#verification-notices)
-- <a id="deleted-or-invalid-matrix-device" />[Deleted or invalid Matrix device](/channels/matrix/encryption#deleted-or-invalid-matrix-device)
-- <a id="device-hygiene" />[Device hygiene](/channels/matrix/encryption#device-hygiene)
-- <a id="crypto-store" />[Crypto store](/channels/matrix/encryption#crypto-store)
+- <a id="install" />[Install](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/setup.md#install)
+- <a id="setup" />[Setup](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/setup.md#setup)
+- <a id="interactive-setup" />[Interactive setup](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/setup.md#interactive-setup)
+- <a id="minimal-config" />[Minimal config](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/setup.md#minimal-config)
+- <a id="auto-join" />[Auto-join](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/setup.md#auto-join)
+- <a id="group-join-introductions" />[Group join introductions](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/setup.md#group-join-introductions)
+- <a id="allowlist-target-formats" />[Allowlist target formats](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/setup.md#allowlist-target-formats)
+- <a id="account-id-normalization" />[Account ID normalization](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/setup.md#account-id-normalization)
+- <a id="cached-credentials" />[Cached credentials](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/setup.md#cached-credentials)
+- <a id="environment-variables" />[Environment variables](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/setup.md#environment-variables)
+- <a id="configuration-example" />[Configuration example](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/setup.md#configuration-example)
+- <a id="streaming-previews" />[Streaming previews](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/messaging.md#streaming-previews)
+- <a id="voice-messages" />[Voice messages](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/messaging.md#voice-messages)
+- <a id="reply-controls-and-presentations" />[Reply controls and presentations](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/rich-messages.md#reply-controls-and-presentations)
+- <a id="approval-metadata" />[Approval metadata](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/rich-messages.md#approval-metadata)
+- <a id="self-hosted-push-rules-for-quiet-finalized-previews" />[Self-hosted push rules for quiet finalized previews](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/rich-messages.md#self-hosted-push-rules-for-quiet-finalized-previews)
+- <a id="bot-to-bot-rooms" />[Bot-to-bot rooms](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/access-control.md#bot-to-bot-rooms)
+- <a id="encryption-and-verification" />[Encryption and verification](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/encryption.md#encryption-and-verification)
+- <a id="enable-encryption" />[Enable encryption](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/encryption.md#enable-encryption)
+- <a id="status-and-trust-signals" />[Status and trust signals](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/encryption.md#status-and-trust-signals)
+- <a id="verify-this-device-with-a-recovery-key" />[Verify this device with a recovery key](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/encryption.md#verify-this-device-with-a-recovery-key)
+- <a id="bootstrap-or-repair-cross-signing" />[Bootstrap or repair cross-signing](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/encryption.md#bootstrap-or-repair-cross-signing)
+- <a id="room-key-backup" />[Room-key backup](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/encryption.md#room-key-backup)
+- <a id="listing%2C-requesting%2C-and-responding-to-verifications" />[Listing, requesting, and responding to verifications](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/encryption.md#listing%2C-requesting%2C-and-responding-to-verifications)
+- <a id="multi-account-notes" />[Multi-account notes](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/encryption.md#multi-account-notes)
+- <a id="profile-management" />[Profile management](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/accounts-and-homeservers.md#profile-management)
+- <a id="threads" />[Threads](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/threads-and-sessions.md#threads)
+- <a id="session-routing-(sessionscope)" />[Session routing (`sessionScope`)](<https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/threads-and-sessions.md#session-routing-(sessionscope)>)
+- <a id="reply-threading-(threadreplies)" />[Reply threading (`threadReplies`)](<https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/threads-and-sessions.md#reply-threading-(threadreplies)>)
+- <a id="thread-inheritance-and-slash-commands" />[Thread inheritance and slash commands](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/threads-and-sessions.md#thread-inheritance-and-slash-commands)
+- <a id="acp-conversation-bindings" />[ACP conversation bindings](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/threads-and-sessions.md#acp-conversation-bindings)
+- <a id="thread-binding-config" />[Thread binding config](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/threads-and-sessions.md#thread-binding-config)
+- <a id="reactions" />[Reactions](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/messaging.md#reactions)
+- <a id="history-context" />[History context](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/threads-and-sessions.md#history-context)
+- <a id="context-visibility" />[Context visibility](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/access-control.md#context-visibility)
+- <a id="dm-and-room-policy" />[DM and room policy](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/access-control.md#dm-and-room-policy)
+- <a id="direct-room-repair" />[Direct room repair](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/accounts-and-homeservers.md#direct-room-repair)
+- <a id="exec-approvals" />[Exec approvals](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/rich-messages.md#exec-approvals)
+- <a id="slash-commands" />[Slash commands](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/access-control.md#slash-commands)
+- <a id="multi-account" />[Multi-account](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/accounts-and-homeservers.md#multi-account)
+- <a id="private%2Flan-homeservers" />[Private/LAN homeservers](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/accounts-and-homeservers.md#private%2Flan-homeservers)
+- <a id="proxying-matrix-traffic" />[Proxying Matrix traffic](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/accounts-and-homeservers.md#proxying-matrix-traffic)
+- <a id="target-resolution" />[Target resolution](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/accounts-and-homeservers.md#target-resolution)
+- <a id="listing-requesting-and-responding-to-verifications" />[Listing, requesting, and responding to verifications](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/encryption.md#listing-requesting-and-responding-to-verifications)
+- <a id="session-routing-sessionscope" />[Session routing (`sessionScope`)](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/threads-and-sessions.md#session-routing-sessionscope)
+- <a id="reply-threading-threadreplies" />[Reply threading (`threadReplies`)](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/threads-and-sessions.md#reply-threading-threadreplies)
+- <a id="private/lan-homeservers" />[Private/LAN homeservers](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/accounts-and-homeservers.md#private/lan-homeservers)
+- <a id="startup-behavior" />[Startup behavior](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/encryption.md#startup-behavior)
+- <a id="verification-notices" />[Verification notices](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/encryption.md#verification-notices)
+- <a id="deleted-or-invalid-matrix-device" />[Deleted or invalid Matrix device](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/encryption.md#deleted-or-invalid-matrix-device)
+- <a id="device-hygiene" />[Device hygiene](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/encryption.md#device-hygiene)
+- <a id="crypto-store" />[Crypto store](https://github.com/openclaw/openclaw/blob/main/docs/channels/matrix/encryption.md#crypto-store)
 
 ## Configuration reference
 
@@ -183,5 +183,5 @@ Room allowlist keys (`groups`, legacy `rooms`) should be room IDs or aliases. Pl
 - [Channels Overview](/channels) - all supported channels
 - [Pairing](/channels/pairing) - DM authentication and pairing flow
 - [Groups](/channels/groups) - group chat behavior and mention gating
-- [Channel routing](/channels/channel-routing) - session routing for messages
+- [Channel routing](https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md) - session routing for messages
 - [Security](/gateway/security) - access model and hardening

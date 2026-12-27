@@ -25,7 +25,7 @@ Plugins can also register internal hooks with `api.registerHook(...)`. That is
 not the typed API: registering an underscore name such as `before_tool_call`
 there produces a warning, and the typed runner never invokes that registration.
 Use `api.on(...)` for every hook in the [hook
-catalog](/plugins/hooks/reference#hook-catalog).
+catalog](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/reference.md#hook-catalog).
 
 ## Quick start
 
@@ -131,7 +131,7 @@ reload mode, hook policy changes hot-reload the existing plugin runtime.
 - `session_end` remains available as a metadata-only lifecycle hook without
   that grant. Its bounded `ctx.endedTranscript` reader is available only when
   the effective conversation-access policy allows it; see the
-  [session lifecycle contract](/plugins/hooks/reference#hook-catalog).
+  [session lifecycle contract](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/reference.md#hook-catalog).
 - `allowPromptInjection: false` blocks `agent_turn_prepare`,
   `before_prompt_build`, `heartbeat_prompt_contribution`, and durable next-turn
   injections. It defaults to allowed, but does not grant conversation access.
@@ -227,44 +227,44 @@ resolve here.
 
 ### Hook reference
 
-[Hook reference](/plugins/hooks/reference) — Registration rules, execution contracts, per-handler budgets, and the complete typed hook catalog.
+[Hook reference](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/reference.md) — Registration rules, execution contracts, per-handler budgets, and the complete typed hook catalog.
 
-- <a id="registration-and-execution"></a>[Registration and execution](/plugins/hooks/reference#registration-and-execution)
-- <a id="hook-catalog"></a>[Hook catalog](/plugins/hooks/reference#hook-catalog)
-- <a id="skill-lifecycle-and-evaluation"></a>[Skill lifecycle](/plugins/hooks/reference#skill-lifecycle)
-- <a id="channel-pairing-requests"></a>[Channel pairing requests](/plugins/hooks/reference#channel-pairing-requests)
+- <a id="registration-and-execution"></a>[Registration and execution](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/reference.md#registration-and-execution)
+- <a id="hook-catalog"></a>[Hook catalog](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/reference.md#hook-catalog)
+- <a id="skill-lifecycle-and-evaluation"></a>[Skill lifecycle](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/reference.md#skill-lifecycle)
+- <a id="channel-pairing-requests"></a>[Channel pairing requests](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/reference.md#channel-pairing-requests)
 
 ### Tool call policy hooks
 
-[Tool call policy hooks](/plugins/hooks/tool-policy) — Parameter rewrites, blocks, approvals, exec environment contributions, and transcript persistence.
+[Tool call policy hooks](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/tool-policy.md) — Parameter rewrites, blocks, approvals, exec environment contributions, and transcript persistence.
 
-- <a id="tool-call-policy"></a>[Tool call policy](/plugins/hooks/tool-policy#tool-call-policy)
-- <a id="sender-aware-policy-in-one-file"></a>[Sender-aware policy in one file](/plugins/hooks/tool-policy#sender-aware-policy-in-one-file)
-- <a id="exec-environment-hook"></a>[Exec environment hook](/plugins/hooks/tool-policy#exec-environment-hook)
-- <a id="tool-result-persistence"></a>[Tool result persistence](/plugins/hooks/tool-policy#tool-result-persistence)
+- <a id="tool-call-policy"></a>[Tool call policy](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/tool-policy.md#tool-call-policy)
+- <a id="sender-aware-policy-in-one-file"></a>[Sender-aware policy in one file](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/tool-policy.md#sender-aware-policy-in-one-file)
+- <a id="exec-environment-hook"></a>[Exec environment hook](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/tool-policy.md#exec-environment-hook)
+- <a id="tool-result-persistence"></a>[Tool result persistence](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/tool-policy.md#tool-result-persistence)
 
 ### Prompt and session hooks
 
-[Prompt and session hooks](/plugins/hooks/prompt-and-session) — Model resolution, prompt construction, finalization, and durable plugin-owned session state.
+[Prompt and session hooks](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/prompt-and-session.md) — Model resolution, prompt construction, finalization, and durable plugin-owned session state.
 
-- <a id="debug-runtime-hooks"></a>[Debug runtime hooks](/plugins/hooks/prompt-and-session#debug-runtime-hooks)
-- <a id="prompt-and-model-hooks"></a>[Prompt and model hooks](/plugins/hooks/prompt-and-session#prompt-and-model-hooks)
-- <a id="authorized-prompt-enrichment"></a>[Authorized prompt enrichment](/plugins/hooks/prompt-and-session#authorized-prompt-enrichment)
-- <a id="session-extensions-and-next-turn-injections"></a>[Session extensions and next-turn injections](/plugins/hooks/prompt-and-session#session-extensions-and-next-turn-injections)
+- <a id="debug-runtime-hooks"></a>[Debug runtime hooks](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/prompt-and-session.md#debug-runtime-hooks)
+- <a id="prompt-and-model-hooks"></a>[Prompt and model hooks](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/prompt-and-session.md#prompt-and-model-hooks)
+- <a id="authorized-prompt-enrichment"></a>[Authorized prompt enrichment](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/prompt-and-session.md#authorized-prompt-enrichment)
+- <a id="session-extensions-and-next-turn-injections"></a>[Session extensions and next-turn injections](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/prompt-and-session.md#session-extensions-and-next-turn-injections)
 
 ### Message and delivery hooks
 
-[Message and delivery hooks](/plugins/hooks/messages) — Inbound interception, reply takeover, and outbound delivery policy.
+[Message and delivery hooks](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/messages.md) — Inbound interception, reply takeover, and outbound delivery policy.
 
-- <a id="message-hooks"></a>[Message hooks](/plugins/hooks/messages#message-hooks)
+- <a id="message-hooks"></a>[Message hooks](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/messages.md#message-hooks)
 
 ### Gateway and install lifecycle hooks
 
-[Gateway and install lifecycle hooks](/plugins/hooks/lifecycle) — Install-time checks, Gateway service lifecycle, and safe external cron projection.
+[Gateway and install lifecycle hooks](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/lifecycle.md) — Install-time checks, Gateway service lifecycle, and safe external cron projection.
 
-- <a id="install-hooks"></a>[Install hooks](/plugins/hooks/lifecycle#install-hooks)
-- <a id="gateway-lifecycle"></a>[Gateway lifecycle](/plugins/hooks/lifecycle#gateway-lifecycle)
-- <a id="safe-external-cron-projection"></a>[Safe external cron projection](/plugins/hooks/lifecycle#safe-external-cron-projection)
+- <a id="install-hooks"></a>[Install hooks](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/lifecycle.md#install-hooks)
+- <a id="gateway-lifecycle"></a>[Gateway lifecycle](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/lifecycle.md#gateway-lifecycle)
+- <a id="safe-external-cron-projection"></a>[Safe external cron projection](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/lifecycle.md#safe-external-cron-projection)
 
 ## Related
 

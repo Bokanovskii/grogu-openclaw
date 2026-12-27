@@ -55,7 +55,7 @@ plugins.
 `openclaw/plugin-sdk/discord` and `openclaw/plugin-sdk/telegram-account` were
 removed with explicit SDK-owner approval on October 2, 2026. Use injected runtime
 helpers and generic channel SDK subpaths; see the
-[migration mappings](/plugins/sdk-migration/import-paths#removed-command-and-channel-facades)
+[migration mappings](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/import-paths.md#removed-command-and-channel-facades)
 before upgrading plugins that still import these facades.
 </Warning>
 

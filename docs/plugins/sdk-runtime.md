@@ -42,44 +42,44 @@ containment. The same ID is advertised in Gateway `hello-ok.features.capabilitie
 
 ## What each page covers
 
-- [Config and utilities](/plugins/sdk-runtime/config-and-utilities) — runtime config reads and writes, plus the shared process, error, and model-picker utilities.
-- [Agent and sessions](/plugins/sdk-runtime/agent) — agent identity, directories, session store, transcripts, and sandbox authority.
-- [Model helpers](/plugins/sdk-runtime/models) — host-owned completions, model-selection policy, and provider auth resolution.
-- [Background work](/plugins/sdk-runtime/background-work) — hook agent turns, subagent runs, and native harness completion delivery.
-- [Gateway and nodes](/plugins/sdk-runtime/gateway-and-nodes) — in-process Gateway requests, bounded session facts through `gateway.readSessionFacts`, paired node invocation, and Gateway service events.
-- [Media helpers](/plugins/sdk-runtime/media) — speech, media understanding, image/video/music generation, web search, and media utilities.
-- [State and system](/plugins/sdk-runtime/state-and-system) — config snapshot, SQLite-backed plugin state, system utilities, events, and logging.
-- [Channel helpers](/plugins/sdk-runtime/channel) — channel-specific runtime helper groups for chunking, routing, pairing, media, and mentions.
+- [Config and utilities](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/config-and-utilities.md) — runtime config reads and writes, plus the shared process, error, and model-picker utilities.
+- [Agent and sessions](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/agent.md) — agent identity, directories, session store, transcripts, and sandbox authority.
+- [Model helpers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/models.md) — host-owned completions, model-selection policy, and provider auth resolution.
+- [Background work](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/background-work.md) — hook agent turns, subagent runs, and native harness completion delivery.
+- [Gateway and nodes](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/gateway-and-nodes.md) — in-process Gateway requests, bounded session facts through `gateway.readSessionFacts`, paired node invocation, and Gateway service events.
+- [Media helpers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/media.md) — speech, media understanding, image/video/music generation, web search, and media utilities.
+- [State and system](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/state-and-system.md) — config snapshot, SQLite-backed plugin state, system utilities, events, and logging.
+- [Channel helpers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/channel.md) — channel-specific runtime helper groups for chunking, routing, pairing, media, and mentions.
 
 ## Runtime namespaces
 
 Every `api.runtime` namespace and the page that documents it.
 
-| Namespace                        | Page                                                                            |
-| -------------------------------- | ------------------------------------------------------------------------------- |
-| `api.runtime.agent`              | [Agent and sessions](/plugins/sdk-runtime/agent#api-runtime-agent)              |
-| `api.runtime.agent.defaults`     | [Agent and sessions](/plugins/sdk-runtime/agent#api-runtime-agent-defaults)     |
-| `api.runtime.llm`                | [Model helpers](/plugins/sdk-runtime/models#api-runtime-llm)                    |
-| `api.runtime.gateway`            | [Gateway and nodes](/plugins/sdk-runtime/gateway-and-nodes#api-runtime-gateway) |
-| `api.runtime.hooks`              | [Background work](/plugins/sdk-runtime/background-work#api-runtime-hooks)       |
-| `api.runtime.subagent`           | [Background work](/plugins/sdk-runtime/background-work#api-runtime-subagent)    |
-| `api.runtime.sandbox`            | [Agent and sessions](/plugins/sdk-runtime/agent#api-runtime-sandbox)            |
-| `api.runtime.nodes`              | [Gateway and nodes](/plugins/sdk-runtime/gateway-and-nodes#api-runtime-nodes)   |
-| `api.runtime.tts`                | [Media helpers](/plugins/sdk-runtime/media#api-runtime-tts)                     |
-| `api.runtime.mediaUnderstanding` | [Media helpers](/plugins/sdk-runtime/media#api-runtime-mediaunderstanding)      |
-| `api.runtime.imageGeneration`    | [Media helpers](/plugins/sdk-runtime/media#api-runtime-imagegeneration)         |
-| `api.runtime.videoGeneration`    | [Media helpers](/plugins/sdk-runtime/media#api-runtime-videogeneration)         |
-| `api.runtime.musicGeneration`    | [Media helpers](/plugins/sdk-runtime/media#api-runtime-musicgeneration)         |
-| `api.runtime.webSearch`          | [Media helpers](/plugins/sdk-runtime/media#api-runtime-websearch)               |
-| `api.runtime.media`              | [Media helpers](/plugins/sdk-runtime/media#api-runtime-media)                   |
-| `api.runtime.config`             | [State and system](/plugins/sdk-runtime/state-and-system#api-runtime-config)    |
-| `api.runtime.system`             | [State and system](/plugins/sdk-runtime/state-and-system#api-runtime-system)    |
-| `api.runtime.events`             | [State and system](/plugins/sdk-runtime/state-and-system#api-runtime-events)    |
-| `api.runtime.logging`            | [State and system](/plugins/sdk-runtime/state-and-system#api-runtime-logging)   |
-| `api.runtime.modelConfig`        | [Model helpers](/plugins/sdk-runtime/models#api-runtime-modelconfig)            |
-| `api.runtime.modelAuth`          | [Model helpers](/plugins/sdk-runtime/models#api-runtime-modelauth)              |
-| `api.runtime.state`              | [State and system](/plugins/sdk-runtime/state-and-system#api-runtime-state)     |
-| `api.runtime.channel`            | [Channel helpers](/plugins/sdk-runtime/channel#api-runtime-channel)             |
+| Namespace                        | Page                                                                                                                                  |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `api.runtime.agent`              | [Agent and sessions](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/agent.md#api-runtime-agent)              |
+| `api.runtime.agent.defaults`     | [Agent and sessions](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/agent.md#api-runtime-agent-defaults)     |
+| `api.runtime.llm`                | [Model helpers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/models.md#api-runtime-llm)                    |
+| `api.runtime.gateway`            | [Gateway and nodes](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/gateway-and-nodes.md#api-runtime-gateway) |
+| `api.runtime.hooks`              | [Background work](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/background-work.md#api-runtime-hooks)       |
+| `api.runtime.subagent`           | [Background work](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/background-work.md#api-runtime-subagent)    |
+| `api.runtime.sandbox`            | [Agent and sessions](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/agent.md#api-runtime-sandbox)            |
+| `api.runtime.nodes`              | [Gateway and nodes](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/gateway-and-nodes.md#api-runtime-nodes)   |
+| `api.runtime.tts`                | [Media helpers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/media.md#api-runtime-tts)                     |
+| `api.runtime.mediaUnderstanding` | [Media helpers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/media.md#api-runtime-mediaunderstanding)      |
+| `api.runtime.imageGeneration`    | [Media helpers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/media.md#api-runtime-imagegeneration)         |
+| `api.runtime.videoGeneration`    | [Media helpers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/media.md#api-runtime-videogeneration)         |
+| `api.runtime.musicGeneration`    | [Media helpers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/media.md#api-runtime-musicgeneration)         |
+| `api.runtime.webSearch`          | [Media helpers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/media.md#api-runtime-websearch)               |
+| `api.runtime.media`              | [Media helpers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/media.md#api-runtime-media)                   |
+| `api.runtime.config`             | [State and system](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/state-and-system.md#api-runtime-config)    |
+| `api.runtime.system`             | [State and system](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/state-and-system.md#api-runtime-system)    |
+| `api.runtime.events`             | [State and system](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/state-and-system.md#api-runtime-events)    |
+| `api.runtime.logging`            | [State and system](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/state-and-system.md#api-runtime-logging)   |
+| `api.runtime.modelConfig`        | [Model helpers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/models.md#api-runtime-modelconfig)            |
+| `api.runtime.modelAuth`          | [Model helpers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/models.md#api-runtime-modelauth)              |
+| `api.runtime.state`              | [State and system](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/state-and-system.md#api-runtime-state)     |
+| `api.runtime.channel`            | [Channel helpers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/channel.md#api-runtime-channel)             |
 
 ## Storing runtime references
 
@@ -152,7 +152,7 @@ runtime handle.
 
 OpenClaw admits native plugins when it loads and registers them, using the
 existing [manifest validation](/plugins/manifest) and
-[load policy](/plugins/architecture-internals/load-pipeline). Every loaded native
+[load policy](https://github.com/openclaw/openclaw/blob/main/docs/plugins/architecture-internals/load-pipeline.md). Every loaded native
 plugin uses the same value contract: hook results, tool results, and stream
 events cross by reference. The plugin boundary does not copy, freeze,
 deep-inspect, or attach lazy readers to these values.
@@ -190,7 +190,7 @@ iterator cannot acquire fresh authority after its owner closes.
 Native plugins execute in the Gateway process and are not sandboxed. Provenance
 diagnostics and capability-specific trust requirements, such as hook agent turns
 and Gateway scope elevation, still apply. Every loaded plugin can
-use its own [state and ingress queues](/plugins/sdk-runtime/state-and-system#api-runtime-state),
+use its own [state and ingress queues](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/state-and-system.md#api-runtime-state),
 regardless of provenance. `plugins.allow` permits loading without verifying source provenance. These
 load-time facts belong to the instance until the plugin owner replaces it through
 restart or an explicit reload or installation operation.
@@ -307,7 +307,7 @@ unambiguous admitting Gateway owner, turns keep their discovery registrations.
 
 SDK helpers that return bare results retain their resources until the owning
 host closes. Callers do not need to dispose those results; see
-[Prepared simple completions](/plugins/sdk-runtime/models#prepared-simple-completions).
+[Prepared simple completions](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/models.md#prepared-simple-completions).
 
 First-party bounded persistence sequences retain their original agent executor
 before asynchronous preparation and release it after publication cleanup. The
@@ -499,34 +499,34 @@ Beyond `api.runtime`, the API object also provides:
 
 Every section heading and namespace anchor from the previous single-page version keeps its anchor here, so an existing link such as `/plugins/sdk-runtime#api-runtime-subagent` still resolves. Each entry points at the page that now holds the content.
 
-- <a id="config-loading-and-writes" />[Config loading and writes](/plugins/sdk-runtime/config-and-utilities#config-loading-and-writes)
-- <a id="reusable-runtime-utilities" />[Reusable runtime utilities](/plugins/sdk-runtime/config-and-utilities#reusable-runtime-utilities)
-- <a id="stage-timing-diagnostics" />[Stage timing diagnostics](/plugins/sdk-runtime/config-and-utilities#stage-timing-diagnostics)
-- <a id="plugin-command-runtime-helpers" />[Plugin command runtime helpers](/plugins/sdk-runtime/agent#plugin-command-runtime-helpers)
-- <a id="gateway-service-events" />[Gateway service events](/plugins/sdk-runtime/gateway-and-nodes#gateway-service-events)
-- <a id="api-runtime-agent" />[`api.runtime.agent`](/plugins/sdk-runtime/agent#api-runtime-agent)
-- <a id="api-runtime-agent-defaults" />[`api.runtime.agent.defaults`](/plugins/sdk-runtime/agent#api-runtime-agent-defaults)
-- <a id="api-runtime-llm" />[`api.runtime.llm`](/plugins/sdk-runtime/models#api-runtime-llm)
-- <a id="api-runtime-gateway" />[`api.runtime.gateway`](/plugins/sdk-runtime/gateway-and-nodes#api-runtime-gateway)
-- <a id="api-runtime-hooks" />[`api.runtime.hooks`](/plugins/sdk-runtime/background-work#api-runtime-hooks)
-- <a id="api-runtime-subagent" />[`api.runtime.subagent`](/plugins/sdk-runtime/background-work#api-runtime-subagent)
-- <a id="api-runtime-sandbox" />[`api.runtime.sandbox`](/plugins/sdk-runtime/agent#api-runtime-sandbox)
-- <a id="api-runtime-nodes" />[`api.runtime.nodes`](/plugins/sdk-runtime/gateway-and-nodes#api-runtime-nodes)
-- <a id="api-runtime-tts" />[`api.runtime.tts`](/plugins/sdk-runtime/media#api-runtime-tts)
-- <a id="api-runtime-mediaunderstanding" />[`api.runtime.mediaUnderstanding`](/plugins/sdk-runtime/media#api-runtime-mediaunderstanding)
-- <a id="api-runtime-imagegeneration" />[`api.runtime.imageGeneration`](/plugins/sdk-runtime/media#api-runtime-imagegeneration)
-- <a id="api-runtime-videogeneration" />[`api.runtime.videoGeneration`](/plugins/sdk-runtime/media#api-runtime-videogeneration)
-- <a id="api-runtime-musicgeneration" />[`api.runtime.musicGeneration`](/plugins/sdk-runtime/media#api-runtime-musicgeneration)
-- <a id="api-runtime-websearch" />[`api.runtime.webSearch`](/plugins/sdk-runtime/media#api-runtime-websearch)
-- <a id="api-runtime-media" />[`api.runtime.media`](/plugins/sdk-runtime/media#api-runtime-media)
-- <a id="api-runtime-config" />[`api.runtime.config`](/plugins/sdk-runtime/state-and-system#api-runtime-config)
-- <a id="api-runtime-system" />[`api.runtime.system`](/plugins/sdk-runtime/state-and-system#api-runtime-system)
-- <a id="api-runtime-events" />[`api.runtime.events`](/plugins/sdk-runtime/state-and-system#api-runtime-events)
-- <a id="api-runtime-logging" />[`api.runtime.logging`](/plugins/sdk-runtime/state-and-system#api-runtime-logging)
-- <a id="api-runtime-modelconfig" />[`api.runtime.modelConfig`](/plugins/sdk-runtime/models#api-runtime-modelconfig)
-- <a id="api-runtime-modelauth" />[`api.runtime.modelAuth`](/plugins/sdk-runtime/models#api-runtime-modelauth)
-- <a id="api-runtime-state" />[`api.runtime.state`](/plugins/sdk-runtime/state-and-system#api-runtime-state)
-- <a id="api-runtime-channel" />[`api.runtime.channel`](/plugins/sdk-runtime/channel#api-runtime-channel)
+- <a id="config-loading-and-writes" />[Config loading and writes](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/config-and-utilities.md#config-loading-and-writes)
+- <a id="reusable-runtime-utilities" />[Reusable runtime utilities](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/config-and-utilities.md#reusable-runtime-utilities)
+- <a id="stage-timing-diagnostics" />[Stage timing diagnostics](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/config-and-utilities.md#stage-timing-diagnostics)
+- <a id="plugin-command-runtime-helpers" />[Plugin command runtime helpers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/agent.md#plugin-command-runtime-helpers)
+- <a id="gateway-service-events" />[Gateway service events](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/gateway-and-nodes.md#gateway-service-events)
+- <a id="api-runtime-agent" />[`api.runtime.agent`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/agent.md#api-runtime-agent)
+- <a id="api-runtime-agent-defaults" />[`api.runtime.agent.defaults`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/agent.md#api-runtime-agent-defaults)
+- <a id="api-runtime-llm" />[`api.runtime.llm`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/models.md#api-runtime-llm)
+- <a id="api-runtime-gateway" />[`api.runtime.gateway`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/gateway-and-nodes.md#api-runtime-gateway)
+- <a id="api-runtime-hooks" />[`api.runtime.hooks`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/background-work.md#api-runtime-hooks)
+- <a id="api-runtime-subagent" />[`api.runtime.subagent`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/background-work.md#api-runtime-subagent)
+- <a id="api-runtime-sandbox" />[`api.runtime.sandbox`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/agent.md#api-runtime-sandbox)
+- <a id="api-runtime-nodes" />[`api.runtime.nodes`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/gateway-and-nodes.md#api-runtime-nodes)
+- <a id="api-runtime-tts" />[`api.runtime.tts`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/media.md#api-runtime-tts)
+- <a id="api-runtime-mediaunderstanding" />[`api.runtime.mediaUnderstanding`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/media.md#api-runtime-mediaunderstanding)
+- <a id="api-runtime-imagegeneration" />[`api.runtime.imageGeneration`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/media.md#api-runtime-imagegeneration)
+- <a id="api-runtime-videogeneration" />[`api.runtime.videoGeneration`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/media.md#api-runtime-videogeneration)
+- <a id="api-runtime-musicgeneration" />[`api.runtime.musicGeneration`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/media.md#api-runtime-musicgeneration)
+- <a id="api-runtime-websearch" />[`api.runtime.webSearch`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/media.md#api-runtime-websearch)
+- <a id="api-runtime-media" />[`api.runtime.media`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/media.md#api-runtime-media)
+- <a id="api-runtime-config" />[`api.runtime.config`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/state-and-system.md#api-runtime-config)
+- <a id="api-runtime-system" />[`api.runtime.system`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/state-and-system.md#api-runtime-system)
+- <a id="api-runtime-events" />[`api.runtime.events`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/state-and-system.md#api-runtime-events)
+- <a id="api-runtime-logging" />[`api.runtime.logging`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/state-and-system.md#api-runtime-logging)
+- <a id="api-runtime-modelconfig" />[`api.runtime.modelConfig`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/models.md#api-runtime-modelconfig)
+- <a id="api-runtime-modelauth" />[`api.runtime.modelAuth`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/models.md#api-runtime-modelauth)
+- <a id="api-runtime-state" />[`api.runtime.state`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/state-and-system.md#api-runtime-state)
+- <a id="api-runtime-channel" />[`api.runtime.channel`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/channel.md#api-runtime-channel)
 
 ## Related
 
@@ -543,4 +543,4 @@ for provider selection, lifecycle, failure handling, limits, and diagnostics.
 
 <a id="api-runtime-tasks" />
 
-The former Tasks runtime is no longer available. See [removed Tasks and TaskFlow APIs](/plugins/sdk-migration/removed-surfaces#tasks-and-taskflow-apis-removed) for native-owner alternatives.
+The former Tasks runtime is no longer available. See [removed Tasks and TaskFlow APIs](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#tasks-and-taskflow-apis-removed) for native-owner alternatives.

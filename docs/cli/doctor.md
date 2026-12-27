@@ -44,15 +44,15 @@ Related:
 This page is an index. `openclaw doctor` is documented on seven pages, one per
 reader job. Open the page that matches your task.
 
-| Page                                                                       | Read it when                                                                            |
-| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| [Run doctor](/cli/doctor/running)                                          | Pick a posture, copy a working example, or look up what an option does.                 |
-| [Gateway and service recovery](/cli/doctor/recovery)                       | The Gateway service, remote target, Control UI assets, or Gateway token needs repair.   |
-| [Lint and post-upgrade modes](/cli/doctor/lint)                            | You want read-only findings for a CI gate, or post-upgrade plugin compatibility checks. |
-| [Structured health check contract](/cli/doctor/health-contract)            | You are writing a doctor check or a plugin-backed health check.                         |
-| [Legacy state migration](/cli/doctor/state-migrations)                     | A file-to-SQLite migration is blocked and needs manual reconciliation.                  |
-| [SQLite maintenance and session migration](/cli/doctor/sqlite-maintenance) | You are compacting a database, or importing, validating, or recovering session history. |
-| [Other checks and repairs](/cli/doctor/checks)                             | You want the inventory of every remaining check and repair, from Nix mode to channels.  |
+| Page                                                                                                                             | Read it when                                                                            |
+| -------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| [Run doctor](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/running.md)                                          | Pick a posture, copy a working example, or look up what an option does.                 |
+| [Gateway and service recovery](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/recovery.md)                       | The Gateway service, remote target, Control UI assets, or Gateway token needs repair.   |
+| [Lint and post-upgrade modes](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/lint.md)                            | You want read-only findings for a CI gate, or post-upgrade plugin compatibility checks. |
+| [Structured health check contract](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/health-contract.md)            | You are writing a doctor check or a plugin-backed health check.                         |
+| [Legacy state migration](/cli/doctor/state-migrations)                                                                           | A file-to-SQLite migration is blocked and needs manual reconciliation.                  |
+| [SQLite maintenance and session migration](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/sqlite-maintenance.md) | You are compacting a database, or importing, validating, or recovering session history. |
+| [Other checks and repairs](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/checks.md)                             | You want the inventory of every remaining check and repair, from Nix mode to channels.  |
 
 ## Where each section moved
 
@@ -60,24 +60,24 @@ Every section heading from the previous single-page version keeps its anchor her
 so an existing link such as `/cli/doctor#session-sqlite-migration` still resolves.
 Each entry points at the page that now holds the content.
 
-- <a id="postures" />[Postures](/cli/doctor/running#postures)
-- <a id="gateway-service-recovery" />[Gateway service recovery](/cli/doctor/recovery#gateway-service-recovery)
-- <a id="remote-gateway-recovery" />[Remote Gateway recovery](/cli/doctor/recovery#remote-gateway-recovery)
-- <a id="control-ui-assets" />[Control UI assets](/cli/doctor/recovery#control-ui-assets)
-- <a id="examples" />[Examples](/cli/doctor/running#examples)
-- <a id="options" />[Options](/cli/doctor/running#options)
-- <a id="lint-mode" />[Lint mode](/cli/doctor/lint#lint-mode)
-- <a id="structured-health-checks" />[Structured health checks](/cli/doctor/health-contract#structured-health-checks)
-- <a id="check-selection" />[Check selection](/cli/doctor/lint#check-selection)
-- <a id="post-upgrade-mode" />[Post-upgrade mode](/cli/doctor/lint#post-upgrade-mode)
+- <a id="postures" />[Postures](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/running.md#postures)
+- <a id="gateway-service-recovery" />[Gateway service recovery](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/recovery.md#gateway-service-recovery)
+- <a id="remote-gateway-recovery" />[Remote Gateway recovery](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/recovery.md#remote-gateway-recovery)
+- <a id="control-ui-assets" />[Control UI assets](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/recovery.md#control-ui-assets)
+- <a id="examples" />[Examples](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/running.md#examples)
+- <a id="options" />[Options](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/running.md#options)
+- <a id="lint-mode" />[Lint mode](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/lint.md#lint-mode)
+- <a id="structured-health-checks" />[Structured health checks](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/health-contract.md#structured-health-checks)
+- <a id="check-selection" />[Check selection](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/lint.md#check-selection)
+- <a id="post-upgrade-mode" />[Post-upgrade mode](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/lint.md#post-upgrade-mode)
 - <a id="legacy-state-migration" />[Legacy state migration](/cli/doctor/state-migrations#legacy-state-migration)
-- <a id="shared-state-sqlite-compaction" />[Shared state SQLite compaction](/cli/doctor/sqlite-maintenance#shared-state-sqlite-compaction)
-- <a id="session-sqlite-migration" />[Session SQLite migration](/cli/doctor/sqlite-maintenance#session-sqlite-migration)
-- <a id="downgrading-after-session-sqlite-migration" />[Downgrading After Session SQLite Migration](/cli/doctor/sqlite-maintenance#downgrading-after-session-sqlite-migration)
-- <a id="notes" />[Notes](/cli/doctor/checks#notes)
-- <a id="invalid-gateway-tokens" />[Invalid Gateway tokens](/cli/doctor/recovery#invalid-gateway-tokens)
-- <a id="macos%3A-launchctl-env-overrides" />[macOS: `launchctl` env overrides](/cli/doctor/recovery#macos%3A-launchctl-env-overrides)
-- <a id="macos-launchctl-env-overrides" />[macOS: `launchctl` env overrides](/cli/doctor/recovery#macos-launchctl-env-overrides)
+- <a id="shared-state-sqlite-compaction" />[Shared state SQLite compaction](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/sqlite-maintenance.md#shared-state-sqlite-compaction)
+- <a id="session-sqlite-migration" />[Session SQLite migration](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/sqlite-maintenance.md#session-sqlite-migration)
+- <a id="downgrading-after-session-sqlite-migration" />[Downgrading After Session SQLite Migration](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/sqlite-maintenance.md#downgrading-after-session-sqlite-migration)
+- <a id="notes" />[Notes](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/checks.md#notes)
+- <a id="invalid-gateway-tokens" />[Invalid Gateway tokens](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/recovery.md#invalid-gateway-tokens)
+- <a id="macos%3A-launchctl-env-overrides" />[macOS: `launchctl` env overrides](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/recovery.md#macos%3A-launchctl-env-overrides)
+- <a id="macos-launchctl-env-overrides" />[macOS: `launchctl` env overrides](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/recovery.md#macos-launchctl-env-overrides)
 
 ## Related
 

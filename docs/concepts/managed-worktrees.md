@@ -53,7 +53,7 @@ preparation does not update an already-used session when its lockfile changes.
 Layouts whose pnpm virtual store is outside `node_modules` also use the
 source-only fallback, preserving their ordinary installation contract.
 
-See [Workspace access](/gateway/sandboxing/workspace-access#managed-project-workspaces)
+See [Workspace access](https://github.com/openclaw/openclaw/blob/main/docs/gateway/sandboxing/workspace-access.md#managed-project-workspaces)
 for write policy, reconciliation, and conflict recovery.
 
 The projection binding and pending reconciliation journal are additive SQLite
@@ -221,7 +221,7 @@ Pack consolidation keeps promisor and ordinary packs separate. When a group has 
 
 On Linux, maintenance also removes up to 256 abandoned `tmp_pack_*` files per pass once they are older than 24 hours. An isolated native helper must obtain an exclusive Linux file lease, which detects open users across user IDs and blocks new opens through deletion. It rechecks each file's identity, size, and timestamps before unlinking it. A live user, unsupported filesystem lease, or changed file preserves that temporary file. Other platforms retain temporary packs. Installing an update requires no migration or immediate repack; the next ordinary maintenance pass applies these bounds.
 
-Transient fetch failures, including an incomplete object transfer, retry once after one second within the original fetch timeout. Cancellation and expired workspace authority stop recovery; a second failure surfaces the Git error. See [Retry policy](/concepts/retry#managed-git-operations).
+Transient fetch failures, including an incomplete object transfer, retry once after one second within the original fetch timeout. Cancellation and expired workspace authority stop recovery; a second failure surfaces the Git error. See [Retry policy](https://github.com/openclaw/openclaw/blob/main/docs/concepts/retry.md#managed-git-operations).
 
 If a fetch finds a ref tip in the commit graph but not in the object store,
 OpenClaw attempts one bounded repair before retrying. It prunes only origin
@@ -301,7 +301,7 @@ Native `sessions_spawn` children can use a managed worktree while remaining hidd
 
 Hidden children use the same session worktree preparation and persisted binding as visible sessions. Acceptance does not wait for checkout and setup; the first agent turn waits until the managed workspace is ready. The child stays a native subagent, retaining its completion routing, sandbox policy, run timeout, and cleanup choice. `cleanup: "delete"` uses session deletion to snapshot the checkout before removal; `"keep"` retains it under the normal idle and archive lifecycle. Session lists and the Worktrees page can inspect the recorded worktree without making the child a sidebar session.
 
-For hidden children, `projectId` requires `worktree: true`. Worktree names and base refs also require `worktree: true`. `projectId` and `cwd` are mutually exclusive. `group`, `projectGitUrl`, and cloud placement profiles remain visible-only; ACP does not accept managed-worktree parameters. See [Sub-agent tool parameters](/tools/subagents/tool-reference#tool-parameters).
+For hidden children, `projectId` requires `worktree: true`. Worktree names and base refs also require `worktree: true`. `projectId` and `cwd` are mutually exclusive. `group`, `projectGitUrl`, and cloud placement profiles remain visible-only; ACP does not accept managed-worktree parameters. See [Sub-agent tool parameters](https://github.com/openclaw/openclaw/blob/main/docs/tools/subagents/tool-reference.md#tool-parameters).
 
 For a fresh isolated session without a source repository, call `sessions.create` with `worktree: true` and `worktreeSource: "empty"`. This does not copy the agent workspace or any selected folder. It cannot be combined with `cwd`, project or repository selection, an external catalog, `execNode`, or `worktreeBaseRef`. The Control UI uses this mode for **New workspace** on paired devices and cloud destinations.
 
@@ -723,7 +723,7 @@ field. A partial or lost result is not permission to replay the mutation.
 
 ## Workboard workspaces
 
-The bundled [Workboard plugin](/plugins/workboard) can materialize a card workspace as a managed worktree:
+The bundled [Workboard plugin](https://github.com/openclaw/openclaw/blob/main/docs/plugins/workboard.md) can materialize a card workspace as a managed worktree:
 
 ```json
 {
@@ -747,5 +747,5 @@ For a workspace-bound caller, `path` and the repository root must exactly match 
 
 ## Related
 
-- [Workboard plugin](/plugins/workboard) — cards that materialize a managed worktree
+- [Workboard plugin](https://github.com/openclaw/openclaw/blob/main/docs/plugins/workboard.md) — cards that materialize a managed worktree
 - [Configuration reference](/gateway/config-runtime#worktreeroot) — where `worktreeRoot` is set

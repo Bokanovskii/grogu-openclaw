@@ -310,8 +310,8 @@ reject the turn. The completed result records the runtime that actually ran.
 - [GitHub Copilot agent runtime](/plugins/copilot)
 - [OpenAI](/providers/openai)
 - [Agent harness plugins](/plugins/sdk-agent-harness)
-- [Agent loop](/concepts/agent-loop)
+- [Agent loop](https://github.com/openclaw/openclaw/blob/main/docs/concepts/agent-loop.md)
 - [Models](/concepts/models)
 - [Status](/cli/status)
 - [Code Mode](/tools/code-mode) — an experimental agent-runtime feature with automatic per-model activation
-- [Agent runtime architecture](/agent-runtime-architecture) — code layout, module boundaries, and how the built-in runtime is selected
+- [Agent runtime architecture](https://github.com/openclaw/openclaw/blob/main/docs/agent-runtime-architecture.md) — code layout, module boundaries, and how the built-in runtime is selected

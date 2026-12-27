@@ -127,7 +127,7 @@ openclaw agent --agent editorial-coordinator --message "Research this topic and 
 The coordinator's `subagents.allowAgents` names the three specialist ids and
 `delegationMode` is `"prefer"`. Specialists receive `subagents.allowAgents: []`
 and instructions to return results without further delegation. This does not
-change global delegation defaults or tool policy. See [Team preset](/concepts/multi-agent#team-preset).
+change global delegation defaults or tool policy. See [Team preset](https://github.com/openclaw/openclaw/blob/main/docs/concepts/multi-agent.md#team-preset).
 Delegation remains team wiring in config; the role Claws will carry these
 settings once the separate Claw profile support lands.
 
@@ -165,7 +165,7 @@ Options: `--force`, `--json`.
 - On installations that have not migrated shared auth yet, the legacy owner cannot be deleted. Run `openclaw doctor --fix`; after relocation into shared state SQLite, `main` follows the same deletion rules as any other agent.
 - An agent that owns a session database still used by another configured agent cannot be deleted, even when retaining files. Keep that owner configured; moving shared history to another owner requires a supported migration, which is not currently available.
 - When the Gateway is reachable, deletion routes through the Gateway so config and session-store cleanup share the same writer as runtime traffic. If the configured local Gateway cannot be reached before connecting, the CLI falls back to the offline local path and removes the agent's scheduled jobs transactionally. If local Gateway credentials are unavailable before the CLI can test reachability, deletion still falls back locally but warns that cron cleanup was skipped because a live scheduler may own the store.
-- Deletion removes the agent's bindings but not the channel accounts they routed, and it removes only bindings that target the deleted agent. A surviving account-wide or channel-wide binding to another agent keeps the whole account routing; a surviving peer binding only covers messages from that peer, so messages from other peers on the account can still be left ownerless. If deletion leaves a single configured agent, routing falls back to that sole agent. Unbound traffic is left undispatched when no fallback owner resolves; a configured `agents.defaults.systemAgent.agentId`, retained legacy owner, or caller-supplied owner can still catch it. A channel that keeps inbound messages for retry (Telegram, for example) may deliver a still-queued message after rebinding; see the [routing retry limits](/concepts/multi-agent#routing-rules). To retire the agent's bot as well, remove its channel account before deleting the agent, naming a surviving agent so channel-plugin discovery has a workspace owner: `openclaw channels remove --agent <surviving-agent-id> --channel <channel> --account <id> --delete`. Without `--agent`, a multi-agent config with no fallback owner fails with `AgentSelectionRequiredError`. Skip account removal if another agent's binding still uses that account.
+- Deletion removes the agent's bindings but not the channel accounts they routed, and it removes only bindings that target the deleted agent. A surviving account-wide or channel-wide binding to another agent keeps the whole account routing; a surviving peer binding only covers messages from that peer, so messages from other peers on the account can still be left ownerless. If deletion leaves a single configured agent, routing falls back to that sole agent. Unbound traffic is left undispatched when no fallback owner resolves; a configured `agents.defaults.systemAgent.agentId`, retained legacy owner, or caller-supplied owner can still catch it. A channel that keeps inbound messages for retry (Telegram, for example) may deliver a still-queued message after rebinding; see the [routing retry limits](https://github.com/openclaw/openclaw/blob/main/docs/concepts/multi-agent.md#routing-rules). To retire the agent's bot as well, remove its channel account before deleting the agent, naming a surviving agent so channel-plugin discovery has a workspace owner: `openclaw channels remove --agent <surviving-agent-id> --channel <channel> --account <id> --delete`. Without `--agent`, a multi-agent config with no fallback owner fails with `AgentSelectionRequiredError`. Skip account removal if another agent's binding still uses that account.
 - If another agent's workspace is the same path, inside this workspace, or contains this workspace, the workspace is retained, and `--json` reports `workspaceRetained`, `workspaceRetainedReason`, and `workspaceSharedWith`.
 - Cleanup also retains directories containing another agent's registered database, so deleting a parent directory cannot discard the survivor's history.
 - Cleanup resolves symlink targets using their filesystem meaning, including `..` segments, so a dangling workspace link cannot select an unrelated neighboring directory.
@@ -180,7 +180,7 @@ command on the Gateway host.
 
 Use routing bindings to pin inbound channel traffic to a specific agent.
 
-If you also want different visible skills per agent, configure `agents.defaults.skills` and `agents.entries.*.skills` in `openclaw.json`. See [Skills config](/tools/skills-config) and [Configuration reference](/gateway/config-agents/workspace-and-bootstrap#agents-defaults-skills).
+If you also want different visible skills per agent, configure `agents.defaults.skills` and `agents.entries.*.skills` in `openclaw.json`. See [Skills config](https://github.com/openclaw/openclaw/blob/main/docs/tools/skills-config.md) and [Configuration reference](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-agents/workspace-and-bootstrap.md#agents-defaults-skills).
 
 List bindings:
 
@@ -307,6 +307,6 @@ Config sample:
 ## Related
 
 - [CLI reference](/cli)
-- [Multi-agent routing](/concepts/multi-agent)
+- [Multi-agent routing](https://github.com/openclaw/openclaw/blob/main/docs/concepts/multi-agent.md)
 - [Agent workspace](/concepts/agent-workspace)
-- [Skills config](/tools/skills-config): skill visibility configuration.
+- [Skills config](https://github.com/openclaw/openclaw/blob/main/docs/tools/skills-config.md): skill visibility configuration.

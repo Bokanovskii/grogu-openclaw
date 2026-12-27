@@ -86,7 +86,7 @@ predecessor-bound restart. That exception requires a non-safe
 untargeted restart requests remain fenced. That restart RPC exception is not
 available while the Gateway is still draining. Controllers may reconnect after thaw and
 call resume. The
-[Admin HTTP RPC plugin](/plugins/admin-http-rpc) remains available for hosts
+[Admin HTTP RPC plugin](https://github.com/openclaw/openclaw/blob/main/docs/plugins/admin-http-rpc.md) remains available for hosts
 that cannot speak WebSocket at all. If every control path is lost, the
 two-minute lease expiry reopens admission automatically.
 
@@ -314,7 +314,7 @@ contract.
   plugin and project idempotent full snapshots to the external host adapter.
   The hosting controller should not import the Plugin SDK or reconstruct cron
   state from event deltas. See [Safe external cron
-  projection](/plugins/hooks/lifecycle#safe-external-cron-projection).
+  projection](https://github.com/openclaw/openclaw/blob/main/docs/plugins/hooks/lifecycle.md#safe-external-cron-projection).
 </Tip>
 
 ## App code vs plugin code
@@ -347,7 +347,7 @@ plugins loaded by OpenClaw.
 - [Gateway protocol RPC methods](/gateway/protocol/rpc-methods)
 - [CLI agent command](/cli/agent)
 - [CLI message command](/cli/message)
-- [Agent loop](/concepts/agent-loop)
+- [Agent loop](https://github.com/openclaw/openclaw/blob/main/docs/concepts/agent-loop.md)
 - [Agent runtimes](/concepts/agent-runtimes)
 - [Sessions](/concepts/session)
 - [ACP agents](/tools/acp-agents)

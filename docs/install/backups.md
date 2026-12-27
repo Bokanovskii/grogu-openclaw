@@ -19,7 +19,7 @@ This guide covers protecting that state: one-off archives, per-database
 snapshots, scheduling, offsite copies, and continuous replication for installs
 that should not re-upload whole databases on every backup.
 
-When [cold transcript storage](/reference/session-management-compaction/maintenance#cold-transcript-storage)
+When [cold transcript storage](https://github.com/openclaw/openclaw/blob/main/docs/reference/session-management-compaction/maintenance.md#cold-transcript-storage)
 is enabled, older transcript payloads also live in immutable compressed files.
 Use an OpenClaw backup command to capture those payloads with the database.
 
@@ -252,7 +252,7 @@ produces more than 200 newer results.
 Use a named [storage location](/concepts/storage-locations) for an external disk,
 mounted network directory, or plugin-provided object store. The built-in
 `filesystem` provider uses an existing directory; the
-[Cloudflare plugin](/plugins/cloudflare) provides R2 storage. Configure the
+[Cloudflare plugin](https://github.com/openclaw/openclaw/blob/main/docs/plugins/cloudflare.md) provides R2 storage. Configure the
 location and its encryption first, then explicitly initialize the intended
 destination:
 
@@ -267,7 +267,7 @@ the archive locally, uploads it, and confirms its stored size. A missing
 initialization marker refuses the backup: reconnect the disk or check the bucket
 and prefix, or initialize
 the location only if it is new. Runtime backups never initialize a location
-or create a missing filesystem root. See [Storage CLI](/cli/storage).
+or create a missing filesystem root. See [Storage CLI](https://github.com/openclaw/openclaw/blob/main/docs/cli/storage.md).
 
 By default, the local archive lives only in managed scratch space and is
 removed after the upload. Add `--output ~/Backups/openclaw` to retain a local
@@ -564,8 +564,8 @@ first with `openclaw database preflight`; see
 
 - [Agent workspace](/concepts/agent-workspace#git-backup-recommended-private) for keeping workspace files in a private git repository
 - [Backup CLI reference](/cli/backup)
-- [Cloudflare Containers](/install/cloudflare) — continuous Litestream replication to R2 for an ephemeral container deployment
-- [Cloudflare plugin](/plugins/cloudflare) — R2 storage locations for archive backups
+- [Cloudflare Containers](https://github.com/openclaw/openclaw/blob/main/docs/install/cloudflare.md) — continuous Litestream replication to R2 for an ephemeral container deployment
+- [Cloudflare plugin](https://github.com/openclaw/openclaw/blob/main/docs/plugins/cloudflare.md) — R2 storage locations for archive backups
 - [Database schemas](/reference/database-schemas)
 - [Migrating between machines](/install/migrating)
 - [Storage locations](/concepts/storage-locations)

@@ -47,7 +47,7 @@ command handling is enabled for the surface.
       persist to the session and reply with an acknowledgement.
       `/exec security=... ask=...` is the exception: these options apply only
       to the current message and never change later turns. Include them with
-      the task. Use [session permission modes](/gateway/permission-modes) for
+      the task. Use [session permission modes](https://github.com/openclaw/openclaw/blob/main/docs/gateway/permission-modes.md) for
       session-wide policy. `/exec host=... node=...` still persists placement.
     - In **normal chat** messages with other text, they act as inline hints and
       do **not** persist session settings.
@@ -212,7 +212,7 @@ plugins, and installed skills.
     | `/new [model]` | Archive the current session and start a fresh one |
     | `/reset [soft [message]]` | Reset the current session in place. `soft` keeps the transcript, drops reused CLI backend session ids, and reruns startup |
     | `/name <title>` | Name or rename the current session. Omit the title to see the current name and a suggestion |
-    | `/compact [instructions]` | Compact the session context. See [Compaction](/concepts/compaction) |
+    | `/compact [instructions]` | Compact the session context. See [Compaction](https://github.com/openclaw/openclaw/blob/main/docs/concepts/compaction.md) |
     | `/stop` | Abort the current run |
     | `/session idle <duration\|off>` | Manage thread-binding idle expiry |
     | `/session max-age <duration\|off>` | Manage thread-binding max-age expiry |
@@ -253,14 +253,14 @@ plugins, and installed skills.
     | `/fast [status\|auto\|on\|off\|ultrafast\|default]` | Show, set, or clear fast mode |
     | `/reasoning [on\|off\|stream]` | Toggle reasoning visibility. Alias: `/reason` |
     | `/elevated [on\|off\|ask\|full]` | Toggle elevated mode. Alias: `/elev` |
-    | `/exec host=<auto\|sandbox\|gateway\|node> security=<deny\|allowlist\|full> ask=<off\|on-miss\|always> node=<id>` | Show resolved exec defaults; persist host/node placement, apply security/ask to this message only. See [Session permission modes](/gateway/permission-modes) |
+    | `/exec host=<auto\|sandbox\|gateway\|node> security=<deny\|allowlist\|full> ask=<off\|on-miss\|always> node=<id>` | Show resolved exec defaults; persist host/node placement, apply security/ask to this message only. See [Session permission modes](https://github.com/openclaw/openclaw/blob/main/docs/gateway/permission-modes.md) |
     | `/login [provider]` | Show sign-in providers, then choose a connection method when several are available. Owner/admin only |
     | `/login refresh` | Refresh saved sign-in status without signing in again. Owner/admin only |
     | `/login access <provider>` | Reopen model-access choices for a provider without signing in again. Owner/admin only |
     | `/model [name\|default\|list\|status] [-s\|--session\|-a\|--agent\|-g\|--global]` | Show or select a model. `-s` changes only this session; owner/admin `-a` and `-g` also update configured defaults |
     | `/models [provider] [page] [limit=<n>\|all]` | List configured/auth-available providers or models |
-    | `/queue <mode>` | Manage active-run queue behavior. See [Queue](/concepts/queue) and [Queue steering](/concepts/queue-steering) |
-    | `/steer <message>` | Inject guidance into the active run. Alias: `/tell`. See [Steer](/tools/steer) |
+    | `/queue <mode>` | Manage active-run queue behavior. See [Queue](/concepts/queue) and [Queue steering](https://github.com/openclaw/openclaw/blob/main/docs/concepts/queue-steering.md) |
+    | `/steer <message>` | Inject guidance into the active run. Alias: `/tell`. See [Steer](https://github.com/openclaw/openclaw/blob/main/docs/tools/steer.md) |
 
     <AccordionGroup>
       <Accordion title="verbose / trace / fast / reasoning safety">
@@ -303,7 +303,7 @@ plugins, and installed skills.
     | `/tools [compact\|verbose]` | Show what the current agent can use right now |
     | `/status` | Show execution/runtime status, Gateway and system uptime, plugin health, plus provider usage/quota |
     | `/status plugins` | Show detailed plugin health: load errors, quarantines, channel plugin failures, dependency issues, compatibility notices, and informational diagnostics in a separate bounded section. Requires `commands.plugins: true` |
-    | `/goal [status\|start\|edit\|pause\|resume\|complete\|block\|clear] ...` | Manage the current session's durable [goal](/tools/goal) |
+    | `/goal [status\|start\|edit\|pause\|resume\|complete\|block\|clear] ...` | Manage the current session's durable [goal](https://github.com/openclaw/openclaw/blob/main/docs/tools/goal.md) |
     | `/dashboard [request]` | Create or update the current session's dashboard using the Control UI dashboard workflow |
     | `/diagnostics [note]` | Owner-only support-report flow. Asks for exec approval every time |
     | `/openclaw <request>` | Run the OpenClaw setup and repair helper from an owner DM |
@@ -321,13 +321,13 @@ user skill directly.
     | Command | Description |
     | --- | --- |
     | `/skill <name> [input]` | Run a skill by name |
-    | `/learn [request]` | Draft one reviewable skill from the current conversation or named sources through [Skill Workshop](/tools/skill-workshop) |
+    | `/learn [request]` | Draft one reviewable skill from the current conversation or named sources through [Skill Workshop](https://github.com/openclaw/openclaw/blob/main/docs/tools/skill-workshop.md) |
     | `/loop [interval] <prompt>` | Owner-only. Repeat a prompt in this conversation; omit the interval for self-paced checks |
     | `/loop status` | Owner-only. List loops bound to this conversation |
     | `/loop stop [name]` | Owner-only. Stop matching loops bound to this conversation |
     | `/allowlist [list\|add\|remove] ...` | Manage allowlist entries. Text-only |
     | `/approve <id> <decision>` | Resolve exec, plugin, or OpenClaw change approval prompts |
-    | `/btw <question>` | Ask a side question without changing session context. Alias: `/side`. See [BTW](/tools/btw) |
+    | `/btw <question>` | Ask a side question without changing session context. Alias: `/side`. See [BTW](https://github.com/openclaw/openclaw/blob/main/docs/tools/btw.md) |
   </Accordion>
 
   <Accordion title="Subagents and ACP">
@@ -362,7 +362,7 @@ user skill directly.
   <Accordion title="Voice, TTS, channel control">
     | Command | Description |
     | --- | --- |
-    | `/tts on\|off\|status\|chat\|latest\|provider\|limit\|summary\|audio\|help` | Control TTS. See [TTS](/tools/tts) |
+    | `/tts on\|off\|status\|chat\|latest\|provider\|limit\|summary\|audio\|help` | Control TTS. See [TTS](https://github.com/openclaw/openclaw/blob/main/docs/tools/tts.md) |
     | `/activation mention\|always` | Set group activation mode |
     | `/bash <command>` | Run a host shell command. Alias: `! <command>`. Requires `commands.bash: true` |
     | `!poll [sessionId]` | Check a background bash job; acknowledge its pending completion notice only after the terminal reply is delivered. Failed or suppressed replies retain the notice |
@@ -374,7 +374,7 @@ user skill directly.
 
 | Command                                                                             | Description                                                                                                                                                                                    |
 | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/dreaming [on\|off\|status\|help]`                                                 | Toggle memory dreaming (owner or Gateway admin). See [Dreaming](/concepts/dreaming)                                                                                                            |
+| `/dreaming [on\|off\|status\|help]`                                                 | Toggle memory dreaming (owner or Gateway admin). See [Dreaming](https://github.com/openclaw/openclaw/blob/main/docs/concepts/dreaming.md)                                                      |
 | `/pair [qr\|status\|pending\|approve\|cleanup\|notify]`                             | Manage device pairing. See [Pairing](/channels/pairing)                                                                                                                                        |
 | [`/voice`](/nodes/talk#choose-a-talk-voice-from-chat) `status\|list\|set <voiceId>` | Manage Talk voice config. Discord native name: `/talkvoice`                                                                                                                                    |
 | `/codex <action> ...`                                                               | Bind, steer, and inspect the Codex app-server harness (status, threads, resume, model, fast, permissions, compact, review, mcp, skills, and more). See [Codex harness](/plugins/codex-harness) |
@@ -604,7 +604,7 @@ In the Control UI, `/btw` and `/side` open Side chat instead of starting the
 detached BTW path. The TUI and
 external-channel behavior above is unchanged.
 
-See [BTW side questions](/tools/btw) for the full behavior.
+See [BTW side questions](https://github.com/openclaw/openclaw/blob/main/docs/tools/btw.md) for the full behavior.
 
 ## Surface notes
 
@@ -615,7 +615,7 @@ See [BTW side questions](/tools/btw) for the full behavior.
     - **Native Slack commands:** `agent:<agentId>:slack:slash:<userId>` (prefix configurable via `channels.slack.slashCommand.sessionPrefix`)
     - **Native Telegram commands:** run in the chat session like text commands.
     - **`/login`** requires a private chat or Control UI session. It shows provider buttons without starting sign-in. API keys and local setup use the Control UI handoff. `/login codex` still selects OpenAI device pairing. Retry messages name the exact connection command.
-    - **`/login openrouter`** sends a browser sign-in action through the Gateway's managed HTTPS address. Approve access in your browser, then return to chat for the saved result. See [OpenRouter](/providers/openrouter#getting-started) for address requirements. Use `/login cancel` to cancel a pending sign-in.
+    - **`/login openrouter`** sends a browser sign-in action through the Gateway's managed HTTPS address. Approve access in your browser, then return to chat for the saved result. See [OpenRouter](https://github.com/openclaw/openclaw/blob/main/docs/providers/openrouter.md#getting-started) for address requirements. Use `/login cancel` to cancel a pending sign-in.
     - After login, model restrictions can prompt **Show all provider models** or **Keep current restrictions**. Credentials stay saved either way, and the question does not block another sign-in. An expired question or changed restrictions opens a fresh choice without signing in again. `/login cancel` can cancel the pending question without removing saved credentials.
     - Chat login applies saved credentials directly to the running Gateway. If sign-in status cannot be confirmed, use `/login refresh`, then `/models`; you do not need to repeat authentication.
     - **`/stop`** targets the active chat session to abort the selected run and stop its ordinary Gateway or sandbox commands, including commands that already yielded a process handle. Later model runs, commands, and queued input remain untouched while Stop prepares cancellation. It waits for command cleanup and reports an error if cleanup cannot be confirmed. Services started with `background: true` keep running; stop those separately with their process handle.
@@ -658,19 +658,19 @@ See [BTW side questions](/tools/btw) for the full behavior.
   <Card title="Skills" href="/tools/skills" icon="puzzle-piece">
     How skill slash commands are registered and gated.
   </Card>
-  <Card title="Creating skills" href="/tools/creating-skills" icon="hammer">
+  <Card title="Creating skills" href="https://github.com/openclaw/openclaw/blob/main/docs/tools/creating-skills.md" icon="hammer">
     Build a skill that registers its own slash command.
   </Card>
-  <Card title="BTW" href="/tools/btw" icon="comments">
+  <Card title="BTW" href="https://github.com/openclaw/openclaw/blob/main/docs/tools/btw.md" icon="comments">
     Side questions without changing session context.
   </Card>
-  <Card title="Steer" href="/tools/steer" icon="compass">
+  <Card title="Steer" href="https://github.com/openclaw/openclaw/blob/main/docs/tools/steer.md" icon="compass">
     Guide the agent mid-run with `/steer`.
   </Card>
   <Card title="Configuration reference" href="/gateway/configuration-reference" icon="sliders">
     Settings that change how slash commands are resolved and gated.
   </Card>
-  <Card title="OpenProse migration" href="/prose" icon="pen-nib">
+  <Card title="OpenProse migration" href="https://github.com/openclaw/openclaw/blob/main/docs/prose.md" icon="pen-nib">
     Where the removed `/prose` command went.
   </Card>
 </CardGroup>

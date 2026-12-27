@@ -322,5 +322,5 @@ Set breakpoints in `src/` TypeScript files. The debugger maps them to compiled J
 
 ## Related
 
-- [Troubleshooting](/help/troubleshooting)
-- [FAQ](/help/faq)
+- [Troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/help/troubleshooting.md)
+- [FAQ](https://github.com/openclaw/openclaw/blob/main/docs/help/faq.md)

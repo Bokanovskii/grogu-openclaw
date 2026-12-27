@@ -34,7 +34,7 @@ falls back to app-local activity or clears the sample if none has been observed.
 The Gateway clears timestamps only for that exact authenticated node connection.
 Gateways that predate this acknowledged action return it as unhandled, so the Mac
 node reconnects once and lets disconnect cleanup remove the old connection state.
-See [Active computer presence](/nodes/presence) for selection, privacy, model
+See [Active computer presence](https://github.com/openclaw/openclaw/blob/main/docs/nodes/presence.md) for selection, privacy, model
 context, and notification-routing behavior.
 
 ### Node host stats

@@ -329,4 +329,4 @@ environments with separate Vault env.
 
 - [Secrets management](/gateway/secrets)
 - [`openclaw secrets`](/cli/secrets)
-- [Plugin inventory](/plugins/plugin-inventory)
+- [Plugin inventory](https://github.com/openclaw/openclaw/blob/main/docs/plugins/plugin-inventory.md)

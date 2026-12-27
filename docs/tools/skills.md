@@ -15,13 +15,13 @@ overrides, and filters them at load time based on environment, config, and
 binary presence.
 
 <CardGroup cols={2}>
-  <Card title="Creating skills" href="/tools/creating-skills" icon="hammer">
+  <Card title="Creating skills" href="https://github.com/openclaw/openclaw/blob/main/docs/tools/creating-skills.md" icon="hammer">
     Build and test a custom skill from scratch.
   </Card>
-  <Card title="Skill Workshop" href="/tools/skill-workshop" icon="flask">
+  <Card title="Skill Workshop" href="https://github.com/openclaw/openclaw/blob/main/docs/tools/skill-workshop.md" icon="flask">
     Skills your agent learns on its own, with change history and undo.
   </Card>
-  <Card title="Skills config" href="/tools/skills-config" icon="gear">
+  <Card title="Skills config" href="https://github.com/openclaw/openclaw/blob/main/docs/tools/skills-config.md" icon="gear">
     Full `skills.*` config schema and agent allowlists.
   </Card>
   <Card title="ClawHub" href="/clawhub" icon="cloud">
@@ -92,7 +92,7 @@ The folder path is for organization only. The skill's name and slash command
 come from the `name` frontmatter field (or the directory name when `name` is
 missing). Agent allowlists (below) also match on this `name`.
 
-The release-versioned [Custodian skill library](/tools/custodian-skills) shares
+The release-versioned [Custodian skill library](https://github.com/openclaw/openclaw/blob/main/docs/tools/custodian-skills.md) shares
 the bundled precedence tier but is absent for every agent except the configured
 system/Custodian agent.
 
@@ -116,7 +116,7 @@ the same captured file content.
 The skill entry includes the node locator. Its files, relative references, and
 binaries live on the node, so load and execute it with
 `exec host=node node=<node-id>`. Restart the node host after changing its skill
-files. See [Nodes](/nodes/mcp-and-skills#node-hosted-skills) for pairing and off-switches.
+files. See [Nodes](https://github.com/openclaw/openclaw/blob/main/docs/nodes/mcp-and-skills.md#node-hosted-skills) for pairing and off-switches.
 
 ## Per-agent vs shared skills
 
@@ -169,7 +169,7 @@ skill. Different owners can use the same friendly name without one skill
 silently replacing another.
 
 <Warning>
-A shared Gateway remains [one trust domain](/start/teams#one-trust-boundary).
+A shared Gateway remains [one trust domain](https://github.com/openclaw/openclaw/blob/main/docs/start/teams.md#one-trust-boundary).
 Skills attached to a shared session are inputs to that session, not secret
 storage. Library ownership governs management and discovery; it does not grant
 new tools, credentials, host installation rights, or isolation from the Gateway
@@ -280,7 +280,7 @@ may live under a named account. This is a coarse skill-visibility check. The
 plugin still owns credential resolution, account enablement, action availability,
 and authorization; an eligible skill does not grant tool access.
 
-See [Plugins](/tools/plugin) and [Tools](/tools) for the full plugin system.
+See [Plugins](/tools/plugin) and [Tools](https://github.com/openclaw/openclaw/blob/main/docs/tools/index.md) for the full plugin system.
 
 ## Reference a skill in a prompt
 
@@ -314,7 +314,7 @@ skill from model-initiated selection.
 
 ## Skill Workshop
 
-[Skill Workshop](/tools/skill-workshop) lets an agent save and update its own
+[Skill Workshop](https://github.com/openclaw/openclaw/blob/main/docs/tools/skill-workshop.md) lets an agent save and update its own
 skills in `<state-dir>/agents/<agentId>/agent/workshop-skills`. Every change
 applies immediately, is announced, and saves the previous version so it can be
 undone. Learned skills are always visible to their agent; archive one to hide
@@ -328,7 +328,7 @@ openclaw skills workshop archive <name>
 openclaw skills workshop restore <name>
 ```
 
-See [Skill Workshop](/tools/skill-workshop) for how agents learn skills and
+See [Skill Workshop](https://github.com/openclaw/openclaw/blob/main/docs/tools/skill-workshop.md) for how agents learn skills and
 [`openclaw skills workshop`](/cli/skills#skill-workshop) for the CLI reference.
 
 ## Installing from ClawHub
@@ -744,7 +744,7 @@ When an agent run starts, OpenClaw:
 <Warning>
   Env injection is scoped to the **host** agent run, not the sandbox. Inside a
   sandbox, `env` and `apiKey` have no effect. See
-  [Skills config](/tools/skills-config#sandboxed-skills-and-env-vars) for how
+  [Skills config](https://github.com/openclaw/openclaw/blob/main/docs/tools/skills-config.md#sandboxed-skills-and-env-vars) for how
   to pass secrets into sandboxed runs.
 </Warning>
 
@@ -978,13 +978,13 @@ read every admitted skill. Native harnesses retain their own prompt policy.
 ## Related
 
 <CardGroup cols={2}>
-  <Card title="Creating skills" href="/tools/creating-skills" icon="hammer">
+  <Card title="Creating skills" href="https://github.com/openclaw/openclaw/blob/main/docs/tools/creating-skills.md" icon="hammer">
     Step-by-step guide to authoring a custom skill.
   </Card>
-  <Card title="Skill Workshop" href="/tools/skill-workshop" icon="flask">
+  <Card title="Skill Workshop" href="https://github.com/openclaw/openclaw/blob/main/docs/tools/skill-workshop.md" icon="flask">
     Skills your agent saves and updates on its own, with undo.
   </Card>
-  <Card title="Skills config" href="/tools/skills-config" icon="gear">
+  <Card title="Skills config" href="https://github.com/openclaw/openclaw/blob/main/docs/tools/skills-config.md" icon="gear">
     Full `skills.*` config schema and agent allowlists.
   </Card>
   <Card title="Slash commands" href="/tools/slash-commands" icon="terminal">
@@ -996,7 +996,7 @@ read every admitted skill. Native harnesses retain their own prompt policy.
   <Card title="Plugins" href="/tools/plugin" icon="plug">
     Plugins can ship skills alongside the tools they document.
   </Card>
-  <Card title="OpenProse migration" href="/prose" icon="pen-nib">
+  <Card title="OpenProse migration" href="https://github.com/openclaw/openclaw/blob/main/docs/prose.md" icon="pen-nib">
     Move from the removed OpenProse plugin to the upstream Agent Skill.
   </Card>
 </CardGroup>

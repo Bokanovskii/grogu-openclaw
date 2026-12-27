@@ -571,17 +571,17 @@ For an ordinary interactive Codex turn, follow these decisions in order:
 These are separate decisions. `enabled: true` does not mean automatic approval,
 and `approval_mode: "approve"` does not enable a disabled tool. OpenClaw dynamic
 tools, ordinary MCP forms, and native shell permissions have their own flows;
-see [Native permissions and MCP elicitations](/plugins/codex-harness-runtime/permissions).
+see [Native permissions and MCP elicitations](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-runtime/permissions.md).
 
 ### Which configuration owns each setting
 
-| Setting                                                                         | Owner and purpose                                                                                                                                                    |
-| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `plugins.entries.codex.config.codexPlugins`                                     | OpenClaw's admission and plugin elicitation policy.                                                                                                                  |
-| `codexPlugins.allow_destructive_actions`                                        | Shared OpenClaw default for configured plugins and admitted account apps.                                                                                            |
-| `codexPlugins.plugins.<key>.allow_destructive_actions`                          | Explicit override for that configured plugin.                                                                                                                        |
-| Native `apps._default`, `apps.<appId>`, and `apps.<appId>.tools`                | Codex app defaults and per-tool settings, after configuration layers and the OpenClaw thread patch are combined.                                                     |
-| `plugins.entries.codex.config.appServer.approvalPolicy` and `approvalsReviewer` | General Codex approval posture and reviewer, distinct from app/tool policy. See [Approval and sandbox modes](/plugins/codex-harness-reference/approval-and-sandbox). |
+| Setting                                                                         | Owner and purpose                                                                                                                                                                                                          |
+| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plugins.entries.codex.config.codexPlugins`                                     | OpenClaw's admission and plugin elicitation policy.                                                                                                                                                                        |
+| `codexPlugins.allow_destructive_actions`                                        | Shared OpenClaw default for configured plugins and admitted account apps.                                                                                                                                                  |
+| `codexPlugins.plugins.<key>.allow_destructive_actions`                          | Explicit override for that configured plugin.                                                                                                                                                                              |
+| Native `apps._default`, `apps.<appId>`, and `apps.<appId>.tools`                | Codex app defaults and per-tool settings, after configuration layers and the OpenClaw thread patch are combined.                                                                                                           |
+| `plugins.entries.codex.config.appServer.approvalPolicy` and `approvalsReviewer` | General Codex approval posture and reviewer, distinct from app/tool policy. See [Approval and sandbox modes](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-reference/approval-and-sandbox.md). |
 
 OpenClaw resolves the destructive-action setting as:
 

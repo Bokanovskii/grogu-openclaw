@@ -58,7 +58,7 @@ contract: the process stays alive in both process and container mode, and the
 capture/renew/verify manifest fences detect concurrent workspace changes.
 Turn connections and temporary profiles are disposed before idle readiness.
 Idle workers are evictable for capacity, updates, and disconnect cleanup;
-background commands are not. See [node session hosting](/nodes/session-hosting)
+background commands are not. See [node session hosting](https://github.com/openclaw/openclaw/blob/main/docs/nodes/session-hosting.md)
 for compatibility and memory costs.
 
 Workspace quiescence retries slow process checks within one 30-second budget. The recovery watchdog keeps unfinished processes across at most four passes, with up to seven seconds of backoff between them, so recovery has a total check and backoff budget of 127 seconds. Slow checks cannot repeatedly resume the same workers and starve the rest. Each check starts with a two-second allowance and gets more time after a timeout. Exhaustion retains the unfinished PID/start references and reason in the lease for the Gateway's next recovery attempt; check host load and `ps` availability, then retry workspace recovery. Failed reconciliation retains the recoverable workspace result and reports the reason through the normal recovery flow.

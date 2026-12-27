@@ -14,16 +14,16 @@ read_when:
 This page lists every configuration knob for OpenClaw memory search. For conceptual overviews, see:
 
 <CardGroup cols={2}>
-  <Card title="Memory overview" href="/concepts/memory">
+  <Card title="Memory overview" href="https://github.com/openclaw/openclaw/blob/main/docs/concepts/memory.md">
     How memory works.
   </Card>
-  <Card title="Builtin engine" href="/concepts/memory-builtin">
+  <Card title="Builtin engine" href="https://github.com/openclaw/openclaw/blob/main/docs/concepts/memory-builtin.md">
     Default SQLite backend.
   </Card>
-  <Card title="Memory search" href="/concepts/memory-search">
+  <Card title="Memory search" href="https://github.com/openclaw/openclaw/blob/main/docs/concepts/memory-search.md">
     Search pipeline and tuning.
   </Card>
-  <Card title="Active memory" href="/concepts/active-memory">
+  <Card title="Active memory" href="https://github.com/openclaw/openclaw/blob/main/docs/concepts/active-memory.md">
     Memory sub-agent for interactive sessions.
   </Card>
 </CardGroup>
@@ -35,7 +35,7 @@ For the recommended personal-agent workflow, use
 `memory.search.rememberAcrossConversations`. Advanced Active Memory targeting,
 model, prompt, and latency controls live under `plugins.entries.active-memory`.
 
-See [Active Memory](/concepts/active-memory) for both activation paths,
+See [Active Memory](https://github.com/openclaw/openclaw/blob/main/docs/concepts/active-memory.md) for both activation paths,
 transcript persistence, and safe rollout guidance.
 </Note>
 
@@ -573,7 +573,7 @@ Ordinary model-invoked session transcript search obeys
 [`tools.sessions.visibility`](/gateway/config-tools#tools-sessions). The default
 `all` visibility permits cross-agent session access for unsandboxed callers,
 including other users' transcripts. `memory_search` remains scoped to the selected
-agent's indexed corpus; use [`sessions_search`](/concepts/session-search) for
+agent's indexed corpus; use [`sessions_search`](https://github.com/openclaw/openclaw/blob/main/docs/concepts/session-search.md) for
 Gateway-wide transcript search. Cross-agent access is on by default and governed
 by `tools.agentToAgent`; set `enabled: false` to block ordinary cross-agent access
 or use `allow` to restrict agent pairs; requester-owned native subagent and ACP child sessions stay reachable under `tree` or `all`. Set `agent` for same-agent recall or
@@ -661,7 +661,7 @@ Configure session exclusions for **dreaming ingestion and session backfill** und
 `plugins.entries.memory-core.config.memoryPolicy.excludeSessions`. These
 settings do not disable transcript search, restrict workspace writes, or
 erase existing memories. See
-[Memory provenance and deletion](/concepts/memory-provenance) for coverage and
+[Memory provenance and deletion](https://github.com/openclaw/openclaw/blob/main/docs/concepts/memory-provenance.md) for coverage and
 deletion workflows.
 
 | Key                          | Type       | Default | Matches                                                    |
@@ -732,7 +732,7 @@ session must not write memory files at all.
 Adding a rule does not remove an existing corpus, short-term candidate, or
 promoted memory. Preview existing attributable artifacts with
 `memory forget --dry-run`, then review its
-[deletion boundaries](/concepts/memory-provenance#what-deletion-does-not-cover)
+[deletion boundaries](https://github.com/openclaw/openclaw/blob/main/docs/concepts/memory-provenance.md#what-deletion-does-not-cover)
 before applying it. Source session transcripts remain in the session store.
 
 ---
@@ -743,7 +743,7 @@ Dreaming is configured under `plugins.entries.memory-core.config.dreaming`, not 
 
 Dreaming runs as one scheduled sweep and uses internal light/deep/REM phases as an implementation detail.
 
-For conceptual behavior and slash commands, see [Dreaming](/concepts/dreaming).
+For conceptual behavior and slash commands, see [Dreaming](https://github.com/openclaw/openclaw/blob/main/docs/concepts/dreaming.md).
 
 ### User settings
 
@@ -793,5 +793,5 @@ For conceptual behavior and slash commands, see [Dreaming](/concepts/dreaming).
 ## Related
 
 - [Configuration reference](/gateway/configuration-reference)
-- [Memory overview](/concepts/memory)
-- [Memory search](/concepts/memory-search)
+- [Memory overview](https://github.com/openclaw/openclaw/blob/main/docs/concepts/memory.md)
+- [Memory search](https://github.com/openclaw/openclaw/blob/main/docs/concepts/memory-search.md)

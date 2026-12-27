@@ -25,14 +25,14 @@ This page covers the regular test suites and Docker/Parallels runners. [QA-speci
 This page is an index. The testing kit is documented on six pages, one per
 reader job. Open the page that matches your task.
 
-| Page                                                                | Read it when                                                                        |
-| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| [Test suites and commands](/help/testing/suites)                    | You need to pick a suite, a command, or the offline regression checks.              |
-| [Live and Docker/Parallels workflows](/help/testing/live-workflows) | You are debugging a real provider or model through a live Docker or Parallels lane. |
-| [Docker test runners](/help/testing/docker)                         | You want the Docker "works in Linux" lanes, their scheduler, and their env vars.    |
-| [QA-specific runners](/help/testing/qa-runners)                     | You are running a QA Lab lane or need the shared Convex credential contract.        |
-| [Contract tests](/help/testing/contracts)                           | You changed a channel, provider, or plugin-sdk surface.                             |
-| [Writing and adding tests](/help/testing/writing-tests)             | You are writing a test, a regression, or a reliability eval.                        |
+| Page                                                                                                                      | Read it when                                                                        |
+| ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| [Test suites and commands](/help/testing/suites)                                                                          | You need to pick a suite, a command, or the offline regression checks.              |
+| [Live and Docker/Parallels workflows](https://github.com/openclaw/openclaw/blob/main/docs/help/testing/live-workflows.md) | You are debugging a real provider or model through a live Docker or Parallels lane. |
+| [Docker test runners](https://github.com/openclaw/openclaw/blob/main/docs/help/testing/docker.md)                         | You want the Docker "works in Linux" lanes, their scheduler, and their env vars.    |
+| [QA-specific runners](/help/testing/qa-runners)                                                                           | You are running a QA Lab lane or need the shared Convex credential contract.        |
+| [Contract tests](https://github.com/openclaw/openclaw/blob/main/docs/help/testing/contracts.md)                           | You changed a channel, provider, or plugin-sdk surface.                             |
+| [Writing and adding tests](/help/testing/writing-tests)                                                                   | You are writing a test, a regression, or a reliability eval.                        |
 
 ## Where each section moved
 
@@ -42,7 +42,7 @@ resolves. Each entry points at the page that now holds the content.
 
 - <a id="quick-start" />[Quick start](/help/testing/suites#quick-start)
 - <a id="test-temp-directories" />[Test Temp Directories](/help/testing/writing-tests#test-temp-directories)
-- <a id="live-and-docker%2Fparallels-workflows" /><a id="live-and-docker/parallels-workflows" />[Live and Docker/Parallels workflows](/help/testing/live-workflows#live-and-docker/parallels-workflows)
+- <a id="live-and-docker%2Fparallels-workflows" /><a id="live-and-docker/parallels-workflows" />[Live and Docker/Parallels workflows](https://github.com/openclaw/openclaw/blob/main/docs/help/testing/live-workflows.md#live-and-docker/parallels-workflows)
 - <a id="qa-specific-runners" />[QA-specific runners](/help/testing/qa-runners#qa-specific-runners)
 - <a id="shared-telegram-credentials-via-convex-(v1)" /><a id="shared-telegram-credentials-via-convex-v1" />[Shared Telegram credentials via Convex (v1)](/help/testing/qa-runners#shared-telegram-credentials-via-convex-v1)
 - <a id="adding-a-channel-to-qa" />[Adding a channel to QA](/help/testing/qa-runners#adding-a-channel-to-qa)
@@ -61,15 +61,15 @@ resolves. Each entry points at the page that now holds the content.
 - <a id="live-(real-providers-%2B-real-models)" /><a id="live-real-providers-+-real-models" />[Live (real providers + real models)](/help/testing/suites#live-real-providers-+-real-models)
 - <a id="which-suite-should-i-run%3F" /><a id="which-suite-should-i-run" />[Which suite should I run?](/help/testing/suites#which-suite-should-i-run)
 - <a id="live-(network-touching)-tests" /><a id="live-network-touching-tests" />[Live (network-touching) tests](/help/testing/suites#live-network-touching-tests)
-- <a id="docker-runners-(optional-%22works-in-linux%22-checks)" /><a id="docker-runners-optional-works-in-linux-checks" />[Docker runners (optional "works in Linux" checks)](/help/testing/docker#docker-runners-optional-works-in-linux-checks)
+- <a id="docker-runners-(optional-%22works-in-linux%22-checks)" /><a id="docker-runners-optional-works-in-linux-checks" />[Docker runners (optional "works in Linux" checks)](https://github.com/openclaw/openclaw/blob/main/docs/help/testing/docker.md#docker-runners-optional-works-in-linux-checks)
 - <a id="docs-sanity" />[Docs sanity](/help/testing/suites#docs-sanity)
 - <a id="offline-regression-(ci-safe)" /><a id="offline-regression-ci-safe" />[Offline regression (CI-safe)](/help/testing/suites#offline-regression-ci-safe)
 - <a id="agent-reliability-evals-(skills)" /><a id="agent-reliability-evals-skills" />[Agent reliability evals (skills)](/help/testing/writing-tests#agent-reliability-evals-skills)
-- <a id="contract-tests-(plugin-and-channel-shape)" /><a id="contract-tests-plugin-and-channel-shape" />[Contract tests (plugin and channel shape)](/help/testing/contracts#contract-tests-plugin-and-channel-shape)
-- <a id="commands" />[Commands](/help/testing/contracts#commands)
-- <a id="channel-contracts" />[Channel contracts](/help/testing/contracts#channel-contracts)
-- <a id="provider-contracts" />[Provider contracts](/help/testing/contracts#provider-contracts)
-- <a id="when-to-run" />[When to run](/help/testing/contracts#when-to-run)
+- <a id="contract-tests-(plugin-and-channel-shape)" /><a id="contract-tests-plugin-and-channel-shape" />[Contract tests (plugin and channel shape)](https://github.com/openclaw/openclaw/blob/main/docs/help/testing/contracts.md#contract-tests-plugin-and-channel-shape)
+- <a id="commands" />[Commands](https://github.com/openclaw/openclaw/blob/main/docs/help/testing/contracts.md#commands)
+- <a id="channel-contracts" />[Channel contracts](https://github.com/openclaw/openclaw/blob/main/docs/help/testing/contracts.md#channel-contracts)
+- <a id="provider-contracts" />[Provider contracts](https://github.com/openclaw/openclaw/blob/main/docs/help/testing/contracts.md#provider-contracts)
+- <a id="when-to-run" />[When to run](https://github.com/openclaw/openclaw/blob/main/docs/help/testing/contracts.md#when-to-run)
 - <a id="adding-regressions-(guidance)" /><a id="adding-regressions-guidance" />[Adding regressions (guidance)](/help/testing/writing-tests#adding-regressions-guidance)
 
 ## Related
@@ -77,4 +77,4 @@ resolves. Each entry points at the page that now holds the content.
 - [Testing live](/help/testing-live)
 - [Testing updates and plugins](/help/testing-updates-plugins)
 - [CI](/ci)
-- [OpenClaw agent runtime workflow](/openclaw-agent-runtime) - the build, test, and live-validation loop for agent runtime code in `src/agents/`
+- [OpenClaw agent runtime workflow](https://github.com/openclaw/openclaw/blob/main/docs/openclaw-agent-runtime.md) - the build, test, and live-validation loop for agent runtime code in `src/agents/`

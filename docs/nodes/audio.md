@@ -7,7 +7,7 @@ title: "Audio and voice notes"
 
 This page covers inbound transcription and voice-note handling. For inline
 audio and video players in OpenClaw chat clients, see
-[Media playback](/nodes/media-playback).
+[Media playback](https://github.com/openclaw/openclaw/blob/main/docs/nodes/media-playback.md).
 
 ## What it does
 
@@ -251,10 +251,10 @@ provider-wide rather than scoped to the audio model entry.
 ## Notes and limits
 
 - Provider auth follows the standard model auth order (auth profiles, env vars, `models.providers.*.apiKey`).
-- Groq setup details: [Groq](/providers/groq).
-- Deepgram picks up `DEEPGRAM_API_KEY` when `provider: "deepgram"` is used. Setup details: [Deepgram](/providers/deepgram).
-- Mistral setup details: [Mistral](/providers/mistral).
-- SenseAudio picks up `SENSEAUDIO_API_KEY` when `provider: "senseaudio"` is used. Setup details: [SenseAudio](/providers/senseaudio).
+- Groq setup details: [Groq](https://github.com/openclaw/openclaw/blob/main/docs/providers/groq.md).
+- Deepgram picks up `DEEPGRAM_API_KEY` when `provider: "deepgram"` is used. Setup details: [Deepgram](https://github.com/openclaw/openclaw/blob/main/docs/providers/deepgram.md).
+- Mistral setup details: [Mistral](https://github.com/openclaw/openclaw/blob/main/docs/providers/mistral.md).
+- SenseAudio picks up `SENSEAUDIO_API_KEY` when `provider: "senseaudio"` is used. Setup details: [SenseAudio](https://github.com/openclaw/openclaw/blob/main/docs/providers/senseaudio.md).
 - Audio providers can use defaults under `tools.media.audio` or override `baseUrl`, `headers`, `providerOptions`, and limits on their `tools.media.models[]` entry.
 - Leave `tools.media.audio.language` unset for language autodetection. Provider transcription requests omit the implicit “Transcribe the audio.” prompt, including when English is selected; explicit custom prompts and language hints are preserved. Use transcription prompts for context or spelling in the audio's language, not instructions to the downstream agent.
 - The built-in audio size cap is 20MB. An entry-level `maxBytes` override can change it; oversize audio is skipped for that model and the next entry is tried.
@@ -313,7 +313,7 @@ On channels that support audio preflight, OpenClaw transcribes audio **before** 
 
 ## Related
 
-- [Media playback](/nodes/media-playback)
+- [Media playback](https://github.com/openclaw/openclaw/blob/main/docs/nodes/media-playback.md)
 - [Media understanding](/nodes/media-understanding)
 - [Talk mode](/nodes/talk)
 - [Voice wake](/nodes/voicewake)

@@ -59,6 +59,6 @@ The `commands.*` block: which chat command surfaces are registered, and who may 
   - QQ Bot commands: [QQ Bot](/channels/qqbot)
   - pairing commands: [Pairing](/channels/pairing)
   - LINE card command: [LINE](/channels/line)
-  - memory dreaming: [Dreaming](/concepts/dreaming)
+  - memory dreaming: [Dreaming](https://github.com/openclaw/openclaw/blob/main/docs/concepts/dreaming.md)
 
 </Accordion>

@@ -122,7 +122,7 @@ See [SDK runtime](/plugins/sdk-runtime#reusable-runtime-utilities) for plugin im
 
 ## Internal agent group rounds
 
-[Agent group threads](/channels/broadcast-groups) use a separate coordinator
+[Agent group threads](https://github.com/openclaw/openclaw/blob/main/docs/channels/broadcast-groups.md) use a separate coordinator
 budget for participants sharing one inbound message. Qualified `broadcast`
 entries allow at most 4 rounds and 32 participant turns. `maxRounds` includes
 the initial round; `maxTurns` counts agent runs started, with slots reserved

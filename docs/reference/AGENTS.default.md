@@ -98,7 +98,7 @@ git commit -m "Add workspace"
 
 - Runs a messaging-channel gateway (WhatsApp, Telegram, Discord, Signal, iMessage, Slack, and more) plus an embedded agent, so the assistant can read/write chats, fetch context, and run skills via the host machine.
 - The macOS app manages permissions (screen recording, notifications, microphone) and exposes the `openclaw` CLI via its bundled binary.
-- Direct chats collapse into the agent's `main` session by default; groups and channels/rooms get their own session keys. See [Channel routing](/channels/channel-routing) for the exact key formats. Heartbeats keep background tasks alive.
+- Direct chats collapse into the agent's `main` session by default; groups and channels/rooms get their own session keys. See [Channel routing](https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md) for the exact key formats. Heartbeats keep background tasks alive.
 
 ## Core skills (enable in Settings → Skills)
 
@@ -136,5 +136,5 @@ Example roster for a personal-assistant workspace, last reviewed for 2026.9.3; s
 ## Related
 
 - [Agent workspace](/concepts/agent-workspace)
-- [Agent runtime](/concepts/agent)
-- [Channel routing](/channels/channel-routing)
+- [Agent runtime](https://github.com/openclaw/openclaw/blob/main/docs/concepts/agent.md)
+- [Channel routing](https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md)

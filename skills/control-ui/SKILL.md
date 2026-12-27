@@ -42,8 +42,8 @@ typed tool exists.
 3. If the task targets another session's board, move the work into that session.
    Dashboard tools intentionally operate on the current session.
 
-Read [hosting.md](references/hosting.md) before opening or repairing a remote
-Control UI. Read [dashboards.md](references/dashboards.md) before creating or
+Read [hosting.md](https://github.com/openclaw/openclaw/blob/main/skills/control-ui/references/hosting.md) before opening or repairing a remote
+Control UI. Read [dashboards.md](https://github.com/openclaw/openclaw/blob/main/skills/control-ui/references/dashboards.md) before creating or
 restructuring a board.
 Use the `visualize` skill for widget composition, libraries, interactive code
 explanations, and dashboard content. Keep session and board organization here.
@@ -137,7 +137,7 @@ When a widget is blank or stale:
 
 1. confirm the expected session, tab, widget name, and revision with
    `dashboard read`;
-2. classify the hosting path using [hosting.md](references/hosting.md);
+2. classify the hosting path using [hosting.md](https://github.com/openclaw/openclaw/blob/main/skills/control-ui/references/hosting.md);
 3. verify the Control UI origin, the separate widget sandbox origin, and the
    protocol used on every reverse-proxy hop;
 4. if widget JavaScript reports `Failed to fetch`, verify its exact HTTPS origin

@@ -12,12 +12,12 @@ sidebarTitle: "Tools and custom providers"
 
 ## What each page covers
 
-- [Configuration — tool policy](/gateway/config-tools/tool-policy) — tool profiles, tool groups, the sandbox tool gate, `tools.codeMode`, and the `allow`/`deny`, `byProvider`, `toolsBySender`, and `elevated` layers.
+- [Configuration — tool policy](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/tool-policy.md) — tool profiles, tool groups, the sandbox tool gate, `tools.codeMode`, and the `allow`/`deny`, `byProvider`, `toolsBySender`, and `elevated` layers.
 - [Configuration — GitHub identity for agent tools](/gateway/config-tools/github-identity) — `tools.github`: the shared managed `gh` identity, token refresh, and the execution boundaries that receive it.
-- [Configuration — built-in tool settings](/gateway/config-tools/built-in-tools) — `tools.exec`, `tools.loopDetection`, `tools.web`, `tools.media`, and `tools.updatePlan`.
-- [Configuration — cross-agent, session, and subagent tools](/gateway/config-tools/sessions-and-subagents) — `tools.agentToAgent`, `tools.sessions` visibility, `tools.sessions_spawn` attachments, and `agents.defaults.subagents`.
-- [Configuration — custom providers and base URLs](/gateway/config-tools/custom-providers) — `models.providers` registration, base-URL trust, and the provider field reference.
-- [Configuration — provider examples](/gateway/config-tools/provider-examples) — worked configurations for Cerebras, Kimi, llama.cpp, LM Studio, MiniMax, Moonshot, OpenCode, Synthetic, and Z.AI.
+- [Configuration — built-in tool settings](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/built-in-tools.md) — `tools.exec`, `tools.loopDetection`, `tools.web`, `tools.media`, and `tools.updatePlan`.
+- [Configuration — cross-agent, session, and subagent tools](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/sessions-and-subagents.md) — `tools.agentToAgent`, `tools.sessions` visibility, `tools.sessions_spawn` attachments, and `agents.defaults.subagents`.
+- [Configuration — custom providers and base URLs](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/custom-providers.md) — `models.providers` registration, base-URL trust, and the provider field reference.
+- [Configuration — provider examples](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/provider-examples.md) — worked configurations for Cerebras, Kimi, llama.cpp, LM Studio, MiniMax, Moonshot, OpenCode, Synthetic, and Z.AI.
 
 ## Where each section moved
 
@@ -25,51 +25,51 @@ Every heading this page used to publish keeps its anchor here, so an existing
 link such as `/gateway/config-tools#tools-agenttoagent` still resolves. Each
 entry points at the page that now holds the content.
 
-- <a id="tools" />[Tools](/gateway/config-tools/tool-policy)
-- <a id="tool-profiles" />[Tool profiles](/gateway/config-tools/tool-policy#tool-profiles)
-- <a id="tool-groups" />[Tool groups](/gateway/config-tools/tool-policy#tool-groups)
-- <a id="mcp-and-plugin-tools-inside-sandbox-tool-policy" />[MCP and plugin tools inside sandbox tool policy](/gateway/config-tools/tool-policy#mcp-and-plugin-tools-inside-sandbox-tool-policy)
-- <a id="tools.codemode" /><a id="tools-codemode" />[`tools.codeMode`](/gateway/config-tools/tool-policy#tools.codemode)
-- <a id="tools.allow-%2F-tools.deny" /><a id="tools-allow-/-tools-deny" />[`tools.allow` / `tools.deny`](/gateway/config-tools/tool-policy#tools.allow-%2F-tools.deny)
-- <a id="tools.byprovider" /><a id="tools-byprovider" />[`tools.byProvider`](/gateway/config-tools/tool-policy#tools.byprovider)
-- <a id="tools.toolsbysender" /><a id="tools-toolsbysender" />[`tools.toolsBySender`](/gateway/config-tools/tool-policy#tools.toolsbysender)
-- <a id="tools.elevated" /><a id="tools-elevated" />[`tools.elevated`](/gateway/config-tools/tool-policy#tools.elevated)
+- <a id="tools" />[Tools](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/tool-policy.md)
+- <a id="tool-profiles" />[Tool profiles](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/tool-policy.md#tool-profiles)
+- <a id="tool-groups" />[Tool groups](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/tool-policy.md#tool-groups)
+- <a id="mcp-and-plugin-tools-inside-sandbox-tool-policy" />[MCP and plugin tools inside sandbox tool policy](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/tool-policy.md#mcp-and-plugin-tools-inside-sandbox-tool-policy)
+- <a id="tools.codemode" /><a id="tools-codemode" />[`tools.codeMode`](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/tool-policy.md#tools.codemode)
+- <a id="tools.allow-%2F-tools.deny" /><a id="tools-allow-/-tools-deny" />[`tools.allow` / `tools.deny`](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/tool-policy.md#tools.allow-%2F-tools.deny)
+- <a id="tools.byprovider" /><a id="tools-byprovider" />[`tools.byProvider`](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/tool-policy.md#tools.byprovider)
+- <a id="tools.toolsbysender" /><a id="tools-toolsbysender" />[`tools.toolsBySender`](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/tool-policy.md#tools.toolsbysender)
+- <a id="tools.elevated" /><a id="tools-elevated" />[`tools.elevated`](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/tool-policy.md#tools.elevated)
 - <a id="tools.github" /><a id="tools-github" />[`tools.github`](/gateway/config-tools/github-identity#tools.github)
-- <a id="tools.exec" /><a id="tools-exec" />[`tools.exec`](/gateway/config-tools/built-in-tools#tools.exec)
-- <a id="tools.loopdetection" /><a id="tools-loopdetection" />[`tools.loopDetection`](/gateway/config-tools/built-in-tools#tools.loopdetection)
-- <a id="tools.web" /><a id="tools-web" />[`tools.web`](/gateway/config-tools/built-in-tools#tools.web)
-- <a id="tools.media" /><a id="tools-media" />[`tools.media`](/gateway/config-tools/built-in-tools#tools.media)
-- <a id="media-model-entry-fields" />[Media model entry fields](/gateway/config-tools/built-in-tools#media-model-entry-fields)
-- <a id="toolsupdateplan" /><a id="tools.updateplan" /><a id="tools-updateplan" />[`tools.updatePlan`](/gateway/config-tools/built-in-tools#tools.updateplan)
-- <a id="tools.agenttoagent" /><a id="tools-agenttoagent" />[`tools.agentToAgent`](/gateway/config-tools/sessions-and-subagents#tools.agenttoagent)
-- <a id="tools.sessions" /><a id="tools-sessions" />[`tools.sessions`](/gateway/config-tools/sessions-and-subagents#tools.sessions)
-- <a id="visibility-scopes" />[Visibility scopes](/gateway/config-tools/sessions-and-subagents#visibility-scopes)
-- <a id="tools.sessions_spawn" /><a id="tools-sessions_spawn" />[`tools.sessions_spawn`](/gateway/config-tools/sessions-and-subagents#tools.sessions_spawn)
-- <a id="attachment-notes" />[Attachment notes](/gateway/config-tools/sessions-and-subagents#attachment-notes)
-- <a id="agents.defaults.subagents" /><a id="agents-defaults-subagents" />[`agents.defaults.subagents`](/gateway/config-tools/sessions-and-subagents#agents.defaults.subagents)
-- <a id="custom-providers-and-base-urls" />[Custom providers and base URLs](/gateway/config-tools/custom-providers#custom-providers-and-base-urls)
-- <a id="auth-and-merge-precedence" />[Auth and merge precedence](/gateway/config-tools/custom-providers#auth-and-merge-precedence)
-- <a id="provider-field-details" />[Provider field details](/gateway/config-tools/custom-providers#provider-field-details)
-- <a id="top-level-catalog" />[Top-level catalog](/gateway/config-tools/custom-providers#top-level-catalog)
-- <a id="provider-connection-and-auth" />[Provider connection and auth](/gateway/config-tools/custom-providers#provider-connection-and-auth)
-- <a id="request-transport-overrides" />[Request transport overrides](/gateway/config-tools/custom-providers#request-transport-overrides)
-- <a id="model-catalog-entries" />[Model catalog entries](/gateway/config-tools/custom-providers#model-catalog-entries)
-- <a id="custom-provider-capability-declarations" />[Custom provider capability declarations](/gateway/config-tools/custom-providers#custom-provider-capability-declarations)
-- <a id="amazon-bedrock-discovery" />[Amazon Bedrock discovery](/gateway/config-tools/custom-providers#amazon-bedrock-discovery)
-- <a id="provider-examples" />[Provider examples](/gateway/config-tools/provider-examples#provider-examples)
-- <a id="cerebras-glm-4-7-gpt-oss" />[Cerebras (GLM 4.7 / GPT OSS)](/gateway/config-tools/provider-examples#cerebras-glm-4-7-gpt-oss)
-- <a id="kimi-coding" />[Kimi Coding](/gateway/config-tools/provider-examples#kimi-coding)
-- <a id="local-models-llama-cpp-llama-server" />[Local models (llama.cpp / llama-server)](/gateway/config-tools/provider-examples#local-models-llama-cpp-llama-server)
-- <a id="local-models-lm-studio" />[Local models (LM Studio)](/gateway/config-tools/provider-examples#local-models-lm-studio)
-- <a id="minimax-m3-direct" />[MiniMax M3 (direct)](/gateway/config-tools/provider-examples#minimax-m3-direct)
-- <a id="moonshot-ai-kimi" />[Moonshot AI (Kimi)](/gateway/config-tools/provider-examples#moonshot-ai-kimi)
-- <a id="opencode" />[OpenCode](/gateway/config-tools/provider-examples#opencode)
-- <a id="synthetic-anthropic-compatible" />[Synthetic (Anthropic-compatible)](/gateway/config-tools/provider-examples#synthetic-anthropic-compatible)
-- <a id="z-ai-glm-4-7" />[Z.AI (GLM-4.7)](/gateway/config-tools/provider-examples#z-ai-glm-4-7)
+- <a id="tools.exec" /><a id="tools-exec" />[`tools.exec`](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/built-in-tools.md#tools.exec)
+- <a id="tools.loopdetection" /><a id="tools-loopdetection" />[`tools.loopDetection`](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/built-in-tools.md#tools.loopdetection)
+- <a id="tools.web" /><a id="tools-web" />[`tools.web`](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/built-in-tools.md#tools.web)
+- <a id="tools.media" /><a id="tools-media" />[`tools.media`](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/built-in-tools.md#tools.media)
+- <a id="media-model-entry-fields" />[Media model entry fields](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/built-in-tools.md#media-model-entry-fields)
+- <a id="toolsupdateplan" /><a id="tools.updateplan" /><a id="tools-updateplan" />[`tools.updatePlan`](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/built-in-tools.md#tools.updateplan)
+- <a id="tools.agenttoagent" /><a id="tools-agenttoagent" />[`tools.agentToAgent`](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/sessions-and-subagents.md#tools.agenttoagent)
+- <a id="tools.sessions" /><a id="tools-sessions" />[`tools.sessions`](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/sessions-and-subagents.md#tools.sessions)
+- <a id="visibility-scopes" />[Visibility scopes](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/sessions-and-subagents.md#visibility-scopes)
+- <a id="tools.sessions_spawn" /><a id="tools-sessions_spawn" />[`tools.sessions_spawn`](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/sessions-and-subagents.md#tools.sessions_spawn)
+- <a id="attachment-notes" />[Attachment notes](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/sessions-and-subagents.md#attachment-notes)
+- <a id="agents.defaults.subagents" /><a id="agents-defaults-subagents" />[`agents.defaults.subagents`](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/sessions-and-subagents.md#agents.defaults.subagents)
+- <a id="custom-providers-and-base-urls" />[Custom providers and base URLs](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/custom-providers.md#custom-providers-and-base-urls)
+- <a id="auth-and-merge-precedence" />[Auth and merge precedence](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/custom-providers.md#auth-and-merge-precedence)
+- <a id="provider-field-details" />[Provider field details](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/custom-providers.md#provider-field-details)
+- <a id="top-level-catalog" />[Top-level catalog](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/custom-providers.md#top-level-catalog)
+- <a id="provider-connection-and-auth" />[Provider connection and auth](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/custom-providers.md#provider-connection-and-auth)
+- <a id="request-transport-overrides" />[Request transport overrides](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/custom-providers.md#request-transport-overrides)
+- <a id="model-catalog-entries" />[Model catalog entries](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/custom-providers.md#model-catalog-entries)
+- <a id="custom-provider-capability-declarations" />[Custom provider capability declarations](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/custom-providers.md#custom-provider-capability-declarations)
+- <a id="amazon-bedrock-discovery" />[Amazon Bedrock discovery](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/custom-providers.md#amazon-bedrock-discovery)
+- <a id="provider-examples" />[Provider examples](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/provider-examples.md#provider-examples)
+- <a id="cerebras-glm-4-7-gpt-oss" />[Cerebras (GLM 4.7 / GPT OSS)](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/provider-examples.md#cerebras-glm-4-7-gpt-oss)
+- <a id="kimi-coding" />[Kimi Coding](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/provider-examples.md#kimi-coding)
+- <a id="local-models-llama-cpp-llama-server" />[Local models (llama.cpp / llama-server)](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/provider-examples.md#local-models-llama-cpp-llama-server)
+- <a id="local-models-lm-studio" />[Local models (LM Studio)](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/provider-examples.md#local-models-lm-studio)
+- <a id="minimax-m3-direct" />[MiniMax M3 (direct)](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/provider-examples.md#minimax-m3-direct)
+- <a id="moonshot-ai-kimi" />[Moonshot AI (Kimi)](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/provider-examples.md#moonshot-ai-kimi)
+- <a id="opencode" />[OpenCode](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/provider-examples.md#opencode)
+- <a id="synthetic-anthropic-compatible" />[Synthetic (Anthropic-compatible)](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/provider-examples.md#synthetic-anthropic-compatible)
+- <a id="z-ai-glm-4-7" />[Z.AI (GLM-4.7)](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/provider-examples.md#z-ai-glm-4-7)
 
 ## Related
 
 - [Configuration — agents](/gateway/config-agents)
 - [Configuration — channels](/gateway/config-channels)
 - [Configuration reference](/gateway/configuration-reference) — other top-level keys
-- [Tools and plugins](/tools)
+- [Tools and plugins](https://github.com/openclaw/openclaw/blob/main/docs/tools/index.md)

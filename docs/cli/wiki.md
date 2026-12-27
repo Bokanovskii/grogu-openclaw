@@ -15,7 +15,7 @@ openclaw plugins enable memory-wiki
 openclaw gateway restart
 ```
 
-Related: [Memory Wiki plugin](/plugins/memory-wiki), [Memory Overview](/concepts/memory), [CLI: memory](/cli/memory)
+Related: [Memory Wiki plugin](https://github.com/openclaw/openclaw/blob/main/docs/plugins/memory-wiki.md), [Memory Overview](https://github.com/openclaw/openclaw/blob/main/docs/concepts/memory.md), [CLI: memory](/cli/memory)
 
 ## Common commands
 
@@ -268,9 +268,9 @@ available.
 - `plugins.entries.memory-wiki.config.render.*`
 - `plugins.entries.memory-wiki.config.context.includeCompiledDigestPrompt`
 
-See [Memory Wiki plugin](/plugins/memory-wiki) for the full config model.
+See [Memory Wiki plugin](https://github.com/openclaw/openclaw/blob/main/docs/plugins/memory-wiki.md) for the full config model.
 
 ## Related
 
 - [CLI reference](/cli)
-- [Memory wiki](/plugins/memory-wiki)
+- [Memory wiki](https://github.com/openclaw/openclaw/blob/main/docs/plugins/memory-wiki.md)

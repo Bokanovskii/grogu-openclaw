@@ -90,7 +90,7 @@ The process runs the normal embedded agent loop with a restricted backend:
   run locally in the worker workspace when present in the Gateway-issued turn
   authority. An empty authority runs the model with no tools.
 - Model calls use the Gateway inference proxy by default. Explicitly configured
-  paired-device profiles can select [worker-local inference](/gateway/cloud-workers/native-inference)
+  paired-device profiles can select [worker-local inference](https://github.com/openclaw/openclaw/blob/main/docs/gateway/cloud-workers/native-inference.md)
   with node-provisioned model configuration and externally scoped proxy auth; no Gateway auth profile is loaded.
 - Transcript writes use the gateway transcript-commit RPC.
 - Streaming and tool lifecycle updates use the gateway live-event RPC.

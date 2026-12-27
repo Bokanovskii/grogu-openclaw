@@ -185,7 +185,7 @@ openclaw plugins disable openclaw-weixin
 
 - Channel overview: [Chat Channels](/channels)
 - Pairing: [Pairing](/channels/pairing)
-- Channel routing: [Channel routing](/channels/channel-routing)
+- Channel routing: [Channel routing](https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md)
 - Plugin architecture: [Plugin Architecture](/plugins/architecture)
 - Channel plugin SDK: [Channel Plugin SDK](/plugins/sdk-channel-plugins)
 - External package: [@tencent-weixin/openclaw-weixin](https://www.npmjs.com/package/@tencent-weixin/openclaw-weixin)

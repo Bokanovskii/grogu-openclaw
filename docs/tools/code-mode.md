@@ -58,11 +58,11 @@ session ownership remain with the Gateway. See
 This page is an index. Code Mode is documented on nine pages, one per reader
 job. Open the page that matches your task.
 
-| Page                                                      | Read it when                                                                       |
-| --------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| [Code Mode quickstart](/tools/code-mode/quickstart)       | You want to turn Code Mode on, override one model, and recover from tool errors.   |
-| [Code Mode executors](/tools/code-mode/executors)         | You want to choose Node or QuickJS and understand their security boundaries.       |
-| [Code Mode configuration](/tools/code-mode/configuration) | You need the configuration fields, the preferred-model list, and activation order. |
+| Page                                                                                                            | Read it when                                                                       |
+| --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| [Code Mode quickstart](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/quickstart.md)       | You want to turn Code Mode on, override one model, and recover from tool errors.   |
+| [Code Mode executors](/tools/code-mode/executors)                                                               | You want to choose Node or QuickJS and understand their security boundaries.       |
+| [Code Mode configuration](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/configuration.md) | You need the configuration fields, the preferred-model list, and activation order. |
 
 ## What it does
 
@@ -133,14 +133,14 @@ These pages cover the runtime contract and implementation details,
 for maintainers, plugin authors debugging tool exposure, and operators
 validating high-risk deployments.
 
-| Page                                                          | Read it when                                                                  |
-| ------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| [Code Mode tool surface](/tools/code-mode/tool-surface)       | You need the `exec` and `wait` contracts, the hidden catalog, and collisions. |
-| [Code Mode guest API](/tools/code-mode/guest-api)             | You are writing guest code and need its globals, handles, and MCP namespaces. |
-| [Code Mode output](/tools/code-mode/output)                   | You need declared output contracts or the guest output API.                   |
-| [Code Mode internals](/tools/code-mode/internals)             | You need scope, terms, nested execution, snapshots, or the security boundary. |
-| [Code Mode troubleshooting](/tools/code-mode/troubleshooting) | You need error codes, telemetry fields, or the debug environment variables.   |
-| [Code Mode maintainer notes](/tools/code-mode/maintainers)    | You are changing Code Mode source, validating it, or writing E2E coverage.    |
+| Page                                                                                                                | Read it when                                                                  |
+| ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| [Code Mode tool surface](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/tool-surface.md)       | You need the `exec` and `wait` contracts, the hidden catalog, and collisions. |
+| [Code Mode guest API](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/guest-api.md)             | You are writing guest code and need its globals, handles, and MCP namespaces. |
+| [Code Mode output](/tools/code-mode/output)                                                                         | You need declared output contracts or the guest output API.                   |
+| [Code Mode internals](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/internals.md)             | You need scope, terms, nested execution, snapshots, or the security boundary. |
+| [Code Mode troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/troubleshooting.md) | You need error codes, telemetry fields, or the debug environment variables.   |
+| [Code Mode maintainer notes](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/maintainers.md)    | You are changing Code Mode source, validating it, or writing E2E coverage.    |
 
 ## Where each section moved
 
@@ -148,50 +148,50 @@ Every section heading from the previous single-page version keeps its anchor
 here, so an existing link such as `/tools/code-mode#guest-runtime-api` still
 resolves. Each entry points at the page that now holds the content.
 
-- <a id="quickstart" />[Quickstart](/tools/code-mode/quickstart)
-- <a id="enable-code-mode" />[Enable code mode](/tools/code-mode/quickstart#enable-code-mode)
-- <a id="override-one-model" />[Override one model](/tools/code-mode/quickstart#override-one-model)
-- <a id="what-the-model-does" />[What the model does](/tools/code-mode/quickstart#what-the-model-does)
-- <a id="recover-from-tool-errors" />[Recover from tool errors](/tools/code-mode/quickstart#recover-from-tool-errors)
-- <a id="verify-the-active-surface" />[Verify the active surface](/tools/code-mode/quickstart#verify-the-active-surface)
-- <a id="use-swarm-for-agent-fan-out" />[Use Swarm for agent fan-out](/tools/code-mode/quickstart#use-swarm-for-agent-fan-out)
-- <a id="configuration" />[Configuration](/tools/code-mode/configuration#configuration)
-- <a id="automatic-per-model-activation" />[Automatic per-model activation](/tools/code-mode/configuration#automatic-per-model-activation)
-- <a id="the-compat.codemode-catalog-flag" /><a id="the-compat-codemode-catalog-flag" />[The compat catalog flag](/tools/code-mode/configuration#the-compat-codemode-catalog-flag)
-- <a id="shipped-preferred-models" />[Shipped preferred models](/tools/code-mode/configuration#shipped-preferred-models)
-- <a id="models-shipped-by-more-than-one-provider" />[Models shipped by more than one provider](/tools/code-mode/configuration#models-shipped-by-more-than-one-provider)
-- <a id="choosing-when-to-enable" />[Choosing when to enable](/tools/code-mode/configuration#choosing-when-to-enable)
-- <a id="activation" />[Activation](/tools/code-mode/configuration#activation)
-- <a id="model-visible-tools" />[Model-visible tools](/tools/code-mode/tool-surface#model-visible-tools)
-- <a id="exec" />[The exec tool](/tools/code-mode/tool-surface#exec)
-- <a id="source-in-session-history" />[Source in session history](/tools/code-mode/tool-surface#source-in-session-history)
-- <a id="wait" />[The wait tool](/tools/code-mode/tool-surface#wait)
-- <a id="tool-catalog" />[Tool catalog](/tools/code-mode/tool-surface#tool-catalog)
-- <a id="tool-search-interaction" />[Tool Search interaction](/tools/code-mode/tool-surface#tool-search-interaction)
-- <a id="tool-names-and-collisions" />[Tool names and collisions](/tools/code-mode/tool-surface#tool-names-and-collisions)
-- <a id="guest-runtime-api" />[Guest runtime API](/tools/code-mode/guest-api#guest-runtime-api)
-- <a id="reading-paginated-file-data" />[Reading paginated file data](/tools/code-mode/guest-api#reading-paginated-file-data)
+- <a id="quickstart" />[Quickstart](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/quickstart.md)
+- <a id="enable-code-mode" />[Enable code mode](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/quickstart.md#enable-code-mode)
+- <a id="override-one-model" />[Override one model](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/quickstart.md#override-one-model)
+- <a id="what-the-model-does" />[What the model does](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/quickstart.md#what-the-model-does)
+- <a id="recover-from-tool-errors" />[Recover from tool errors](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/quickstart.md#recover-from-tool-errors)
+- <a id="verify-the-active-surface" />[Verify the active surface](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/quickstart.md#verify-the-active-surface)
+- <a id="use-swarm-for-agent-fan-out" />[Use Swarm for agent fan-out](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/quickstart.md#use-swarm-for-agent-fan-out)
+- <a id="configuration" />[Configuration](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/configuration.md#configuration)
+- <a id="automatic-per-model-activation" />[Automatic per-model activation](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/configuration.md#automatic-per-model-activation)
+- <a id="the-compat.codemode-catalog-flag" /><a id="the-compat-codemode-catalog-flag" />[The compat catalog flag](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/configuration.md#the-compat-codemode-catalog-flag)
+- <a id="shipped-preferred-models" />[Shipped preferred models](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/configuration.md#shipped-preferred-models)
+- <a id="models-shipped-by-more-than-one-provider" />[Models shipped by more than one provider](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/configuration.md#models-shipped-by-more-than-one-provider)
+- <a id="choosing-when-to-enable" />[Choosing when to enable](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/configuration.md#choosing-when-to-enable)
+- <a id="activation" />[Activation](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/configuration.md#activation)
+- <a id="model-visible-tools" />[Model-visible tools](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/tool-surface.md#model-visible-tools)
+- <a id="exec" />[The exec tool](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/tool-surface.md#exec)
+- <a id="source-in-session-history" />[Source in session history](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/tool-surface.md#source-in-session-history)
+- <a id="wait" />[The wait tool](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/tool-surface.md#wait)
+- <a id="tool-catalog" />[Tool catalog](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/tool-surface.md#tool-catalog)
+- <a id="tool-search-interaction" />[Tool Search interaction](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/tool-surface.md#tool-search-interaction)
+- <a id="tool-names-and-collisions" />[Tool names and collisions](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/tool-surface.md#tool-names-and-collisions)
+- <a id="guest-runtime-api" />[Guest runtime API](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/guest-api.md#guest-runtime-api)
+- <a id="reading-paginated-file-data" />[Reading paginated file data](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/guest-api.md#reading-paginated-file-data)
 - <a id="declared-output-contracts" />[Declared output contracts](/tools/code-mode/output#declared-output-contracts)
 - <a id="output-api" />[Output API](/tools/code-mode/output#output-api)
-- <a id="runtime-status" />[Runtime status](/tools/code-mode/internals#runtime-status)
-- <a id="scope" />[Scope](/tools/code-mode/internals#scope)
-- <a id="terms" />[Terms](/tools/code-mode/internals#terms)
-- <a id="nested-tool-execution" />[Nested tool execution](/tools/code-mode/internals#nested-tool-execution)
-- <a id="run-and-snapshot-lifecycle" />[Run and snapshot lifecycle](/tools/code-mode/internals#run-and-snapshot-lifecycle)
-- <a id="quickjs-wasi-runtime" />[QuickJS-WASI runtime](/tools/code-mode/internals#quickjs-wasi-runtime)
-- <a id="typescript" />[TypeScript](/tools/code-mode/internals#typescript)
-- <a id="security-boundary" />[Security boundary](/tools/code-mode/internals#security-boundary)
-- <a id="error-codes" />[Error codes](/tools/code-mode/troubleshooting#error-codes)
-- <a id="telemetry" />[Telemetry](/tools/code-mode/troubleshooting#telemetry)
-- <a id="debugging" />[Debugging](/tools/code-mode/troubleshooting#debugging)
-- <a id="implementation-layout" />[Implementation layout](/tools/code-mode/maintainers#implementation-layout)
-- <a id="validation-checklist" />[Validation checklist](/tools/code-mode/maintainers#validation-checklist)
-- <a id="e2e-test-plan" />[E2E test plan](/tools/code-mode/maintainers#e2e-test-plan)
+- <a id="runtime-status" />[Runtime status](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/internals.md#runtime-status)
+- <a id="scope" />[Scope](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/internals.md#scope)
+- <a id="terms" />[Terms](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/internals.md#terms)
+- <a id="nested-tool-execution" />[Nested tool execution](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/internals.md#nested-tool-execution)
+- <a id="run-and-snapshot-lifecycle" />[Run and snapshot lifecycle](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/internals.md#run-and-snapshot-lifecycle)
+- <a id="quickjs-wasi-runtime" />[QuickJS-WASI runtime](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/internals.md#quickjs-wasi-runtime)
+- <a id="typescript" />[TypeScript](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/internals.md#typescript)
+- <a id="security-boundary" />[Security boundary](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/internals.md#security-boundary)
+- <a id="error-codes" />[Error codes](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/troubleshooting.md#error-codes)
+- <a id="telemetry" />[Telemetry](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/troubleshooting.md#telemetry)
+- <a id="debugging" />[Debugging](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/troubleshooting.md#debugging)
+- <a id="implementation-layout" />[Implementation layout](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/maintainers.md#implementation-layout)
+- <a id="validation-checklist" />[Validation checklist](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/maintainers.md#validation-checklist)
+- <a id="e2e-test-plan" />[E2E test plan](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/maintainers.md#e2e-test-plan)
 
 ## Related
 
-- [Swarm](/tools/swarm) for fan-out agent orchestration from Code Mode scripts
+- [Swarm](https://github.com/openclaw/openclaw/blob/main/docs/tools/swarm.md) for fan-out agent orchestration from Code Mode scripts
 - [Tool Search](/tools/tool-search)
 - [Agent runtimes](/concepts/agent-runtimes)
 - [Exec tool](/tools/exec)
-- [Code execution](/tools/code-execution)
+- [Code execution](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-execution.md)

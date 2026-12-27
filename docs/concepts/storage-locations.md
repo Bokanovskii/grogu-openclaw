@@ -20,7 +20,7 @@ plugins. Referencing a bundled provider in config enables its owner plugin throu
 the normal plugin policy; an explicit disable still applies.
 
 For Cloudflare R2 object storage, follow the
-[Cloudflare plugin setup](/plugins/cloudflare) to create a bucket, configure
+[Cloudflare plugin setup](https://github.com/openclaw/openclaw/blob/main/docs/plugins/cloudflare.md) to create a bucket, configure
 SecretRefs, and initialize an `r2` location.
 
 ## Configure and initialize a directory
@@ -143,7 +143,7 @@ job cannot hide an infrequent destination's last result. See
 `openclaw storage list` checks configured locations. `openclaw storage test <name>`
 also writes a temporary `.openclaw-probe-<uuid>` object at the location root, reads and verifies it, then
 deletes it. Every storage command supports `--json`; see the
-[CLI reference](/cli/storage).
+[CLI reference](https://github.com/openclaw/openclaw/blob/main/docs/cli/storage.md).
 
 | State           | Next step                                                                                                                               |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------- |

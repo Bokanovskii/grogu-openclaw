@@ -100,7 +100,7 @@ The supporting RPCs require `operator.read` and use the authenticated profile, n
 | `mentions.dismiss`  | Pass `{ ids }` containing up to 100 distinct visible entry ids. Returns the same snapshot shape after dismissal.                                                                                                                           |
 | `mentions.changed`  | Targeted `{ gatewayInstanceId, revision }` invalidation. Fetch `mentions.list` again. Revisions describe that connection's authorized view, not global Gateway activity.                                                                   |
 
-Delivery is best-effort. The Inbox and replay bookkeeping survive Gateway restarts within their retention limits. Capacity limits can still skip alerts. Restarting or reconnecting does not resend old browser notifications or restore dismissed entries. Notification failures do not retry or undo the posted chat message. Browser push does not provide exactly-once delivery. See [Inbox retention](/concepts/multi-user#temporary-mentions-inbox) and [notification preferences](/web/notifications#receive-human-mention-alerts).
+Delivery is best-effort. The Inbox and replay bookkeeping survive Gateway restarts within their retention limits. Capacity limits can still skip alerts. Restarting or reconnecting does not resend old browser notifications or restore dismissed entries. Notification failures do not retry or undo the posted chat message. Browser push does not provide exactly-once delivery. See [Inbox retention](/concepts/multi-user#temporary-mentions-inbox) and [notification preferences](https://github.com/openclaw/openclaw/blob/main/docs/web/notifications.md#receive-human-mention-alerts).
 
 ## Control UI agents tools panel
 
@@ -134,5 +134,5 @@ Related global options:
 
 ## Related
 
-- [Control UI](/web/control-ui)
+- [Control UI](https://github.com/openclaw/openclaw/blob/main/docs/web/control-ui.md)
 - [Dashboard](/web/dashboard)

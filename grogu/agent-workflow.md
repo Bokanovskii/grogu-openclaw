@@ -27,8 +27,8 @@ identifiers. Do not infer a service migration from a new product name.
 
 Keep each checkout and its dependencies independently owned. Do not switch
 another agent's branch or replace an installation that another task uses.
-Use the [source dependency instructions](../CONTRIBUTING.md#source-dependencies)
-for backend setup. Use the frontend guide for Alcove setup.
+Use [local development](development.md) to set up both repositories without
+production access.
 
 ## Pair a change to the shared contract
 

@@ -6,6 +6,7 @@ import type { ProtectedAutomationProposal } from "../../packages/gateway-protoco
 import {
   isWithinProtectedAutomationQuietHours,
   ProtectedAutomationCatalogSchema,
+  ProtectedAutomationPatchRequestSchema,
   type ProtectedAgentCatalogDto,
   type ProtectedModel,
 } from "../../packages/gateway-protocol/src/protected.js";
@@ -79,6 +80,25 @@ const baseDraft = {
   agentId: "grogu",
   model: { provider: "sparky", id: "synthetic-sparky" },
 };
+
+void test("the chat proposal names the allowed time zone without changing API validation", () => {
+  const fields = automationProposalParameters([]).properties.fields.properties;
+  const apiFields = ProtectedAutomationPatchRequestSchema.properties;
+  for (const field of ["instructions", "howToCheck", "schedule"] as const) {
+    const { description, ...parameter } = fields[field];
+    assert.ok(description, `Missing guidance for ${field}`);
+    assert.deepEqual(parameter, apiFields[field], `Only proposal metadata can change ${field}`);
+  }
+  const catalog = createProtectedAutomationCatalog({
+    agents,
+    models: [model],
+    calendarDraftValidationAvailable: true,
+  });
+  assert.ok(catalog?.schedule.cron?.timeZones.length);
+  for (const timeZone of catalog.schedule.cron.timeZones) {
+    assert.ok(fields.schedule.description.includes(timeZone));
+  }
+});
 
 void test("retains an explicit provider-qualified fallback and validates both account models", () => {
   const copilot: ProtectedModel = {

@@ -9,15 +9,24 @@ export async function readSettingsJson(filename: string): Promise<unknown> {
   return JSON.parse(await readFile(filename, "utf8")) as unknown;
 }
 
+function httpsOriginHostname(value: unknown) {
+  const url = typeof value === "string" ? URL.parse(value) : null;
+  return url?.protocol === "https:" && url.origin === value ? url.hostname : undefined;
+}
+
 export function parseDeploySettings(value: unknown) {
   if (!isRecord(value)) {
     throw new Error("Invalid protected deployment settings");
   }
   const { origin, filesOrigin, accessIssuer, accessAudience, port } = value;
+  const appHost = httpsOriginHostname(origin);
+  const filesHost = httpsOriginHostname(filesOrigin);
   const issuer = typeof accessIssuer === "string" ? URL.parse(accessIssuer) : null;
   if (
-    origin !== "https://chat.bokanovski.com" ||
-    (filesOrigin !== undefined && filesOrigin !== "https://files.bokanovski.com") ||
+    typeof origin !== "string" ||
+    !appHost ||
+    (filesOrigin !== undefined &&
+      (typeof filesOrigin !== "string" || !filesHost || filesHost === appHost)) ||
     port !== 19789 ||
     typeof accessIssuer !== "string" ||
     issuer?.protocol !== "https:" ||

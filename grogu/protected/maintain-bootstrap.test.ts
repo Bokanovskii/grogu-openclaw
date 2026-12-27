@@ -66,6 +66,31 @@ async function serviceHome(t: TestContext) {
   };
 }
 
+void test("a newly initialized host passes the release check before the first listener starts", async (t) => {
+  const service = await serviceHome(t);
+  const configDir = path.join(service.home, "config");
+  const secretsDir = path.join(service.home, "secrets");
+  await fs.mkdir(configDir, { mode: 0o700 });
+  await fs.mkdir(secretsDir, { mode: 0o700 });
+  await fs.writeFile(path.join(secretsDir, "storage-key"), Buffer.alloc(32, 1), { mode: 0o600 });
+  const deployPath = path.join(configDir, "cloudflare-deploy.json");
+  await fs.writeFile(
+    deployPath,
+    JSON.stringify({
+      origin: "https://chat.example.net",
+      accessIssuer: "https://example.cloudflareaccess.com",
+      accessAudience: "a".repeat(64),
+      port: 19789,
+    }),
+    { mode: 0o600 },
+  );
+
+  const initialized = service.maintain("init", "--deploy-json", deployPath);
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const checked = service.maintain("release-check");
+  assert.equal(checked.status, 0, checked.stderr);
+});
+
 void test("owner test issuance persists only a digest under the stopped-listener lock", async (t) => {
   const service = await serviceHome(t);
   const configDir = path.join(service.home, "config");

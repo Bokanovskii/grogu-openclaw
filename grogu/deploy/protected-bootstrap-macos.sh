@@ -6,6 +6,7 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 usage() {
   echo "Usage: sudo /bin/bash $0 --operator USER [--staging-dir DIR] [--service-user groguProtected]"
   echo "       /bin/bash $0 --operator USER --verify"
+  echo "       /bin/bash $0 --operator USER [--service-user USER] --render-definitions NEW_DIRECTORY"
   echo "       /bin/bash $0 --operator USER --add-subject UUID"
   echo "       sudo /bin/bash $0 --operator USER [--staging-dir DIR] --install-policy-helper"
   echo "       sudo /bin/bash $0 --operator USER [--staging-dir DIR] --update-policy-helper"
@@ -19,9 +20,10 @@ staging_dir=""
 mode="install"
 subject=""
 archive_sha256=""
+render_dir=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --operator|--service-user|--staging-dir|--add-subject|--archive-sha256)
+    --operator|--service-user|--staging-dir|--add-subject|--archive-sha256|--render-definitions)
       [ "$#" -ge 2 ] || { usage >&2; exit 64; }
       case "$1" in
         --operator) operator="$2" ;;
@@ -29,6 +31,7 @@ while [ "$#" -gt 0 ]; do
         --staging-dir) staging_dir="$2" ;;
         --add-subject) mode="add-subject"; subject="$2" ;;
         --archive-sha256) archive_sha256="$2" ;;
+        --render-definitions) mode="render"; render_dir="$2" ;;
       esac
       shift 2
       ;;
@@ -47,7 +50,10 @@ done
 [[ "$operator" =~ ^[A-Za-z][A-Za-z0-9_]{0,30}$ ]] || { usage >&2; exit 64; }
 [[ "$service_user" =~ ^[A-Za-z][A-Za-z0-9_]{0,30}$ ]] || { usage >&2; exit 64; }
 [ "$operator" != "$service_user" ] || { echo "The operator and service must differ." >&2; exit 64; }
-id "$operator" >/dev/null
+if [ "$mode" != render ]; then
+  [ -z "$render_dir" ] || { usage >&2; exit 64; }
+  id "$operator" >/dev/null
+fi
 service_home="/Users/$service_user"
 label="ai.grogu.protected"
 helpers="/Library/PrivilegedHelperTools"
@@ -80,15 +86,17 @@ if [ "$mode" = add-subject ]; then
   fi
   exec /usr/bin/sudo -n "$helpers/$label-control" restart runtime
 fi
-[ "$(id -u)" -eq 0 ] || { echo "Run the install step through sudo." >&2; exit 77; }
-operator_uid="$(id -u "$operator")"
-staging_dir="${staging_dir:-/Users/$operator/.config/grogu-protected/staging}"
-[ -d "$staging_dir" ] && [ ! -L "$staging_dir" ] &&
-  [ "$(stat -f '%u' "$staging_dir")" = "$operator_uid" ] &&
-  [ "$(stat -f '%Lp' "$staging_dir")" = 700 ] || {
-    echo "The staging directory must be operator-owned, private, and not a link." >&2; exit 77;
-  }
-if [ "$mode" = install-policy-helper ] || [ "$mode" = update-policy-helper ]; then
+require_private_staging() {
+  [ "$(id -u)" -eq 0 ] || { echo "Run the install step through sudo." >&2; exit 77; }
+  operator_uid="$(id -u "$operator")"
+  staging_dir="${staging_dir:-/Users/$operator/.config/grogu-protected/staging}"
+  [ -d "$staging_dir" ] && [ ! -L "$staging_dir" ] &&
+    [ "$(stat -f '%u' "$staging_dir")" = "$operator_uid" ] &&
+    [ "$(stat -f '%Lp' "$staging_dir")" = 700 ] || {
+      echo "The staging directory must be operator-owned, private, and not a link." >&2; exit 77;
+    }
+}
+install_policy_helper() {
   id "$service_user" >/dev/null
   helper_input="$staging_dir/protected-policy-helper.py"
   policy_input="$staging_dir/protected-policy-config.json"
@@ -177,8 +185,7 @@ SCRIPT
   /usr/bin/cmp -s "$policy_input" "$policy_dir/policy.json"
   /usr/bin/sudo -u "$operator" /bin/rm "$policy_input"
   echo "Installed the root-owned fixed policy helper. No Cloudflare request was made."
-  exit 0
-fi
+}
 as_service() {
   /usr/bin/sudo -u "$service_user" /usr/bin/env -i \
     HOME="$service_home" PATH="$service_home/runtime/node/bin:$service_home/runtime/pnpm/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$@"
@@ -647,19 +654,15 @@ adopt_release_check() {
   echo "Adopted the checked runtime and the two fixed helpers. Runtime remains stopped; sudo policy and other service files were not changed."
 }
 
-if [ "$mode" = adopt-release-check ]; then
-  adopt_release_check
-  exit 0
-fi
-provision_install
-write_launchers
-write_helpers
-for target in runtime tunnel; do
-  process_type=Background
-  if [ "$target" = runtime ]; then
-    process_type=Interactive
-  fi
-  cat > "$stage/$target.plist" <<PLIST
+write_definitions() {
+  write_launchers
+  write_helpers
+  for target in runtime tunnel; do
+    process_type=Background
+    if [ "$target" = runtime ]; then
+      process_type=Interactive
+    fi
+    cat > "$stage/$target.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -674,14 +677,38 @@ for target in runtime tunnel; do
 <key>ExitTimeOut</key><integer>120</integer>
 </dict></plist>
 PLIST
-  plutil -lint "$stage/$target.plist" >/dev/null
-done
-printf '%s\n' \
-  "$operator ALL=(root) NOPASSWD: $helpers/$label-control" \
-  "$operator ALL=($service_user) NOPASSWD: $helpers/$label-maintain" > "$stage/sudoers"
+    plutil -lint "$stage/$target.plist" >/dev/null
+  done
+  printf '%s\n' \
+    "$operator ALL=(root) NOPASSWD: $helpers/$label-control" \
+    "$operator ALL=($service_user) NOPASSWD: $helpers/$label-maintain" > "$stage/sudoers"
+  for target in runtime tunnel control maintain; do
+    /bin/sh -n "$stage/$target"
+  done
+}
+
+if [ "$mode" = render ]; then
+  [ -n "$render_dir" ] && mkdir -- "$render_dir" || {
+    echo "Choose a new output directory inside an existing private directory." >&2; exit 73;
+  }
+  stage="$render_dir"
+  write_definitions
+  echo "Rendered initial bootstrap definitions. No system files were installed."
+  exit 0
+fi
+require_private_staging
+if [ "$mode" = install-policy-helper ] || [ "$mode" = update-policy-helper ]; then
+  install_policy_helper
+  exit 0
+fi
+if [ "$mode" = adopt-release-check ]; then
+  adopt_release_check
+  exit 0
+fi
+provision_install
+write_definitions
 /usr/sbin/visudo -cf "$stage/sudoers" >/dev/null
 for target in runtime tunnel control maintain; do
-  /bin/sh -n "$stage/$target"
   install -o root -g wheel -m 755 "$stage/$target" "$helpers/$label-$target"
 done
 for target in runtime tunnel; do

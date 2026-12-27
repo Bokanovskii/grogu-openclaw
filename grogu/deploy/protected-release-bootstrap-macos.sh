@@ -58,9 +58,13 @@ for file in "$helpers/$label-release" "$helpers/$label-entry" \
   }
 done
 printf '%s  %s\n' \
-  3fd1221c1f7fc79877e8edb602ad15866fe3bbd997093a13c72b8668d7815c4c "$helpers/$label-runtime" \
   e7fb8b2488a24103b534852cca40ae36e9cec70349cc48e6f734bc8bc1491410 "$helpers/$label-maintain" |
   shasum -a 256 -c - >/dev/null
+runtime_digest="$(shasum -a 256 "$helpers/$label-runtime" | cut -d ' ' -f 1)"
+case "$runtime_digest" in
+  3fd1221c1f7fc79877e8edb602ad15866fe3bbd997093a13c72b8668d7815c4c|fa1e5afd8747de44be63eb12e516401ecafe1bc69bb71955141b1d5cea1fed68) ;;
+  *) echo "Installed runtime launcher differs from the reviewed predecessors." >&2; exit 65 ;;
+esac
 fi
 control_digest="$(shasum -a 256 "$helpers/$label-control" | cut -d ' ' -f 1)"
 case "$control_digest" in

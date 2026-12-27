@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import type {
   HostSessionSearchCandidate,
   HostSessionTranscriptMessage,
@@ -17,15 +17,80 @@ import { root } from "../../src/infra/fs-safe.js";
 import { registerSecretValueForRedaction } from "../../src/logging/secret-redaction-registry.js";
 import { createStorageValueEncryption } from "../../src/storage/encryption.js";
 import { chatWorkingFiles, protectedChatSearchSnapshot } from "./chat-files.js";
+import { chatSearchDiagnostics } from "./chat-search-diagnostics.js";
 import { createProtectedChatSearch } from "./chat-search.js";
+import type { ChatSearchFacts } from "./telemetry-contract.js";
 
-test("chat search ranks visible matches and only refreshes changed journals", async (t) => {
+test("search repairs stale revisions in a retained FTS snapshot without rereading them on the next miss", async (t) => {
+  let failCheckpoint = false;
+  const { createSearch } = await searchFixture(t, () => {
+    if (failCheckpoint) {
+      failCheckpoint = false;
+      throw new Error("synthetic checkpoint failure");
+    }
+  });
+  let search = createSearch();
+  const candidates = Array.from({ length: 40 }, (_, index) => ({
+    sessionKey: `agent:protected:chat-${index}`,
+    sessionId: `chat-${index}`,
+    revision: "first",
+  }));
+  let reads = 0;
+  const run = (query: string) =>
+    search.search(
+      "member",
+      { candidates, query, limit: 10, withSession: async (_chat, fn) => fn() },
+      async ({ sessionId, revision }) => {
+        reads++;
+        return {
+          revision,
+          messages: Array.from({ length: 96 }, (_, index) => ({
+            id: `${sessionId}-${index}`,
+            role: "user" as const,
+            text: revision === "first" ? "old lighthouse booking" : "new harbor booking",
+          })),
+        };
+      },
+      () => {},
+    );
+  assert.deepEqual(await run("unmatched"), { hits: [], incomplete: false });
+  await search.close();
+  search = createSearch();
+  reads = 0;
+  assert.deepEqual(await run("unmatched"), { hits: [], incomplete: false });
+  assert.equal(reads, 0, "the new worker must start from the saved index");
+  for (const candidate of candidates) {
+    candidate.revision = "edited";
+  }
+  failCheckpoint = true;
+  let diagnostics: ChatSearchFacts | undefined;
+  const repaired = await chatSearchDiagnostics.run(
+    (facts) => (diagnostics = facts),
+    () => run("harbor"),
+  );
+  assert.equal(repaired.hits.length, 10);
+  assert.equal(repaired.incomplete, false);
+  assert.equal(diagnostics?.stale_chats, candidates.length);
+  assert.equal(diagnostics?.index_write_failures, 1);
+  assert.equal(diagnostics?.index_write_failure, "snapshot_save_failed");
+  reads = 0;
+  const result = await run("lighthouse");
+  assert.equal(reads, 0, "the refresh must not roll back and leave journals stale");
+  assert.deepEqual(result, { hits: [], incomplete: false });
+});
+
+async function searchFixture(t: TestContext, beforeWrite?: () => void) {
   const directory = await mkdtemp(path.join(tmpdir(), "protected-chat-search-test-"));
   const usersRoot = await root(directory);
   const encryption = createStorageValueEncryption(randomBytes(32));
-  const assertCurrent = () => {};
+  let search: ReturnType<typeof createProtectedChatSearch> | undefined;
+  t.after(async () => {
+    await search?.close();
+    encryption.dispose();
+    await rm(directory, { recursive: true, force: true });
+  });
   const createSearch = () =>
-    createProtectedChatSearch(async (profileId, assertAccess, use) => {
+    (search = createProtectedChatSearch(async (profileId, assertAccess, use) => {
       const files = await createAuthorizedUserFiles({
         usersRoot,
         encryption,
@@ -34,17 +99,29 @@ test("chat search ranks visible matches and only refreshes changed journals", as
         assertCurrent: assertAccess,
       });
       try {
-        return await use(files);
+        return await use(
+          beforeWrite
+            ? {
+                read: (name) => files.read(name),
+                removeFile: (name) => files.removeFile(name),
+                write: (...args) => {
+                  beforeWrite();
+                  return files.write(...args);
+                },
+              }
+            : files,
+        );
       } finally {
         files.dispose();
       }
-    });
+    }));
+  return { createSearch, directory, usersRoot, encryption };
+}
+
+test("chat search ranks visible matches and only refreshes changed journals", async (t) => {
+  const assertCurrent = () => {};
+  const { createSearch, directory, usersRoot, encryption } = await searchFixture(t);
   let search = createSearch();
-  t.after(async () => {
-    await search.close();
-    encryption.dispose();
-    await rm(directory, { recursive: true, force: true });
-  });
   const candidate = (sessionId: string, revision = "saved") => ({
     sessionKey: `agent:protected:${sessionId}`,
     sessionId,

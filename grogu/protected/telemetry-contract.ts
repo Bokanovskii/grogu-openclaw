@@ -280,6 +280,28 @@ const messagesReadPhaseFacts = {
   messages_retirement_ms: time.optional(),
 };
 export type MessagesReadPhase = keyof typeof messagesReadPhaseFacts;
+const chatSearchFacts = z.object({
+  stale_checks_ms: time,
+  stale_chats: time,
+  refresh_read_ms: time,
+  refresh_write_ms: time,
+  rank_ms: time,
+  match_read_ms: time,
+  snippets_ms: time,
+  index_write_failures: time,
+  index_write_failure: z
+    .enum([
+      "sqlite_integer_range",
+      "snapshot_save_failed",
+      "timeout",
+      "unavailable",
+      "overloaded",
+      "failed",
+      "unexpected",
+    ])
+    .optional(),
+});
+export type ChatSearchFacts = z.infer<typeof chatSearchFacts>;
 const toolOutcome = z.enum([
   "ok",
   "empty",
@@ -445,6 +467,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
       duration_ms: time,
       earlier_identical_calls: time.nullable().optional(),
       ...messagesReadPhaseFacts,
+      chat_search: chatSearchFacts.optional(),
       input_bytes: time.nullable(),
       output_bytes: time.nullable(),
       full_output_bytes: time.nullable(),

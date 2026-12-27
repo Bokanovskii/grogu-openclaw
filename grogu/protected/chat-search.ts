@@ -7,11 +7,13 @@ import { isSessionWorkStartInvalidatedError } from "../../src/config/sessions/wo
 import type { AuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "../../src/infra/runtime-worker-url.js";
-import { WorkerTaskPool } from "../../src/infra/worker-task-pool.js";
+import { WorkerTaskError, WorkerTaskPool } from "../../src/infra/worker-task-pool.js";
 import { redactToolPayloadText } from "../../src/logging/redact.js";
 import { PROTECTED_STORAGE_KEY_FILE_ENV } from "../../src/storage/sqlite-encryption.js";
 import { protectedChatSearchSnapshot as snapshotName } from "./chat-files.js";
+import { chatSearchDiagnostics } from "./chat-search-diagnostics.js";
 import { ProtectedError } from "./errors.js";
+import type { ChatSearchFacts } from "./telemetry-contract.js";
 
 type Revision = { sessionId: string; revision: string };
 type Match = Omit<HostSessionTranscriptMessage, "text"> & Revision & { score: number };
@@ -67,6 +69,7 @@ export function createProtectedChatSearch(
     task: ChatSearchTask,
     assertCurrent: () => void,
     assertSnapshotCurrent = assertCurrent,
+    onSnapshotWriteFailure?: () => void,
   ) => {
     assertCurrent();
     return pool.run(task, {
@@ -128,6 +131,7 @@ export function createProtectedChatSearch(
           } catch {
             assertWritable();
             report("save_failed");
+            onSnapshotWriteFailure?.();
             if (task.kind === "delete") {
               await removeSnapshot(files);
             }
@@ -152,6 +156,40 @@ export function createProtectedChatSearch(
       }
       used = true;
       const { candidates, query, limit, withSession } = request;
+      const observe = chatSearchDiagnostics.getStore();
+      const facts: ChatSearchFacts = {
+        stale_checks_ms: 0,
+        stale_chats: 0,
+        refresh_read_ms: 0,
+        refresh_write_ms: 0,
+        rank_ms: 0,
+        match_read_ms: 0,
+        snippets_ms: 0,
+        index_write_failures: 0,
+      };
+      const noteWriteFailure = (reason: NonNullable<ChatSearchFacts["index_write_failure"]>) => {
+        facts.index_write_failures++;
+        facts.index_write_failure = reason;
+      };
+      const noteSnapshotWriteFailure = () => noteWriteFailure("snapshot_save_failed");
+      const measure = async <T>(
+        phase: Exclude<
+          keyof ChatSearchFacts,
+          "stale_chats" | "index_write_failures" | "index_write_failure"
+        >,
+        operation: () => Promise<T>,
+      ) => {
+        if (!observe) {
+          return operation();
+        }
+        const start = performance.now();
+        try {
+          return await operation();
+        } finally {
+          facts[phase] += Math.round(performance.now() - start);
+        }
+      };
+      observe?.(facts);
       const byId = new Map(candidates.map((chat) => [chat.sessionId, chat]));
       const revisions = () =>
         [...byId.values()].map(({ sessionId, revision }) => ({ sessionId, revision }));
@@ -184,28 +222,48 @@ export function createProtectedChatSearch(
         checkpoint: boolean,
       ) => {
         const current = { ...chat, revision: journal.revision };
-        await run(
-          {
-            kind: "replace",
-            profileId,
-            chat: { sessionId: chat.sessionId, revision: journal.revision },
-            messages: journal.messages,
-            checkpoint,
-          },
-          assertCurrent,
-          assertSnapshotCurrent,
-        );
+        try {
+          await measure("refresh_write_ms", () =>
+            run(
+              {
+                kind: "replace",
+                profileId,
+                chat: { sessionId: chat.sessionId, revision: journal.revision },
+                messages: journal.messages,
+                checkpoint,
+              },
+              assertCurrent,
+              assertSnapshotCurrent,
+              noteSnapshotWriteFailure,
+            ),
+          );
+        } catch (error) {
+          assertCurrent();
+          const reason =
+            error instanceof WorkerTaskError
+              ? error.message.startsWith(
+                  "Value is too large to be represented as a JavaScript number",
+                )
+                ? "sqlite_integer_range"
+                : error.code
+              : "unexpected";
+          noteWriteFailure(reason);
+          console.warn(
+            JSON.stringify({ event: "protected_chat_search_index_write_failed", reason }),
+          );
+          throw error;
+        }
         byId.set(chat.sessionId, current);
       };
       let hits: Awaited<ReturnType<HostSessionSearch>>["hits"] = [];
       for (const retry of [true, false]) {
-        const stale = await run(
-          { kind: "stale", profileId, candidates: revisions() },
-          assertCurrent,
+        const stale = await measure("stale_checks_ms", () =>
+          run({ kind: "stale", profileId, candidates: revisions() }, assertCurrent),
         );
         if (stale.kind !== "stale") {
           throw new Error("Missing chat search refresh result.");
         }
+        facts.stale_chats += stale.ids.length;
         const last = stale.ids.at(-1);
         for (const id of stale.ids) {
           const chat = byId.get(id);
@@ -213,19 +271,16 @@ export function createProtectedChatSearch(
             throw new Error("Chat search returned a session outside the request.");
           }
           await trySession(chat, async () => {
-            await replace(chat, await read(chat), id === last);
+            await replace(chat, await measure("refresh_read_ms", () => read(chat)), id === last);
           });
         }
-        const ranked = await run(
-          {
-            kind: "find",
-            profileId,
-            candidates: revisions(),
-            query,
-            limit,
-          },
-          assertCurrent,
-          assertSnapshotCurrent,
+        const ranked = await measure("rank_ms", () =>
+          run(
+            { kind: "find", profileId, candidates: revisions(), query, limit },
+            assertCurrent,
+            assertSnapshotCurrent,
+            noteSnapshotWriteFailure,
+          ),
         );
         if (ranked.kind !== "find") {
           throw new Error("Missing chat search matches.");
@@ -237,7 +292,7 @@ export function createProtectedChatSearch(
             throw new Error("Chat search returned a match outside the request.");
           }
           const opened = await trySession(chat, async () => {
-            const journal = await read(chat);
+            const journal = await measure("match_read_ms", () => read(chat));
             if (journal.revision !== chat.revision) {
               await replace(chat, journal, true);
               changed = true;
@@ -246,15 +301,17 @@ export function createProtectedChatSearch(
             const ids = new Set(
               ranked.hits.filter((hit) => hit.sessionId === chat.sessionId).map((hit) => hit.id),
             );
-            const result = await run(
-              {
-                kind: "excerpt",
-                query,
-                messages: journal.messages
-                  .filter((message) => ids.has(message.id))
-                  .map(({ id, role, text }) => ({ id, role, text: redactToolPayloadText(text) })),
-              },
-              assertCurrent,
+            const result = await measure("snippets_ms", () =>
+              run(
+                {
+                  kind: "excerpt",
+                  query,
+                  messages: journal.messages
+                    .filter((message) => ids.has(message.id))
+                    .map(({ id, role, text }) => ({ id, role, text: redactToolPayloadText(text) })),
+                },
+                assertCurrent,
+              ),
             );
             if (result.kind !== "excerpt") {
               throw new Error("Missing chat search excerpts.");

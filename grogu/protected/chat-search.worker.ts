@@ -62,13 +62,20 @@ async function saveMemberIndex(db: DatabaseSync, channel: WorkerTaskChannel) {
 }
 
 function removeChat(db: DatabaseSync, sessionId: string) {
-  const remove = db.prepare(
+  runWrite(
+    db,
     "DELETE FROM postings WHERE rowid IN (SELECT seq FROM messages WHERE session=?)",
+    sessionId,
   );
-  remove.setReadBigInts(true);
-  remove.run(sessionId);
-  db.prepare("DELETE FROM messages WHERE session=?").run(sessionId);
-  db.prepare("DELETE FROM chats WHERE session=?").run(sessionId);
+  runWrite(db, "DELETE FROM messages WHERE session=?", sessionId);
+  runWrite(db, "DELETE FROM chats WHERE session=?", sessionId);
+}
+
+function runWrite(db: DatabaseSync, sql: string, ...args: string[]) {
+  const statement = db.prepare(sql);
+  // FTS5 can leave a 64-bit internal rowid in the connection's write result.
+  statement.setReadBigInts(true);
+  statement.run(...args);
 }
 
 serveWorkerTasks<ChatSearchResult>(async (input, channel) => {
@@ -137,14 +144,24 @@ serveWorkerTasks<ChatSearchResult>(async (input, channel) => {
   }
   if (task.kind === "replace") {
     const selected = db;
+    if (
+      selected.prepare("SELECT revision FROM chats WHERE session=?").get(task.chat.sessionId)
+        ?.revision === task.chat.revision
+    ) {
+      if (task.checkpoint && dirty.has(selected)) {
+        await saveMemberIndex(selected, channel);
+      }
+      return { kind: "replace" };
+    }
     runSqliteImmediateTransactionSync(selected, () => {
       const { sessionId, revision } = task.chat;
       removeChat(selected, sessionId);
-      selected.prepare("INSERT INTO chats VALUES (?, ?)").run(sessionId, revision);
+      runWrite(selected, "INSERT INTO chats VALUES (?, ?)", sessionId, revision);
       const metadata = selected.prepare(
         "INSERT INTO messages(session, id, role, timestamp) VALUES (?, ?, ?, ?) RETURNING seq",
       );
       const posting = selected.prepare("INSERT INTO postings(rowid,text) VALUES (?,?)");
+      posting.setReadBigInts(true);
       for (const { id, role, timestamp, text } of task.messages) {
         const row = metadata.get(sessionId, id, role, timestamp ?? null);
         if (typeof row?.seq !== "number") {

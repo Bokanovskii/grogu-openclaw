@@ -65,6 +65,7 @@ import {
   projectAutomationValidationField,
   projectAutomationValidationFields,
 } from "./automations.js";
+import { chatSearchDiagnostics } from "./chat-search-diagnostics.js";
 import { ProtectedError, publicError } from "./errors.js";
 import { alcoveFileDefinition, alcoveFileFailureCode } from "./files/contract.js";
 import {
@@ -1879,12 +1880,17 @@ export async function runNativeProtectedTurn(options: {
       turn.toolCalls?.noteHostInvocation(id, event.arguments);
     }
     const toolCalls = turn.toolCalls;
-    const result = await (toolCalls && isMessagesReadTool(event.name)
-      ? messagesReadPhaseObserver.run(
-          (phase, ms) => toolCalls.noteMessagesReadPhase(id, phase, ms),
+    const result = await (toolCalls && event.name === "sessions_search"
+      ? chatSearchDiagnostics.run(
+          (facts) => toolCalls.noteChatSearch(id, facts),
           () => dispatchHost(...args),
         )
-      : dispatchHost(...args));
+      : toolCalls && isMessagesReadTool(event.name)
+        ? messagesReadPhaseObserver.run(
+            (phase, ms) => toolCalls.noteMessagesReadPhase(id, phase, ms),
+            () => dispatchHost(...args),
+          )
+        : dispatchHost(...args));
     turn.toolCalls?.finish(
       id,
       result.type === "reply"

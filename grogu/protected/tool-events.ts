@@ -39,41 +39,6 @@ export function createWidgetChain(earlier: Iterable<Pick<Widget, "id" | "title">
   };
 }
 
-// One owner for each tool's member-facing words: the row label and, for details clients, its name.
-const toolPresentation: Partial<Record<string, { label: string; tool: string }>> = {
-  web_search: { label: "Searching the web", tool: "Web search" },
-  web_fetch: { label: "Fetching a source", tool: "Web page" },
-  show_widget: { label: "Creating a widget", tool: "Widget" },
-  file: { label: "Working on a file", tool: "File" },
-  sessions_list: { label: "Looking through your chats", tool: "Chats" },
-  sessions_search: { label: "Searching your chats", tool: "Chat search" },
-  sessions_history: { label: "Reading another chat", tool: "Chat history" },
-  sessions_send: { label: "Sending to another chat", tool: "Send to chat" },
-  skills_read: { label: "Reading a skill", tool: "Skill" },
-  route_to_agent: { label: "Asking another agent", tool: "Agent handoff" },
-  memory_search: { label: "Searching memories", tool: "Memory search" },
-  memory_get: { label: "Reading a memory", tool: "Memory" },
-  memory_store: { label: "Saving a memory", tool: "Memory" },
-  attachment_read: { label: "Reading an attachment", tool: "Attachment" },
-  recent_messages: { label: "Reading Messages", tool: "Messages" },
-  count_messages: { label: "Counting Messages", tool: "Messages" },
-  search_messages: { label: "Reading Messages", tool: "Messages" },
-  gmail_search_threads: { label: "Searching Gmail", tool: "Gmail" },
-  gmail_read_thread: { label: "Reading Gmail", tool: "Gmail" },
-  calendar_list_events: { label: "Reading calendar events", tool: "Calendar" },
-  research_topics: { label: "Working on research topics", tool: "Research" },
-  browser_open: { label: "Opening a page", tool: "Browser" },
-  browser_snapshot: { label: "Reading a page", tool: "Browser" },
-  browser_follow_link: { label: "Following a link", tool: "Browser" },
-  browser_back: { label: "Going back a page", tool: "Browser" },
-  automations_list: { label: "Looking through your automations", tool: "Automations" },
-  automations_read: { label: "Reading an automation", tool: "Automations" },
-  automations_propose: { label: "Suggesting an automation", tool: "Automations" },
-  next_check: { label: "Choosing the next check", tool: "Schedule" },
-  notification_decision: { label: "Deciding whether to notify", tool: "Notification" },
-  automation_complete: { label: "Marking the automation complete", tool: "Automations" },
-};
-
 /** Responses can pair a call ID with a long opaque item ID. Bound only the public ID. */
 export function projectToolCallId(id: unknown): string | undefined {
   if (typeof id !== "string" || !id) {
@@ -99,20 +64,25 @@ export function projectActivity(
         : name === "show_widget"
           ? "widget"
           : "tool";
+  const tool = activityToolName(name);
   return {
     id,
     kind,
-    label: toolPresentation[name]?.label ?? "Using a tool",
+    label: tool ?? "Using a tool",
+    ...(tool && { tool }),
     status,
   };
 }
 
-/** The member-facing tool name; tools without a reviewed name have none. */
-export function activityToolName(name: unknown): string | undefined {
-  return typeof name === "string" ? toolPresentation[name]?.tool : undefined;
-}
-
 const nativeToolName = /^[a-zA-Z0-9_.:-]{1,128}$/u;
+
+function activityToolName(name: string): string | undefined {
+  if (!nativeToolName.test(name)) {
+    return undefined;
+  }
+  const safe = redactSensitiveText(name, { mode: "tools" });
+  return nativeToolName.test(safe) ? safe.slice(0, 64) : undefined;
+}
 
 export function projectNativeToolActivity(
   name: unknown,
@@ -142,14 +112,6 @@ export function projectNativeToolActivity(
     if (detail) {
       activity.detail = detail;
     }
-  }
-  if (activity && typeof name === "string" && nativeToolName.test(name)) {
-    const safe = redactSensitiveText(name, { mode: "tools" });
-    if (name === "seats-aero") {
-      activity.label = "Seats.aero is unavailable";
-    }
-    activity.tool ??=
-      activityToolName(name) ?? (nativeToolName.test(safe) ? safe.slice(0, 64) : undefined);
   }
   return activity;
 }

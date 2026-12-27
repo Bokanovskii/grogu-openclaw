@@ -3890,18 +3890,18 @@ async function prepareNativeTurns(
             status,
           ]),
         [
-          ["Searching the web", "Web search", "running"],
-          ["Searching the web", "Web search", "done"],
+          ["web_search", "web_search", "running"],
+          ["web_search", "web_search", "done"],
           ["browser_click · Log in button", "browser_click · Log in button", "running"],
           [
             "browser_click · Navigation timed out after 5 seconds · Last page: https://example.com",
             "browser_click · Navigation timed out after 5 seconds",
             "failed",
           ],
-          ["Fetching a source", "Web page", "running"],
-          ["Fetching a source", "Web page", "failed"],
-          ["Using a tool", "view", "failed"],
-          ["Fetching a source", "Web page", "failed"],
+          ["web_fetch", "web_fetch", "running"],
+          ["web_fetch", "web_fetch", "failed"],
+          ["view", "view", "failed"],
+          ["web_fetch", "web_fetch", "failed"],
         ],
       );
       assert.equal(
@@ -4023,11 +4023,11 @@ async function prepareNativeTurns(
       assert.deepEqual(
         reply.activity.map(({ tool, status }: { tool: string; status: string }) => [tool, status]),
         [
-          ["Web search", "done"],
+          ["web_search", "done"],
           ["browser_click · Navigation timed out after 5 seconds", "failed"],
-          ["Web page", "failed"],
+          ["web_fetch", "failed"],
           ["view", "failed"],
-          ["Web page", "failed"],
+          ["web_fetch", "failed"],
         ],
       );
       assert.equal(

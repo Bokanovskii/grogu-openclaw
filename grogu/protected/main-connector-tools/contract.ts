@@ -166,6 +166,11 @@ export function personalConnectionsReadParameters(name: MainConnectorToolName) {
 
 export type MainConnectorArguments = object;
 
+type ConnectorHostFault = "async_work_scope_closed" | "unexpected_error";
+export function isConnectorHostFault(value: unknown): value is ConnectorHostFault {
+  return value === "async_work_scope_closed" || value === "unexpected_error";
+}
+
 export type MainConnectorReadOutcome =
   | Readonly<{ status: "ok"; text: string }>
   | Readonly<{
@@ -175,6 +180,7 @@ export type MainConnectorReadOutcome =
       gmailReadFailure?: string;
       gmailHttpStatus?: number;
       messagesReadFailure?: MessagesReadFailureCode;
+      hostFault?: ConnectorHostFault;
     }>;
 export type MainConnectorBindings = Readonly<{
   bindTopicReads?: true;

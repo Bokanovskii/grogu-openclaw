@@ -313,6 +313,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       operation: string;
       errorClass: NonNullable<ProtectedToolCall["toolFailure"]>["errorClass"];
       code?: string;
+      exception?: { httpStatus?: number };
       sourceFrame?: string;
     };
     /** The latest facts were written as the call ended; the turn end skips it. */
@@ -665,6 +666,53 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           call.evidence.operation = failure.operation;
           call.written = false;
         }
+      },
+      automationHostToolFailureSummary(): string | undefined {
+        if (!retainToolTrace) {
+          return undefined;
+        }
+        let failures = 0;
+        let closedScopes = 0;
+        for (const { earlierIdenticalCalls, evidence, hostFailure } of calls.values()) {
+          // Only native host dispatch records an invocation, even on the first call.
+          if (earlierIdenticalCalls === undefined) {
+            continue;
+          }
+          const reason = evidence.toolFailure?.reason;
+          if (
+            evidence.status !== "failed" ||
+            evidence.toolFailure?.stage !== "host" ||
+            !hostFailure?.exception
+          ) {
+            return undefined;
+          }
+          if (hostFailure.code === "async_work_scope_closed") {
+            closedScopes++;
+          } else if (
+            !evidence.researchFailureCode?.startsWith("research-storage:") &&
+            (!hostFailure.code ||
+              hostFailure.code === "sqlite_outcome_unknown" ||
+              (hostFailure.code.startsWith("artifact_") &&
+                hostFailure.code.endsWith("_unconfirmed")) ||
+              (hostFailure.exception.httpStatus !== undefined &&
+                hostFailure.exception.httpStatus < 500) ||
+              reason === "invalid_arguments" ||
+              reason === "permission_denied" ||
+              reason === "path_not_found" ||
+              reason === "result_too_large" ||
+              reason === "interrupted" ||
+              reason === "timeout" ||
+              reason === "rate_limited")
+          ) {
+            return undefined;
+          }
+          failures++;
+        }
+        return failures === 0
+          ? undefined
+          : closedScopes === failures
+            ? "All tool calls failed because Alcove closed the run's tool access."
+            : "All tool calls failed inside Alcove.";
       },
       truncate() {
         truncated = true;

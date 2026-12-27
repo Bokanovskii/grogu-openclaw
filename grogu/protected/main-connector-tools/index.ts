@@ -7,6 +7,7 @@ import {
   MAIN_CONNECTOR_PLUGIN_ID,
   MAIN_CONNECTOR_TOOL_NAMES,
   connectorTopicSelectionProblem,
+  isConnectorHostFault,
   messagesWindowProblem,
   personalConnectionsReadParameters,
   rejectedMessagesWindow,
@@ -118,6 +119,10 @@ export default definePluginEntry({
                       ...("connectorReadStage" in outcome && {
                         connectorReadStage: outcome.connectorReadStage,
                       }),
+                      ...("hostFault" in outcome &&
+                        isConnectorHostFault(outcome.hostFault) && {
+                          hostFault: outcome.hostFault,
+                        }),
                       ...("gmailReadFailure" in outcome && {
                         gmailReadFailure: outcome.gmailReadFailure,
                       }),

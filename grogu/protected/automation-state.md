@@ -34,6 +34,9 @@ storage budgets. Runs use the owner's protected turn and one dedicated
 chat per automation. At most 50 runs and results per automation and 200 inbox
 entries per recipient are retained, oldest first. An inbox
 delivery that cannot fit remains pending for retry.
+An automation fails if every host tool call fails inside Alcove. Run history
+shows the reason. If any call succeeds, tool failures appear only in Activity.
+Correctable refusals and empty results do not count as Alcove failures.
 Every new run gets the run-bound `notification_decision` tool.
 Managed runs that still owe a Main post receive that next step in the decision
 tool's reply. The positive decision alone does not stage the post.

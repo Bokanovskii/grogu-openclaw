@@ -20,7 +20,10 @@ import {
   type JournalHistoryMismatch,
   type ProtectedRunDetails,
 } from "../../src/state/protected-run-details.js";
-import { AutomationNotificationIncomplete } from "./automation-run-tools.js";
+import {
+  AutomationHostToolsFailed,
+  AutomationNotificationIncomplete,
+} from "./automation-run-tools.js";
 import { NOTIFICATION_DECISION_TOOL_NAME } from "./automations-chat/contract.js";
 import { ProtectedError, ProtectedRequestFieldError } from "./errors.js";
 import {
@@ -306,6 +309,10 @@ export function turnErrorIssue(
   cause?: unknown,
 ): Issue {
   const primary = cause instanceof MemberWorkerRetirementError ? cause.primary : cause;
+  const toolFailure = primary instanceof AutomationHostToolsFailed ? primary : error;
+  if (toolFailure instanceof AutomationHostToolsFailed) {
+    return { phase: "tool", reason: "tool_error", summary: toolFailure.message };
+  }
   if (primary instanceof MemberWorkerConnectionLost) {
     return { phase: "worker", reason: "worker_died", summary: "The private worker disconnected." };
   }

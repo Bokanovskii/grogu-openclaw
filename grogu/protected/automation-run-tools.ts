@@ -18,6 +18,12 @@ type RecoveredPostRefusal =
   | "post_outcome_unconfirmed"
   | "post_not_due";
 
+export class AutomationHostToolsFailed extends ProtectedError {
+  constructor(summary: string) {
+    super(500, "turn_failed", summary);
+  }
+}
+
 export class AutomationNotificationIncomplete extends ProtectedError {
   constructor(
     readonly pending: NonNullable<ReturnType<NonNullable<ProtectedTurn["pendingAutomationReply"]>>>,

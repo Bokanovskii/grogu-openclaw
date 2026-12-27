@@ -120,7 +120,7 @@ import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-
 import { CONVERSATION_TITLE_MAX_CHARS } from "../../src/auto-reply/reply/conversation-title.js";
 import { readCanvasDocumentHtmlSource } from "../../src/canvas/documents.js";
 import { matchesHttpIfNoneMatch } from "../../src/gateway/http-conditional.js";
-import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
+import { isAbortError, racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import {
   authorizedUserFilesDirectory,
   createAuthorizedUserFiles,
@@ -136,7 +136,11 @@ import {
   DEFAULT_GITHUB_COPILOT_DOMAIN,
 } from "../../src/plugin-sdk/github-copilot-domain.js";
 import { wrapExternalContent } from "../../src/security/external-content.js";
-import { AsyncWorkScope, runOutsideAsyncWorkScope } from "../../src/shared/async-work-scope.js";
+import {
+  AsyncWorkScope,
+  AsyncWorkScopeClosedError,
+  runOutsideAsyncWorkScope,
+} from "../../src/shared/async-work-scope.js";
 import { createLazyRuntimeModule } from "../../src/shared/lazy-runtime.js";
 import { createPermitPool } from "../../src/shared/permit-pool.js";
 import type { ProtectedAutomationCheckDecision } from "../../src/state/protected-automation-pacing.js";
@@ -1914,9 +1918,19 @@ export function createProtectedHttp(options: {
             typeof error.gmailHttpStatus === "number"
               ? error.gmailHttpStatus
               : undefined;
+          const hostFault =
+            error instanceof AsyncWorkScopeClosedError
+              ? "async_work_scope_closed"
+              : stage === "unclassified" &&
+                  !isAbortError(error) &&
+                  !hasSqliteWorkerOutcomeUnknown(error) &&
+                  !(error instanceof ProtectedError && error.status < 500)
+                ? "unexpected_error"
+                : undefined;
           return {
             status: "unavailable",
             message,
+            ...(hostFault && { hostFault }),
             ...(stage !== "unclassified" && { connectorReadStage: stage }),
             ...(gmailReadFailure && { gmailReadFailure }),
             ...(gmailHttpStatus !== undefined && { gmailHttpStatus }),

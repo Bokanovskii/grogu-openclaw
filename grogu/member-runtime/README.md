@@ -119,8 +119,8 @@ The watchdog answers discovery from the local catalog. It holds actions until
 Chromium is ready, then sends them to Playwright one at a time in arrival order.
 Each navigation returns its own page result before the next action starts.
 Copilot waits for its slot before starting the MCP request timer. The watchdog
-times only actions sent to Playwright. Cancellation drops queued actions
-without running them. The catalog comes from
+starts the page timer only when it sends the action to Playwright.
+Cancellation drops queued actions without running them. The catalog comes from
 the pinned MCP package. After changing that package, run
 `node grogu/member-runtime/generate-browser-tool-catalog.mjs` from the repository root.
 If SDK discovery fails, the turn records the phase, duration, and a redacted
@@ -139,21 +139,27 @@ MCP startup so Chromium receives frames. It reaps both processes when either
 exits. Chromium's sandbox and Playwright actionability checks are unchanged.
 A page watchdog (`browser-mcp-watchdog.mjs`) proxies the Playwright MCP server.
 After a page step has run for 15 s, the watchdog checks whether the page still
-answers a trivial script within 3 s. It closes a page that does not answer, so
-the stuck step fails with "The page stopped responding" and the next navigation
-works. A slow page that still answers keeps running, with no time limit.
-Navigation keeps Playwright's 60 s limit. If a page times out waiting for
-`DOMContentLoaded`, the result directs the model to inspect the existing page
-with one snapshot instead of navigating to the same URL again. A snapshot only
-counts as evidence when the page address and content match the request.
+answers a trivial script. It allows 3 s for the answer, or 6 s during navigation
+so short synchronous scripts can finish. It closes a page that does not answer,
+so the stuck step fails with "The page stopped responding" and the next
+navigation works. A slow page that still answers keeps running without a
+watchdog time limit. Playwright's 60 s navigation limit covers the wait for
+`DOMContentLoaded`, not collecting the result. If that wait times out, the
+result directs the model to take one snapshot instead of navigating to the
+same URL again. A snapshot only counts as evidence when the page address and
+content match the request.
 The watchdog also checks the server itself. When a request has had no server
 output for 15 s, it sends an MCP `ping`. If the server does not answer within
 20 s, the watchdog kills the server and every process it started, including
 Chromium's process group. Each stuck request then fails with "The browser stopped
 responding", and the next action starts a fresh server. Slow pages alone do
-not restart a responsive server. If Playwright reports a page crash, the
-watchdog preserves that error and retires the server. The next browser call
-starts a fresh browser; the failed action is not replayed.
+not restart a responsive server. If the browser does not become ready within
+60 s of startup, the watchdog stops it even if the server still answers pings.
+This deadline ends before the first page action. The watchdog also restarts
+the browser if a pending page probe gets no result within 20 s. It keeps any
+error that the page action returned before the probe timed out. If Playwright
+reports a page crash, the watchdog preserves that error and retires the server. The next
+browser call starts a fresh browser; the failed action is not replayed.
 
 Browser failure receipts keep a known cause when the SDK supplies one. Otherwise,
 they distinguish an exception, an error result, and a failure with no error

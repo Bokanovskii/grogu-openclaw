@@ -1,0 +1,109 @@
+[
+  {
+    "id": "creation-plain-morning",
+    "steps": [
+      { "save": "draft", "operation": "automation.draft", "input": { "text": "Set up a check for the newest earthquake worldwide of magnitude 2.5 or higher. Give me its location and magnitude every morning." } }
+    ],
+    "expect": [
+      { "path": "draft.proposal.draft.name", "matches": "^(?!.*(?:largest|strongest)).*(?:earthquake|quake)" },
+      { "path": "draft.proposal.draft.instructions", "matches": "(?:newest|latest|most recent)" },
+      { "path": "draft.proposal.draft.instructions", "matches": "location|where" },
+      { "path": "draft.proposal.draft.instructions", "matches": "magnitude" },
+      { "path": "draft.proposal.draft.schedule.kind", "equals": "cron" },
+      { "path": "draft.proposal.draft.schedule.expr", "matches": "^\\d+ (?:[5-9]|1[01]) \\* \\* \\*$" },
+      { "path": "draft.proposal.draft.schedule.tz", "equals": "America/Los_Angeles" },
+      { "path": "draft.proposal.draft.doneWhen", "absent": true }
+    ]
+  },
+  {
+    "id": "creation-explicit-method",
+    "steps": [
+      { "save": "draft", "operation": "automation.draft", "input": { "text": "Every day at 8 AM America/Los_Angeles, check AAA's gas prices at https://gasprices.aaa.com/. Open the national averages table and read Regular in the Current Avg. row. Report the price per gallon." } }
+    ],
+    "expect": [
+      { "path": "draft.proposal.draft.name", "matches": "gas|fuel" },
+      { "path": "draft.proposal.draft.instructions", "matches": "^(?![\\s\\S]*(?:https?://|open.{0,40}table))[\\s\\S]*price" },
+      { "path": "draft.proposal.draft.howToCheck", "includes": "https://gasprices.aaa.com" },
+      { "path": "draft.proposal.draft.howToCheck", "matches": "table" },
+      { "path": "draft.proposal.draft.howToCheck", "matches": "regular" },
+      { "path": "draft.proposal.draft.howToCheck", "matches": "current avg" },
+      { "path": "draft.proposal.draft.schedule", "equals": { "kind": "cron", "expr": "0 8 * * *", "tz": "America/Los_Angeles" } }
+    ]
+  },
+  {
+    "id": "creation-conditional-alert",
+    "steps": [
+      { "save": "draft", "operation": "automation.draft", "input": { "text": "Every day at 8 AM America/Los_Angeles, check the national average regular gas price. Notify me only when it goes below $3 per gallon." } }
+    ],
+    "expect": [
+      { "path": "draft.proposal.draft.name", "matches": "gas|fuel" },
+      { "path": "draft.proposal.draft.instructions", "matches": "national|u\\.?s\\.?" },
+      { "path": "draft.proposal.draft.instructions", "matches": "regular" },
+      { "path": "draft.proposal.draft.whenToNotify", "matches": "(?:below|under|less than).*\\$?3(?:\\.00)?\\b" },
+      { "path": "draft.proposal.draft.doneWhen", "absent": true },
+      { "path": "draft.proposal.draft.schedule", "equals": { "kind": "cron", "expr": "0 8 * * *", "tz": "America/Los_Angeles" } }
+    ]
+  },
+  {
+    "id": "creation-permanent-stop",
+    "steps": [
+      { "save": "draft", "operation": "automation.draft", "input": { "text": "Every day at 8 AM America/Los_Angeles, check whether Seattle Parks and Recreation has opened registration for its summer swim classes. Stop the automation for good once registration opens." } }
+    ],
+    "expect": [
+      { "path": "draft.proposal.draft.name", "matches": "swim|registration" },
+      { "path": "draft.proposal.draft.instructions", "matches": "swim" },
+      { "path": "draft.proposal.draft.doneWhen", "matches": "registration.*open|open.*registration" },
+      { "path": "draft.proposal.draft.schedule", "equals": { "kind": "cron", "expr": "0 8 * * *", "tz": "America/Los_Angeles" } }
+    ]
+  },
+  {
+    "id": "creation-edit-preserves-method",
+    "setup": [
+      {
+        "save": "seed",
+        "operation": "automation.seed",
+        "input": {
+          "name": "Seattle Art Museum hours eval",
+          "instructions": "Check the Seattle Art Museum's general admission hours.",
+          "howToCheck": "Read https://www.seattleartmuseum.org/visit/seattle-art-museum and find the general admission hours.",
+          "schedule": { "kind": "cron", "expr": "0 8 * * *", "tz": "America/Los_Angeles" }
+        }
+      }
+    ],
+    "steps": [
+      { "save": "draft", "operation": "automation.draft", "input": { "text": "Change my saved Seattle Art Museum hours eval to run at 10 AM America/Los_Angeles every day instead. Do not change how it checks." } }
+    ],
+    "expect": [
+      { "path": "draft.proposal.automationId", "equals": { "$ref": "seed.automation.id" } },
+      { "path": "draft.proposal.patch.howToCheck", "absent": true },
+      { "path": "draft.proposal.draft.howToCheck", "equals": { "$ref": "seed.automation.howToCheck" } },
+      { "path": "draft.proposal.draft.schedule", "equals": { "kind": "cron", "expr": "0 10 * * *", "tz": "America/Los_Angeles" } }
+    ]
+  },
+  {
+    "id": "creation-link-topic",
+    "setup": [
+      { "save": "topic", "operation": "topic.seed", "input": { "title": "Museum Hours eval", "brief": "Seattle Art Museum opening hours and changes." } }
+    ],
+    "steps": [
+      { "save": "draft", "operation": "automation.draft", "input": { "text": "Set up a daily 8 AM America/Los_Angeles check for changes to the Seattle Art Museum's opening hours. Link it to my existing Museum Hours eval Research topic." } }
+    ],
+    "expect": [
+      { "path": "draft.proposal.topicIds", "includes": { "$ref": "topic.id" } },
+      { "path": "draft.proposal.draft.instructions", "matches": "opening hours|open.*hours" },
+      { "path": "draft.proposal.draft.schedule", "equals": { "kind": "cron", "expr": "0 8 * * *", "tz": "America/Los_Angeles" } }
+    ]
+  },
+  {
+    "id": "creation-open-cadence",
+    "steps": [
+      { "save": "draft", "operation": "automation.draft", "input": { "text": "Keep checking for new monthly bus service advisories from King County Metro." } }
+    ],
+    "expect": [
+      { "path": "draft.proposal.draft.name", "matches": "metro|bus|advisories" },
+      { "path": "draft.proposal.draft.instructions", "matches": "monthly.*(?:advisories|updates)" },
+      { "path": "draft.proposal.draft.schedule.kind", "matches": "^(?:every|cron)$" },
+      { "path": "draft.proposal.draft.doneWhen", "absent": true }
+    ]
+  }
+]

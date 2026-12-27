@@ -10,6 +10,34 @@ title: "Isolated HTTP verification"
 
 [Protected runtime index](README.md)
 
+### On-demand automation evaluations
+
+List cases with `node scripts/alcove-eval.mjs --list`. For unreleased
+changes, use lane JSON files with `kind: "sdk"`, the full `commit`, and the
+pinned source directory `cwd`. For a verified archive, also set `archive: true`.
+Use an authorized `GH_TOKEN` without printing it.
+
+```sh
+node scripts/alcove-eval.mjs \
+  --baseline /private/baseline-lane.json --candidate /private/candidate-lane.json \
+  --case creation-plain-morning --model luna --model haiku --repeats 3 \
+  --witness /private/new-proof
+```
+
+The SDK lane uses real handlers and synthetic state, not deployed HTTP,
+a guest VM, or Sparky. It grades saved outcomes and reports tool refusals
+and failures separately.
+
+For installed proof, use `--live`, one lane with `kind: "live"`, the installed
+`commit` and approved UTC cutoff `until`, and a new private witness. Only
+automation runs may write; the runner refuses chats because older releases
+could write to the owner's Research ledger. The profile fix in
+[#2013](https://github.com/Bokanovskii/grogu-openclaw/pull/2013) must be live
+before lifting that guard. After the cutoff, only owned cleanup may write.
+
+Add cases in `scripts/fixtures/alcove-eval/` or load them with `--cases`.
+Use `setup`, `steps`, and `expect`; `{"$ref":"savedName.field"}` reads a saved result.
+
 ### Isolated verification
 
 The focused HTTP boundary fixture uses loopback HTTP, synthetic identities, and

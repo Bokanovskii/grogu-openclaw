@@ -621,6 +621,62 @@ describe("encrypted MEMBER research owner", () => {
       admit,
     );
     const overflowTool = tool(reader, { overflowCheckerId: checkerId });
+    const research = tool(reader, {
+      observationSource: source("managed-research"),
+      enabledCheckerIds: async () => [checkerId],
+    });
+    const check = {
+      action: "record_check",
+      operationId: "scheduled-fare-check",
+      id: "rail-fares",
+      expectedRevision: 2,
+      observation: "Confirmed the current fare.",
+      newInformation: true,
+    };
+    await expect(
+      research.execute("mixed-due-check", {
+        action: "record_check",
+        operationId: "mixed-due-check",
+        updates: [
+          {
+            id: check.id,
+            expectedRevision: check.expectedRevision,
+            observation: "No fare change.",
+          },
+          { id: "chat-topic", expectedRevision: 1, observation: "No gear changes." },
+        ],
+      }),
+    ).resolves.toMatchObject({
+      details: {
+        topics: [
+          { id: check.id, skipped: "assigned_checker" },
+          { id: "chat-topic", status: "active" },
+        ],
+      },
+    });
+    await expect(
+      research.execute("verify-due-check", { action: "lookup", id: "chat-topic" }),
+    ).resolves.toMatchObject({ details: { lastCheckedAtMs: expect.any(Number) } });
+    await expect(
+      research.execute("new-fare-evidence", {
+        ...check,
+        operationId: "managed-fare-evidence",
+        monitoringReason: "Check the next fare release.",
+        nextDueAtMs: Date.now() + 60_000,
+      }),
+    ).resolves.toMatchObject({
+      details: {
+        workState: "ready",
+        lastCheckedAtMs: null,
+        nextDueAtMs: null,
+        observations: expect.arrayContaining([
+          expect.objectContaining({ source: source("managed-research"), text: check.observation }),
+        ]),
+      },
+    });
+    await expect(overflowTool.execute("assigned-check", check)).resolves.toMatchObject({
+      details: { lastCheckedAtMs: expect.any(Number) },
+    });
     await expect(
       overflowTool.execute("first-assigned", { action: "list", limit: 1 }),
     ).resolves.toMatchObject({ details: { topics: [{ id: "rail-fares" }] } });
@@ -693,6 +749,10 @@ describe("encrypted MEMBER research owner", () => {
       title: "Ceramics workshop booking",
       completionRule: "The member has booked the workshop.",
     });
+    const selected = (await reader.checkTopics({}, assertCurrent)).filter(
+      ({ id, checkerId: owner }) => id === "workshop-booking" || owner === checkerId,
+    );
+    await reader.setCheckTopics({ checkerId, topics: selected }, assertCurrent, admit);
     const connections = tool(reader, {
       producer: true,
       observationSource: source("personal-connections"),

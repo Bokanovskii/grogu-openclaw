@@ -14,6 +14,17 @@ export const protectedApiRequestIdHeader = "x-alcove-private-api-request-id";
 export const protectedApiTestHeader = "x-alcove-private-api-test";
 const protectedBase = "/api/protected/v1";
 const accessBase = "/request-access/api";
+export const protectedChatWarmPath = "/chat-warm";
+const automationPublicationActions = ["publication", "follow", "notifications"];
+const automationHowToCheckActions = ["history", "restore"];
+export const protectedAutomationPublicationRoute = new RegExp(
+  `^/automations/([^/]+)/(${automationPublicationActions.join("|")})$`,
+  "u",
+);
+export const protectedAutomationHowToCheckRoute = new RegExp(
+  `^/automations/([^/]+)/how-to-check/(${automationHowToCheckActions.join("|")})$`,
+  "u",
+);
 const methods = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
 const reasons = new Set([
   "account_settings_invalid",
@@ -256,9 +267,12 @@ const protectedTemplates = [
   "/automations/start/:request",
   "/automations/:automation",
   "/automations/:automation/delete-preview",
+  ...automationPublicationActions.map((action) => `/automations/:automation/${action}`),
+  ...automationHowToCheckActions.map((action) => `/automations/:automation/how-to-check/${action}`),
   "/automations/:automation/run",
   "/automations/:automation/run-history",
   "/automations/:automation/replies",
+  protectedChatWarmPath,
   "/chats",
   "/chats/:chat",
   "/chats/:chat/agent",

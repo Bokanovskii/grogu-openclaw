@@ -914,6 +914,15 @@ class Ledger {
             return { ...r.get(topic.id), replayed: true as const };
           }
           r.active(topic);
+          const assignedChecker =
+            topic.checkerId !== null && evidence.enabledCheckerIds?.includes(topic.checkerId);
+          if (
+            assignedChecker &&
+            !check.newInformation &&
+            (topic.expiresAtMs === null || topic.expiresAtMs > now)
+          ) {
+            return { ...r.get(topic.id), skipped: "assigned_checker" as const };
+          }
           r.expectRevision(topic, check.expectedRevision);
           if (check.newInformation && !check.observation) {
             throw new ResearchCheckRefusal("observation");
@@ -928,13 +937,20 @@ class Ledger {
               lastCheckFingerprint: signature,
             });
           }
-          const next = schedule(topic, check, "ready");
+          const checkProgress = assignedChecker
+            ? {}
+            : {
+                ...schedule(topic, check, "ready"),
+                lastCheckedAtMs: now,
+                serviceCount: topic.serviceCount + 1,
+                waitingSinceMs: now,
+              };
           executeSqliteQuerySync(
             db,
             query
               .updateTable("topics")
               .set({
-                ...next,
+                ...checkProgress,
                 completionRule: end.completionRule,
                 expiresAtMs: end.expiresAtMs,
                 ...(check.observation || evidence.observationSource
@@ -947,10 +963,7 @@ class Ledger {
                       ),
                     }
                   : {}),
-                lastCheckedAtMs: now,
                 ...(check.newInformation && { lastFindingAtMs: now }),
-                serviceCount: topic.serviceCount + 1,
-                waitingSinceMs: now,
                 lastCheckOperationId: request.operationId,
                 lastCheckFingerprint: signature,
               })
@@ -968,7 +981,13 @@ class Ledger {
               return topic;
             }
             const { id, revision, status } = topic;
-            return { id, revision, status, ...("replayed" in topic && { replayed: true }) };
+            return {
+              id,
+              revision,
+              status,
+              ...("replayed" in topic && { replayed: true }),
+              ...("skipped" in topic && { skipped: topic.skipped }),
+            };
           } catch (error) {
             if (!flatCheck && error instanceof ResearchCheckRefusal) {
               throw Object.assign(

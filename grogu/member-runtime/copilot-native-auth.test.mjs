@@ -6767,8 +6767,10 @@ test("native web and Playwright activity crosses the socket without host wrapper
           message:
             "Failed to fetch https://example.test/private-fetch-marker: web_fetch could not retrieve this URL: a transport-level failure (DNS, connection, or TLS handshake).",
         },
+        toolTelemetry: { metrics: { httpStatusCode: 200 } },
       },
-      "connection",
+      "sdk_error_without_cause",
+      200,
     ],
     [
       "fetch-no-cause",

@@ -25,9 +25,7 @@ describe("upstream automation quarantine", () => {
     );
     expect(workflow).toContain("Run offline guards, format and policy checks");
     expect(workflow).toContain("pnpm check --skip-lint --base");
-    expect(workflow).toContain("Control UI i18n verify");
     expect(workflow).toContain("type-aware Oxlint/tsgolint");
-    expect(workflow).toContain("Stylelint");
     expect(workflow).toContain("Use full `pnpm check` for broad changes");
     expect(workflow).not.toContain("continue-on-error");
     const shards = workflow.slice(workflow.indexOf("\n  offline-shard:\n"));

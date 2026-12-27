@@ -38,7 +38,6 @@ void test("failed release builds retain diagnostics", async () => {
     "commit",
     "--quiet",
   ];
-  await execute("git", [...gitCommit, "--allow-empty", "-m", "upstream fixture"]);
   const { stdout: pnpmVersion } = await execute("pnpm", ["--version"]);
   const metadata = {
     name: "openclaw",
@@ -46,7 +45,6 @@ void test("failed release builds retain diagnostics", async () => {
     packageManager: `pnpm@${pnpmVersion.trim()}+fixture`,
     openclaw: { schemaVersions: { state: 1, agent: 1 }, updateAdmissionProtocol: 1 },
   };
-  const { stdout: upstreamCommit } = await execute("git", ["-C", source, "rev-parse", "HEAD"]);
   await mkdir(path.join(source, "grogu"));
   await mkdir(path.join(source, "scripts"));
   await writeFile(path.join(source, "package.json"), JSON.stringify(metadata));
@@ -55,12 +53,6 @@ void test("failed release builds retain diagnostics", async () => {
     JSON.stringify({
       node: process.versions.node,
       pnpm: pnpmVersion.trim(),
-    }),
-  );
-  await writeFile(
-    path.join(source, "grogu/upstream.json"),
-    JSON.stringify({
-      commit: upstreamCommit.trim(),
     }),
   );
   const diagnostics = "synthetic build diagnostic\n".repeat(4000);

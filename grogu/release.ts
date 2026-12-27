@@ -18,7 +18,8 @@ const manifestSchema = z
   .object({
     schemaVersion: z.literal(1),
     sourceCommit: commit,
-    upstreamCommit: commit,
+    // Older receipts recorded an upstream pin. Verification does not use it.
+    upstreamCommit: commit.optional(),
     packageVersion: z.string().min(1),
     node: z.string().min(1),
     pnpm: z.string().min(1),
@@ -141,10 +142,6 @@ export async function buildRelease(profile: OperatorProfile, source: string) {
   ) {
     throw new Error("Install the committed Node and pnpm toolchain before building");
   }
-  const upstream = z
-    .object({ commit })
-    .parse(JSON.parse(await readFile(path.join(source, "grogu/upstream.json"), "utf8")));
-  await git(source, ["merge-base", "--is-ancestor", upstream.commit, sourceCommit]);
   const directory = await createPrivateArtifactDirectory(profile.releasesDir);
   const filename = `openclaw-${sourceCommit}-${process.platform}-${process.arch}.tgz`;
   let output: { stdout: string; stderr: string };
@@ -201,7 +198,6 @@ export async function buildRelease(profile: OperatorProfile, source: string) {
     {
       schemaVersion: 1,
       sourceCommit,
-      upstreamCommit: upstream.commit,
       packageVersion: packageMetadata.version,
       node: toolchain.node,
       pnpm: toolchain.pnpm,

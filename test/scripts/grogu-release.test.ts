@@ -13,7 +13,6 @@ const target = { platform: "darwin", arch: "arm64", node: "26.12.1" };
 const manifest = {
   schemaVersion: 1,
   sourceCommit: "1".repeat(40),
-  upstreamCommit: "2".repeat(40),
   packageVersion: "2026.10.7",
   node: target.node,
   pnpm: "12.15.0",
@@ -90,6 +89,10 @@ describe("immutable candidate admission", () => {
 
   it("refuses platform, architecture or Node skew even when numeric state schemas match", () => {
     expect(admitReleaseManifest(manifest, target).rollbackCertified).toBe(false);
+    expect(
+      admitReleaseManifest({ ...manifest, upstreamCommit: "2".repeat(40) }, target)
+        .rollbackCertified,
+    ).toBe(false);
     for (const incompatible of [
       { ...manifest, platform: "linux" },
       { ...manifest, arch: "x64" },

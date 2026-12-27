@@ -21,7 +21,7 @@ For component work, see [Grogu compaction](plugins/grogu-compaction/README.md),
 | ----------------------------------- | ------------------------------------------------ | ------- |
 | Runtime and UI changes              | normal source paths (`src/`, `packages/`, `ui/`) | yes     |
 | Maintenance tooling and policy      | `grogu/`                                         | yes     |
-| Release build pins                  | `grogu/upstream.json`, `grogu/toolchain.json`    | yes     |
+| Release toolchain                   | `grogu/toolchain.json`                           | yes     |
 | Private deployment settings         | operator-owned configuration outside the repo    | never   |
 | Secrets                             | native OpenClaw secret refs only                 | never   |
 | State, sessions, temporary receipts | OpenClaw state dir and the private recovery dir  | never   |

@@ -514,12 +514,13 @@ void test("a manual run stopped by a release reruns once like a scheduled one", 
               atMs: 22,
               reason: "fallback",
               consecutiveFailures: 0,
+              immediateRetry: true,
             },
           }
         : { status: "committed" },
     );
   }
-  assert.deepEqual({ ...check() }, { atMs: 22, reason: 2 });
+  assert.deepEqual({ ...check() }, { atMs: 22, reason: 4 });
 });
 
 void test("a fresh scheduled retry survives restart and a second failure spends the check", async (t) => {

@@ -19,6 +19,7 @@ export type ProtectedAutomationCheckDecision = {
   atMs: number;
   reason: NonNullable<ProtectedAutomationRecord["nextCheckReason"]>;
   consecutiveFailures: number;
+  immediateRetry?: true;
 };
 
 export type ProtectedAutomationCheckColumns = {
@@ -28,7 +29,7 @@ export type ProtectedAutomationCheckColumns = {
   pacing_failures: number | null;
 };
 
-const reasonCodes = { model: 1, fallback: 2, backoff: 3 } as const;
+const reasonCodes = { model: 1, fallback: 2, backoff: 3, immediateRetry: 4 } as const;
 
 export function carryProtectedAutomationCheck(
   db: DatabaseSync,
@@ -42,30 +43,6 @@ export function carryProtectedAutomationCheck(
     return;
   }
   const lifecycle = getNodeSqliteKysely<ProtectedAutomationLifecycleDatabase>(db);
-  const current = executeSqliteQuerySync(
-    db,
-    lifecycle
-      .selectFrom("protected_automation_run_chats")
-      .select(["pacing_next_at_ms", "pacing_reason"])
-      .where("automation_id", "=", input.automationId)
-      .where("profile_id", "=", input.profileId)
-      .where("pacing_revision", "=", input.expectedRevision),
-  ).rows[0];
-  if (current?.pacing_reason === reasonCodes.fallback && current.pacing_next_at_ms !== null) {
-    const failures = executeSqliteQuerySync(
-      db,
-      lifecycle
-        .selectFrom("protected_automation_run_lifecycle")
-        .select(["finished_at_ms", "error_code"])
-        .where("automation_id", "=", input.automationId)
-        .where("profile_id", "=", input.profileId)
-        .where("definition_revision", "=", input.expectedRevision)
-        .where("status", "=", "failed"),
-    ).rows;
-    if (failures.some((run) => isAutomationImmediateRetry(run, current.pacing_next_at_ms))) {
-      return; // An interrupted occurrence does not authorize the changed definition to run.
-    }
-  }
   executeSqliteQuerySync(
     db,
     lifecycle
@@ -73,7 +50,9 @@ export function carryProtectedAutomationCheck(
       .set({ pacing_revision: nextRevision })
       .where("automation_id", "=", input.automationId)
       .where("profile_id", "=", input.profileId)
-      .where("pacing_revision", "=", input.expectedRevision),
+      .where("pacing_revision", "=", input.expectedRevision)
+      // A pending retry belongs to the old definition, unlike an ordinary check.
+      .where("pacing_reason", "!=", reasonCodes.immediateRetry),
   );
 }
 
@@ -97,7 +76,7 @@ export function readProtectedAutomationCheck(
       ? "model"
       : code === reasonCodes.backoff
         ? "backoff"
-        : code === reasonCodes.fallback
+        : code === reasonCodes.fallback || code === reasonCodes.immediateRetry
           ? "fallback"
           : undefined;
   if (
@@ -115,7 +94,13 @@ export function readProtectedAutomationCheck(
   ) {
     throw new Error("Stored protected automation pacing cursor is invalid.");
   }
-  return { version: String(revision), atMs: time, reason, consecutiveFailures: failures };
+  return {
+    version: String(revision),
+    atMs: time,
+    reason,
+    consecutiveFailures: failures,
+    ...(code === reasonCodes.immediateRetry && { immediateRetry: true }),
+  };
 }
 
 export function protectedAutomationCheckColumns(
@@ -124,20 +109,9 @@ export function protectedAutomationCheckColumns(
   return {
     pacing_revision: Number(check.version),
     pacing_next_at_ms: check.atMs,
-    pacing_reason: reasonCodes[check.reason],
+    pacing_reason: check.immediateRetry ? reasonCodes.immediateRetry : reasonCodes[check.reason],
     pacing_failures: check.consecutiveFailures,
   };
-}
-
-export function isAutomationImmediateRetry(
-  run: { finished_at_ms: number | null; error_code: string | null },
-  atMs: number | null,
-) {
-  const finishedAt = run.finished_at_ms;
-  return (
-    finishedAt !== null &&
-    (finishedAt + 1 === atMs || (run.error_code === "interrupted" && finishedAt === atMs))
-  );
 }
 
 export function resolveFinishedAutomationCheck(
@@ -153,7 +127,13 @@ export function resolveFinishedAutomationCheck(
   const soon = command.now + Number(retry === "before-work");
   if (!definition?.pacing || definition.schedule.kind !== "every") {
     return immediate
-      ? { version: String(revision), atMs: soon, reason: "fallback", consecutiveFailures: 0 }
+      ? {
+          version: String(revision),
+          atMs: soon,
+          reason: "fallback",
+          consecutiveFailures: 0,
+          immediateRetry: true,
+        }
       : undefined;
   }
   const version = String(revision);
@@ -165,6 +145,7 @@ export function resolveFinishedAutomationCheck(
       atMs: retry === "minimum" ? command.now + definition.pacing.minMs : soon,
       reason: "fallback",
       consecutiveFailures,
+      ...(immediate && { immediateRetry: true }),
     };
   }
   return resolveProtectedAutomationCheck(

@@ -6681,7 +6681,8 @@ export function createProtectedHttp(options: {
             workspaceOpenDiagnostic =
               workerStageIssue?.operation === "workspace.open" &&
               workerStageIssue.refusalReason === "workspace-open-failed" &&
-              "workspaceOpenDiagnostic" in workerStageIssue
+              "workspaceOpenDiagnostic" in workerStageIssue &&
+              typeof workerStageIssue.workspaceOpenDiagnostic === "string"
                 ? workerStageIssue.workspaceOpenDiagnostic
                 : undefined;
             const workspaceDiskIO = workspaceOpenDiagnostic?.endsWith(":errno-5");

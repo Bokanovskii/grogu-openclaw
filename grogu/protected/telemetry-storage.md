@@ -77,6 +77,9 @@ SDK accepts the text reply and the model continues. The `tool.call` event
 records the operation, host stage, and a stable failure code. Unexpected
 errors include the allowlisted error class and, when available, a host source
 filename and line. These facts never include raw error messages or tool arguments.
+Native host calls record `dispatch_wait_ms` from the first observed tool start
+to host dispatch. It includes any host wait before dispatch, not tool service
+time or the separate `messages_queue_ms` connector lease wait.
 Failed admin SQL results also use `host_failure_code` to distinguish unavailable
 data, revoked access, read-only policy, multiple statements, prepare or execution
 errors, and result limits. These codes never contain SQL or SQLite error text.

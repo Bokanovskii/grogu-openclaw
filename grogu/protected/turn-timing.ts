@@ -301,6 +301,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     resultOutcome?: ToolOutcome;
     shellExitCode?: number;
     earlierIdenticalCalls?: number;
+    dispatchWaitMs?: number;
     argumentFailure?: ToolArgumentFacts;
     messagesRead?: MessagesReadFacts;
     chatSearch?: ChatSearchFacts;
@@ -411,6 +412,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         ...(cause ? { cause_code: cause } : unmapped && { cause_code: "unmapped_failure" }),
         duration_ms: evidence.durationMs,
         earlier_identical_calls: call.earlierIdenticalCalls ?? null,
+        ...(call.dispatchWaitMs !== undefined && { dispatch_wait_ms: call.dispatchWaitMs }),
         ...call.messagesReadPhases,
         ...(call.chatSearch && { chat_search: call.chatSearch }),
         input_bytes: evidence.inputBytes ?? null,
@@ -547,6 +549,12 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         call.earlierIdenticalCalls = earlier;
         hostInvocations.set(key, earlier + 1);
         call.written = false;
+      },
+      noteHostDispatch(id: string, dispatchedAt: number) {
+        const call = calls.get(id);
+        if (call) {
+          call.dispatchWaitMs = Math.max(0, Math.round(dispatchedAt - call.started));
+        }
       },
       finish(
         id: string,

@@ -1906,6 +1906,7 @@ export async function runNativeProtectedTurn(options: {
     return { type: "reply", text };
   };
   const dispatch: Send["onTool"] = async (...args) => {
+    const dispatchedAt = performance.now();
     const [event] = args;
     if (event.name === "automations_propose") {
       automationProposalCalled = true;
@@ -1917,6 +1918,7 @@ export async function runNativeProtectedTurn(options: {
       Buffer.byteLength(JSON.stringify(event.arguments ?? null)),
       attemptId,
     );
+    turn.toolCalls?.noteHostDispatch(id, dispatchedAt);
     if (turn.automationTrigger) {
       turn.toolCalls?.noteHostInvocation(id, event.arguments);
     }

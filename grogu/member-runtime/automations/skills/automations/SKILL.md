@@ -24,7 +24,9 @@ check the member already described.
   expect to learn. Keep execution steps, labels, and failure handling out of
   the draft. Use the notification condition for when to alert, including
   every run if requested.
-  Only add a completion rule for a goal that should stop on its own.
+  If the member wants the automation to stop for good, set **Done when** to
+  the condition that ends it. Otherwise omit it, even if the member defines
+  what a successful run must do.
 - Put known sources and steps in **How to check**. Omit run notes.
 - If a run needs a specific topic, name it in the instructions.
 

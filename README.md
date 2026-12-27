@@ -49,14 +49,14 @@ On macOS, [isolated HTTP verification](grogu/protected/isolated-verification.md)
 
 ## Layout
 
-| Path | Contents |
-| --- | --- |
-| [`grogu/protected/`](grogu/protected/) | API, sign-in, chats, storage, and automations |
-| [`grogu/member-runtime/`](grogu/member-runtime/) | Virtual machine image and Copilot SDK turns |
-| [`grogu/plugins/`](grogu/plugins/) | Research topics, travel, and other plugins |
-| [`grogu/deploy/`](grogu/deploy/) | macOS installation and release tools |
+| Path                                                       | Contents                                         |
+| ---------------------------------------------------------- | ------------------------------------------------ |
+| [`grogu/protected/`](grogu/protected/)                     | API, sign-in, chats, storage, and automations    |
+| [`grogu/member-runtime/`](grogu/member-runtime/)           | Virtual machine image and Copilot SDK turns      |
+| [`grogu/plugins/`](grogu/plugins/)                         | Research topics, travel, and other plugins       |
+| [`grogu/deploy/`](grogu/deploy/)                           | macOS installation and release tools             |
 | [`packages/gateway-protocol/`](packages/gateway-protocol/) | API types and validators shared with the web app |
-| [`packages/widget-host/`](packages/widget-host/) | Sandbox host for interactive widgets |
+| [`packages/widget-host/`](packages/widget-host/)           | Sandbox host for interactive widgets             |
 
 Most other folders come from OpenClaw.
 

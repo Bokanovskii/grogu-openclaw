@@ -800,7 +800,7 @@ class Ledger {
           ).rows.length
             ? evidence.automationId
             : null;
-        const row: Topic = {
+        const row: Omit<Topic, "checkerId"> = {
           id: request.id,
           title: request.title,
           shortTitle: request.shortTitle?.trim() ?? null,
@@ -841,9 +841,11 @@ class Ledger {
           ownerText: null,
           completedAtMs: null,
           automationId: evidence.automationId ?? null,
-          checkerId,
         };
-        executeSqliteQuerySync(db, query.insertInto("topics").values(row));
+        executeSqliteQuerySync(
+          db,
+          query.insertInto("topics").values(checkerId ? { ...row, checkerId } : row),
+        );
         r.setLinks(row.id, {
           ...request,
           sessionRefs: authorizedSessions(

@@ -136,6 +136,10 @@ to the existing tunnel, route that exact hostname to the existing protected
 entry without rewriting `Host`, and add it to the existing Access app without
 changing the audience. An Access logout can still sign out both hosts.
 
+File pages accept `GET` and `HEAD` after checking identity and file access.
+They do not require a particular Origin or browser navigation header. File
+page errors show a short message instead of JSON.
+
 The browser opens files inline where it supports the format. Byte ranges support
 media seeking. Listings prohibit scripts and forms without sandboxing downloads.
 HTML, SVG, XML, and unknown file types use a sandbox that gives them no access to

@@ -92,6 +92,7 @@ const reasons = new Set([
   "main_tail_changed",
   "member_inactive",
   "memory_changed",
+  "method_not_allowed",
   "model_account_delegation_unavailable",
   "model_account_grant_revoked",
   "model_account_grant_unavailable",
@@ -356,6 +357,7 @@ const accessTemplates = [
 const namespaces = [
   [protectedBase, protectedTemplates],
   [accessBase, accessTemplates],
+  ["/files", ["/", "/saved/", "/:chat/", "/:file"]],
 ] as const;
 const routeMatchers = namespaces.map(([base, templates]) => ({
   base,

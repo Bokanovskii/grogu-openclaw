@@ -136,12 +136,13 @@ jobs:
           pnpm install --frozen-lockfile
       - name: Build the Alcove host
         run: node --import ./scripts/tsx.mjs scripts/build-all.mts alcoveHost
-      - name: Owner Copilot chat and packaged connector fixtures
+      - name: Owner Copilot chat, protected automations, and packaged connector fixtures
         run: |
           node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
             --test-concurrency=1 --test-timeout=300000 \
             grogu/protected/owner-copilot-chat.test.ts grogu/protected/research-lookup-reply.test.ts \
-            grogu/protected/main-connector-tools-packaging.test.ts
+            grogu/protected/main-connector-tools-packaging.test.ts \
+            grogu/protected/{automation*,maintain-automation*,personal-mcp-scheduled*,public-automation*}.test.ts
   # The Research ledger contract runs on every pull request.
   research-topics:
     if: github.event_name == 'pull_request'

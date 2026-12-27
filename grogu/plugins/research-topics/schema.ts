@@ -313,6 +313,7 @@ const researchCheckRefusals = {
   briefTooLarge: "Research brief exceeds 65536 UTF-8 bytes. Reconcile it before saving.",
   managedDue:
     'Only managed Research runs can use "due". Use "lookup" to find topics or "list" to browse them.',
+  assignedChecker: "An enabled automation checks this topic. Skip this routine check.",
   notesTooLong:
     "Research notes must be at most 2,000 characters. Move details and history to brief.",
   revision: "Research ledger revision changed. Reread and reconcile before editing.",

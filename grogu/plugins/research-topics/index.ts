@@ -424,7 +424,9 @@ export function createResearchTopicsTool(
               throw new Error("Use sessions_send with one topic ID in topicIds.");
             }
             const enabledCheckerIds =
-              request.action === "due" ? await member?.enabledCheckerIds?.() : undefined;
+              request.action === "due" || request.action === "record_check"
+                ? await member?.enabledCheckerIds?.()
+                : undefined;
             const execute = (input: Partial<LedgerOperations["request"]["input"]> = {}) =>
               scope.execute({
                 type: "request",

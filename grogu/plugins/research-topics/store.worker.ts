@@ -928,13 +928,25 @@ class Ledger {
               lastCheckFingerprint: signature,
             });
           }
-          const next = schedule(topic, check, "ready");
+          const assignedChecker =
+            topic.checkerId !== null && evidence.enabledCheckerIds?.includes(topic.checkerId);
+          if (assignedChecker && !check.newInformation) {
+            throw new ResearchCheckRefusal("assignedChecker");
+          }
+          const checkProgress = assignedChecker
+            ? {}
+            : {
+                ...schedule(topic, check, "ready"),
+                lastCheckedAtMs: now,
+                serviceCount: topic.serviceCount + 1,
+                waitingSinceMs: now,
+              };
           executeSqliteQuerySync(
             db,
             query
               .updateTable("topics")
               .set({
-                ...next,
+                ...checkProgress,
                 completionRule: end.completionRule,
                 expiresAtMs: end.expiresAtMs,
                 ...(check.observation || evidence.observationSource
@@ -947,10 +959,7 @@ class Ledger {
                       ),
                     }
                   : {}),
-                lastCheckedAtMs: now,
                 ...(check.newInformation && { lastFindingAtMs: now }),
-                serviceCount: topic.serviceCount + 1,
-                waitingSinceMs: now,
                 lastCheckOperationId: request.operationId,
                 lastCheckFingerprint: signature,
               })

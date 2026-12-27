@@ -4,11 +4,7 @@ import { createReadStream } from "node:fs";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
 import { z } from "zod";
-import { CronJobSchema } from "../packages/gateway-protocol/src/schema/cron.js";
-import type { CronJob } from "../packages/gateway-protocol/src/schema/cron.types.js";
 import { readGroguPrivateProfileDocument } from "../src/agents/grogu-private-profile.js";
 
 const execute = promisify(execFile);
@@ -183,59 +179,6 @@ export async function sha256File(file: string): Promise<string> {
     hash.update(chunk);
   }
   return hash.digest("hex");
-}
-
-const cronPageSchema = z
-  .object({
-    jobs: z.array(z.unknown()),
-    snapshotRevision: z.string().min(1),
-    hasMore: z.boolean(),
-    nextOffset: z.number().int().nonnegative().nullable(),
-  })
-  .passthrough();
-const listedCronJobSchema = Type.Object(
-  {
-    ...CronJobSchema.properties,
-    effectiveAgentId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
-  },
-  { additionalProperties: false },
-);
-
-export async function listNativeJobs(
-  profile: OperatorProfile,
-  directory: string,
-): Promise<CronJob[]> {
-  const jobs: CronJob[] = [];
-  let offset = 0;
-  let revision: string | undefined;
-  for (let page = 0; page < 50; page += 1) {
-    const result = cronPageSchema.parse(
-      await callNative(
-        profile,
-        "cron.list",
-        { includeDisabled: true, compact: false, limit: 200, offset },
-        directory,
-      ),
-    );
-    if (revision !== undefined && result.snapshotRevision !== revision) {
-      throw new Error("Native jobs changed during the read; rerun maintenance");
-    }
-    revision = result.snapshotRevision;
-    for (const job of result.jobs) {
-      if (!Value.Check(listedCronJobSchema, job)) {
-        throw new Error("Native cron.list returned an invalid job");
-      }
-      jobs.push(job);
-    }
-    if (!result.hasMore) {
-      return jobs;
-    }
-    if (result.nextOffset === null || result.nextOffset <= offset) {
-      throw new Error("Native cron.list returned a non-advancing page cursor");
-    }
-    offset = result.nextOffset;
-  }
-  throw new Error("Native cron.list did not terminate within the page budget");
 }
 
 export async function stageNativeRestore(

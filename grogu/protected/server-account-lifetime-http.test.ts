@@ -250,7 +250,7 @@ test("native send diagnostics name a terminal journal mismatch without copying i
   assert.doesNotMatch(diagnostic, /Synthetic private reply text|Exception message withheld/u);
 });
 
-test("the native SDK projection accepts Research edits, checks, and merges", () => {
+test("the native SDK projection separates Research edits, checks, and monitoring", () => {
   const [tool] = projectNativeToolDefinitions([
     {
       name: "research_topics",
@@ -259,20 +259,44 @@ test("the native SDK projection accepts Research edits, checks, and merges", () 
     },
   ]);
   assert.ok(tool);
-  const topic = { id: "museum-hours", expectedRevision: 1 };
+  const id = "museum-hours";
+  const edit = { id, changes: { notes: "Revised hours." } };
   for (const input of [
-    { action: "update", updates: [{ ...topic, changes: { notes: "Revised hours." } }] },
-    { action: "record_check", updates: [{ ...topic, observation: "No new hours." }] },
+    { action: "add", title: "Museum hours", completionRule: "New hours are published." },
+    { action: "lookup", id },
+    { action: "complete", id, reason: "The museum published its new hours." },
+    { action: "update", updates: [edit] },
+    { action: "record_check", checks: [{ id, observation: "No new hours." }] },
     {
-      action: "merge",
-      ...topic,
-      sourceId: "duplicate-hours",
-      sourceRevision: 2,
-      changes: { title: "Museum hours", brief: "Retain the latest hours." },
+      action: "record_check",
+      checks: [{ id, nextCheck: { atMs: 2_000, reason: "The bulletin is due." } }],
     },
+    { action: "merge", sourceId: "duplicate-hours", updates: [edit] },
   ]) {
     assert.equal(Check(tool.parameters, input), true, input.action);
   }
+  for (const fields of [
+    { changes: { observation: "No new hours." } },
+    { expiresAtMs: 2_000 },
+    { nextCheck: { atMs: 2_000 } },
+    { nextCheck: { reason: "The bulletin is due." } },
+    { workState: "ready", monitoringReason: "Conflicting state." },
+    { notes: "An edit, not a check." },
+    { revision: 1 },
+  ]) {
+    assert.equal(
+      Check(tool.parameters, { action: "record_check", checks: [{ id, ...fields }] }),
+      false,
+      Object.keys(fields).join(", "),
+    );
+  }
+  assert.equal(
+    Check(tool.parameters, {
+      action: "update",
+      updates: [{ id, changes: { notes: "x".repeat(2_001) } }],
+    }),
+    false,
+  );
 });
 
 test("invalid research arguments name the failing field of the requested action", () => {

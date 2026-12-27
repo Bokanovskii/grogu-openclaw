@@ -173,6 +173,7 @@ export type ProtectedTurn = {
   automationChat?: AutomationsChatBindings;
   automationState?: import("./automations-chat/automation-state.js").AutomationStateBinding;
   researchTopics?: ResearchMemberBinding;
+  assignedTopicRevisions?: readonly (readonly [string, number])[];
   replyContextText?: string;
   conversationLedgerPosts?: ReturnType<
     typeof import("./automation-notification-text.js").selectConversationLedgerPosts

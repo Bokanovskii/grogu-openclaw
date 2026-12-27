@@ -47,10 +47,17 @@ import { initializeLedgerDatabase } from "./storage.ts";
 
 type Schedule = Pick<Topic, "workState" | "monitoringReason" | "nextDueAtMs">;
 
+const routineRecheck = (now: number): Schedule => ({
+  workState: "monitoring",
+  nextDueAtMs: now + 86_400_000,
+  monitoringReason: "Routine recheck",
+});
+
 function schedule(
   topic: Schedule,
   changes: Partial<Omit<Schedule, "monitoringReason">> & { monitoringReason?: string | null },
   defaultState = topic.workState,
+  memberFallback?: Schedule,
 ): Schedule {
   const hasSchedule = changes.nextDueAtMs != null || Boolean(changes.monitoringReason?.trim());
   const state = changes.workState ?? (hasSchedule ? "monitoring" : defaultState);
@@ -60,8 +67,12 @@ function schedule(
     }
     return { workState: state, monitoringReason: "", nextDueAtMs: null };
   }
-  const reason = changes.monitoringReason ?? topic.monitoringReason;
-  const due = changes.nextDueAtMs === undefined ? topic.nextDueAtMs : changes.nextDueAtMs;
+  const reason =
+    changes.monitoringReason ?? (topic.monitoringReason || memberFallback?.monitoringReason || "");
+  const due =
+    changes.nextDueAtMs === undefined
+      ? (topic.nextDueAtMs ?? memberFallback?.nextDueAtMs ?? null)
+      : changes.nextDueAtMs;
   if (!reason.trim()) {
     throw new ResearchCheckRefusal(due === null ? "monitoringFields" : "monitoringReason");
   }
@@ -152,7 +163,7 @@ class Ledger {
     });
   }
 
-  private listing(input: { status?: Topic["status"]; after?: string }) {
+  private listing(input: { status?: Topic["status"]; purpose?: Topic["purpose"]; after?: string }) {
     let query = this.records.query.selectFrom("topics");
     if (input.status) {
       query = query.where("status", "=", input.status);
@@ -161,6 +172,9 @@ class Ledger {
     }
     if (input.after) {
       query = query.where("id", ">", input.after);
+    }
+    if (input.purpose) {
+      query = query.where("purpose", "=", input.purpose);
     }
     return query.orderBy("id");
   }
@@ -359,6 +373,15 @@ class Ledger {
         request.action === "prepare_text"
       ) {
         throw new Error("MEMBER evidence completion does not use delivery receipts.");
+      }
+      if (request.action === "complete") {
+        if (this.records.hasTombstone(request.id)) {
+          if (this.records.findTopic(request.id)) {
+            throw new ResearchCheckRefusal("publicationTopicClosed");
+          }
+          return { id: request.id, deleted: true, replayed: true };
+        }
+        return dispatch();
       }
       const topicIds =
         request.action === "merge"
@@ -742,7 +765,12 @@ class Ledger {
           findingsRef: request.findingsRef ?? "",
           priority: request.priority ?? "normal",
           purpose: request.purpose ?? "decision",
-          ...schedule({ workState: "ready", monitoringReason: "", nextDueAtMs: null }, request),
+          ...schedule(
+            { workState: "ready", monitoringReason: "", nextDueAtMs: null },
+            request,
+            "ready",
+            r.member ? routineRecheck(now) : undefined,
+          ),
           status: "active",
           completionRule,
           expiresAtMs,
@@ -937,14 +965,31 @@ class Ledger {
               lastCheckFingerprint: signature,
             });
           }
-          const checkProgress = assignedChecker
-            ? {}
-            : {
-                ...schedule(topic, check, "ready"),
+          const fallback = routineRecheck(now);
+          const checkSchedule =
+            r.member &&
+            check.workState === undefined &&
+            check.monitoringReason == null &&
+            check.nextDueAtMs == null
+              ? topic.nextDueAtMs !== null && topic.nextDueAtMs > now
+                ? { workState: "monitoring" as const }
+                : fallback
+              : check;
+          const scheduledCheck = assignedChecker
+            ? undefined
+            : schedule(topic, checkSchedule, "ready", r.member ? fallback : undefined);
+          const checkProgress = scheduledCheck
+            ? {
+                ...(r.member &&
+                scheduledCheck.nextDueAtMs !== null &&
+                scheduledCheck.nextDueAtMs <= now
+                  ? { ...scheduledCheck, nextDueAtMs: fallback.nextDueAtMs }
+                  : scheduledCheck),
                 lastCheckedAtMs: now,
                 serviceCount: topic.serviceCount + 1,
                 waitingSinceMs: now,
-              };
+              }
+            : {};
           executeSqliteQuerySync(
             db,
             query

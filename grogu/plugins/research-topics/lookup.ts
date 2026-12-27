@@ -120,6 +120,9 @@ export function lookupTopics(records: Records, request: Extract<Request, { actio
   if (request.status) {
     candidates = candidates.where("topics.status", "=", request.status);
   }
+  if (request.purpose) {
+    candidates = candidates.where("topics.purpose", "=", request.purpose);
+  }
   const { sessionKey, category, queries } = request;
   if (sessionKey) {
     candidates = candidates.where((eb) =>

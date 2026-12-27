@@ -286,7 +286,7 @@ async function prepareNativeTurns(
     },
     {
       name: "research_topics",
-      arguments: { action: "list", privateResearchField: "synthetic private value" },
+      arguments: { action: "lookup", privateResearchField: "synthetic private value" },
     },
     {
       name: "file",
@@ -2139,28 +2139,31 @@ async function prepareNativeTurns(
                 if (scheduleMessagesRead) {
                   const researchTool = frame.tools.find(({ name }) => name === "research_topics");
                   assert.ok(researchTool);
-                  assert.match(
-                    researchTool.description,
-                    /observation string, ideally at most 1000 characters and never more than 2000/u,
-                  );
                   const { parameters } = researchTool;
                   assert.ok("properties" in parameters);
                   const { properties } = parameters;
-                  assert.ok(properties && typeof properties === "object");
-                  assert.ok("observation" in properties);
-                  const observation = properties.observation;
+                  assert.partialDeepStrictEqual(properties, {
+                    checks: {
+                      type: "array",
+                      items: {
+                        type: "object",
+                        required: ["id"],
+                        properties: {
+                          id: { type: "string" },
+                          expectedRevision: { type: "integer" },
+                          observation: { type: "string", maxLength: 2000 },
+                        },
+                      },
+                    },
+                  });
+                  const observation = (
+                    properties as { checks: { items: { properties: { observation: unknown } } } }
+                  ).checks.items.properties.observation;
                   assert.ok(observation && typeof observation === "object");
                   assert.ok(
                     "description" in observation && typeof observation.description === "string",
                   );
-                  assert.match(
-                    observation.description,
-                    /For record_check: Summarize only the outcome, the strongest supporting evidence or blocker, and the next step/u,
-                  );
-                  assert.match(JSON.stringify(properties), /"record_check"/u);
-                  for (const field of ["id", "expectedRevision", "operationId"]) {
-                    assert.ok(Object.hasOwn(properties, field), field);
-                  }
+                  assert.match(observation.description, /1000 characters; maximum 2000/u);
                   scheduledWorkspace = request.workspaceId;
                   return {
                     ...base,
@@ -2498,7 +2501,7 @@ async function prepareNativeTurns(
                     turnId: frame.turnId,
                     callId: "managed-research-check-without-operation-id",
                     name: "research_topics",
-                    arguments: { action: "record_check", updates: [managedResearchCheck] },
+                    arguments: { action: "record_check", checks: [managedResearchCheck] },
                   },
                 };
               }
@@ -2552,12 +2555,15 @@ async function prepareNativeTurns(
                     name: "research_topics",
                     arguments: {
                       action: "record_check",
-                      id: "synthetic-topic",
-                      expectedRevision: 1,
-                      operationId: "synthetic-check",
-                      observation: "🔎".repeat(2_001),
-                      reason: "Synthetic value that should not be echoed.",
-                      syntheticPrivateKey: "Synthetic private value.",
+                      checks: [
+                        {
+                          id: "synthetic-topic",
+                          expectedRevision: 1,
+                          observation: "🔎".repeat(2_001),
+                          reason: "Synthetic value that should not be echoed.",
+                          syntheticPrivateKey: "Synthetic private value.",
+                        },
+                      ],
                     },
                   },
                 };
@@ -2568,14 +2574,10 @@ async function prepareNativeTurns(
               ) {
                 assert.match(
                   frame.text,
-                  /Use one nonblank observation string, ideally at most 1000 characters and never more than 2000, or omit it/u,
-                );
-                assert.match(
-                  frame.text,
-                  /observation was 2001 characters; shorten it to at most 2000 characters and retry/u,
+                  /checks\.0\.observation was 2001 characters; shorten it to at most 2000 characters and retry/u,
                 );
                 assert.doesNotMatch(frame.text, /🔎/u);
-                assert.match(frame.text, /Unknown: reason, 1 unexpected field/u);
+                assert.match(frame.text, /Unknown: checks\.0\.reason, 1 unexpected field/u);
                 assert.doesNotMatch(
                   frame.text,
                   /syntheticPrivateKey|Synthetic (?:private )?value/u,
@@ -5791,7 +5793,7 @@ async function prepareNativeTurns(
       ({ tool }) => tool === "research_topics",
     );
     assert.partialDeepStrictEqual(JSON.parse(String(researchValidationEvent?.facts_json)), {
-      action: "list",
+      action: "lookup",
       failure_stage: "host",
       argument_code: "additionalProperties",
       argument_field: "unknown_field",

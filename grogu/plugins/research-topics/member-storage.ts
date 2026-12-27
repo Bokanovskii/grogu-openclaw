@@ -342,6 +342,16 @@ export class MemberStorage {
         .filter((id) => this.records.findTopic(id))
         .map((id) => this.records.get(id));
       const result = runSqliteImmediateTransactionSync(this.records.db, operation);
+      if (
+        typeof result === "object" &&
+        result !== null &&
+        "deleted" in result &&
+        result.deleted === true &&
+        "replayed" in result &&
+        result.replayed === true
+      ) {
+        return { replay: result };
+      }
       const retirements = topics.filter((topic) => !this.records.findTopic(topic.id));
       const next = this.snapshot();
       if (Buffer.byteLength(next, "utf8") > MAX_BYTES) {

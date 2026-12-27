@@ -316,11 +316,22 @@ describe("research_topics v2", () => {
         },
       );
       expect(one.description).toMatch(/sessions_send[^.]*exactly one topic ID/);
-      expect(one.description).toMatch(/update[^.]*expiresAtMs[^.]*inside changes/u);
+      const update = { action: "update", updates: [{ id: "private", expectedRevision: 1 }] };
+      expect(
+        Check(one.parameters, {
+          ...update,
+          updates: [{ ...update.updates[0], changes: { expiresAtMs: START + MINUTE } }],
+        }),
+      ).toBe(true);
+      expect(
+        Check(one.parameters, {
+          ...update,
+          updates: [{ ...update.updates[0], changes: {}, expiresAtMs: START + MINUTE }],
+        }),
+      ).toBe(false);
       expect(one.description).not.toContain("deliveryContextId");
       expect(one.description).not.toContain("contextId");
-      expect(one.description).toMatch(/Stage any permitted post before calling complete/u);
-      expect(one.description).toMatch(/closes the topic even without a post/u);
+      expect(one.description).toMatch(/stage permitted posts before complete/u);
       expect(one.description).not.toContain("message tool");
       expect(one.description).not.toContain("then the normal message tool");
       expect(one.description).not.toContain("notify_main sends a text candidate");
@@ -864,7 +875,7 @@ describe("research_topics v2", () => {
     );
     expect(() => parseRequest({ action: "lookup", query: "socks" })).toThrow(
       new Error(
-        "Invalid research_topics lookup arguments. Unknown: query. Allowed: queries, automationId, status, sessionKey, category, limit.",
+        "Invalid research_topics lookup arguments. Unknown: query. Allowed: queries, automationId, status, purpose, sessionKey, category, limit.",
       ),
     );
     expect(() => parseRequest({ action: "lookup", id: "socks", queries: ["socks"] })).toThrow(

@@ -4095,6 +4095,7 @@ export function createProtectedHttp(options: {
     automationContextAccess?: "isolated" | "member";
     automationMessagesOnly?: true;
     assignedTopicOverflow?: true;
+    assignedTopicRevisions?: ProtectedTurn["assignedTopicRevisions"];
     automationTrigger?: ProtectedTurn["automationTrigger"];
     automationState?: AutomationStateBinding;
     proposeNextCheck?: (delayMs: number) => void;
@@ -6217,6 +6218,7 @@ export function createProtectedHttp(options: {
                       preloadSkill: "automations" as const,
                     }),
                     ...(researchTopics ? { researchTopics } : {}),
+                    assignedTopicRevisions: context.assignedTopicRevisions,
                     ...(replyContextText ? { replyContextText } : {}),
                     ...(browserEligible
                       ? {
@@ -7766,6 +7768,7 @@ export function createProtectedHttp(options: {
     }
     let hasAssignedTopics = false;
     let assignedTopicOverflow = false;
+    let assignedTopicRevisions: ProtectedTurn["assignedTopicRevisions"];
     if (
       researchStorage &&
       canCheckTopics(member.profileId, {
@@ -7786,6 +7789,7 @@ export function createProtectedHttp(options: {
         prompt += topicsSection.text;
         hasAssignedTopics = true;
         assignedTopicOverflow = topicsSection.overflow;
+        assignedTopicRevisions = topicsSection.revisions;
       }
     }
     prompt += `\n\n${hasAssignedTopics ? "Use research_topics record_check only for new findings on assigned topics. " : ""}Before replying, use automation_state to save what the next run needs in notes.${requiresStagedAlert ? "" : " If a source failed or you found a better way, also update howToCheck; otherwise omit it."}`;
@@ -7865,6 +7869,7 @@ export function createProtectedHttp(options: {
       closeScheduledPersonalRead,
       automationContextAccess: admission.contextAccess,
       ...(assignedTopicOverflow && { assignedTopicOverflow: true as const }),
+      assignedTopicRevisions,
       ...(textSince !== undefined && { automationMessagesOnly: true as const }),
       automationTrigger: automatic ? "scheduled" : "manual",
       fallbackModel: definition.fallbackModel,

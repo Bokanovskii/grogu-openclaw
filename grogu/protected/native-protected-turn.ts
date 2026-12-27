@@ -44,9 +44,9 @@ import {
 } from "../member-runtime/copilot-base-tools.mjs";
 import {
   describeInvalidRequest,
+  memberResearchModelParameters,
   readResearchCheckRefusal,
   researchCheckRefusalMessage,
-  researchUpdatesParameter,
 } from "../plugins/research-topics/schema.js";
 import { adminTelemetryTool, isAdminTelemetryFailureCode } from "./admin-telemetry.js";
 import { protectedApiResponseReason } from "./api-response-outcomes.js";
@@ -103,7 +103,11 @@ import { sdkFailureClasses, sdkFailureCodes } from "./native-diagnostic-codes.js
 import { nativeClaimRefusalMarks } from "./native-warm-marks.js";
 import { messagesReadPhaseObserver } from "./personal-mcp-foreground-admission.js";
 import { sparkyStreamProviderError } from "./reply-repeat-evidence.js";
-import { compactResearchReadReply, searchMemoryAndResearch } from "./research-lookup-reply.js";
+import {
+  compactResearchReadReply,
+  observeResearchRevisions,
+  searchMemoryAndResearch,
+} from "./research-lookup-reply.js";
 import type { SeatsAeroDiscovery } from "./seats-aero-mcp.js";
 import { toolArgumentFacts, type ToolArgumentFacts } from "./telemetry-contract.js";
 import {
@@ -979,21 +983,13 @@ export function projectNativeToolDefinitions(
   tools: Iterable<Pick<AnyAgentTool, "name" | "description" | "parameters">>,
 ) {
   return orderProtectedTurnTools(tools).map(({ name, description, parameters }) => {
-    // The SDK needs root properties. Keep the action-specific schema for host dispatch.
-    const variants =
-      name === "research_topics" && "allOf" in parameters && Array.isArray(parameters.allOf)
-        ? parameters.allOf.find((part: unknown) => isRecord(part) && Array.isArray(part.anyOf))
-        : undefined;
     return {
       name,
       description: nativeSessionDescriptions.get(name) ?? description,
-      parameters: variants
-        ? normalizeToolParameterSchema({
-            ...variants,
-            properties: { updates: researchUpdatesParameter },
-            additionalProperties: false,
-          })
-        : parameters,
+      parameters:
+        name === "research_topics"
+          ? normalizeToolParameterSchema(memberResearchModelParameters)
+          : parameters,
     };
   });
 }
@@ -1003,10 +999,11 @@ export async function runNativeProtectedTurn(options: {
   scriptBroker: ProtectedScriptBroker;
   promptContext: string;
   tools: readonly AnyAgentTool[];
+  researchRevisions?: Map<string, number>;
   sparkyBaseUrl?: string;
   resolveSparkyKey(): Promise<string>;
 }) {
-  const { turn, scriptBroker } = options;
+  const { turn, scriptBroker, researchRevisions } = options;
   const seatsAero = turn.seatsAeroEligible === true;
   const loadedPlugins = new Map(
     (turn.loadedPlugins ?? []).map((entry) => [`${entry.plugin}/${entry.skill}`, entry]),
@@ -1285,6 +1282,10 @@ export async function runNativeProtectedTurn(options: {
     outputReported = true;
     cacheReadReported = false;
     if (!continuing) {
+      researchRevisions?.clear();
+      for (const [id, revision] of turn.assignedTopicRevisions ?? []) {
+        researchRevisions?.set(id, revision);
+      }
       automationGuidanceLoaded = Boolean(turn.preloadSkill);
       automationProposalCalled = false;
     }
@@ -1724,6 +1725,7 @@ export async function runNativeProtectedTurn(options: {
     let text = result.content
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("\n");
+    let visibleResearch = result.details;
     if (
       (researchReadAction === "list" || researchReadAction === "lookup") &&
       Buffer.byteLength(text) > MEMBER_WORKER_TOOL_RESULT_BYTES
@@ -1732,6 +1734,7 @@ export async function runNativeProtectedTurn(options: {
       const fitted = compactResearchReadReply(result.details);
       if (fitted) {
         text = fitted.text;
+        visibleResearch = fitted.visible;
         toolEvidence?.note(evidenceId, {
           returnedCount: fitted.count,
           ...(researchReadAction === "lookup" && { fullOutputBytes }),
@@ -1891,6 +1894,15 @@ export async function runNativeProtectedTurn(options: {
       );
       withActivityFile(activity, projectFileOutcome(toolName, result.details));
       hostActivity.set(event.callId, activity);
+    }
+    if (
+      research &&
+      researchRevisions &&
+      isRecord(event.arguments) &&
+      typeof event.arguments.action === "string" &&
+      !event.arguments.action.startsWith("source_")
+    ) {
+      observeResearchRevisions(researchRevisions, visibleResearch);
     }
     return { type: "reply", text };
   };

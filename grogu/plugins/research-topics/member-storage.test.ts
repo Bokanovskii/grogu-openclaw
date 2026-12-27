@@ -1,4 +1,5 @@
 import "openclaw/plugin-sdk/compiled-subprocess-testing";
+import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -163,25 +164,7 @@ describe("encrypted MEMBER research owner", () => {
       title: "Course registration",
       completionRule: "A provider lists an open place in the course.",
     };
-    await expect(
-      tool.execute("long-title", {
-        ...target,
-        title: "Find all available dates for the local course",
-      }),
-    ).rejects.toThrow(/2–5 words/u);
     await tool.execute("add-target", target);
-    await expect(
-      tool.execute("long-rename", {
-        action: "update",
-        updates: [
-          {
-            id: target.id,
-            expectedRevision: 1,
-            changes: { title: "Find all available dates for the local course" },
-          },
-        ],
-      }),
-    ).rejects.toThrow(/2–5 words/u);
     const producer = factory?.create({
       ...caller,
       assertInvocationCurrent: assertCurrent,
@@ -235,9 +218,6 @@ describe("encrypted MEMBER research owner", () => {
       observation: "Confirmed the application deadline.",
     };
     expect(Check(producer.parameters, check)).toBe(true);
-    await expect(
-      producer.execute("incomplete-monitoring", { ...check, workState: "monitoring" }),
-    ).rejects.toThrow(/requires an actual monitoringReason and nextDueAtMs/u);
     const nextDueAtMs = Date.now() + 60_000;
     await producer.execute("monitor", {
       action: "update",
@@ -309,10 +289,304 @@ describe("encrypted MEMBER research owner", () => {
     await expect(call({ ...routine, observation: "Fare dropped." })).resolves.toMatchObject({
       details: { serviceCount: 2 },
     });
-    await expect(call({ action: "record_check", id: "fares" })).rejects.toThrow(
+    await expect(call({ action: "record_check", id: "not-seen" })).rejects.toThrow(
       /^Invalid research_topics record_check arguments\. Missing: expectedRevision\./u,
     );
-    await expect(call({ action: "lookup", limit: 50 })).rejects.toThrow(/use action "list"/u);
+  });
+
+  it("uses observed topic revisions without overwriting a newer edit", async () => {
+    const owner = open(path.join(path.dirname(databasePath), "observed-revision.sqlite"));
+    const observedRevisions = new Map<string, number>();
+    const createTool = () =>
+      createResearchTopicsTool(
+        { ...caller, assertInvocationCurrent: assertCurrent },
+        assertCurrent,
+        {
+          member: {
+            ledger: owner,
+            checkRunId: "synthetic-run",
+            observedRevisions,
+            retainCompletion: retain,
+            assertCurrent,
+            withMutationAdmission: (operation) => operation(assertCurrent, admit),
+          },
+        },
+      );
+    const tool = createTool();
+    const call = (value: object) => tool.execute("synthetic-call", tool.prepareArguments?.(value));
+    const atMs = Date.now() - 60_000;
+    const { details } = await call({
+      action: "add",
+      title: "Museum Hours",
+      category: "travel",
+      newInformation: true,
+      completionRule: "The museum publishes its new hours.",
+      nextCheck: { atMs, reason: "Await the bulletin." },
+    });
+    assert.ok(
+      details && typeof details === "object" && "id" in details && typeof details.id === "string",
+    );
+    const { id } = details;
+    observedRevisions.set(id, 1);
+    await expect(call({ action: "due" })).resolves.toMatchObject({ details: { topics: [{ id }] } });
+    await expect(
+      call({
+        action: "record_check",
+        checks: [{ id, observation: "No news." }],
+      }),
+    ).resolves.toMatchObject({ details: { topics: [{ id, revision: 1 }] } });
+    await expect(call({ action: "due" })).resolves.toMatchObject({ details: { topics: [] } });
+    await expect(call({ action: "list", status: "active", pageSize: 10 })).resolves.toMatchObject({
+      details: { topics: [{ id, revision: 1 }] },
+    });
+    await expect(call({ action: "lookup", id })).resolves.toMatchObject({
+      details: { id, revision: 1, tags: ["travel"] },
+    });
+    await createTool().execute("independent-edit", {
+      action: "update",
+      updates: [{ id, expectedRevision: 1, changes: { notes: "A newer edit." } }],
+    });
+    await expect(call({ action: "update", id, notes: "A stale edit." })).rejects.toThrow(
+      /revision changed/u,
+    );
+    await expect(call({ action: "lookup", id })).resolves.toMatchObject({
+      details: { id, revision: 2, notes: "A newer edit." },
+    });
+    observedRevisions.set(id, 2);
+    await expect(
+      call({
+        action: "record_check",
+        checks: [
+          { id, observation: "No news.", nextCheck: { atMs, reason: "Await the bulletin." } },
+        ],
+      }),
+    ).resolves.toMatchObject({ details: { topics: [{ id, revision: 2 }] } });
+    await expect(call({ action: "due" })).resolves.toMatchObject({ details: { topics: [] } });
+    await expect(call({ action: "lookup", id })).resolves.toMatchObject({
+      details: {
+        id,
+        workState: "monitoring",
+        monitoringReason: "Await the bulletin.",
+      },
+    });
+    await expect(
+      call({
+        action: "update",
+        id,
+        revision: 2,
+        notes: "Revised.",
+        nextCheck: { atMs: atMs + 120_000, reason: "The bulletin moved." },
+      }),
+    ).resolves.toMatchObject({ details: { topics: [{ id, revision: 3 }] } });
+    await expect(call({ action: "lookup", id })).resolves.toMatchObject({
+      details: { notes: "Revised.", nextDueAtMs: atMs + 120_000 },
+    });
+    await expect(
+      call({ action: "update", id, title: "Competing edit", changes: { notes: "Unclear." } }),
+    ).rejects.toThrow(/Invalid research_topics update arguments/u);
+    await expect(
+      call({ action: "complete", id, reason: "The museum published its new hours." }),
+    ).rejects.toThrow(/revision changed/u);
+    observedRevisions.set(id, 3);
+    await expect(
+      call({ action: "complete", id, reason: "The museum published its new hours." }),
+    ).resolves.toMatchObject({ details: { deleted: true } });
+  });
+
+  it("accepts clear member Research calls without relaxing write safety", async () => {
+    const owner = open(path.join(path.dirname(databasePath), "member-argument-matrix.sqlite"));
+    const revisions = new Map([
+      ["matrix-observed", 1],
+      ["matrix-close", 1],
+    ]);
+    let retained = 0;
+    const tool = createResearchTopicsTool(
+      { ...caller, assertInvocationCurrent: assertCurrent },
+      assertCurrent,
+      {
+        member: {
+          ledger: owner,
+          checkRunId: "synthetic-argument-matrix",
+          observedRevisions: revisions,
+          observationSource: {
+            kind: "automation",
+            automationId: "matrix-runner",
+            runId: "fixture",
+          },
+          retainCompletion: async () => {
+            retained++;
+          },
+          assertCurrent,
+          withMutationAdmission: (operation) => operation(assertCurrent, admit),
+        },
+      },
+    );
+    const call = async (input: object) => {
+      const value = tool.prepareArguments?.(input) ?? input;
+      if (!Check(tool.parameters, value)) {
+        throw new Error("invalid arguments");
+      }
+      return tool.execute("synthetic-call", value);
+    };
+    const add = {
+      action: "add",
+      title: "Watch catalog",
+      completionRule: "The catalog goes online.",
+    };
+    const check = {
+      action: "record_check",
+      id: "matrix-observed",
+      observation: "No listing yet.",
+    };
+    const complete = { action: "complete", reason: "The catalog is online." };
+    for (const id of [
+      "matrix-observed",
+      "matrix-unseen",
+      "matrix-close",
+      "matrix-inactive",
+      "matrix-monitoring-reason",
+      "matrix-monitoring-empty",
+    ]) {
+      await call({ ...add, id });
+    }
+    const overdue = Date.now() - 1;
+    await call({
+      ...add,
+      id: "matrix-monitoring-time",
+      nextCheck: { atMs: overdue, reason: "Previous schedule." },
+    });
+    await call({ ...add, id: "matrix-expiring", expiresAtMs: Date.now() - 1 });
+    await call({ ...check, id: "matrix-expiring", expectedRevision: 1 });
+
+    const future = Date.now() + 60_000;
+    const cases: [string, object, RegExp?][] = [
+      ["add: category", { ...add, id: "matrix-category", category: "catalogs", purpose: "watch" }],
+      ["add: word count", { ...add, id: "matrix-title", title: "Catalog" }],
+      ["add: missing id", add],
+      [
+        "add: missing title with short title",
+        { ...add, title: undefined, shortTitle: "New catalog" },
+      ],
+      [
+        "add: missing title with no alternative",
+        { action: "add", completionRule: add.completionRule },
+        /invalid arguments/u,
+      ],
+      ["add: monitoring fields", { ...add, id: "matrix-empty-time", workState: "monitoring" }],
+      [
+        "add: monitoring due",
+        { ...add, id: "matrix-missing-time", monitoringReason: "Await catalog." },
+      ],
+      [
+        "add: current automation id",
+        { ...add, id: "matrix-own-id", automationId: "matrix-runner" },
+      ],
+      [
+        "add: other automation id",
+        { ...add, id: "matrix-other-id", automationId: "different-automation" },
+        /invalid arguments/u,
+      ],
+      ["add: new information", { ...add, id: "matrix-finding", newInformation: true }],
+      ["complete: observed revision", { ...complete, id: "matrix-close" }],
+      ["complete: unseen revision", { ...complete, id: "matrix-unseen" }, /revision changed/u],
+      [
+        "complete: inactive",
+        { ...complete, id: "matrix-expiring", expectedRevision: 2 },
+        /pending/u,
+      ],
+      [
+        "complete: revision conflict",
+        { ...complete, id: "matrix-inactive", expectedRevision: 2 },
+        /revision changed/u,
+      ],
+      ["check: unknown field", { ...check, invented: true }, /invalid arguments/u],
+      [
+        "check: wrapped fields",
+        { action: "record_check", id: check.id, changes: { observation: check.observation } },
+      ],
+      ...(["expiresAtMs", "notes", "why"] as const).map<[string, object, RegExp]>((field) => [
+        `check: edit ${field}`,
+        { ...check, [field]: field === "expiresAtMs" ? future : "Edit the brief." },
+        /invalid arguments/u,
+      ]),
+      [
+        "check: monitoring/state conflict",
+        { ...check, workState: "waiting", nextDueAtMs: future },
+        /conflict with workState/u,
+      ],
+      [
+        "check: missing monitoring reason",
+        { ...check, id: "matrix-monitoring-reason", expectedRevision: 1, nextDueAtMs: future },
+      ],
+      [
+        "check: missing monitoring due",
+        {
+          ...check,
+          id: "matrix-monitoring-time",
+          expectedRevision: 1,
+          monitoringReason: "Await catalog.",
+        },
+      ],
+      [
+        "check: missing monitoring fields",
+        { ...check, id: "matrix-monitoring-empty", expectedRevision: 1, workState: "monitoring" },
+      ],
+      ["check: inactive", { ...check, id: "matrix-expiring", expectedRevision: 2 }, /pending/u],
+      ["check: revision conflict", { ...check, expectedRevision: 2 }, /revision changed/u],
+      ["check: missing revision", { ...check, id: "matrix-unseen" }, /invalid arguments/u],
+      [
+        "check: missing id",
+        { action: "record_check", observation: check.observation },
+        /invalid arguments/u,
+      ],
+      [
+        "update: notes too long",
+        { action: "update", id: check.id, notes: "z".repeat(2001) },
+        /2,000/u,
+      ],
+      [
+        "update: revision conflict",
+        { action: "update", id: check.id, expectedRevision: 2, notes: "New note." },
+        /revision changed/u,
+      ],
+      ["follow: retired action", { action: "follow", id: check.id }, /invalid arguments/u],
+    ];
+    for (const [reason, input, refusal] of cases) {
+      if (refusal) {
+        await expect(call(input), reason).rejects.toThrow(refusal);
+      } else {
+        await expect(call(input), reason).resolves.toHaveProperty("details");
+      }
+    }
+    await expect(call({ action: "lookup", id: "matrix-monitoring-time" })).resolves.toMatchObject({
+      details: {
+        monitoringReason: "Await catalog.",
+        nextDueAtMs: expect.toSatisfy((value: number) => value > Date.now()),
+      },
+    });
+    revisions.delete("matrix-close");
+    await expect(call({ ...complete, id: "matrix-close" })).resolves.toMatchObject({
+      details: { id: "matrix-close", deleted: true, replayed: true },
+    });
+    expect(retained).toBe(1);
+    for (const action of ["list", "lookup"]) {
+      await expect(call({ action, purpose: "watch" })).resolves.toMatchObject({
+        details: { topics: [{ id: "matrix-category" }] },
+      });
+      await expect(call({ action, purpose: "watch", queries: ["catalog"] })).resolves.toMatchObject(
+        {
+          details: { topics: [{ id: "matrix-category" }], results: [{ matches: [0] }] },
+        },
+      );
+    }
+    await expect(
+      call({ action: "list", queries: ["catalog"], category: "catalogs" }),
+    ).resolves.toMatchObject({ details: { topics: [{ id: "matrix-category" }] } });
+    await expect(
+      call({ action: "lookup", aliases: ["catalog"], category: "catalogs" }),
+    ).resolves.toMatchObject({
+      details: { topics: [{ id: "matrix-category" }], results: [{ matches: [0] }] },
+    });
   });
 
   it("closes an open-ended member goal on inactivity, not after routine checks", async () => {
@@ -1154,6 +1428,17 @@ describe("encrypted MEMBER research owner", () => {
       admit,
       owner,
     );
+    const closure = {
+      action: "complete",
+      id: "already-closed",
+      reason: "Checked the old catalog.",
+    };
+    await run(
+      { action: "add", id: closure.id, title: "Old catalog", completionRule: "Catalog published." },
+      admit,
+      owner,
+    );
+    await run({ ...closure, expectedRevision: 1 }, admit, owner);
     await owner.close();
     const database = openNodeSqliteDatabase(filename, undefined, {
       version: 1,
@@ -1191,6 +1476,12 @@ describe("encrypted MEMBER research owner", () => {
       database.close();
     }
     owner = open(filename);
+    const priorCommits = commits.length;
+    await expect(run(closure, admit, owner)).resolves.toMatchObject({
+      deleted: true,
+      replayed: true,
+    });
+    expect(commits).toHaveLength(priorCommits);
     await expect(run({ action: "due" }, admit, owner)).resolves.toMatchObject({
       topics: [{ id, workState: "ready", revision: 2 }],
     });
@@ -1939,6 +2230,11 @@ describe("encrypted MEMBER research owner", () => {
     ]);
     expect(projections.at(-1)).toMatchObject({ growthBytes: 0, retirementBytes: 0 });
     await expect(run({ action: "due", category: "round" })).resolves.toMatchObject({
+      topics: [{ id: "round-next" }],
+    });
+    await expect(
+      run({ action: "due", category: "round" }, admit, ledger, caller, undefined, now + 86_400_000),
+    ).resolves.toMatchObject({
       topics: [{ id: "round-next" }, { id: "round-first" }],
     });
   });

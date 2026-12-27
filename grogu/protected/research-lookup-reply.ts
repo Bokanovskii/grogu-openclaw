@@ -85,6 +85,17 @@ export function compactResearchReadReply(result: unknown) {
   return "nextCursor" in result ? fitResearchPage(result, result.topics) : undefined;
 }
 
+export function observeResearchRevisions(revisions: Map<string, number>, result: unknown) {
+  if (!isRecord(result)) {
+    return;
+  }
+  for (const row of Array.isArray(result.topics) ? result.topics : [result]) {
+    if (isRecord(row) && typeof row.id === "string" && typeof row.revision === "number") {
+      revisions.set(row.id, row.revision);
+    }
+  }
+}
+
 function fitResearchPage(result: Record<string, unknown>, topics: unknown[]) {
   if (
     topics.length < 2 ||
@@ -108,14 +119,9 @@ function fitResearchPage(result: Record<string, unknown>, topics: unknown[]) {
       page = { count: index + 1, nextCursor: last.id };
     }
   }
-  return (
-    page && {
-      count: page.count,
-      text: JSON.stringify({
-        ...result,
-        topics: topics.slice(0, page.count),
-        nextCursor: page.nextCursor,
-      }),
-    }
-  );
+  if (!page) {
+    return undefined;
+  }
+  const visible = { ...result, topics: topics.slice(0, page.count), nextCursor: page.nextCursor };
+  return { count: page.count, text: JSON.stringify(visible), visible };
 }

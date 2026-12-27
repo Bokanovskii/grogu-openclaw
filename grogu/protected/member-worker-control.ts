@@ -397,7 +397,7 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
         if (healthProbe) {
           return; // The sampled health check reports only sustained outages.
         }
-        const failure = nativeWorkerStartFailure(error);
+        const failure = nativeWorkerStartFailure(error, {});
         const reason =
           error instanceof ControlDepthRefusal
             ? "request-too-deep"

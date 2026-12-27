@@ -1313,7 +1313,7 @@ export class MemberWorkerRetirementError extends AggregateError {
 
 export function nativeWorkerStartFailure(
   cause: unknown,
-  step?: WorkerStartupOperation,
+  telemetry?: { step?: WorkerStartupOperation },
 ): ProtectedWorkerStartFailure | undefined {
   const error = cause instanceof MemberWorkerRetirementError ? cause.primary : cause;
   if (
@@ -1343,6 +1343,20 @@ export function nativeWorkerStartFailure(
       workspaceOpenDiagnostic: error.workspaceOpenDiagnostic,
     };
   }
+  // Only the original startup failures override the public turn error.
+  if (
+    !telemetry &&
+    !(error instanceof MemberWorkerNativeAdmissionTimeout) &&
+    !(error instanceof MemberWorkerNativeAdmissionDisconnected) &&
+    !(error instanceof MemberWorkerNativeAdmissionRefusal) &&
+    !(
+      (error instanceof MemberWorkerFailure || error instanceof MemberWorkerConnectionLost) &&
+      error.operation === "native.start"
+    )
+  ) {
+    return undefined;
+  }
+  const step = telemetry?.step;
   const reportedOperation =
     error instanceof MemberWorkerFailure ||
     error instanceof MemberWorkerConnectionLost ||
@@ -1401,7 +1415,9 @@ export function nativeWorkerStartFailure(
   return error instanceof MemberWorkerFailure &&
     Value.Check(ProtectedWorkerRefusalSchema, error.reason)
     ? { operation, refusalReason: error.reason, errorClass: "worker_refusal" }
-    : { operation, refusalReason: "unknown", errorClass: "unclassified" };
+    : telemetry
+      ? { operation, refusalReason: "unknown", errorClass: "unclassified" }
+      : undefined;
 }
 
 export function workerStartupOperation(

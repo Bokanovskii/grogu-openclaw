@@ -6662,7 +6662,8 @@ export function createProtectedHttp(options: {
             }
             workerStartFailure = signal.aborted
               ? undefined
-              : nativeWorkerStartFailure(error, timing.workerStartOperation());
+              : nativeWorkerStartFailure(error, { step: timing.workerStartOperation() });
+            const workerStageIssue = signal.aborted ? undefined : nativeWorkerStartFailure(failure);
             cleanupFailure = signal.aborted ? undefined : workerCleanupFailure(error);
             const primary =
               failure instanceof MemberWorkerRetirementError ? failure.primary : failure;
@@ -6674,29 +6675,21 @@ export function createProtectedHttp(options: {
             const filesystemOutage =
               (primary instanceof MemberWorkerFailure &&
                 primary.reason === "filesystem-unavailable") ||
-              workerStartFailure?.refusalReason === "filesystem-unavailable";
+              workerStageIssue?.refusalReason === "filesystem-unavailable";
             const filesystemMessage =
               "Chat is temporarily unavailable because its worker disk needs maintenance. Your saved chats and files are still available.";
             workspaceOpenDiagnostic =
-              workerStartFailure?.operation === "workspace.open" &&
-              workerStartFailure.refusalReason === "workspace-open-failed" &&
-              "workspaceOpenDiagnostic" in workerStartFailure &&
-              typeof workerStartFailure.workspaceOpenDiagnostic === "string"
-                ? workerStartFailure.workspaceOpenDiagnostic
+              workerStageIssue?.operation === "workspace.open" &&
+              workerStageIssue.refusalReason === "workspace-open-failed" &&
+              "workspaceOpenDiagnostic" in workerStageIssue
+                ? workerStageIssue.workspaceOpenDiagnostic
                 : undefined;
             const workspaceDiskIO = workspaceOpenDiagnostic?.endsWith(":errno-5");
-            const workerStageIssue =
-              workerStartFailure &&
-              workerStartFailure.errorClass !== "unclassified" &&
-              failure === error &&
-              (!(primary instanceof ProtectedError) || primary instanceof MemberWorkerFailure)
-                ? workerStartFailure
-                : undefined;
             const workspaceStartMessage = filesystemOutage
               ? filesystemMessage
               : workspaceDiskIO
                 ? "Grogu could not open the workspace because of a disk error. The worker is restarting. Try again in a minute."
-                : workerStartFailure?.operation === "native.exchange"
+                : workerStageIssue?.operation === "native.exchange"
                   ? "Grogu's workspace opened, but its chat worker did not become ready. Try again."
                   : "Grogu could not start its workspace for your reply. Try again.";
             const workerIssue = filesystemOutage

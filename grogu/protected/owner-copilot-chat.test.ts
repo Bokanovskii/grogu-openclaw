@@ -3383,7 +3383,7 @@ async function prepareNativeTurns(
         failure = undefined;
         workspaceOpenAttempts = undefined;
       }
-      for (const [error, refusalReason, errorClass, controlPhase] of [
+      for (const [error, refusalReason, errorClass, code, message, controlPhase] of [
         [
           new MemberWorkerTransportFailure(
             "workspace.open",
@@ -3392,21 +3392,42 @@ async function prepareNativeTurns(
           ),
           "endpoint-socket-custody",
           "transport_refusal",
+          "script_transport_unavailable",
+          "Synthetic private transport detail.",
           undefined,
         ],
         [
           new MemberWorkerConnectionLost("Synthetic disconnect."),
           "connection-lost",
           "control_disconnected",
+          "script_worker_failed",
+          "Grogu's chat worker disconnected before your reply finished. Try again.",
           undefined,
         ],
         [
           new MemberWorkerControlTimeout("connect"),
           "control-timeout",
           "control_timeout",
+          "operation_failed",
+          "The operation failed. Retry deliberately.",
           "connect",
         ],
-        [new Error("Synthetic unclassified failure."), "unknown", "unclassified", undefined],
+        [
+          new MemberWorkerFailure("not-ready", "workspace.open"),
+          "not-ready",
+          "worker_refusal",
+          "script_unavailable",
+          "Grogu's chat worker is not ready yet. Try again.",
+          undefined,
+        ],
+        [
+          new Error("Synthetic unclassified failure."),
+          "unknown",
+          "unclassified",
+          "operation_failed",
+          "The operation failed. Retry deliberately.",
+          undefined,
+        ],
       ] as const) {
         workspaceOpenError = error;
         const startupRequestId = randomUUID();
@@ -3426,14 +3447,8 @@ async function prepareNativeTurns(
           assert.ok(lastLine);
           const terminal = JSON.parse(lastLine);
           assert.equal(terminal.type, "error");
-          assert.equal(
-            terminal.code,
-            error instanceof MemberWorkerTransportFailure
-              ? "script_transport_unavailable"
-              : refusalReason === "unknown"
-                ? "operation_failed"
-                : "script_worker_failed",
-          );
+          assert.equal(terminal.code, code);
+          assert.equal(terminal.message, message);
           const health = await ok(
             await call("admin", `/admin/health?requestId=${startupRequestId}`),
           );

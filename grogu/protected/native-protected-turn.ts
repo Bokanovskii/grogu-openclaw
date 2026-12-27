@@ -975,7 +975,7 @@ const nativeSessionDescriptions = new Map([
   ],
   [
     "sessions_history",
-    "Read visible conversation history. Use messageId for context around a match. If you send sessionId, also send messageId. Omit both for the recent tail. Use offset only for unanchored pages. For complete stored text, use messageId and textCursor=start, then pass the returned nextCursor unchanged with the same target. If the text changes, start again. Include tool messages only when needed. Pending inputs are not model history. Page them with pendingBefore.",
+    "Read visible conversation history. Use messageId for context around a match. If you send sessionId, also send messageId. Omit both for the recent tail. For older messages, pass nextOffset as offset. For complete stored text, use messageId and textCursor=start, then pass the returned nextCursor unchanged with the same target. If the text changes, start again. Include tool messages only when needed. Pending inputs are not model history. Page them with pendingBefore.",
   ],
 ]);
 

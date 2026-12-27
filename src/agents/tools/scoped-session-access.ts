@@ -54,6 +54,8 @@ export type HostSessionAccess = {
   };
   /** Set only when the resolver enforces same-owner isolated-run visibility. */
   readonly isolatedAutomationRunReads?: true;
+  /** Byte ceiling for the serialized history reply on the host transport. */
+  readonly historyReplyMaxBytes?: number;
   /** Authoritative history for an admitted session using a different store. */
   readonly readTranscript?: (
     sessionKey: string,

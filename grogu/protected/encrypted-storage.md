@@ -42,7 +42,9 @@ worker. It never saves a plaintext search index. Each search reads at most 4,000
 recent active message rows and 4 MiB of transcript payloads from permitted chats.
 Matches return newest first, without full-text relevance scores. If the scan
 reaches a limit, `truncated: true` signals that older matches can be missing.
-Narrow to one chat or use `sessions_history` to read older text.
+Narrow to one chat or use `sessions_history` to read older text. In native turns,
+history returns the newest messages that fit the tool reply. Pass `nextOffset`
+as `offset` to continue with older messages.
 Session reference lookup and deletion safety still use the non-content
 projection. User-requested exports can be readable to the user who requested them.
 

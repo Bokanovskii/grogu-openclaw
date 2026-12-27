@@ -36,6 +36,7 @@ import {
   readNonNegativeIntegerParam,
   readPositiveIntegerParam,
   readToolStringParam,
+  textResult,
   ToolInputError,
 } from "./common.js";
 import { wrapGatewayPersonalToolExecution } from "./gateway-caller-context.js";
@@ -381,8 +382,6 @@ export function createSessionsHistoryTool(opts?: {
       if (textCursor && !messageId) {
         throw new ToolInputError("textCursor requires messageId");
       }
-      // Keep redundant model arguments out of the strict Gateway pagination contract.
-      const paginationOffset = messageId ? undefined : offset;
       const includeTools = Boolean(params.includeTools);
       const {
         cfg,
@@ -489,6 +488,12 @@ export function createSessionsHistoryTool(opts?: {
         });
       }
       const host = getHostSessionAccess();
+      const replyMaxBytes = host?.historyReplyMaxBytes;
+      // A bounded host reply must carry a continuation even on the initial tail.
+      const paginationOffset = messageId ? undefined : (offset ?? (replyMaxBytes ? 0 : undefined));
+      const render = replyMaxBytes
+        ? (payload: unknown) => textResult(JSON.stringify(payload), payload)
+        : jsonResult;
       if (host && sessionId && sessionId !== access.expectedSessionId) {
         return jsonResult({ status: "forbidden", error: "Session is not available." });
       }
@@ -507,7 +512,7 @@ export function createSessionsHistoryTool(opts?: {
           messageId,
           sessionId,
           includeTools,
-          maxBytes: SESSIONS_HISTORY_MAX_BYTES,
+          maxBytes: replyMaxBytes ?? SESSIONS_HISTORY_MAX_BYTES,
           ...(opts?.sessionLinkBase
             ? { sessionLinkRule: describeSessionLinkRule(opts.sessionLinkBase) }
             : {}),
@@ -519,7 +524,7 @@ export function createSessionsHistoryTool(opts?: {
         ) {
           return jsonResult({ status: "forbidden", error: "Session is not available." });
         }
-        return jsonResult(
+        return render(
           await runWithScopedSessionAccess({
             cfg,
             agentId: targetAgentId,
@@ -608,7 +613,6 @@ export function createSessionsHistoryTool(opts?: {
       });
       const rawMessages = Array.isArray(result?.messages) ? result.messages : [];
       const pending = result?.pendingInputs ? boundPendingInputs(result.pendingInputs) : undefined;
-      const transcriptBudget = SESSIONS_HISTORY_MAX_BYTES - (pending?.bytes ?? 0);
       const selectedMessages = includeTools ? rawMessages : stripToolMessages(rawMessages);
       const sanitizedMessages = selectedMessages.map((message) => sanitizeHistoryMessage(message));
       const contentTruncated =
@@ -616,6 +620,46 @@ export function createSessionsHistoryTool(opts?: {
       const contentRedacted =
         sanitizedMessages.some((entry) => entry.redacted) || pending?.redacted === true;
       const sanitizedItems = sanitizedMessages.map((entry) => entry.message);
+      const identity = {
+        sessionKey: displayKey,
+        ...(result?.sessionId ? { sessionId: result.sessionId } : {}),
+      };
+      const context = {
+        ...(result?.windowReset ? { windowReset: true } : {}),
+        ...(pending ? { pendingInputs: pending.pendingInputs } : {}),
+        ...(opts?.sessionLinkBase
+          ? { sessionLinkRule: describeSessionLinkRule(opts.sessionLinkBase) }
+          : {}),
+      };
+      const pageMetadata = (messages: unknown[]) =>
+        resolveSessionsHistoryPaginationMetadata({
+          messages,
+          result,
+          requestedOffset: paginationOffset,
+          requestedMessageId: messageId,
+        });
+      let transcriptBudget = SESSIONS_HISTORY_MAX_BYTES - (pending?.bytes ?? 0);
+      if (replyMaxBytes !== undefined) {
+        const metadata = pageMetadata([]);
+        // Reserve the largest cursor and flag representations before choosing messages.
+        const envelopeBytes = jsonUtf8Bytes({
+          ...identity,
+          ...context,
+          ...metadata,
+          ...(metadata.totalMessages !== undefined &&
+            paginationOffset !== undefined && {
+              nextOffset: metadata.totalMessages,
+              hasMore: false,
+            }),
+          messages: [],
+          truncated: false,
+          droppedMessages: false,
+          contentTruncated,
+          contentRedacted,
+          bytes: replyMaxBytes,
+        });
+        transcriptBudget = Math.min(transcriptBudget, replyMaxBytes - envelopeBytes + 2);
+      }
       const cappedMessages = messageId
         ? capSessionsHistoryAroundMessage(sanitizedItems, messageId, transcriptBudget)
         : capArrayByJsonBytes(sanitizedItems, transcriptBudget);
@@ -625,27 +669,16 @@ export function createSessionsHistoryTool(opts?: {
         bytes: cappedMessages.bytes,
         maxBytes: transcriptBudget,
       });
-      const pagination = resolveSessionsHistoryPaginationMetadata({
-        messages: hardened.items,
-        result,
-        requestedOffset: offset,
-        requestedMessageId: messageId,
-      });
-      return jsonResult({
-        sessionKey: displayKey,
-        ...(result?.sessionId ? { sessionId: result.sessionId } : {}),
+      return render({
+        ...identity,
         messages: hardened.items,
         truncated: droppedMessages || contentTruncated || hardened.hardCapped,
         droppedMessages: droppedMessages || hardened.hardCapped,
         contentTruncated,
         contentRedacted,
         bytes: hardened.bytes + (pending?.bytes ?? 0),
-        ...(result?.windowReset ? { windowReset: true } : {}),
-        ...(pending ? { pendingInputs: pending.pendingInputs } : {}),
-        ...(opts?.sessionLinkBase
-          ? { sessionLinkRule: describeSessionLinkRule(opts.sessionLinkBase) }
-          : {}),
-        ...pagination,
+        ...context,
+        ...pageMetadata(hardened.items),
       });
     }),
   };

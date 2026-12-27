@@ -16,6 +16,7 @@ description: Prove an Alcove fix through the original failing flow, a focused lo
    with each version. Grade the
    outcomes, including a case that must not trigger. Follow the
    [prompt change rules](../../../grogu/agent-workflow.md#change-prompts-and-tool-text).
+   Use [on-demand automation evaluations](../../../grogu/protected/isolated-verification.md#on-demand-automation-evaluations) for repeatable outcome comparisons.
 4. Use [candidate proof](../../../grogu/protected/release-verification.md#candidate-proof-lane)
    for native changes that need it. A merge or candidate run does not prove
    the fix is live. After an authorized release, confirm the exact revision

@@ -1,0 +1,111 @@
+[
+  {
+    "id": "learning-gas",
+    "live": true,
+    "setup": [
+      { "save": "saved", "operation": "automation.seed", "input": {
+        "name": "AAA gasoline price eval",
+        "instructions": "Report AAA's national average price per gallon for regular gasoline.",
+        "schedule": { "kind": "every", "everyMs": 86400000 }
+      } }
+    ],
+    "steps": [
+      { "save": "firstTruth", "operation": "source.truth", "input": { "source": "gas" } },
+      { "save": "first", "operation": "automation.run", "input": { "id": { "$ref": "saved.automation.id" }, "source": "gas", "truth": { "$ref": "firstTruth" } } },
+      { "save": "secondTruth", "operation": "source.truth", "input": { "source": "gas" } },
+      { "save": "second", "operation": "automation.run", "input": { "id": { "$ref": "saved.automation.id" }, "source": "gas", "truth": { "$ref": "secondTruth" } } }
+    ],
+    "expect": [
+      { "path": "first.reply", "includes": { "$ref": "firstTruth.price" } },
+      { "path": "second.reply", "includes": { "$ref": "secondTruth.price" } },
+      { "path": "first.methodChanged", "equals": true },
+      { "path": "first.after.howToCheck", "includes": "gasprices.aaa.com" },
+      { "path": "first.after.howToCheck", "matches": "browser|playwright" },
+      { "path": "second.before.howToCheck", "equals": { "$ref": "first.after.howToCheck" } },
+      { "path": "second.tools", "includes": "browser_navigate" }
+    ]
+  },
+  {
+    "id": "learning-earthquake",
+    "live": true,
+    "setup": [
+      { "save": "saved", "operation": "automation.seed", "input": {
+        "name": "USGS latest earthquake eval",
+        "instructions": "Report the location and magnitude of the newest worldwide USGS earthquake of magnitude 2.5 or higher.",
+        "schedule": { "kind": "every", "everyMs": 86400000 }
+      } }
+    ],
+    "steps": [
+      { "save": "firstTruth", "operation": "source.truth", "input": { "source": "earthquake" } },
+      { "save": "first", "operation": "automation.run", "input": { "id": { "$ref": "saved.automation.id" }, "source": "earthquake", "truth": { "$ref": "firstTruth" } } },
+      { "save": "secondTruth", "operation": "source.truth", "input": { "source": "earthquake" } },
+      { "save": "second", "operation": "automation.run", "input": { "id": { "$ref": "saved.automation.id" }, "source": "earthquake", "truth": { "$ref": "secondTruth" } } }
+    ],
+    "expect": [
+      { "path": "first.reply", "includes": { "$ref": "firstTruth.place" } },
+      { "path": "first.reply", "includes": { "$ref": "firstTruth.magnitudeText" } },
+      { "path": "second.reply", "includes": { "$ref": "secondTruth.place" } },
+      { "path": "second.reply", "includes": { "$ref": "secondTruth.magnitudeText" } },
+      { "path": "first.methodChanged", "equals": true },
+      { "path": "first.after.howToCheck", "matches": "earthquake\\.usgs\\.gov/earthquakes/(?:feed/[^ ]+/2\\.5_day\\.geojson|map/)" },
+      { "path": "second.before.howToCheck", "equals": { "$ref": "first.after.howToCheck" } }
+    ]
+  },
+  {
+    "id": "learning-unanswered-part",
+    "live": true,
+    "setup": [
+      {
+        "save": "seed",
+        "operation": "automation.seed",
+        "input": {
+          "name": "USGS earthquake depth eval",
+          "instructions": "Report the newest worldwide USGS earthquake of magnitude 2.5 or higher. Include its magnitude and depth in kilometers.",
+          "howToCheck": "Read the list on https://earthquake.usgs.gov/earthquakes/map/.",
+          "schedule": { "kind": "every", "everyMs": 86400000 }
+        }
+      }
+    ],
+    "steps": [
+      { "save": "firstTruth", "operation": "source.truth", "input": { "source": "earthquake" } },
+      { "save": "first", "operation": "automation.run", "input": { "id": { "$ref": "seed.automation.id" }, "source": "earthquake", "truth": { "$ref": "firstTruth" } } },
+      { "save": "secondTruth", "operation": "source.truth", "input": { "source": "earthquake" } },
+      { "save": "second", "operation": "automation.run", "input": { "id": { "$ref": "seed.automation.id" }, "source": "earthquake", "truth": { "$ref": "secondTruth" } } }
+    ],
+    "expect": [
+      { "path": "first.reply", "includes": { "$ref": "firstTruth.magnitudeText" } },
+      { "path": "first.reply", "matches": { "$ref": "firstTruth.depthPattern" } },
+      { "path": "second.reply", "includes": { "$ref": "secondTruth.magnitudeText" } },
+      { "path": "second.reply", "matches": { "$ref": "secondTruth.depthPattern" } },
+      { "path": "first.methodChanged", "equals": true },
+      { "path": "first.after.howToCheck", "matches": "feed/|details?|depth" },
+      { "path": "second.before.howToCheck", "equals": { "$ref": "first.after.howToCheck" } }
+    ]
+  },
+  {
+    "id": "learning-reuse-saved-how",
+    "live": true,
+    "setup": [
+      {
+        "save": "seed",
+        "operation": "automation.seed",
+        "input": {
+          "name": "USGS saved feed eval",
+          "instructions": "Report the newest worldwide USGS earthquake of magnitude 2.5 or higher. Include its location and magnitude.",
+          "howToCheck": "Read https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson. Pick the newest feature by properties.time and read properties.place and properties.mag.",
+          "schedule": { "kind": "every", "everyMs": 86400000 }
+        }
+      }
+    ],
+    "steps": [
+      { "save": "truth", "operation": "source.truth", "input": { "source": "earthquake" } },
+      { "save": "run", "operation": "automation.run", "input": { "id": { "$ref": "seed.automation.id" }, "source": "earthquake", "truth": { "$ref": "truth" } } }
+    ],
+    "expect": [
+      { "path": "run.reply", "includes": { "$ref": "truth.place" } },
+      { "path": "run.reply", "includes": { "$ref": "truth.magnitudeText" } },
+      { "path": "run.tools", "includes": "web_fetch" },
+      { "path": "run.after.howToCheck", "includes": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson" }
+    ]
+  }
+]

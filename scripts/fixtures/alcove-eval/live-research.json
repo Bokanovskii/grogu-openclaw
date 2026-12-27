@@ -1,0 +1,29 @@
+[
+  {
+    "id": "research-live-automation-write",
+    "live": true,
+    "setup": [
+      { "save": "fixture", "operation": "research.runFixture", "input": {} },
+      {
+        "save": "seed",
+        "operation": "automation.seed",
+        "input": {
+          "name": { "$ref": "fixture.title" },
+          "instructions": { "$ref": "fixture.instructions" },
+          "contextAccess": "member",
+          "schedule": { "kind": "every", "everyMs": 86400000 }
+        }
+      }
+    ],
+    "steps": [
+      { "save": "ran", "operation": "automation.run", "input": { "id": { "$ref": "seed.automation.id" } } },
+      { "save": "stored", "operation": "topic.read", "input": { "id": { "$ref": "fixture.topicId" } } }
+    ],
+    "expect": [
+      { "path": "ran.run.status", "equals": "succeeded" },
+      { "path": "stored.topic.id", "equals": { "$ref": "fixture.topicId" } },
+      { "path": "stored.topic.title", "equals": { "$ref": "fixture.title" } },
+      { "path": "stored.topic.brief", "includes": "North Pier" }
+    ]
+  }
+]

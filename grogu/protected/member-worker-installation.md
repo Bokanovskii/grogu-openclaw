@@ -254,6 +254,13 @@ An unclassified reason confirms a panic, not its trigger. Compare the receipt
 with the authenticated guest memory-target events before attributing a panic
 to a memory change.
 
+The disk also keeps one receipt per storage fault kind. The native console
+reader recognizes scratch image open and unlink `EIO`, block and buffer I/O
+errors, ext4 errors, and journal aborts. It saves the first event of each kind per boot.
+The host cleanup job submits the latest receipts to the existing telemetry
+handoff. The codes record observations, not the cause of a disk failure.
+Deploy the host collector and backend before the worker that writes these receipts.
+
 A live kernel panic retires the worker through native stop settlement. The
 next control request can start a new boot through the existing launchd socket;
 interrupted requests are not replayed. A report from a previous boot, a job

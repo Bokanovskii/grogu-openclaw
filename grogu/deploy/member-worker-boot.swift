@@ -26,6 +26,48 @@ enum GuestPanicReason: String {
   }
 }
 
+enum GuestStorageFault: String {
+  case imageOpen = "image-open-io"
+  case imageUnlink = "image-unlink-io"
+  case blockIO = "block-io"
+  case bufferIO = "buffer-io"
+  case ext4 = "ext4-error"
+  case journalAbort = "journal-abort"
+
+  static let diagnosticPrefix = "GROGU_STORAGE_FAULT:"
+  private static let device = #"(?:vda|loop[0-9]{1,6})"#
+
+  init?(consoleLine: String) {
+    switch consoleLine {
+    case "GROGU_WORKSPACE_OPEN:image-open:errno-5:settled",
+         "GROGU_WORKSPACE_OPEN:image-open:errno-5:unsettled":
+      self = .imageOpen
+    case "GROGU_WORKSPACE_CLOSE:image-unlink:errno-5:retained":
+      self = .imageUnlink
+    default:
+      guard (consoleLine.contains("I/O error") || consoleLine.contains("EXT4-fs error")
+        || consoleLine.contains("Aborting journal")),
+        let timestamp = consoleLine.range(
+        of: #"^\[\s*[0-9]{1,12}\.[0-9]{1,9}\]\s+"#, options: .regularExpression)
+      else { return nil }
+      let message = consoleLine[timestamp.upperBound...]
+      if message.range(
+        of: #"^(?:blk_update_request: )?I/O error, dev \#(Self.device), sector [0-9]"#,
+        options: .regularExpression) != nil { self = .blockIO }
+      else if message.range(
+        of: #"^Buffer I/O error on dev \#(Self.device), logical block [0-9]"#,
+        options: .regularExpression) != nil { self = .bufferIO }
+      else if message.range(
+        of: #"^EXT4-fs error \(device \#(Self.device)\):"#,
+        options: .regularExpression) != nil { self = .ext4 }
+      else if message.range(
+        of: #"^Aborting journal on device \#(Self.device)-[0-9]{1,6}\.$"#,
+        options: .regularExpression) != nil { self = .journalAbort }
+      else { return nil }
+    }
+  }
+}
+
 final class GuestConsoleReader: @unchecked Sendable {
   private let descriptor: Int32
   private let consume: @Sendable (Data) -> Void
@@ -104,6 +146,7 @@ final class GuestDeathConsole: @unchecked Sendable {
   private var reportedReceipt = false
   private var reportedPanic = false
   private var filesystemDiagnostics = 0
+  private var storageFaults = Set<GuestStorageFault>()
   private var shutdownDiagnostics = Set<String>()
   private var stopWitnesses = Set<StopWitness>()
   private var lastCleanupPhase: String?
@@ -193,6 +236,12 @@ final class GuestDeathConsole: @unchecked Sendable {
     for byte in bytes {
       if byte == 10 || byte == 13 {
         let text = String(decoding: line, as: UTF8.self)
+        if !overflow && (text.hasPrefix("[") || text.hasPrefix("GROGU_WORKSPACE_")),
+          let fault = GuestStorageFault(consoleLine: text),
+          storageFaults.insert(fault).inserted
+        {
+          reports.append(GuestStorageFault.diagnosticPrefix + fault.rawValue)
+        }
         if !reportedPanic && text.contains("Kernel panic - not syncing:"),
           let prefix = text.range(
             of: #"^(?:\[\s?[0-9 ]+\.[0-9]+\]\s*)?Kernel panic - not syncing:"#,

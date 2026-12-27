@@ -61,6 +61,53 @@ precondition(workspaceConsole.consume(Data("\(retirementDiagnostic):private path
 let jobCleanupDiagnostic = "GROGU_WORKSPACE_CLOSE:job-container:timeout:retained"
 precondition(workspaceConsole.consume(Data("\(jobCleanupDiagnostic)\n".utf8)) == [jobCleanupDiagnostic])
 precondition(workspaceConsole.consume(Data("GROGU_WORKSPACE_CLOSE:job-private:timeout:retained\n".utf8)).isEmpty)
+let storageConsole = GuestDeathConsole()
+precondition(storageConsole.consume(Data("""
+  GROGU_WORKSPACE_OPEN:image-open:errno-5:settled
+  GROGU_WORKSPACE_CLOSE:image-unlink:errno-5:retained
+  [   34.1234] I/O error, dev vda, sector 123
+  [   34.1235] Buffer I/O error on dev loop12, logical block 456
+  [   34.1236] EXT4-fs error (device vda): function:11: inode 555: comm private-name
+  [   34.1237] EXT4-fs (vda): mounted filesystem
+  [   34.1238] Aborting journal on device vda-8.
+
+  """.utf8)).filter { $0.hasPrefix("GROGU_STORAGE_FAULT:") } == [
+    "GROGU_STORAGE_FAULT:image-open-io", "GROGU_STORAGE_FAULT:image-unlink-io",
+    "GROGU_STORAGE_FAULT:block-io", "GROGU_STORAGE_FAULT:buffer-io",
+    "GROGU_STORAGE_FAULT:ext4-error", "GROGU_STORAGE_FAULT:journal-abort",
+  ])
+precondition(storageConsole.consume(Data("[   34.1239] I/O error, dev vda, sector 321\n".utf8)).isEmpty)
+if CommandLine.arguments.last == "guest-console" {
+  let disk = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent(UUID().uuidString)
+  let descriptor = open(disk.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+  precondition(descriptor >= 0)
+  defer { unlink(disk.path) }
+  let console = GuestDeathConsole()
+  let pipe = Pipe()
+  let reader = try GuestConsoleReader(descriptor: pipe.fileHandleForReading.fileDescriptor) { data in
+    for report in console.consume(data) where report.hasPrefix(GuestStorageFault.diagnosticPrefix) {
+      let fault = GuestStorageFault(rawValue: String(
+        report.dropFirst(GuestStorageFault.diagnosticPrefix.count)))!
+      try! WorkerDiskBoot.recordStorageFault(
+        descriptor, bootId: "667e03de-2f4d-4817-ab64-7c47b8855246", reason: fault,
+        unixSeconds: 1_800_000_000)
+    }
+  }
+  try pipe.fileHandleForWriting.write(contentsOf: Data(
+    "GROGU_WORKSPACE_CLOSE:image-unlink:errno-5:retained\n".utf8))
+  reader.finish()
+  close(descriptor)
+  let replacement = open(disk.path, O_RDONLY | O_NOFOLLOW)
+  precondition(replacement >= 0)
+  defer { close(replacement) }
+  var receipt = [UInt8](repeating: 0, count: 96)
+  let count = fgetxattr(
+    replacement, "com.grogu.member-worker.last-storage-image-unlink-io",
+    &receipt, receipt.count, 0, 0)
+  precondition(count > 0)
+  precondition(String(decoding: receipt.prefix(count), as: UTF8.self)
+    == "v1:667e03de-2f4d-4817-ab64-7c47b8855246:1800000000:image-unlink-io")
+}
 let burst = String(repeating: "\(closeDiagnostic)\n", count: 70)
 precondition(relayConsole.consume(Data(burst.utf8), uptime: 0).count == 16)
 precondition(relayConsole.consume(Data("GROGU_FSCK_EXIT:1\n".utf8), uptime: 1) == ["GROGU_FSCK_EXIT:1"])

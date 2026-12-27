@@ -117,11 +117,14 @@ first browser action starts X11 and Playwright on demand. The SDK connects to
 the watchdog inside the worker over an authenticated loopback MCP endpoint.
 The watchdog answers discovery from the local catalog. It holds actions until
 Chromium is ready, then sends them to Playwright one at a time in arrival order.
-Each navigation returns its own page result before the next action starts.
+Each navigation returns its own page URL and a snapshot file link, not the
+page text. The tool description tells the model to read each page before
+navigating again because the next action reuses the tab.
 Copilot waits for its slot before starting the MCP request timer. The watchdog
 starts the page timer only when it sends the action to Playwright.
-Cancellation drops queued actions without running them. The catalog comes from
-the pinned MCP package. After changing that package, run
+Cancellation drops queued actions without running them. The catalog generator
+adds this guidance to the tool descriptions from the pinned MCP package. After
+changing that package, run
 `node grogu/member-runtime/generate-browser-tool-catalog.mjs` from the repository root.
 If SDK discovery fails, the turn records the phase, duration, and a redacted
 reason in its diagnostics. The next turn retries browser discovery.

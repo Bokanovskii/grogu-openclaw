@@ -529,7 +529,12 @@ test("the browser endpoint stays lazy and recovers from exit or page crash witho
     requestInit: { headers: proxy.config.headers },
   });
   await client.connect(transport);
-  assert.equal((await client.listTools()).tools.length, 25);
+  const { tools } = await client.listTools();
+  assert.equal(tools.length, 25);
+  assert.match(
+    tools.find(({ name }) => name === "browser_navigate")?.description ?? "",
+    /reuses the current tab; read each page before navigating/iu,
+  );
   assert.equal(startups, 0);
   const post = (packet, signal) =>
     fetch(proxy.config.url, {

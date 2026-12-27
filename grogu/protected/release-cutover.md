@@ -105,7 +105,9 @@ predecessor certification and storage metadata agree. The previous code must
 also pass `release-check` against the current stopped state.
 Recovered runtime readiness clears maintenance, but the release command still
 fails and reports that the candidate did not deploy.
-Unknown compatibility leaves maintenance active and the listener stopped.
+Without certified compatibility, leave maintenance active and repair forward.
+After confirmed native stop, the promoted candidate stays installed and stopped.
+If native stop is unconfirmed, report runtime state as uncertain.
 An explicit recovery uses the same checks:
 
 ```sh

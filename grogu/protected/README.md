@@ -66,12 +66,6 @@ Find the operating guide or API contract for the task at hand.
 - [Understand the worker relay](member-worker-relay.md).
 - [Read the worker prototype and proof limits](member-script-foundation.md).
 
-## Moved links
-
-<a id="forward-only-personal-automation-release-decision" name="forward-only-personal-automation-release-decision"></a>
-
-- [Forward-only personal-automation release decision](release-entry.md#forward-only-personal-automation-release-decision).
-
 ## Older installations
 
 These pages are not the current release path.

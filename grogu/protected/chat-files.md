@@ -105,6 +105,51 @@ grants reach only current-run artifacts, including their own standalone creation
 Existing chats receive the shared file guidance on their next turn without a
 transcript rewrite or model change.
 
+### Artifact listing and file views
+
+Alcove saves new visual deliverables as HTML files, not inline widgets. Existing
+widget replies still render, including tool-only replies completed by a saved
+receipt and any closing note recorded with that receipt.
+
+`GET /api/protected/v1/artifacts` lists saved widgets, fetched files, and
+generated files for the signed-in member. Send the current profile ID in
+`X-Grogu-Profile`. Each page contains at most 100 entries and an optional
+`nextCursor`. Pass that value as `cursor` to read the next page. Entries use the
+contract described in
+[Independent files and retained artifacts](#independent-files-and-retained-artifacts).
+Chat messages can still reference files through
+`GET /api/protected/v1/files/:id` and widgets through
+`GET /api/protected/v1/chats/:chatId/widgets/:id`. These routes check chat
+ownership again. File responses are downloads, not HTML pages.
+
+Open `/files/` to browse saved files. A chat folder uses its chat ID and shows its
+title in the list. The `saved/` folder holds files without a chat, including files
+kept after chat deletion. Every listing links directly to `/files/<artifact-id>`.
+The link stays the same if you rename the file, attach it to another chat, or
+delete a chat and keep its files. To open the file, you must own it or have
+current access to a shared chat that contains it.
+
+Set `filesOrigin` to `https://files.bokanovski.com` to open the same paths on
+a second host. `/me` advertises it as `capabilities.filesOrigin`. This host
+serves only `/files/`, not the app or API. Use a proxied `files` CNAME pointing
+to the existing tunnel, route that exact hostname to the existing protected
+entry without rewriting `Host`, and add it to the existing Access app without
+changing the audience. An Access logout can still sign out both hosts.
+
+The browser opens files inline where it supports the format. Byte ranges support
+media seeking. Listings prohibit scripts and forms without sandboxing downloads.
+HTML, SVG, XML, and unknown file types use a sandbox that gives them no access to
+Alcove's origin or storage. Pages can load remote resources and open links.
+The API rejects requests from the sandbox's opaque origin, so these pages do not
+need a blanket network block to protect Alcove data. Remote sites can still receive
+data that the saved page sends them. Known inert formats such as PDF and video
+omit the sandbox so native browser viewers can open them. No file can be framed.
+
+`GET /api/protected/v1/chats/:chatId/artifacts` returns the same page shape for
+one chat. It needs `X-Grogu-Profile`, returns the same 404 as the chat for a
+foreign or missing chat. `GET /shared/chats/:owner/:chat/artifacts`
+returns entries with `version` too, under the existing shared-chat checks.
+
 ### Chat attachments
 
 `/me` includes
@@ -212,6 +257,37 @@ reviewed chat, send its `version` in `If-Match` to the existing
 show the new total.
 
 ### Member storage limits
+
+Initialization measures free space on the state volume. It reserves a 512 MiB
+free-space floor and takes one-sixteenth of the remaining space as the shared
+member budget (`globalBytes`). The default member limit (`userBytes`) is
+512 MiB, or the shared budget if that is smaller. The owner can set a different
+limit for one member. The owner has no member limit and is not stopped by the
+shared budget, but the owner's data still counts toward it, and the free-space
+floor applies to everyone. When the shared budget is full, members get
+`413 quota_exceeded` with a message that names the server's shared storage, not
+their own limit. The runtime counts canonical chat/transcript bytes and
+independent member artifacts, including widgets and fetched files. Several chats
+can reference one artifact without duplicating its content charge. It also counts
+member memory notes, even after their chats are deleted, and counts
+each saved automation definition against its owner profile and the global
+budget. Automation storage uses its stored ciphertext bytes and the same 4 KiB
+entry overhead as stored files. Generic file actions have no per-file storage
+ceiling or per-operation growth ceiling. Other operations keep their existing growth limits.
+File replacements reserve net growth and check space for temporary encrypted content.
+Committed shrink and deletion release their charges. Renaming does not charge content twice.
+The runtime reserves quota before writes so concurrent requests stay within the configured
+limits. If a quota is reached, delete a chat or reduce a saved automation
+definition to free space, or contact the server operator. The runtime does not
+evict chats or keep backups. Deleting a chat retains its artifacts by default.
+Delete unwanted artifacts separately to release their storage. A volume below its floor stops accepting writes
+until space is available. Chat deletion remains available.
+
+Member removal retires deleted response ratings, sharing links and grants in the warmed quota
+ledger as part of committed removal publication, including grants charged to
+other members. Clearing a whole-chat report reference releases its ciphertext
+charge immediately; its retained consent row keeps the existing entry overhead.
+Report descriptions and retention are unchanged. No restart or rescan is needed.
 
 The owner reads a member's limit with
 `GET /api/protected/v1/admin/people/:id/storage-limit`, where `:id` is the

@@ -12,6 +12,9 @@ title: "Legacy artifact restore"
 
 ### Restore legacy artifacts before a rollback
 
+Use this procedure only for a release that certifies its exact predecessor.
+For a forward-only release, leave maintenance active and repair forward.
+
 The artifact migration moves chat files and widgets into
 `artifacts/artifact-<uuid>/` and records them in the encrypted
 `protected_artifacts` table. Releases before the migration, such as `46a1c78d`,

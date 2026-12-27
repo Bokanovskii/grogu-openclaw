@@ -191,9 +191,10 @@ Versioned documentation is the shared source of truth for coding agents:
 | Required instruction discovery                                     | A compact link in the nearest canonical `AGENTS.md`                       |
 | Reproduction, exact revisions, and results from one task           | The issue or PR, with sanitized evidence                                  |
 
-Update the owner document in the same focused PR as the behavior it describes.
-State the condition, supported action, expected result, and source or evidence.
-Remove superseded guidance rather than keeping competing procedures.
+Use a test or check when it can enforce the lesson. Otherwise, write the
+lesson once in the owning document. State the condition, supported action,
+expected result, and source or evidence. Replace outdated guidance instead of
+adding another procedure. Save the lesson in the same focused PR as the behavior.
 Every code review checks this saved knowledge. See
 [scoped review](../AGENTS.md#scoped-review).
 

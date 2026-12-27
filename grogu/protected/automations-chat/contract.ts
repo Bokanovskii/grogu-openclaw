@@ -76,6 +76,7 @@ export const AutomationsChatReadParametersSchema = node({
 const automationCreateFields = Type.Omit(ProtectedAutomationCreateRequestSchema, [
   "quietHours",
   "model",
+  "topicMoves",
 ]).properties;
 const AutomationsChatDraftSchema = node({
   ...automationCreateFields,
@@ -83,7 +84,7 @@ const AutomationsChatDraftSchema = node({
 });
 export const AutomationsChatProposalPatchSchema = Type.Omit(
   ProtectedAutomationPatchRequestSchema,
-  ["enabled", "quietHours", "contextAccess"],
+  ["enabled", "quietHours", "contextAccess", "topicMoves"],
   { additionalProperties: false },
 );
 const AutomationsChatProposalEditSchema = node({
@@ -161,7 +162,7 @@ export type AutomationsChatListParameters = Static<typeof AutomationsChatListPar
 export type AutomationsChatReadParameters = Static<typeof AutomationsChatReadParametersSchema>;
 export type AutomationsChatProposalPatch = Omit<
   Static<typeof ProtectedAutomationPatchRequestSchema>,
-  "enabled" | "quietHours" | "contextAccess"
+  "enabled" | "quietHours" | "contextAccess" | "topicMoves"
 >;
 
 export type AutomationProposalValidationErrors = Extract<

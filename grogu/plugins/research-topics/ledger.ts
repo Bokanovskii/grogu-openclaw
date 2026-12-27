@@ -42,6 +42,7 @@ type WriteCommand =
   | Command<"hostDiscardPublications">
   | Command<"hostConfirmPublication">
   | Command<"hostDeferPublication">
+  | Command<"hostSetCheckTopics">
   | Command<"hostRetireMember">;
 type ExecuteOptions = { signal?: AbortSignal };
 type StoreScope = {
@@ -89,6 +90,8 @@ export type ResearchLedgerStorage = {
 };
 
 export type ResearchMemberBinding = {
+  enabledCheckerIds?: () => Promise<readonly string[]>;
+  overflowCheckerId?: string;
   ledger: ResearchLedger;
   checkRunId?: string;
   onTopicUpdated?: () => void;
@@ -694,6 +697,31 @@ export class ResearchLedger {
       assertCurrent,
       (scope) => scope.execute({ type: "memberTopics", input }),
       () => ({ topics: [], nextCursor: null }),
+    );
+  }
+
+  checkTopics(input: LedgerOperations["memberCheckTopics"]["input"], assertCurrent: () => void) {
+    return this.readExisting(
+      assertCurrent,
+      (scope) => scope.execute({ type: "memberCheckTopics", input }),
+      () => [],
+    );
+  }
+
+  setCheckTopics(
+    input: LedgerOperations["hostSetCheckTopics"]["input"],
+    assertCurrent: () => void,
+    admission: MemberMutationAdmission,
+  ) {
+    return this.run(
+      (scope) =>
+        // SAFETY: The admitted worker dispatches hostSetCheckTopics to the typed link update.
+        scope.execute({ type: "hostSetCheckTopics", input }) as Promise<
+          LedgerOperations["hostSetCheckTopics"]["output"]
+        >,
+      assertCurrent,
+      true,
+      admission,
     );
   }
 

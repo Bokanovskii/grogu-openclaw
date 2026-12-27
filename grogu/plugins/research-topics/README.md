@@ -91,9 +91,10 @@ plugin only its own binding. Do not use the legacy unscoped `toolBindings`.
 
 Member chats and member automation runs get the same `research_topics`
 description and schema. The binding still controls which actions can run.
-Managed Research handles routine checks. Other automations and chats look up
-matching topics before adding them and can record new evidence on them. They
-can merge duplicates. Forget is not offered to members.
+An enabled scheduled automation checks its linked topics. Managed Research
+checks the rest and can close linked topics past their deadlines. Automations
+and chats look up matching topics before adding them. They can record new
+evidence and merge duplicates. Forget is not offered to members.
 
 The host can set `conversation` to the originating native session key and ID.
 Without an origin, intake adds no conversation links and `link_session` is

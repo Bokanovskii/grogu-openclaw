@@ -72,6 +72,11 @@ export function createProtectedAutomationsChatBindings(input: {
   authority: Authority;
   revalidate: () => Promise<void>;
   present: (automation: StoredAutomationRecord) => ProtectedAutomationRecord;
+  inspectTopicSelection?: (
+    checkerId: string | undefined,
+    topicIds: string[],
+    contextAccess: ProtectedAutomationRecord["contextAccess"],
+  ) => Promise<NonNullable<ProtectedAutomationProposal["topicConflicts"]>>;
   publishProposal: (proposal: ProtectedAutomationProposal) => Promise<void>;
 }): AutomationsChatBindings {
   const runCurrent = async <T>(run: () => Promise<T>): Promise<T> => {
@@ -128,7 +133,7 @@ export function createProtectedAutomationsChatBindings(input: {
           : { status: "not_found", writeApplied: false };
       });
     },
-    async proposeCreate({ draft }) {
+    async proposeCreate({ draft: { topicIds, ...draft } }) {
       return runCurrent(async () => {
         const preferred = draft.model === undefined ? await input.modelDefault() : undefined;
         const catalog = await input.validationCatalog();
@@ -187,10 +192,14 @@ export function createProtectedAutomationsChatBindings(input: {
         if (!validation.valid) {
           return invalidProposal(validation.errors);
         }
+        const topicConflicts = topicIds
+          ? await input.inspectTopicSelection?.(undefined, topicIds, validation.draft.contextAccess)
+          : undefined;
         await input.publishProposal({
           id: randomUUID(),
           kind: "create",
           draft: validation.draft,
+          ...(topicIds && { topicIds, topicConflicts }),
         });
         return { status: "proposed", writeApplied: false, draft: validation.draft };
       });
@@ -217,7 +226,8 @@ export function createProtectedAutomationsChatBindings(input: {
             currentVersion: current.version,
           };
         }
-        const definition = applyProtectedAutomationPatch(current, patch);
+        const { topicIds, ...definitionPatch } = patch;
+        const definition = applyProtectedAutomationPatch(current, definitionPatch);
         const validation = validateProtectedAutomationDraft(
           definition,
           await input.validationCatalog(),
@@ -228,6 +238,9 @@ export function createProtectedAutomationsChatBindings(input: {
         if (!validation.valid) {
           return invalidProposal(validation.errors);
         }
+        const topicConflicts = topicIds
+          ? await input.inspectTopicSelection?.(automationId, topicIds, current.contextAccess)
+          : undefined;
         await input.publishProposal({
           id: randomUUID(),
           kind: "update",
@@ -235,6 +248,7 @@ export function createProtectedAutomationsChatBindings(input: {
           expectedVersion,
           draft: validation.draft,
           patch,
+          ...(topicIds && { topicIds, topicConflicts }),
         });
         return {
           status: "proposed",

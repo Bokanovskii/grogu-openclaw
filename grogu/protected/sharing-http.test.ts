@@ -58,6 +58,7 @@ import { createDeferredCore } from "../../src/shared/deferred.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import { runProtectedAutomationPersonalReadGrantForOwner } from "../../src/state/protected-automation-operations.js";
 import researchPlugin from "../plugins/research-topics/index.js";
+import { ResearchLedger } from "../plugins/research-topics/ledger.js";
 import { parseRequest, type ResearchPublication } from "../plugins/research-topics/schema.js";
 import {
   addProtectedSubject,
@@ -114,6 +115,7 @@ import { createProtectedEntryDisclosures, createProtectedReleaseEntry } from "./
 import { captureProtectedReportChatReference } from "./report-chat.js";
 import { createProtectedReportReader, issueProtectedReportReader } from "./report-reader.js";
 import {
+  checkedTopicPrompt,
   createProtectedResearchStorage,
   protectedResearchDatabasePath,
   readProtectedResearchStorageUsage,
@@ -2731,15 +2733,38 @@ void test("Main proposes an edit to an enabled automation while its writes drain
     }),
   );
   assert.equal(enabled.enabled, true);
-  const patch = { instructions: "Watch the hours on the museum's new website." };
+  const patch = { instructions: "Watch the hours on the museum's new website.", topicIds: [] };
+  let guidanceRequested = false;
+  let proposalRequested = false;
   const canonical = await canonicalProtectedTurns(t, stateDir, "active", async (body, respond) => {
     assert.ok(Array.isArray(body.messages));
     const last = body.messages.at(-1);
-    if (isRecord(last) && last.role === "tool") {
+    if (proposalRequested && isRecord(last) && last.role === "tool") {
       assert.match(String(last.content), /"status":"proposed","writeApplied":false/u);
       respond({ content: "Ready for review." }, true);
       return;
     }
+    if (!guidanceRequested) {
+      guidanceRequested = true;
+      respond(
+        {
+          tool_calls: [
+            {
+              index: 0,
+              id: "synthetic-automation-guidance",
+              type: "function",
+              function: {
+                name: "load_plugin",
+                arguments: JSON.stringify({ name: "automations/automations" }),
+              },
+            },
+          ],
+        },
+        false,
+      );
+      return;
+    }
+    proposalRequested = true;
     entered.resolve();
     await allowProposal.promise;
     respond(
@@ -3773,6 +3798,182 @@ void test("Research completes without a post and retains staged delivery and fir
     assert.equal(main.messages.filter(({ text }) => text === stagedMessage).length, 1);
     assert.equal(main.messages.filter(({ text }) => text === mergedMessage).length, 1);
   }
+});
+
+void test("scheduled check prompt identifies linked topics whose briefs do not fit", () => {
+  const brief = "A lengthy synthetic brief. ".repeat(50);
+  const topics = Array.from({ length: 50 }, (_, index) => ({
+    id: `topic-${index}`,
+    title: `Synthetic topic ${index}`,
+    revision: index + 1,
+    brief,
+  }));
+  const normal = checkedTopicPrompt(topics, (text) => text);
+  assert.equal(normal.overflow, false);
+  assert.match(normal.text, /topic-0.*Synthetic topic 0.*A lengthy synthetic brief/u);
+  assert.ok(
+    normal.text.includes('{"id":"topic-49","title":"Synthetic topic 49","expectedRevision":50}'),
+  );
+  assert.match(normal.text, /lookup/u);
+  const large = checkedTopicPrompt(
+    Array.from({ length: 400 }, (_, index) => ({
+      id: `topic-${index}`,
+      title: `${"合".repeat(120)} ${"同".repeat(119)}`,
+      revision: index + 1,
+      brief,
+    })),
+    (text) => text,
+  );
+  assert.equal(large.overflow, true);
+  assert.ok(large.text.length < 21_000);
+  assert.match(large.text, /research_topics list/u);
+});
+
+void test("scheduled topic ownership survives a failed check and returns to Research on pause or delete", async (t) => {
+  const factory = memberResearchFactory();
+  const topicId = "synthetic-check-topic";
+  const brief = "Verify whether the synthetic depot is ready.";
+  let checkedPrompt: string | undefined;
+  let recordedDue: string[] | undefined;
+  const {
+    app,
+    call,
+    ok,
+    stateDir,
+    id: profileId,
+  } = await createSharingFixture(
+    t,
+    async (turn) => {
+      const tool = factory.create({
+        sessionKey: turn.target.sessionKey,
+        sessionId: turn.id,
+        assertInvocationCurrent: turn.assertCurrent,
+        toolRuntimeBindings: { "research-topics": turn.researchTopics },
+      });
+      assert.ok(tool && !Array.isArray(tool));
+      if (!turn.automationContextAccess) {
+        await tool.execute("add-topic", {
+          action: "add",
+          id: topicId,
+          title: "Synthetic depot check",
+          brief,
+          completionRule: "The depot is ready.",
+        });
+      } else if (turn.input.text.startsWith("Automation: Synthetic checker")) {
+        checkedPrompt = turn.input.text;
+        throw new ProtectedError(502, "synthetic_check_failure", "Synthetic check failed.");
+      } else if (turn.input.text.startsWith("Automation: Research")) {
+        const result = await tool.execute("due-topics", { action: "due" });
+        assert.ok(isRecord(result.details) && Array.isArray(result.details.topics));
+        recordedDue = result.details.topics.map(({ id }: { id: string }) => id);
+      }
+    },
+    undefined,
+    { maxFileBytes: protectedMaxFileBytes },
+  );
+  const key = `protected-automation:${managedResearchId(profileId("owner"))}`;
+  const schedule = GatewayScheduler.prototype.schedule;
+  let scheduled: Parameters<GatewayScheduler["schedule"]>[0] | undefined;
+  t.mock.method(
+    GatewayScheduler.prototype,
+    "schedule",
+    function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (input.id !== key) {
+        return schedule.call(this, input);
+      }
+      scheduled = input;
+      return { cancel() {}, async stop() {} };
+    },
+  );
+  await app.startAutomations(() => {});
+  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  await sendSyntheticChatTurn(call, "owner", chat.id, "Seed the topic.");
+  const draft = {
+    name: "Synthetic checker",
+    instructions: "Check the assigned topic.",
+    whenToNotify: "Never notify",
+    model: { provider: "sparky", id: "synthetic" },
+    schedule: { kind: "every", everyMs: 86_400_000 },
+    topicIds: [topicId],
+  };
+  const setter = ResearchLedger.prototype.setCheckTopics;
+  let interrupt = true;
+  t.mock.method(
+    ResearchLedger.prototype,
+    "setCheckTopics",
+    function (this: ResearchLedger, ...args: Parameters<typeof setter>) {
+      if (interrupt) {
+        throw new ProtectedError(507, "storage_full", "Synthetic link commit failed.");
+      }
+      return Reflect.apply(setter, this, args);
+    },
+  );
+  const invoked = (route: string, request?: Parameters<typeof call>[2]) =>
+    call("owner", route, request);
+  const create = await ok(await invoked("/automations", { method: "POST", body: draft }), 201);
+  assert.equal(create.topicLinkError.code, "storage_full");
+  assert.deepEqual(create.automation.topics, []);
+  const checkerId = create.automation.id;
+  const route = `/automations/${checkerId}`;
+  const patch = async (body: object, version: string) =>
+    invoked(route, { method: "PATCH", body, headers: { "if-match": version } });
+  interrupt = false;
+  const linked = await ok(await patch({ topicIds: [topicId] }, create.automation.version));
+  assert.deepEqual(linked.automation.topics, [{ id: topicId, title: "Synthetic depot check" }]);
+  const enabled = await ok(await patch({ enabled: true }, linked.automation.version));
+  const detail = async () =>
+    (await ok(await invoked(`/research/topics/${topicId}?lane=member`))).topic;
+  assert.equal((await detail()).checkedBy.id, checkerId);
+  const conflict = await invoked("/automations", {
+    method: "POST",
+    body: { ...draft, name: "Another synthetic checker" },
+  });
+  assert.equal(conflict.status, 409);
+  assert.partialDeepStrictEqual(await conflict.json(), {
+    code: "topic_link_conflict",
+    topicConflicts: [{ topicId, checkedBy: { id: checkerId, enabled: true } }],
+  });
+  const denied = await invoked("/automations", {
+    method: "POST",
+    body: { ...draft, contextAccess: "isolated" },
+  });
+  assert.equal(denied.status, 422);
+  const research = await ok(await invoked("/research"));
+  const managed = await invoked(`/automations/${research.automationId}`, {
+    method: "PATCH",
+    body: { topicIds: [topicId] },
+    headers: { "if-match": research.version },
+  });
+  assert.equal(managed.status, 409);
+  const run = async (id: string) =>
+    await ok(await invoked(`/automations/${id}/run`, { method: "POST" }), 202);
+  const first = await run(checkerId);
+  await waitForTelemetry(stateDir, first.runId);
+  assert.match(checkedPrompt ?? "", /Verify whether the synthetic depot is ready/u);
+  assert.equal((await detail()).checkedBy.enabled, true);
+  const dueIds = async () => {
+    recordedDue = undefined;
+    assert.ok(scheduled && "atMs" in scheduled, "Research should have a scheduled occurrence.");
+    await scheduled.run();
+    return recordedDue;
+  };
+  assert.equal(await dueIds(), undefined, "Research should skip when its only topic is linked.");
+  const paused = await ok(await patch({ enabled: false }, enabled.automation.version));
+  assert.equal((await detail()).checkedBy.enabled, false);
+  assert.deepEqual(await dueIds(), [topicId]);
+  const resumed = await ok(await patch({ enabled: true }, paused.automation.version));
+  interrupt = true;
+  assert.equal(
+    (
+      await invoked(route, {
+        method: "DELETE",
+        headers: { "if-match": resumed.automation.version },
+      })
+    ).status,
+    204,
+  );
+  assert.equal((await detail()).checkedBy, null);
+  assert.deepEqual(await dueIds(), [topicId]);
 });
 
 void test("chat Research posts settle after failure, Stop and release restart", async (t) => {

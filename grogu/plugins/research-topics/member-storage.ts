@@ -19,7 +19,7 @@ import type { MemberCommittedBytes, MemberMutationProjection } from "./schema.ts
 import { initializeLedgerDatabase } from "./storage.ts";
 
 const MAX_BYTES = 16 * 1024 * 1024;
-const MEMBER_SCHEMA = 101;
+const MEMBER_SCHEMA = 102;
 const TABLES = [
   [
     "sources",
@@ -27,7 +27,7 @@ const TABLES = [
   ],
   [
     "topics",
-    "id title brief why notes findingsRef priority purpose workState status completionRule monitoringReason origin notifyBar revision createdAtMs updatedAtMs lastCheckedAtMs nextDueAtMs lastNotifiedAtMs serviceCount waitingSinceMs lastCheckOperationId lastCheckFingerprint completionId completionReason ownerText completedAtMs expiresAtMs observationsJson lastFindingAtMs shortTitle automationId",
+    "id title brief why notes findingsRef priority purpose workState status completionRule monitoringReason origin notifyBar revision createdAtMs updatedAtMs lastCheckedAtMs nextDueAtMs lastNotifiedAtMs serviceCount waitingSinceMs lastCheckOperationId lastCheckFingerprint completionId completionReason ownerText completedAtMs expiresAtMs observationsJson lastFindingAtMs shortTitle automationId checkerId",
   ],
   ["topic_sources", "topicId sourceId"],
   ["topic_aliases", "topicId alias"],
@@ -91,7 +91,7 @@ export class MemberStorage {
     try {
       // Refuse plaintext before changing its journal or schema; there is no in-place migration.
       const version = this.version();
-      const admitted = version === 100 || version === MEMBER_SCHEMA;
+      const admitted = version === 100 || version === 101 || version === MEMBER_SCHEMA;
       const tables = this.database
         .prepare("SELECT name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")
         .all();
@@ -135,6 +135,7 @@ export class MemberStorage {
       runSqliteImmediateTransactionSync(working, () => {
         initializeLedgerDatabase(working, Date.now(), true);
         working.exec(`
+          ALTER TABLE topics ADD COLUMN checkerId TEXT;
           CREATE TABLE topic_tombstones (
             id TEXT PRIMARY KEY, revision INTEGER NOT NULL, operationId TEXT
           ) STRICT;
@@ -254,6 +255,9 @@ export class MemberStorage {
                       : table === "research_publications" && row.length === 17
                         ? [...row, null, null, null]
                         : row;
+          if (table === "topics" && values.length === columns.length - 1) {
+            values.push(null);
+          }
           if (values.length !== columns.length) {
             throw new Error("Invalid MEMBER ledger cells.");
           }
@@ -397,7 +401,7 @@ export class MemberStorage {
               )
               .run(pending.after);
           }
-          if (this.version() === 100) {
+          if (this.version() < MEMBER_SCHEMA) {
             this.database.exec(`PRAGMA user_version=${MEMBER_SCHEMA}`);
           }
           const facts: MemberCommittedBytes = {

@@ -225,6 +225,7 @@ class Ledger {
       "lastCheckedAtMs",
       "lastFindingAtMs",
       "lastNotifiedAtMs",
+      "checkerId",
     ]);
     const rows = executeSqliteQuerySync(
       this.records.db,
@@ -251,6 +252,68 @@ class Ledger {
         }),
       nextCursor: rows.length > input.limit ? rows[input.limit - 1]!.id : null,
     };
+  }
+
+  memberCheckTopics({
+    checkerId,
+    linkedOnly,
+    includeInactive,
+  }: LedgerOperations["memberCheckTopics"]["input"]) {
+    const r = this.records;
+    let topics = r.query
+      .selectFrom("topics")
+      .select(["id", "title", "revision", "checkerId", "createdAtMs"]);
+    if (!includeInactive) {
+      topics = topics.where("status", "=", "active");
+    }
+    if (linkedOnly) {
+      topics = topics.where("checkerId", "is not", null);
+    }
+    return checkerId === undefined
+      ? executeSqliteQuerySync(r.db, topics.select((eb) => eb.val("").as("brief")).orderBy("id"))
+          .rows
+      : executeSqliteQuerySync(
+          r.db,
+          topics.select("brief").where("checkerId", "=", checkerId).orderBy("id"),
+        ).rows;
+  }
+
+  setCheckTopics({
+    checkerId,
+    topics,
+  }: LedgerOperations["hostSetCheckTopics"]["input"]): LedgerOperations["hostSetCheckTopics"]["output"] {
+    const r = this.records;
+    const wanted = new Set(topics.map(({ id }) => id));
+    const current = executeSqliteQuerySync(
+      r.db,
+      r.query.selectFrom("topics").select(["id", "status", "checkerId", "createdAtMs"]),
+    ).rows;
+    const byId = new Map(current.map((topic) => [topic.id, topic]));
+    for (const expected of topics) {
+      const topic = byId.get(expected.id);
+      if (
+        !topic ||
+        topic.status !== "active" ||
+        topic.createdAtMs !== expected.createdAtMs ||
+        (topic.checkerId !== checkerId && topic.checkerId !== expected.checkerId)
+      ) {
+        return { status: "conflict", id: expected.id };
+      }
+    }
+    for (const topic of current) {
+      const next = wanted.has(topic.id)
+        ? checkerId
+        : topic.checkerId === checkerId
+          ? null
+          : topic.checkerId;
+      if (next !== topic.checkerId) {
+        executeSqliteQuerySync(
+          r.db,
+          r.query.updateTable("topics").set({ checkerId: next }).where("id", "=", topic.id),
+        );
+      }
+    }
+    return { status: "updated" };
   }
 
   memberTopic(input: LedgerOperations["memberTopic"]["input"]) {
@@ -523,6 +586,7 @@ class Ledger {
     r.setLinks(topic.id, links);
     const result = r.bump(topic, now, {
       ...changes,
+      ...(memberMerge && !topic.checkerId && { checkerId: memberMerge.checkerId }),
       ...scheduling,
       ...(newInformation
         ? { lastFindingAtMs: now }
@@ -570,16 +634,30 @@ class Ledger {
         return lookupTopics(r, request);
       case "list": {
         const limit = request.limit ?? 20;
+        let listing = this.listing(request);
+        if (r.member && evidence.overflowCheckerId && !request.status) {
+          listing = listing
+            .where("status", "=", "active")
+            .where("checkerId", "=", evidence.overflowCheckerId);
+        }
         const rows = executeSqliteQuerySync(
           db,
-          this.listing(request)
-            .select(summaryColumns)
-            .limit(limit + 1),
+          listing.select(summaryColumns).limit(limit + 1),
         ).rows;
         return researchReadResult(request, rows);
       }
       case "due": {
         let due = r.eligible(now);
+        if (r.member && evidence.enabledCheckerIds?.length) {
+          const checkers = evidence.enabledCheckerIds;
+          due = due.where((eb) =>
+            eb.or([
+              eb("expiresAtMs", "<=", now),
+              eb("checkerId", "is", null),
+              eb("checkerId", "not in", checkers),
+            ]),
+          );
+        }
         if (request.category) {
           due = due.where((eb) =>
             eb.exists(
@@ -654,7 +732,7 @@ class Ledger {
                 now,
               )
             : end;
-        const row: Topic = {
+        const row: Omit<Topic, "checkerId"> = {
           id: request.id,
           title: request.title,
           shortTitle: request.shortTitle?.trim() ?? null,
@@ -1073,6 +1151,7 @@ function openBackend(
         command.type !== "memberUsage" &&
         command.type !== "memberTopics" &&
         command.type !== "memberTopic" &&
+        command.type !== "memberCheckTopics" &&
         command.type !== "memberPublications" &&
         command.type !== "publication" &&
         command.type !== "matchMessage" &&
@@ -1120,7 +1199,9 @@ function openBackend(
                           ? confirmPublication(member.records, command.input.input)
                           : command.input.type === "hostDeferPublication"
                             ? deferPublication(member.records, command.input.input)
-                            : ledger.execute(command.input.input, true),
+                            : command.input.type === "hostSetCheckTopics"
+                              ? ledger.setCheckTopics(command.input.input)
+                              : ledger.execute(command.input.input, true),
           retiringIds,
           command.input.type === "hostRetireMember",
         );
@@ -1139,11 +1220,18 @@ function openBackend(
         command.type === "hostDiscardPublications" ||
         command.type === "hostConfirmPublication" ||
         command.type === "hostDeferPublication" ||
+        command.type === "hostSetCheckTopics" ||
         command.type === "hostRetireMember"
       ) {
         throw new Error("Research host writes require projected-byte host admission.");
       }
       const read = () => {
+        if (command.type === "memberCheckTopics") {
+          if (!member) {
+            throw new Error("Scheduled topic checks require encrypted MEMBER storage.");
+          }
+          return ledger.memberCheckTopics(command.input);
+        }
         if (command.type === "memberPublications") {
           if (!member) {
             throw new Error("Research publication state requires encrypted MEMBER storage.");

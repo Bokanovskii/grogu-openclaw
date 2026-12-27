@@ -64,7 +64,11 @@ same pull request and remove the old rule.
   updates them, and closes them when they are finished.
 - Personal Connections checks new mail and texts against every active topic, no
   matter who added it. It can merge duplicates and close finished topics.
-- Scheduled checks that members create stay. They give the member control.
+- Scheduled checks that members create stay. They give the member control over
+  how and when to check a topic.
+  A topic has one routine checker: its enabled scheduled check, or Research
+  when it has none. Chats and automations can still add evidence, merge, and
+  close topics. Research can close topics past their deadlines.
 - A post covers one topic.
 
 ## Files and pages

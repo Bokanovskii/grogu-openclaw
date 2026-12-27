@@ -519,6 +519,7 @@ export type Topic = {
   completedAtMs: number | null;
   /** Producer automation that last added, updated, or merged this topic. */
   automationId: string | null;
+  checkerId: string | null;
 };
 export type Source = {
   id: string;
@@ -626,7 +627,7 @@ export type ResearchPublication = {
 };
 export type LedgerDatabase = {
   topic_tombstones: { id: string; revision: number; operationId: string | null };
-  topics: Topic;
+  topics: Omit<Topic, "checkerId"> & { checkerId: Generated<string | null> };
   sources: Source;
   topic_sources: { topicId: string; sourceId: string };
   topic_aliases: { topicId: string; alias: string };
@@ -644,6 +645,17 @@ export type LedgerDatabase = {
   };
 };
 export type LedgerOperations = {
+  memberCheckTopics: {
+    input: { checkerId?: string; linkedOnly?: true; includeInactive?: true };
+    output: Pick<Topic, "id" | "title" | "brief" | "revision" | "checkerId" | "createdAtMs">[];
+  };
+  hostSetCheckTopics: {
+    input: {
+      checkerId: string;
+      topics: Pick<Topic, "id" | "checkerId" | "createdAtMs">[];
+    };
+    output: { status: "updated" } | { status: "conflict"; id: string };
+  };
   hostStagePublication: {
     input:
       | {
@@ -708,6 +720,7 @@ export type LedgerOperations = {
           Topic,
           "title" | "shortTitle" | "revision" | "status" | "workState" | "updatedAtMs"
         > & {
+          checkerId: string | null;
           automationEndId?: string;
         })[];
       nextCursor: string | null;
@@ -737,6 +750,7 @@ export type LedgerOperations = {
           type: "hostDiscardPublications";
           input: LedgerOperations["hostDiscardPublications"]["input"];
         }
+      | { type: "hostSetCheckTopics"; input: LedgerOperations["hostSetCheckTopics"]["input"] }
       | { type: "hostRetireMember"; input: undefined };
     output: { token: string; projection: MemberMutationProjection; retirements: TopicRecord[] };
   };
@@ -761,6 +775,8 @@ export type LedgerOperations = {
       observationSource?: TopicObservationSource;
       /** The producer automation whose add/update/merge marks the topic as its own. */
       automationId?: string;
+      enabledCheckerIds?: readonly string[];
+      overflowCheckerId?: string;
       mainSession?: Pick<SessionRef, "sessionKey" | "sessionId">;
       verifiedReceipt?: CompletionReceipt;
     };
@@ -1181,6 +1197,6 @@ export const memberToolDescription =
   "If the member says they already booked, use lookup for the matching active topic before replying. Match the item and dates. A quoted post is not confirmation. " +
   "In that case, complete only if the booking meets the goal. Expire an obsolete watch and record why. Ask if the match is unclear. " +
   "Reopen only on an explicit member correction, then use the returned revision. " +
-  "Only managed Research checks topics routinely. Other automations propose topics and save new evidence they find in their own work. " +
+  "An assigned automation checks its linked topics. Managed Research checks the rest. " +
   memberCheckDescription +
   memberResultDescription;

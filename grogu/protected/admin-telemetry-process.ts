@@ -1,5 +1,6 @@
 import { constants, DatabaseSync } from "node:sqlite";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
+import type { AdminTelemetryFailureCode, AdminTelemetryReply } from "./admin-telemetry.js";
 
 type Query = {
   filename: string;
@@ -12,11 +13,12 @@ const paging =
 const oversized =
   "The first row does not fit. Select fewer columns or use substr() or json_extract() to narrow large values.";
 
-function encodeQuery({ filename, sql, maxBytes, catalog }: Query) {
-  const errorResult = (message: string) => {
+function encodeQuery({ filename, sql, maxBytes, catalog }: Query): AdminTelemetryReply {
+  const errorResult = (code: AdminTelemetryFailureCode, message: string): AdminTelemetryReply => {
     const text = JSON.stringify({ error: message });
     return {
       failed: true,
+      code,
       text:
         Buffer.byteLength(text) <= maxBytes
           ? text
@@ -33,6 +35,7 @@ function encodeQuery({ filename, sql, maxBytes, catalog }: Query) {
   for (const [kind, name, description, fields] of catalog) {
     describe.run(kind, name, description, JSON.stringify(fields));
   }
+  let denied = false;
   db.setAuthorizer((action, _first, name) => {
     switch (action) {
       case constants.SQLITE_SELECT:
@@ -40,17 +43,25 @@ function encodeQuery({ filename, sql, maxBytes, catalog }: Query) {
       case constants.SQLITE_RECURSIVE:
         return constants.SQLITE_OK;
       case constants.SQLITE_FUNCTION:
-        return name?.toLowerCase() === "load_extension"
-          ? constants.SQLITE_DENY
-          : constants.SQLITE_OK;
+        if (name?.toLowerCase() !== "load_extension") {
+          return constants.SQLITE_OK;
+        }
+        break;
       default:
-        return constants.SQLITE_DENY;
+        break;
     }
+    denied = true;
+    return constants.SQLITE_DENY;
   });
+  let prepared = false;
   try {
     const query = db.prepare(sql);
+    prepared = true;
     if (sql.slice(query.sourceSQL.length).trim()) {
-      return errorResult("Use one read-only SQL statement at a time.");
+      return errorResult(
+        "telemetry_sql_multiple_statements",
+        "Use one read-only SQL statement at a time.",
+      );
     }
     query.setReadBigInts(true);
     query.setReturnArrays(true);
@@ -72,6 +83,7 @@ function encodeQuery({ filename, sql, maxBytes, catalog }: Query) {
     const minimumBytes = Buffer.byteLength(header(0, 0, false)) + rowsFieldBytes;
     if (minimumBytes > maxBytes) {
       return errorResult(
+        "telemetry_sql_result_too_large",
         "The column names are too large to send. Select fewer columns or use shorter aliases.",
       );
     }
@@ -122,14 +134,30 @@ function encodeQuery({ filename, sql, maxBytes, catalog }: Query) {
       const last = rows.pop();
       if (last === undefined) {
         return errorResult(
+          "telemetry_sql_result_too_large",
           "The result metadata does not fit. Select fewer columns or use shorter aliases.",
         );
       }
       rowsBytes -= Buffer.byteLength(last) + Number(rows.length > 0);
     }
   } catch (error) {
+    if (
+      !prepared &&
+      error instanceof Error &&
+      "code" in error &&
+      error.code === "ERR_INVALID_ARG_VALUE"
+    ) {
+      return errorResult("telemetry_sql_prepare_failed", "Provide one read-only SQL statement.");
+    }
     if (error instanceof Error && "code" in error && error.code === "ERR_SQLITE_ERROR") {
-      return errorResult(error.message);
+      return errorResult(
+        denied
+          ? "telemetry_sql_not_read_only"
+          : prepared
+            ? "telemetry_sql_execute_failed"
+            : "telemetry_sql_prepare_failed",
+        error.message,
+      );
     }
     throw error;
   }

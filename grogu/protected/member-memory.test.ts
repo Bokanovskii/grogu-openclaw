@@ -65,6 +65,7 @@ const { createStorageAdmission } = await import("./capacity.js");
 const { assertMemoryAudienceCurrent } = await import("../../src/plugins/memory-audience.js");
 const { createMemberMemoryTool } =
   await import("../../extensions/memory-core/src/member-memory-tools.js");
+const { nativeHostToolFailureReason } = await import("./native-protected-turn.js");
 
 async function setup(t: TestContext) {
   fakeSessionOwner.reset();
@@ -172,6 +173,13 @@ void test("memory tools open their own index lease for each call", async (t) => 
     const read = await get.execute("get", excerpt);
     assert.deepEqual(spy.opened, [profileId, profileId, profileId]);
     assert.match((read.details as { text: string }).text, /blue boats/);
+    await assert.rejects(get.execute("invalid-note", { path: "synthetic-outside.md" }), (error) => {
+      assert.equal(nativeHostToolFailureReason("memory_get", error), "invalid_arguments");
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /MEMORY\.md.*USER\.md.*memory\//u);
+      assert.doesNotMatch(error.message, /synthetic-outside/u);
+      return true;
+    });
   } finally {
     lease.release();
   }

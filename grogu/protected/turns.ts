@@ -19,6 +19,7 @@ import type { HostSessionAccess } from "../../src/agents/tools/scoped-session-ac
 import type { SessionEntry } from "../../src/config/sessions/types.js";
 import type { AuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import type { ResearchMemberBinding } from "../plugins/research-topics/ledger.js";
+import type { AdminTelemetryReply } from "./admin-telemetry.js";
 import type { ProtectedAgentDefinition } from "./agents.js";
 import type { PreparedAttachment } from "./attachments.js";
 import type {
@@ -137,10 +138,7 @@ export type ProtectedTurn = {
   nativeFallbackSelected?: (marker: NonNullable<ProtectedMessage["modelFallback"]>) => void;
   /** Owner connector reads for native chats; never set for isolated automations. */
   nativeConnectors?: MainConnectorBindings;
-  readAdminTelemetry?: (
-    sql: string,
-    signal?: AbortSignal,
-  ) => Promise<{ failed: boolean; text: string }>;
+  readAdminTelemetry?: (sql: string, signal?: AbortSignal) => Promise<AdminTelemetryReply>;
   prepareMainJournal?: {
     generation: string | null;
     prepare(

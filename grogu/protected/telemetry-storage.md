@@ -55,6 +55,9 @@ SDK accepts the text reply and the model continues. The `tool.call` event
 records the operation, host stage, and a stable failure code. Unexpected
 errors include the allowlisted error class and, when available, a host source
 filename and line. These facts never include raw error messages or tool arguments.
+Failed admin SQL results also use `host_failure_code` to distinguish unavailable
+data, revoked access, read-only policy, multiple statements, prepare or execution
+errors, and result limits. These codes never contain SQL or SQLite error text.
 For automation tools dispatched by the host, `earlier_identical_calls` counts
 prior calls with the same tool and arguments, ignoring object key order.
 Counts carry across model continuation. Other calls record null; argument

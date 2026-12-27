@@ -1,4 +1,5 @@
 import { buildMemoryReadResult } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { ToolInputError } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import type { MemberMemoryBinding, MemberMemoryReadFiles } from "./member-memory-binding.js";
 import type { EphemeralMemoryFile } from "./memory/manager-ephemeral-task.js";
 import { EphemeralMemoryIndexes } from "./memory/manager-ephemeral.js";
@@ -95,7 +96,9 @@ export function createMemberMemoryNoteReader(files: MemberMemoryReadFiles) {
   };
   const readNote = async (path: string) => {
     if (!isMemoryNote(path)) {
-      throw new Error("Path is not an allowed member memory note.");
+      throw new ToolInputError(
+        "Use MEMORY.md, memory.md, USER.md, or a relative Markdown path under memory/. Do not use . or .. path segments.",
+      );
     }
     return await files.read(path);
   };

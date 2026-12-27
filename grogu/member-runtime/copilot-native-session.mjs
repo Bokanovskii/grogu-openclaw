@@ -588,6 +588,14 @@ function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
   ) {
     return { errorClass: errorClass ?? "other", reason: "path_not_found" };
   }
+  if (
+    (name === "grep" || name === "rg") &&
+    data.error?.code === "failure" &&
+    (/^(?:Error: )?(?:rg: regex parse error:|Invalid regex pattern(?:: | '))/u.test(diagnostic) ||
+      diagnostic === "Error: includePattern cannot traverse outside the working directory.")
+  ) {
+    return { errorClass: errorClass ?? "other", reason: "invalid_arguments" };
+  }
   // The SDK's other view refusals are fixed strings; the sandbox form appends the path.
   if (name === "view" && data.error?.code === "failure") {
     const viewReason = diagnostic.startsWith("Path does not exist or cannot be accessed: ")

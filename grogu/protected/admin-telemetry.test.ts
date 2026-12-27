@@ -55,16 +55,19 @@ test("admin telemetry SQL keeps whole rows, pages explicitly, and opens only for
   assert.equal(oversized.totalRows, 13);
   assert.match(oversized.message, /substr\(\) or json_extract\(\)/u);
 
-  for (const [statement, expected] of [
-    ["DELETE FROM traces RETURNING trace_id", /not authorized/u],
-    ["ATTACH DATABASE ':memory:' AS other", /not authorized/u],
-    ["PRAGMA journal_mode=delete", /not authorized/u],
-    ["SELECT load_extension('unavailable')", /not authorized/u],
-    ["SELECT 1; SELECT 2", /one read-only SQL statement/u],
-    ["SELECT missing FROM traces", /no such column: missing/u],
+  for (const [statement, expected, code] of [
+    ["DELETE FROM traces RETURNING trace_id", /not authorized/u, "telemetry_sql_not_read_only"],
+    ["ATTACH DATABASE ':memory:' AS other", /not authorized/u, "telemetry_sql_not_read_only"],
+    ["PRAGMA journal_mode=delete", /not authorized/u, "telemetry_sql_not_read_only"],
+    ["SELECT load_extension('unavailable')", /not authorized/u, "telemetry_sql_not_read_only"],
+    ["SELECT 1; SELECT 2", /one read-only SQL statement/u, "telemetry_sql_multiple_statements"],
+    ["-- no statement", /Provide one read-only SQL statement/u, "telemetry_sql_prepare_failed"],
+    ["SELECT missing FROM traces", /no such column: missing/u, "telemetry_sql_prepare_failed"],
+    ["SELECT abs(-9223372036854775808)", /integer overflow/u, "telemetry_sql_execute_failed"],
   ] as const) {
     const result = await read(statement);
-    assert.equal(result.failed, true, statement);
+    assert.ok(result.failed, statement);
+    assert.equal(result.code, code, statement);
     assert.match(JSON.parse(result.text).error, expected, statement);
   }
   assert.deepEqual(JSON.parse((await read("SELECT count(*) FROM traces")).text).rows, [[13]]);

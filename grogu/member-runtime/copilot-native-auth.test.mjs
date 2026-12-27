@@ -12,6 +12,7 @@ import {
   readdir,
   rm,
   symlink,
+  truncate,
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -1200,7 +1201,7 @@ async function nativeSocketFixture(
 }
 
 test(
-  "the native workspace publishes unchanged binary files and refuses links outside cwd",
+  "the native workspace publishes unchanged binary files and returns bounded refusal reasons",
   { skip: process.platform !== "linux" },
   async (t) => {
     const root = await mkdtemp(join(tmpdir(), "native-publication-"));
@@ -1215,6 +1216,9 @@ test(
     const expected = Buffer.alloc(48 * 1024 + 3, 0x89);
     expected.set([255, 0, 10], expected.length - 3);
     await writeFile(join(directory, "output", "result.bin"), expected);
+    await copyFile(join(directory, "output", "result.bin"), join(directory, "changed.bin"));
+    await writeFile(join(directory, "oversized.bin"), "");
+    await truncate(join(directory, "oversized.bin"), 8 * 1024 * 1024 + 1);
     await writeFile(join(root, "private.bin"), "not in the native workspace");
     await symlink("../private.bin", join(directory, "link.bin"));
     await symlink("..", join(directory, "outside"));
@@ -1247,7 +1251,15 @@ test(
       sparky: null,
     });
     assert.equal((await receive()).workspacePublication, true);
-    for (const path of ["output/result.bin", "link.bin", "outside/private.bin", "../private.bin"]) {
+    for (const [path, reason] of [
+      ["output/result.bin", undefined],
+      ["link.bin", "file_linked_or_not_regular"],
+      ["outside/private.bin", "file_linked_or_not_regular"],
+      ["../private.bin", "invalid_path"],
+      ["missing.bin", "file_missing"],
+      ["oversized.bin", "file_too_large"],
+      ["changed.bin", "file_changed"],
+    ]) {
       const turnId = `turn-${call + 1}`;
       send({
         type: "turn",
@@ -1274,8 +1286,20 @@ test(
           expected,
         );
       } else {
-        assert.equal(first.refusal, true);
-        assert.equal(first.data, undefined);
+        let refused = first;
+        if (path === "changed.bin") {
+          assert.equal(first.totalBytes, expected.length);
+          await appendFile(join(directory, path), "changed");
+          refused = await read(48 * 1024);
+        }
+        assert.deepEqual(refused, {
+          type: "workspaceFileChunk",
+          turnId,
+          callId,
+          offset: path === "changed.bin" ? 48 * 1024 : 0,
+          refusal: true,
+          reason,
+        });
       }
       send({ type: "toolResult", turnId, callId, text: "Settled." });
       assert.equal((await receive()).type, "complete");
@@ -4255,6 +4279,7 @@ test("native Copilot drops late host results for tool calls the SDK released", a
     callId: "pending",
     offset: 0,
     refusal: true,
+    reason: "call_abandoned",
   });
   send({ type: "toolResult", turnId: "released", callId: "aborted", text: "Late." });
   send({ type: "toolResult", turnId: "released", callId: "pending", text: "Late." });

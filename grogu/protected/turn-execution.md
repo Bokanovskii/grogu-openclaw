@@ -10,6 +10,12 @@ title: "Turn execution and timing"
 
 [Protected runtime index](README.md)
 
+Before a scheduled automation creates its SDK session, a transport failure or
+HTTP 5xx during GitHub identity lookup can trigger one retry in a fresh
+workspace. The first workspace must settle and run authority must still be
+valid. No retry applies to HTTP 4xx, manual runs, interactive turns, or journal
+resumes. Run Health records the lookup failure even if the retry succeeds.
+
 Alcove accepts one active turn per chat. Independent chats can run together.
 Alcove does not limit concurrent model requests or hold an execution slot while
 a provider responds. The host still controls local work such as storage writes,

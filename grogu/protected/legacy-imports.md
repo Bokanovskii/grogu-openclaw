@@ -34,10 +34,8 @@ topics into that member's encrypted Research **member** lane, once. It uses the
 same offline lock, member matching, and JSON stdin/stdout/stderr contract as
 `run automations --json`. Stop the protected listener first.
 
-The personal ledger belongs to another macOS user. First make a consistent
-read-only snapshot that the protected user can read, for example with
-`sqlite3 ~/.openclaw/research-topics/ledger.sqlite ".backup '/path/snapshot.sqlite'"`
-as the personal user, then pass its absolute path:
+The personal ledger belongs to another macOS user. Pass the absolute path
+to a consistent read-only snapshot that the protected user can read:
 
 ```sh
 sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run research-import --json <<'JSON'

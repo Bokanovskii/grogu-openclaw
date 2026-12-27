@@ -168,6 +168,10 @@ Build the [entry archive](#upgrade-the-installed-entry) from the same commit
 for backend preflight. Compare the compiled modules, including bundled
 dependencies, rather than checking only the entry source filenames.
 
+Initial native installation requires the built client at
+`protected-client/index.html`. Place the client build output there, not its
+source checkout. Preserve the hashed asset names.
+
 Before hashing the backend archive, include the complete `dist/` and required workspace
 build outputs with their matching source. Check that the archive contains
 `dist/protected-runtime-source/{manifest.json,source.bin}` and
@@ -203,6 +207,8 @@ Do not certify unproven compatibility, schema-version or update-admission change
 or code-only recovery that cannot read current data. Without certification, failed
 startup keeps maintenance active until the operator resolves compatibility.
 Never add private configuration, credentials, state, or member files to an archive.
+Do not copy the retired Gateway's state or configuration into the protected
+service. Supply credentials through the service's isolated secret source.
 
 Release G's optional [personal reader companion](personal-reader-release.md#personal-reader-release-companion)
 is built from the same reviewed revision on arm64 macOS and delivered separately

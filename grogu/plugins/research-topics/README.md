@@ -440,15 +440,8 @@ Install a newer package over the running one with
 `openclaw plugins install --force /path/to/grogu-research-topics-<version>.tgz`.
 The Gateway applies it only while no agent run is active. Otherwise it waits about
 a minute and reports the install as saved but not applied.
-A busy schedule may never go quiet, so do not wait for the runs to finish.
-Restart the Gateway as described in
-[Interrupt active work for maintenance](../../README.md#interrupt-active-work-for-maintenance).
-The restart applies the saved package.
-
-After an in-place replacement, scheduled trigger scripts that call
-`research_topics` fail with `ReferenceError: research_topics is not defined`
-until the Gateway restarts. The bounded restart above also repairs this. After
-it, search `gateway.log` for `trigger evaluation failed`.
+This process applies to active OpenClaw Gateway installations only. For
+protected Alcove, use the [backend release procedure](../../protected/release-cutover.md).
 
 ## Reconcile topics in the current turn
 

@@ -76,6 +76,12 @@ child if the serving worker's `/healthz` fails. They never operate the installed
 worker. Run the real-account check after installing the exact reviewed release:
 the public origin cannot prove a candidate that is not serving yet.
 
+If an approved live proof needs the hidden client's delegated GPT-6 Luna
+grant, stop the protected listener and use the fixed maintenance helper's
+`luna-test-grant grant` command. After the proof, stop the listener and use
+`luna-test-grant revoke`. The command only changes the configured owner-to-test
+grant and never prints credentials.
+
 Use `grogu/deploy/candidate-tool-rerun-proof.mjs` with an admitted
 `member-worker-warm-lane.mjs` lease. Pass `--stage`, `--host`, `--host-commit`,
 `--inputs`, `--pin`, and a new private `--receipt` path. The proof checks tool

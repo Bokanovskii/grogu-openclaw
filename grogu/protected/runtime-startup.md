@@ -10,6 +10,16 @@ title: "Runtime startup and recovery"
 
 [Protected runtime index](README.md)
 
+The runtime settings file must not be writable by group or others. Its
+`stateDir` must match `OPENCLAW_STATE_DIR`. The runtime's
+[`settings.ts`](settings.ts) owns the accepted fields. Native dispatch is
+required; remove any old `nativeDispatcher: false` setting before startup.
+
+Keep workers and source from the same build. An incomplete production `dist/`
+blocks startup. Source-only development uses TypeScript workers. The
+`protected.compiled-plugins` trace reports how many compiled plugins matched
+their source, build inputs, runtime, and bytes. A mismatch uses the source loader.
+
 When the runtime fails to start, it writes two lines to its stderr log. The first is
 the fixed guidance. The second starts with `Startup failure:`. It names each error in
 the `cause` chain (up to four causes) with its class, error code, message (up to 300

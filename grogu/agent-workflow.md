@@ -15,7 +15,7 @@ a change.
 | Protected HTTP API, streaming, admission, storage, and protected agents      | [`grogu/protected/`](protected/) and its [runtime runbook](protected/README.md)                                                                                  |
 | Shared client types and validators                                           | [`packages/gateway-protocol/`](../packages/gateway-protocol/) and its [package contract](../packages/gateway-protocol/README.md)                                 |
 | Protected macOS installation and fixed service helpers                       | [`grogu/deploy/protected-bootstrap-macos.sh`](deploy/protected-bootstrap-macos.sh) and the [protected deployment runbook](protected/release-entry.md#entrypoint) |
-| Personal Grogu Gateway, private profile, updates, and cleanup                | [Grogu maintenance](README.md)                                                                                                                                   |
+| Host cleanup and upstream integration                                        | [Grogu maintenance](README.md)                                                                                                                                   |
 | Member script worker feasibility and offline native boot prototype           | [Member script foundation](protected/member-script-foundation.md), not an enabled runtime                                                                        |
 
 Alcove was previously named `Bokanovskii/grogu-protected`. A repository or
@@ -131,13 +131,12 @@ machine, that alias is `grogubot`. Other installations supply their own host.
 | --------------------------- | ------------------------------------- | ---------------------------------------------- |
 | Alcove protected listener   | `http://127.0.0.1:19789/healthz`      | `ai.grogu.protected-control`, target `runtime` |
 | Protected Cloudflare Tunnel | `http://127.0.0.1:19790/ready`        | `ai.grogu.protected-control`, target `tunnel`  |
-| Personal Grogu Gateway      | `http://127.0.0.1:18789/`             | Native `openclaw gateway` CLI                  |
 
 After [prepared-release adoption](protected/release-entry.md#adopt-the-stable-entry-once),
 the protected entry owns port 19789 and forwards API traffic to runtime on 19791.
 The entry serves client files and maintenance status during runtime shutdown.
 Use its dedicated release helper for subsequent protected frontend or backend
-updates. A frontend release never restarts protected runtime or personal Grogu.
+updates. A frontend release never restarts the protected runtime.
 The earlier control and maintenance helpers remain the native runtime lifecycle
 and offline state-check owners.
 
@@ -160,9 +159,7 @@ logs safe to publish.
 Do not run `release-check` as a health probe. It requires a stopped listener and
 holds the service-state lock. Follow the
 [release gates](protected/release-verification.md#verification-and-release-gates) only during
-approved maintenance. Use the
-[personal Gateway maintenance procedure](README.md#interrupt-active-work-for-maintenance)
-for personal Gateway restarts, not the protected control helper.
+approved maintenance.
 
 The protected helpers bind `/Users/groguProtected` and
 `ai.grogu.protected.runtime` / `ai.grogu.protected.tunnel`.

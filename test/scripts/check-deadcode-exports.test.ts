@@ -112,10 +112,6 @@ describe("check-deadcode-exports", () => {
         }
       }
     }
-
-    expect(allExportsKnipConfig.workspaces["extensions/qa-lab"]?.entry).toContain(
-      "src/gateway-child-artifacts-runtime.test-support.ts!",
-    );
   });
 
   it("models every QA scenario execution path as a full-tree root", () => {

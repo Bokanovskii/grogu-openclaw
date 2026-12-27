@@ -92,6 +92,7 @@ export type ResearchLedgerStorage = {
 export type ResearchMemberBinding = {
   enabledCheckerIds?: () => Promise<readonly string[]>;
   overflowCheckerId?: string;
+  observedRevisions?: ReadonlyMap<string, number>;
   ledger: ResearchLedger;
   checkRunId?: string;
   onTopicUpdated?: () => void;
@@ -533,6 +534,9 @@ export class ResearchLedger {
               options,
             );
             assertActive();
+            if ("replay" in prepared) {
+              return prepared.replay;
+            }
             if (prepared.retirements.length || command.type === "hostRetireMember") {
               if (!admitLedgerRetirement) {
                 throw new Error("MEMBER deletion requires host result-retirement admission.");

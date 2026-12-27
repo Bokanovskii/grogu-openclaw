@@ -6,6 +6,8 @@ import {
   type OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { isCronSessionKey, isIncognitoSessionKey } from "openclaw/plugin-sdk/routing";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { Check } from "typebox/value";
 import { createDelivery } from "./delivery.ts";
 import {
   isResearchMemberBinding,
@@ -16,12 +18,14 @@ import {
 } from "./ledger.ts";
 import {
   type LedgerOperations,
+  memberCheckInput,
+  memberEditSchedule,
+  memberMergeInput,
   memberToolDescription,
   memberToolSchema,
   parseRequest,
   producerActions,
   researchReadActions,
-  requireShortResearchTitle,
   ResearchCheckRefusal,
   toolSchema,
   toolDescription,
@@ -233,23 +237,196 @@ export function createResearchTopicsTool(
   const resultScope = member?.resultScope;
   const canComplete = Boolean(member?.retainCompletion);
   const memberCheckRunId = member?.checkRunId;
+  const seenRevisions = member?.observedRevisions;
+  const withRevision = (value: Record<string, unknown>) => {
+    if (typeof value.id !== "string" || Object.hasOwn(value, "expectedRevision")) {
+      return value;
+    }
+    if (Object.hasOwn(value, "revision")) {
+      const { revision, ...fields } = value;
+      return { ...fields, expectedRevision: revision };
+    }
+    const revision = seenRevisions?.get(value.id);
+    return revision === undefined ? value : { ...value, expectedRevision: revision };
+  };
+  const withSchedule = (value: Record<string, unknown>) => {
+    const { nextCheck, ...fields } = value;
+    if (
+      !Check(memberEditSchedule, nextCheck) ||
+      ["workState", "nextDueAtMs", "monitoringReason"].some((key) => Object.hasOwn(fields, key))
+    ) {
+      return value;
+    }
+    if (typeof nextCheck === "object") {
+      return { ...fields, nextDueAtMs: nextCheck.atMs, monitoringReason: nextCheck.reason };
+    }
+    return { ...fields, workState: nextCheck };
+  };
+  const prepareEdit = (value: Record<string, unknown>) =>
+    withRevision({
+      ...value,
+      ...(isRecord(value.changes) && { changes: withSchedule(value.changes) }),
+    });
+  const prepareCheck = (value: Record<string, unknown>) => {
+    const { changes, ...fields } = value;
+    return isRecord(changes) &&
+      !Object.keys(changes).some(
+        (key) =>
+          Object.hasOwn(fields, key) ||
+          ["id", "revision", "expectedRevision", "action", "operationId"].includes(key),
+      )
+      ? { ...fields, ...changes }
+      : value;
+  };
   return {
     ...declareResearchTopicsTool(Boolean(member)),
     label: "Research topics",
-    ...(memberCheckRunId && {
+    ...(member && {
       prepareArguments(value: unknown) {
-        if (
-          !value ||
-          typeof value !== "object" ||
-          !("action" in value) ||
-          value.action !== "record_check" ||
-          Object.hasOwn(value, "operationId") ||
-          !(
-            ("id" in value && typeof value.id === "string") ||
-            ("updates" in value && Array.isArray(value.updates))
-          )
-        ) {
+        if (!isRecord(value)) {
           return value;
+        }
+        if (value.action === "list") {
+          const {
+            action,
+            status,
+            purpose,
+            limit,
+            after,
+            queries,
+            automationId,
+            category,
+            sessionKey,
+          } = value;
+          return queries === undefined
+            ? { action, status, purpose, limit, after }
+            : after === undefined
+              ? {
+                  action: "lookup",
+                  status,
+                  purpose,
+                  limit,
+                  queries,
+                  automationId,
+                  category,
+                  sessionKey,
+                }
+              : value;
+        }
+        if (value.action === "lookup" && Array.isArray(value.aliases) && !("queries" in value)) {
+          const { aliases, ...fields } = value;
+          return { ...fields, queries: aliases };
+        }
+        if (value.action === "add") {
+          const { category, newInformation, automationId, ...fields } = value;
+          if (fields.title === undefined && typeof fields.shortTitle === "string") {
+            fields.title = fields.shortTitle;
+          }
+          if (!Object.hasOwn(fields, "id") && typeof fields.title === "string") {
+            const key = JSON.stringify([
+              fields.title.trim().toLowerCase().normalize(),
+              fields.brief,
+              fields.completionRule,
+              fields.expiresAtMs,
+            ]);
+            fields.id = `topic-${createHash("sha256").update(key).digest("hex").slice(0, 24)}`;
+          }
+          if (
+            typeof category === "string" &&
+            (fields.tags === undefined || Array.isArray(fields.tags))
+          ) {
+            fields.tags = [...new Set([...(fields.tags ?? []), category])];
+          } else if (Object.hasOwn(value, "category")) {
+            fields.category = category;
+          }
+          if (Object.hasOwn(value, "newInformation") && typeof newInformation !== "boolean") {
+            fields.newInformation = newInformation;
+          }
+          if (
+            Object.hasOwn(value, "automationId") &&
+            (member.observationSource?.kind !== "automation" ||
+              member.observationSource.automationId !== automationId)
+          ) {
+            fields.automationId = automationId;
+          }
+          return withSchedule(fields);
+        }
+        if (value.action === "complete") {
+          return withRevision(value);
+        }
+        if (value.action === "merge" && Check(memberMergeInput, value)) {
+          const {
+            updates: [target],
+            sourceId,
+            sourceRevision,
+            action,
+          } = value;
+          return {
+            action,
+            ...prepareEdit(target),
+            sourceId,
+            sourceRevision: sourceRevision ?? seenRevisions?.get(sourceId),
+          };
+        }
+        if (value.action === "update") {
+          if (Array.isArray(value.updates)) {
+            return {
+              ...value,
+              updates: value.updates.map((item: unknown) =>
+                isRecord(item) ? prepareEdit(item) : item,
+              ),
+            };
+          }
+          if (!Object.hasOwn(value, "updates") && typeof value.id === "string") {
+            const { action, id, expectedRevision, revision, ...changes } = value;
+            const topic = {
+              id,
+              ...(Object.hasOwn(value, "expectedRevision") && { expectedRevision }),
+              ...(Object.hasOwn(value, "revision") && { revision }),
+              changes: Object.hasOwn(changes, "changes") ? changes.changes : changes,
+            };
+            if (
+              Object.keys(changes).length > 0 &&
+              (!Object.hasOwn(changes, "changes") || Object.keys(changes).length === 1)
+            ) {
+              return { action, updates: [prepareEdit(topic)] };
+            }
+          }
+          return value;
+        }
+        if (value.action !== "record_check") {
+          return value;
+        }
+        let input = value;
+        if (Array.isArray(input.checks)) {
+          input = {
+            ...input,
+            checks: input.checks.map((item: unknown) =>
+              isRecord(item) ? prepareCheck(item) : item,
+            ),
+          };
+        }
+        if (Check(memberCheckInput, input)) {
+          input = {
+            action: input.action,
+            updates: input.checks.map((fields) => withRevision(withSchedule(fields))),
+          };
+        } else if (Array.isArray(input.updates)) {
+          input = {
+            ...input,
+            updates: input.updates.map((item: unknown) =>
+              isRecord(item) ? withRevision(prepareCheck(item)) : item,
+            ),
+          };
+        } else {
+          input = withRevision(prepareCheck(input));
+        }
+        if (
+          !memberCheckRunId ||
+          Object.hasOwn(input, "operationId") ||
+          !(typeof input.id === "string" || Array.isArray(input.updates))
+        ) {
+          return input;
         }
         // Key the host id on every check fact: a retry replays, while a different
         // check of the same topic in this run is a new operation, not a reuse refusal.
@@ -260,15 +437,15 @@ export function createResearchTopicsTool(
           item && typeof item === "object" && "id" in item && typeof item.id === "string"
             ? item.id
             : "";
-        let checkFacts = ordered(value);
-        if ("updates" in value && Array.isArray(value.updates)) {
-          const items: unknown[] = value.updates;
+        let checkFacts = ordered(input);
+        if (Array.isArray(input.updates)) {
+          const items: unknown[] = input.updates;
           const [only] = items;
           checkFacts =
             items.length === 1 && only && typeof only === "object"
-              ? ordered({ ...only, action: value.action })
+              ? ordered({ ...only, action: input.action })
               : ordered({
-                  ...value,
+                  ...input,
                   updates: items.toSorted((a, b) => compare(topicId(a), topicId(b))),
                 });
         }
@@ -280,7 +457,7 @@ export function createResearchTopicsTool(
               : field,
         );
         return {
-          ...value,
+          ...input,
           operationId: `host-check:${createHash("sha256").update(facts).digest("hex")}`,
         };
       },
@@ -294,9 +471,6 @@ export function createResearchTopicsTool(
       };
       assertCurrent();
       let request = parseRequest(value);
-      if (member) {
-        requireShortResearchTitle(request);
-      }
       if (
         member &&
         ["prepare_text", "confirm_completion", "finalize", "forget"].includes(request.action)
@@ -524,7 +698,7 @@ export function createResearchTopicsTool(
         request.action === "update" ||
         request.action === "merge" ||
         request.action === "record_check" ||
-        request.action === "complete"
+        (request.action === "complete" && !(isRecord(details) && details.replayed))
       ) {
         member?.onTopicUpdated?.();
       }

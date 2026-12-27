@@ -44,10 +44,12 @@ const checkObservationGuidance =
   "Summarize only the outcome, the strongest supporting evidence or blocker, and the next step. Do not paste source excerpts or repeat the topic brief.";
 const updateShape = "{updates: [{id, expectedRevision, changes: {...}}]}";
 const checkShape = "{updates: [{id, expectedRevision, observation, ...check fields}]}";
+const observationDescription =
+  "What changed or blocked progress, with the strongest evidence and next step.";
 const observation = Type.Optional(
   Type.String({
     ...nonblank(observationLimit),
-    description: `${observationGuidance} For record_check: ${checkObservationGuidance}`,
+    description: observationDescription,
   }),
 );
 const newInformationField = Type.Optional(
@@ -108,12 +110,6 @@ const updateItem = object({
   changes: object({ ...topicFields, newInformation: newInformationField }),
 });
 const updatesBounds = { minItems: 1, maxItems: researchBatchLimit };
-// The SDK flattens action branches. Keep one shallow item schema for the wire budget;
-// the host still rejects mixed check and edit fields.
-export const researchUpdatesParameter = Type.Array(
-  object({ ...checkFields, changes: Type.Optional(updateItem.properties.changes) }),
-  updatesBounds,
-);
 const checkBatch = object({
   action: Type.Literal("record_check"),
   operationId: nonblank(128),
@@ -132,7 +128,12 @@ const lookupBrowsePage = object({
   after: id,
 });
 export const requestSchema = Type.Union([
-  object({ action: Type.Literal("list"), status: Type.Optional(status), ...page }),
+  object({
+    action: Type.Literal("list"),
+    status: Type.Optional(status),
+    purpose: Type.Optional(purpose),
+    ...page,
+  }),
   object({
     action: Type.Literal("lookup"),
     queries: Type.Optional(
@@ -140,6 +141,7 @@ export const requestSchema = Type.Union([
     ),
     automationId: Type.Optional(nonblank(128)),
     status: Type.Optional(status),
+    purpose: Type.Optional(purpose),
     sessionKey: Type.Optional(session.sessionKey),
     category: Type.Optional(nonblank(80)),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
@@ -175,7 +177,7 @@ export const requestSchema = Type.Union([
   object({
     action: Type.Literal("complete"),
     id,
-    expectedRevision: revision,
+    expectedRevision: Type.Optional(revision),
     reason: nonblank(2_000),
   }),
   object({
@@ -241,24 +243,104 @@ export const requestSchema = Type.Union([
 
 // Keep an object root without flattening away each action's allowed fields.
 export const toolSchema = Type.Intersect([Type.Object({}), requestSchema], { type: "object" });
-export const memberToolSchema = Type.Intersect(
-  [
-    Type.Object({}),
-    Type.Union(
-      requestSchema.anyOf.filter(
-        (schema) =>
-          ![
-            "post_update",
-            "notify_main",
-            "prepare_text",
-            "confirm_completion",
-            "finalize",
-            "forget",
-          ].includes(schema.properties.action.const),
-      ),
+const memberVariants = requestSchema.anyOf.filter(
+  (schema) =>
+    ![
+      "post_update",
+      "notify_main",
+      "prepare_text",
+      "confirm_completion",
+      "finalize",
+      "forget",
+    ].includes(schema.properties.action.const),
+);
+export const memberToolSchema = Type.Intersect([Type.Object({}), Type.Union(memberVariants)], {
+  type: "object",
+});
+
+const memberCheckSchedule = Type.Union([
+  Type.Literal("waiting"),
+  object({ atMs: timestamp, reason: nonblank(1_000) }),
+]);
+export const memberEditSchedule = Type.Union([...memberCheckSchedule.anyOf, Type.Literal("ready")]);
+const memberEdit = Type.Omit(object(topicFields), [
+  "origin",
+  "sessionRefs",
+  "notes",
+  "workState",
+  "nextDueAtMs",
+  "monitoringReason",
+]);
+const memberNotes = Type.Optional(text(notesLimit));
+const memberEditFields = {
+  ...memberEdit.properties,
+  notes: memberNotes,
+  nextCheck: Type.Optional(memberEditSchedule),
+};
+const memberChanges = object({
+  ...memberEditFields,
+  newInformation: newInformationField,
+});
+const memberUpdate = object({
+  id,
+  expectedRevision: Type.Optional(revision),
+  changes: memberChanges,
+});
+const memberUpdates = Type.Array(memberUpdate, updatesBounds);
+export const memberMergeInput = object({
+  action: Type.Literal("merge"),
+  sourceId: id,
+  sourceRevision: Type.Optional(revision),
+  updates: Type.Tuple([memberUpdate]),
+});
+const memberChecks = Type.Array(
+  object({
+    id,
+    expectedRevision: Type.Optional(revision),
+    observation: Type.Optional(
+      Type.String({
+        ...observation,
+        description: `${observationDescription} Aim for ${observationTarget} characters; maximum ${observationLimit}.`,
+      }),
     ),
+    newInformation: newInformationField,
+    nextCheck: Type.Optional({
+      ...memberCheckSchedule,
+      description: "Omit to keep a future check or look again tomorrow.",
+    }),
+  }),
+  updatesBounds,
+);
+export const memberCheckInput = object({
+  action: Type.Literal("record_check"),
+  checks: memberChecks,
+});
+// The native SDK flattens action branches. Give edits and checks different
+// array names so that the provider cannot merge their item schemas.
+export const memberResearchModelParameters = Type.Union(
+  [
+    ...memberVariants.filter(
+      (schema) =>
+        !["add", "update", "record_check", "merge", "complete"].includes(
+          schema.properties.action.const,
+        ),
+    ),
+    object({
+      action: Type.Literal("add"),
+      ...memberEditFields,
+      title: nonblank(240),
+    }),
+    object({ action: Type.Literal("update"), updates: memberUpdates }),
+    memberMergeInput,
+    memberCheckInput,
+    object({
+      action: Type.Literal("complete"),
+      id,
+      expectedRevision: Type.Optional(revision),
+      reason: nonblank(2_000),
+    }),
   ],
-  { type: "object" },
+  { properties: { updates: memberUpdates }, additionalProperties: false },
 );
 
 export type Request = Exclude<Static<typeof requestSchema>, Static<typeof lookupBrowsePage>>;
@@ -752,7 +834,9 @@ export type LedgerOperations = {
         }
       | { type: "hostSetCheckTopics"; input: LedgerOperations["hostSetCheckTopics"]["input"] }
       | { type: "hostRetireMember"; input: undefined };
-    output: { token: string; projection: MemberMutationProjection; retirements: TopicRecord[] };
+    output:
+      | { token: string; projection: MemberMutationProjection; retirements: TopicRecord[] }
+      | { replay: unknown };
   };
   memberCommit: {
     input: { token: string };
@@ -821,7 +905,7 @@ export type MemberCommittedBytes = {
 
 const actionSchemas = requestSchema.anyOf;
 const declaredArgumentNames = new Set(
-  actionSchemas.flatMap(({ properties }) => Object.keys(properties)),
+  [...actionSchemas, memberCheckInput].flatMap(({ properties }) => Object.keys(properties)),
 );
 const categoryHint = "it only filters lookup and due; label a topic with tags";
 const unknownNameLimit = 8;
@@ -838,13 +922,19 @@ export function describeInvalidRequest(
   const input = typeof value === "object" && value !== null ? value : undefined;
   const action = input && "action" in input ? input.action : undefined;
   const batchCheck = action === "record_check" && input && Object.hasOwn(input, "updates");
-  const schema = batchCheck
-    ? checkBatch
-    : action === "lookup" && input && Object.hasOwn(input, "id")
-      ? exactLookup
-      : action === "lookup" && input && Object.hasOwn(input, "after")
-        ? lookupBrowsePage
-        : actionSchemas.find((candidate) => candidate.properties.action.const === action);
+  const nativeCheck = action === "record_check" && input && Object.hasOwn(input, "checks");
+  const nativeMerge = action === "merge" && input && Object.hasOwn(input, "updates");
+  const schema = nativeCheck
+    ? memberCheckInput
+    : nativeMerge
+      ? memberMergeInput
+      : batchCheck
+        ? checkBatch
+        : action === "lookup" && input && Object.hasOwn(input, "id")
+          ? exactLookup
+          : action === "lookup" && input && Object.hasOwn(input, "after")
+            ? lookupBrowsePage
+            : actionSchemas.find((candidate) => candidate.properties.action.const === action);
   if (!input || !schema) {
     const names = new Set(actionSchemas.map((candidate) => candidate.properties.action.const));
     return `Invalid research_topics arguments: action must be one of ${[...names].join(", ")}.`;
@@ -992,7 +1082,7 @@ export function parseRequest(value: unknown): Request {
     if ("after" in value) {
       return { action: "list", status: value.status, limit: value.limit, after: value.after };
     }
-    if (!value.queries && value.automationId === undefined) {
+    if (!value.queries && value.automationId === undefined && value.purpose === undefined) {
       if (value.sessionKey !== undefined || value.category !== undefined) {
         throw new ResearchCheckRefusal("lookupScope");
       }
@@ -1128,16 +1218,14 @@ const personalSessionsDescription =
   "provider budgets, not conversations. No claims: overlapping research is allowed. " +
   "Intake runs bounded new-evidence passes; only the research worker advances old topics. ";
 
-const checkInputDescription = (member: boolean) =>
+const checkInputDescription =
   `record_check uses ${checkShape}; checks apply together or not at all. ` +
-  (member
-    ? "The host supplies operationId when omitted. "
-    : "Supply one unique operationId for the call. ") +
+  "Supply one unique operationId for the call. " +
   "Put the result and next step in observation, not in separate fields. Use update for topic edits; do not send edit or completion fields with record_check. ";
 
-const sharedSchedulingDescription = (observationActions: string, member = false) =>
+const sharedSchedulingDescription = (observationActions: string) =>
   "due orders least-served first, then priority and oldest waiting. " +
-  checkInputDescription(member) +
+  checkInputDescription +
   "A check preserves content and keeps unfinished work ready. " +
   "To start monitoring, send an actual monitoringReason and nextDueAtMs. To keep an existing schedule in record_check, set workState monitoring. Ready and waiting take neither field. There is no default timer. " +
   "Use the goal's actual natural deadline or a concrete completionRule. Topics Grogu starts close at the earlier of their natural deadline and 14 days after their last new information; give news and one-off events a short expiresAtMs tied to the event, and set expiresAtMs to now when a topic is no longer relevant. An owner topic without either closes after 14 days without new information. In record_check, send newInformation:true only with an observation that states a finding new to the topic. Routine checks do not extend that deadline. " +
@@ -1172,27 +1260,24 @@ export const toolDescription =
   "No archives, source fetches, or per-topic jobs are created.";
 
 const memberEditingDescription =
-  "lookup: batch queries. Results follow query order; matches index topics from zero. Narrow queries with omitted hits. Read the brief by id before editing. Unscoped lookup browses (use nextCursor as after). " +
-  "For add, supply a stable slug id, a 2–5 word title, and a deadline or completion rule. " +
-  `Use ${updateShape}. Updates are atomic. Reread on conflict. ` +
-  "For a deadline edit, use update with expiresAtMs inside changes. Use the real deadline, or now if the topic is no longer useful. " +
-  "Replace notes with a summary (max 2,000 characters). Put details in brief. " +
-  `${observationGuidance} `;
+  "lookup by id for a full brief, or batch queries; matches index topics from zero. Use list to browse. " +
+  "For add, give a title and a deadline or completion rule. The host sets the ID. " +
+  "Read before editing or closing; the host can reuse the revision read this turn. Reread on conflict. " +
+  "update: updates [{id, changes}]. Put details in brief and an optional short summary in notes. " +
+  "Set expiresAtMs to the natural deadline, or now if the topic is obsolete. ";
 const memberCheckDescription =
-  checkInputDescription(true) +
-  "Batch observations first; make any topic edits in a separate update. " +
-  "Set newInformation only for a new finding. " +
-  'To schedule a recheck, send both monitoringReason and nextDueAtMs. Use workState "monitoring" alone to keep an existing schedule. With workState "ready" or "waiting", omit both schedule fields. ' +
-  "For an expired topic, record the check without fetching or posting. Use public web tools directly. " +
+  "record_check: checks [{id, observation}]. Set newInformation only for a new finding. " +
+  'Set nextCheck to {atMs, reason} for a future check or "waiting" to wait for input. ' +
+  "Record expired topics without fetching or posting. Use public web tools directly. " +
   sourceBudgetDescription;
 const memberResultDescription =
   "When offered, use sessions_send for Main or a recorded linked chat, with exactly one topic ID. " +
-  "Stage any permitted post before calling complete. Complete saves the reason in History and closes the topic even without a post. ";
+  "Read the topic and stage permitted posts before complete. Pass only id and reason; the host uses the read revision and saves the reason in History. ";
 
 export const memberToolDescription =
   "Find and maintain Research topics. You can update a matching topic with new facts. Do not guess or write if nothing changed. " +
   memberEditingDescription +
-  "Look up goals before adding. Merge only duplicates: read both; pass id and expectedRevision to keep, sourceId and sourceRevision to remove, and changes with title and a brief preserving important older facts. " +
+  "Look up goals before adding. Merge only duplicates: read both, pass sourceId to remove, and one updates item for the topic to keep. Its changes must include title and a brief preserving older facts. " +
   "Use link_session only for the current chat. Scheduled runs cannot add links. " +
   "If the member says they already booked, use lookup for the matching active topic before replying. Match the item and dates. A quoted post is not confirmation. " +
   "In that case, complete only if the booking meets the goal. Expire an obsolete watch and record why. Ask if the match is unclear. " +

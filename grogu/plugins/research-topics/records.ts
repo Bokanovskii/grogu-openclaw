@@ -51,13 +51,17 @@ export const summaryColumns = [
 ] as const;
 
 export class Records {
-  assertOpen(id: string) {
-    if (
+  hasTombstone(id: string) {
+    return (
       executeSqliteQuerySync(
         this.db,
         this.query.selectFrom("topic_tombstones").select("id").where("id", "=", id),
-      ).rows.length
-    ) {
+      ).rows.length > 0
+    );
+  }
+
+  assertOpen(id: string) {
+    if (this.hasTombstone(id)) {
       throw new ResearchCheckRefusal("publicationTopicClosed");
     }
   }

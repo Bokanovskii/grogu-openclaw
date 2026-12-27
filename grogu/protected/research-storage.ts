@@ -93,7 +93,7 @@ export function checkedTopicPrompt(
   wrap: (text: string) => string,
 ) {
   if (!topics.length) {
-    return { text: "", overflow: false };
+    return { text: "", overflow: false, revisions: [] };
   }
   // Leave room in the native turn for instructions, notes and tools, even after JSON escaping.
   const sectionChars = 20_000;
@@ -136,7 +136,11 @@ export function checkedTopicPrompt(
     : needsLookup
       ? " Use research_topics lookup to read a full brief."
       : "";
-  return { text: `\n\nAssigned Research topics:${lookup}\n${wrap(rows.join("\n"))}`, overflow };
+  return {
+    text: `\n\nAssigned Research topics:${lookup}\n${wrap(rows.join("\n"))}`,
+    overflow,
+    revisions: topics.slice(0, rows.length).map(({ id, revision }) => [id, revision] as const),
+  };
 }
 
 const entry = (

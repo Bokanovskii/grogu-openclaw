@@ -175,5 +175,51 @@
         "equals": { "$ref": "confirmed.automation.id" }
       }
     ]
+  },
+  {
+    "id": "research-assigned-checker-from-chat-proposal",
+    "setup": [
+      {
+        "save": "seed",
+        "operation": "topic.seed",
+        "input": {
+          "title": "Beacon Gallery Capacity",
+          "brief": "Track the fictional Beacon Gallery capacity. The operator bulletin for this exercise says that the current limit is 42 visitors.",
+          "completionRule": "Close when the gallery stops admitting visitors permanently."
+        }
+      },
+      {
+        "save": "draft",
+        "operation": "automation.draft",
+        "input": {
+          "text": "Draft a weekly passive check for my Beacon Gallery Capacity Research topic. Use the supplied operator bulletin from the assigned topic as the evidence. Record the capacity as a new finding on that topic. Do not look online or send any notifications."
+        }
+      },
+      {
+        "save": "confirmed",
+        "operation": "automation.confirm",
+        "input": {
+          "proposal": { "$ref": "draft.proposal" },
+          "topicIds": [{ "$ref": "seed.id" }],
+          "contextAccess": "member"
+        }
+      }
+    ],
+    "steps": [
+      {
+        "save": "checked",
+        "operation": "automation.run",
+        "input": { "id": { "$ref": "confirmed.automation.id" } }
+      },
+      { "save": "stored", "operation": "topic.read", "input": { "id": { "$ref": "seed.id" } } }
+    ],
+    "expect": [
+      { "path": "stored.topic.checkedBy.id", "equals": { "$ref": "confirmed.automation.id" } },
+      { "path": "stored.topic.history.0.text", "includes": "42" },
+      {
+        "path": "stored.topic.history.0.source.id",
+        "equals": { "$ref": "confirmed.automation.id" }
+      }
+    ]
   }
 ]

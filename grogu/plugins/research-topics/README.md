@@ -488,6 +488,23 @@ agent, under the current tool invocation and native session writer.
 
 ## Tool actions
 
+In member chats and runs, `add` sets the topic ID from the goal and can use
+`shortTitle` if `title` is omitted. Look up
+the topic before editing or closing it. The tool can reuse a revision
+returned in the same turn. If another writer changes the topic, read it again.
+An assigned checker can also use the revision supplied in its run prompt.
+
+The member tool accepts `update` with `updates: [{id, changes}]` and
+`record_check` with `checks: [{id, observation}]`. For a check, use
+`nextCheck: {atMs, reason}` to schedule monitoring or `"waiting"` to wait
+for input. The host
+sets the check operation ID. To merge duplicates, pass `sourceId` and one
+`updates` item for the topic to keep. Its `changes` must include `title`
+and `brief`. `list` and `lookup` can filter by `purpose`; queries on `list`
+are treated as a lookup and preserve its search filters.
+
+The table below describes the ledger and the personal tool contract.
+
 All actions reject unknown fields. A rejection names the missing, unknown, and
 invalid fields for that action so the caller can repair the call. IDs are 1–96
 lowercase letters, digits, dots, underscores, or hyphens, beginning with a
@@ -586,14 +603,22 @@ count, so deduplication does not reset that history.
 `record_check` takes `updates: [{id, expectedRevision, observation, ...}]`. Put
 check fields directly in each item, not inside `changes`. The batch applies
 atomically and returns one receipt per topic. Each check validates the content
-revision, increments service count once, records `lastCheckedAtMs`, and puts
-unfinished work back in `ready` unless the caller
-explicitly supplies monitoring or waiting fields. It never replaces the brief.
+revision, increments service count once, and records `lastCheckedAtMs`. If a
+member check omits the schedule, the ledger keeps a future time or sets one
+for 24 hours later. A member check that specifies a past or current time also
+defaults to 24 hours later. Personal checks without a schedule leave unfinished
+topics ready. A check never replaces the brief.
 Keep `observation` to a short summary of the outcome, evidence or blocker, and
 next step. `newInformation: false` is equivalent to omitting it; use `true`
 only with an observation describing a new finding.
 For a topic already in monitoring, send `workState: "monitoring"` to keep
 its saved reason and due time. To start monitoring, provide both fields.
+The native member tool instead uses `nextCheck: {atMs, reason}` for a scheduled
+check, or `"waiting"` to wait for input. An edit can also use `"ready"` to make
+the topic due immediately.
+For legacy member checks and adds, an incomplete monitoring schedule reuses
+known values and otherwise defaults to a routine check in 24 hours. Conflicting
+states or a deliberately cleared date still need correction.
 Use one `operationId` per call; the member host supplies it when omitted.
 Replaying a topic's **last** check with the same facts returns `replayed:true`
 without another count; changed facts fail.

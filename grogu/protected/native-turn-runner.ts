@@ -175,6 +175,7 @@ export function createNativeProtectedTurns(options: {
           : automationRunTools(turn, turn.assertCurrent);
         const researchTopics =
           turn.automationContextAccess === "isolated" ? undefined : turn.researchTopics;
+        const researchRevisions = researchTopics ? new Map(turn.assignedTopicRevisions) : undefined;
         const fileActions = turn.fileActions;
         if (options.memberMemory && turn.automationContextAccess !== "isolated") {
           if (!turn.memoryFiles || !turn.sessionEntry) {
@@ -227,7 +228,9 @@ export function createNativeProtectedTurns(options: {
           [ATTACHMENT_PLUGIN_ID]: attachmentBindings,
           ...(automationTools ? { [AUTOMATIONS_CHAT_PLUGIN_ID]: automationTools.bindings } : {}),
           ...(memberMemory ? { "memory-core": memberMemory.binding } : {}),
-          ...(researchTopics ? { "research-topics": researchTopics } : {}),
+          ...(researchTopics
+            ? { "research-topics": { ...researchTopics, observedRevisions: researchRevisions } }
+            : {}),
           ...(fileActions ? { [ALCOVE_FILES_PLUGIN_ID]: fileActions } : {}),
         };
         const pluginGrant = automationTools && {
@@ -324,6 +327,7 @@ export function createNativeProtectedTurns(options: {
                     scriptBroker: warmBroker,
                     promptContext,
                     tools,
+                    researchRevisions,
                     sparkyBaseUrl: config.models?.providers?.sparky?.baseUrl,
                     resolveSparkyKey: options.resolveSparkyKey,
                   });

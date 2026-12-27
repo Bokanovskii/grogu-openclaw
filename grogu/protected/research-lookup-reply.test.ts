@@ -3,7 +3,11 @@ import { test } from "node:test";
 import { Type } from "typebox";
 import { jsonResult } from "../../src/agents/tools/tool-results.js";
 import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
-import { compactResearchReadReply, searchMemoryAndResearch } from "./research-lookup-reply.js";
+import {
+  compactResearchReadReply,
+  observeResearchRevisions,
+  searchMemoryAndResearch,
+} from "./research-lookup-reply.js";
 
 test("memory results survive a failed Research lookup and report the failure", async () => {
   const failure = new Error("Synthetic ledger timeout");
@@ -47,6 +51,7 @@ test("a memory query with only common words does not recall Research topics", as
 test("an oversized browse result keeps full summaries and a cursor to resume paging", () => {
   const topics = Array.from({ length: 20 }, (_, index) => ({
     id: `topic-${index}`,
+    revision: 2,
     notes: "x".repeat(2_000),
   }));
   const fitted = compactResearchReadReply({ topics, nextCursor: null });
@@ -57,4 +62,8 @@ test("an oversized browse result keeps full summaries and a cursor to resume pag
     topics: topics.slice(0, fitted.count),
     nextCursor: topics[fitted.count - 1]?.id,
   });
+  const revisions = new Map([["topic-19", 1]]);
+  observeResearchRevisions(revisions, fitted.visible);
+  assert.equal(revisions.get("topic-0"), 2);
+  assert.equal(revisions.get("topic-19"), 1);
 });

@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import { openCandidateProofEvidence } from "../grogu/deploy/candidate-proof-evidence.mjs";
 import { compareTrials, evaluateCase } from "./lib/alcove-eval-core.mjs";
 import { assertSupportedModel, openLiveLane } from "./lib/alcove-eval-lane.mjs";
-import { createEvalOperations, liveResearchCase } from "./lib/alcove-eval-operations.mjs";
+import { createEvalOperations } from "./lib/alcove-eval-operations.mjs";
 
 const models = {
   luna: { provider: "github-copilot", id: "gpt-6-luna" },
@@ -202,13 +202,6 @@ async function main() {
           specs.every((spec) => spec.live === true),
           "This case has no live owner-test approval.",
         );
-        if (specs.some(({ id }) => id === liveResearchCase)) {
-          assert.deepEqual(
-            requested,
-            ["luna"],
-            "The live Research fixture is authorized for Luna only.",
-          );
-        }
       }
       for (const model of requested) {
         assertSupportedModel(side.config.kind, models[model].provider);

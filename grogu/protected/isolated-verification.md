@@ -29,11 +29,15 @@ a guest VM, or Sparky. It grades saved outcomes and reports tool refusals
 and failures separately.
 
 For installed proof, use `--live`, one lane with `kind: "live"`, the installed
-`commit` and approved UTC cutoff `until`, and a new private witness. Only
-automation runs may write; the runner refuses chats because older releases
-could write to the owner's Research ledger. The profile fix in
-[#2013](https://github.com/Bokanovskii/grogu-openclaw/pull/2013) must be live
-before lifting that guard. After the cutoff, only owned cleanup may write.
+`commit` and approved UTC cutoff `until`, and a new private witness. The runner
+only accepts bundled live cases on the isolated owner-test profile. For chats,
+the local Git history must show that the installed commit includes the
+[selected-profile Research fix](https://github.com/Bokanovskii/grogu-openclaw/pull/2013).
+The runner saves the assigned checker directly without a draft chat. On live
+HTTP, a separate setup chat adds the synthetic topic but does not check it.
+The bundled Research cases accept `luna`, `haiku`, and `sparky`. The runner
+leaves time for each live turn or run to settle before the cutoff. After the
+cutoff, the runner admits no new work except cleanup of owned fixtures.
 
 Add cases in `scripts/fixtures/alcove-eval/` or load them with `--cases`.
 Use `setup`, `steps`, and `expect`; `{"$ref":"savedName.field"}` reads a saved result.

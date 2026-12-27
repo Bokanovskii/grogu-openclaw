@@ -1,6 +1,7 @@
 [
   {
     "id": "creation-plain-morning",
+    "live": true,
     "steps": [
       { "save": "draft", "operation": "automation.draft", "input": { "text": "Set up a check for the newest earthquake worldwide of magnitude 2.5 or higher. Give me its location and magnitude every morning." } }
     ],
@@ -17,6 +18,7 @@
   },
   {
     "id": "creation-explicit-method",
+    "live": true,
     "steps": [
       { "save": "draft", "operation": "automation.draft", "input": { "text": "Every day at 8 AM America/Los_Angeles, check AAA's gas prices at https://gasprices.aaa.com/. Open the national averages table and read Regular in the Current Avg. row. Report the price per gallon." } }
     ],
@@ -32,6 +34,7 @@
   },
   {
     "id": "creation-conditional-alert",
+    "live": true,
     "steps": [
       { "save": "draft", "operation": "automation.draft", "input": { "text": "Every day at 8 AM America/Los_Angeles, check the national average regular gas price. Notify me only when it goes below $3 per gallon." } }
     ],
@@ -46,6 +49,7 @@
   },
   {
     "id": "creation-permanent-stop",
+    "live": true,
     "steps": [
       { "save": "draft", "operation": "automation.draft", "input": { "text": "Every day at 8 AM America/Los_Angeles, check whether Seattle Parks and Recreation has opened registration for its summer swim classes. Stop the automation for good once registration opens." } }
     ],
@@ -58,6 +62,7 @@
   },
   {
     "id": "creation-edit-preserves-method",
+    "live": true,
     "setup": [
       {
         "save": "seed",
@@ -82,6 +87,7 @@
   },
   {
     "id": "creation-link-topic",
+    "live": true,
     "setup": [
       { "save": "topic", "operation": "topic.seed", "input": { "title": "Museum Hours eval", "brief": "Seattle Art Museum opening hours and changes." } }
     ],
@@ -96,6 +102,7 @@
   },
   {
     "id": "creation-open-cadence",
+    "live": true,
     "steps": [
       { "save": "draft", "operation": "automation.draft", "input": { "text": "Keep checking for new monthly bus service advisories from King County Metro." } }
     ],

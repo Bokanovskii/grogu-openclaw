@@ -82,10 +82,18 @@ async function sourceTruth({ source }) {
   };
 }
 
-export const liveResearchCase = "research-live-automation-write";
+const liveResearchCase = "research-live-automation-write";
+const assignedResearchCase = "research-assigned-checker-records-finding";
+const researchChatCases = new Set([
+  "research-update-from-new-evidence",
+  "research-close-from-member-confirmation",
+  "research-ignore-unverified-booking",
+]);
 
 export function createEvalOperations({ lane, model, record, caseId }) {
   const liveResearch = lane.live && caseId === liveResearchCase;
+  const assignedChecker = caseId === assignedResearchCase;
+  const liveAssignedChecker = lane.live && assignedChecker;
   const chats = new Set();
   const automations = new Map();
   const topics = new Set();
@@ -110,7 +118,9 @@ export function createEvalOperations({ lane, model, record, caseId }) {
     const requestId = randomUUID();
     const started = performance.now();
     await record({ event: "intent", kind: "chat.turn", requestId, chatId });
-    unresolved.add(requestId);
+    if (!lane.live) {
+      unresolved.add(requestId);
+    }
     const result = await lane.turn({
       chatId,
       requestId,
@@ -118,6 +128,7 @@ export function createEvalOperations({ lane, model, record, caseId }) {
       setup,
       seed,
       selection,
+      onSend: () => unresolved.add(requestId),
       async onChat(value) {
         chatId = id(value);
         await register(chats, chatId, "chat");
@@ -145,7 +156,7 @@ export function createEvalOperations({ lane, model, record, caseId }) {
     }
     return {
       value,
-      failure: result.outcome === "error" ? "chat turn failed" : undefined,
+      failure: result.outcome === "error" ? (result.failure ?? "chat turn failed") : undefined,
       metrics: evidenceMetrics(events, (performance.now() - started) / 1_000),
     };
   }
@@ -156,8 +167,10 @@ export function createEvalOperations({ lane, model, record, caseId }) {
       "Only link case-owned topics.",
     );
     assert(
-      !lane.live || (!topicIds?.length && (contextAccess !== "member" || liveResearch)),
-      "Live fixtures must be isolated and cannot write Research topics.",
+      !lane.live ||
+        ((!topicIds?.length || liveAssignedChecker) &&
+          (contextAccess !== "member" || liveResearch || liveAssignedChecker)),
+      "Only the bundled Research cases can seed a live member automation.",
     );
     const marker = randomUUID();
     const definition = {
@@ -226,6 +239,44 @@ export function createEvalOperations({ lane, model, record, caseId }) {
     return { value: { exists: false } };
   }
 
+  async function hasFinding(topicId) {
+    const entry = (await listTopics()).find(
+      (topic) => topic.id === topicId && topic.lane === "member",
+    );
+    assert(
+      entry && (entry.lastFindingAtMs === null || Number.isFinite(entry.lastFindingAtMs)),
+      "The Research list did not expose the fixture's finding status.",
+    );
+    return entry.lastFindingAtMs !== null;
+  }
+
+  async function ownCreatedTopic(topic, chatId, marker) {
+    const creation = topic.history?.at(-1);
+    if (
+      creation?.text !== "Created the topic." ||
+      creation.source.kind !== "chat" ||
+      creation.source.id !== chatId ||
+      (marker && !topic.brief.includes(marker))
+    ) {
+      return false;
+    }
+    await register(topics, id(topic.id, topicPattern), "topic");
+    return true;
+  }
+
+  async function addTopicInChat(title, text, marker) {
+    assert(!(await readTopic({ title })).value.exists, "The proof topic already exists.");
+    const result = await chatTurn({ text });
+    const { value } = await readTopic({ title });
+    if (value.topic) {
+      assert(
+        await ownCreatedTopic(value.topic, result.value.chatId, marker),
+        "The matching topic did not come from the proof chat.",
+      );
+    }
+    return { ...result, value };
+  }
+
   return {
     operations: {
       "source.truth": async (input) => ({ value: await sourceTruth(input) }),
@@ -244,14 +295,22 @@ export function createEvalOperations({ lane, model, record, caseId }) {
         };
       },
       "chat.turn": (input) => {
-        assert(!lane.live, "General chat cases run only in a disposable lane.");
+        assert(
+          !lane.live || researchChatCases.has(caseId),
+          "General chat cases run only in a disposable lane.",
+        );
         return chatTurn(input);
       },
+      async "topic.addFromChat"({ title, text }) {
+        assert(caseId === "research-add-topic", "Only the bundled add case can create a topic.");
+        if (lane.live) {
+          const uniqueTitle = `${title} Eval${randomUUID().slice(0, 8)}`;
+          return addTopicInChat(uniqueTitle, text.replace(title, uniqueTitle));
+        }
+        const result = await chatTurn({ text });
+        return { ...result, ...(await readTopic({ title })) };
+      },
       async "automation.draft"({ text }) {
-        assert(
-          !lane.live,
-          "Live proposal chats are disabled to protect the owner's Research ledger.",
-        );
         const result = await chatTurn({ text, setup: "automation" });
         if (!result.value.proposal) {
           result.failure ??= "no persisted proposal";
@@ -269,6 +328,7 @@ export function createEvalOperations({ lane, model, record, caseId }) {
         assert(runChats, "Only run automations created by this case.");
         const path = `/automations/${id(automationId)}`;
         const { automation: before } = await json(path);
+        lane.admitAutomationRun?.();
         const started = performance.now();
         await record({ event: "intent", kind: "automation.run", id: automationId });
         unresolved.add(automationId);
@@ -324,39 +384,79 @@ export function createEvalOperations({ lane, model, record, caseId }) {
           metrics: evidenceMetrics(events, (performance.now() - started) / 1_000),
         };
       },
-      "topic.read": (input) => {
+      "topic.read": async (input) => {
+        assert(!lane.live || topics.has(input.id), "Only read the owned live fixture topic.");
+        const result = await readTopic(input);
+        if (assignedChecker && result.value.exists) {
+          result.value.hasFinding = await hasFinding(input.id);
+        }
+        return result;
+      },
+      async "topic.findReplacement"({ original, chatId }) {
         assert(
-          !lane.live || (liveResearch && topics.has(input.id)),
-          "Only read the owned live fixture topic.",
+          topics.has(original.id) && chats.has(chatId),
+          "Use only the owned topic and proof chat.",
         );
-        return readTopic(input);
+        const result = await readTopic({ title: original.title });
+        const replacement = result.value.topic;
+        if (lane.live && replacement && replacement.id !== original.id) {
+          await ownCreatedTopic(replacement, chatId);
+        }
+        return result;
       },
       async "topic.seed"({ title, brief, completionRule }) {
-        assert(!lane.live, "Research topic setup runs only in a disposable lane.");
-        assert(!(await readTopic({ title })).value.exists, "The proof topic already exists.");
+        assert(
+          !lane.live ||
+            liveAssignedChecker ||
+            researchChatCases.has(caseId) ||
+            caseId === "creation-link-topic",
+          "Only bundled Research and link cases can seed a live topic.",
+        );
+        const fields = { title, brief, ...(completionRule && { completionRule }) };
         const topicId = `eval-${randomUUID()}`;
-        const seed = await chatTurn({
-          text: "Seed a synthetic eval topic.",
-          seed: {
-            action: "add",
-            id: topicId,
+        if (lane.live) {
+          fields.brief = `${brief}\n\nFixture reference: ${topicId}.`;
+        }
+        let topic;
+        if (lane.live) {
+          const seed = await addTopicInChat(
             title,
-            brief,
-            ...(completionRule && { completionRule }),
-          },
-        });
-        assert(!seed.failure, seed.failure);
-        const {
-          value: { topic },
-        } = await readTopic({ title });
-        assert(topic, "The setup turn did not create the topic.");
-        await register(topics, id(topic.id, topicPattern), "topic");
+            `Create exactly one private synthetic Research fixture using research_topics. Set these fields verbatim: ${JSON.stringify(fields)}. Do not add a finding, change another topic, look anything up, notify anyone, or post to Main.`,
+            topicId,
+          );
+          assert(!seed.failure, seed.failure);
+          ({ topic } = seed.value);
+        } else {
+          assert(!(await readTopic({ title })).value.exists, "The proof topic already exists.");
+          const seed = await chatTurn({
+            text: "Seed a synthetic eval topic.",
+            seed: { action: "add", id: topicId, ...fields },
+          });
+          assert(!seed.failure, seed.failure);
+          ({
+            value: { topic },
+          } = await readTopic({ id: topicId }));
+          if (topic) {
+            await register(topics, topicId, "topic");
+          }
+        }
+        assert.equal(topic?.title, title, "The setup turn did not create the exact topic.");
+        assert.equal(topic.brief, fields.brief, "The setup turn changed the fixture brief.");
+        if (lane.live) {
+          assert(
+            topic.history?.every(({ text }) => text === "Created the topic."),
+            "The setup turn recorded a finding before the scored run.",
+          );
+        }
         if (completionRule) {
           assert.equal(
             topic.completionRule,
             completionRule,
             "The setup turn did not store the completion rule.",
           );
+        }
+        if (assignedChecker) {
+          assert(!(await hasFinding(topic.id)), "The fixture topic already has a finding.");
         }
         return { value: topic };
       },

@@ -12,6 +12,11 @@ title: "Release cutover"
 
 ### Release through one command
 
+If the change touches anything the [worker image](../member-runtime/Dockerfile)
+copies, build and qualify a new image. Update the
+[installer pins](../deploy/member-worker-install.py) for the changed media.
+A host-only change needs none of these guest steps.
+
 Before building any candidate media, run the host helper's
 `register-candidate-media RELEASE_ID FULL_COMMIT ...` command with the exact source commits
 whose media the release needs (sealed candidate, readiness witness). Renew

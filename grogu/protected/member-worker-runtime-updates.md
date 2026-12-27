@@ -1,6 +1,6 @@
 # Update Alcove orchestration without rebuilding the VM
 
-Alcove currently ships the session runner and Copilot SDK inside the [worker image](../member-runtime/Dockerfile). A runner change therefore needs a new image and new [installer pins](../deploy/member-worker-install.py). Move those files into a runtime bundle. A runtime bundle is a package of code and locked dependencies. Normal backend releases will carry the bundle. The VM and its worker service will stay running when the bundle changes.
+Alcove currently ships the session runner and Copilot SDK inside the worker image. Follow the [current release procedure](release-cutover.md#release-through-one-command) until this design ships. Move those files into a runtime bundle. A runtime bundle is a package of code and locked dependencies. Normal backend releases will carry the bundle. The VM and its worker service will stay running when the bundle changes.
 
 ## What runs where
 

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { archiveUpstreamWorkflows, assertWorkflowIsolation } from "../../grogu/workflows.js";
+import { assertWorkflowIsolation } from "../../grogu/workflows.js";
 import { createGroguRuntimeFixture } from "../../src/agents/grogu-runtime.test-support.js";
 
 const fixtures: ReturnType<typeof createGroguRuntimeFixture>[] = [];
@@ -37,29 +37,10 @@ describe("upstream automation quarantine", () => {
     expect(offline).toContain('if [[ "$result" != "success" ]]; then');
   });
 
-  it("rejects newly introduced upstream workflows and preserves them outside the executable directory", async () => {
+  it("rejects an inherited workflow in the active directory", async () => {
     const { fixture, active } = workflowFixture();
     await expect(assertWorkflowIsolation(fixture.directory)).rejects.toThrow(/locale-refresh/);
-    await archiveUpstreamWorkflows(fixture.directory);
+    fs.unlinkSync(path.join(active, "locale-refresh.yml"));
     await expect(assertWorkflowIsolation(fixture.directory)).resolves.toBeUndefined();
-    expect(
-      fs.readFileSync(
-        path.join(fixture.directory, ".github/upstream-workflows/locale-refresh.yml"),
-        "utf8",
-      ),
-    ).toBe("synthetic upstream workflow");
-    expect(fs.existsSync(path.join(active, "grogu-ci.yml"))).toBe(true);
-  });
-
-  it("refuses competing definitions instead of overwriting a maintained archived workflow", async () => {
-    const { fixture, active } = workflowFixture();
-    const archive = path.join(fixture.directory, ".github/upstream-workflows");
-    fs.mkdirSync(archive);
-    fs.writeFileSync(path.join(archive, "locale-refresh.yml"), "maintained definition");
-    await expect(archiveUpstreamWorkflows(fixture.directory)).rejects.toThrow(/competing/);
-    expect(fs.readFileSync(path.join(archive, "locale-refresh.yml"), "utf8")).toBe(
-      "maintained definition",
-    );
-    expect(fs.existsSync(path.join(active, "locale-refresh.yml"))).toBe(true);
   });
 });

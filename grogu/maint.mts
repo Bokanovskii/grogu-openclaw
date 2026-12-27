@@ -11,7 +11,6 @@ import {
 import { bootstrapGroguPlugins } from "./plugins.js";
 import { buildRelease, verifyRelease } from "./release.js";
 import { withGroguStorageLock } from "./storage-artifacts.js";
-import { checkUpstream } from "./upstream.js";
 
 const program = new Command()
   .name("grogu-maint")
@@ -71,16 +70,6 @@ program
     if (result.plugins.some((plugin) => plugin.action === "conflict")) {
       process.exitCode = 1;
     }
-  });
-
-program
-  .command("upstream-check")
-  .description(
-    "Read the designated stable upstream release; never mutate production or invoke a model",
-  )
-  .requiredOption("--source <directory>", "Explicit private downstream Git checkout")
-  .action(async (options: { source: string }) => {
-    console.log(JSON.stringify(await checkUpstream(options.source)));
   });
 
 program

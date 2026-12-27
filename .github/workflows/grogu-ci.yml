@@ -253,8 +253,7 @@ jobs:
       - name: Prove the downstream boundaries without providers or live services
         if: matrix.shard == 'tests'
         run: >-
-          pnpm test test/scripts/grogu-upstream.test.ts test/scripts/grogu-upstream-pr.test.ts
-          test/scripts/grogu-research-topics.test.ts
+          pnpm test test/scripts/grogu-research-topics.test.ts
           test/scripts/grogu-research-delivery.test.ts test/scripts/grogu-test-shard.test.ts
           test/grogu-coordination.test.ts
           test/scripts/grogu-operator.test.ts test/scripts/grogu-release.test.ts test/scripts/grogu-compaction-config.test.ts test/scripts/grogu-workflows.test.ts

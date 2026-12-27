@@ -1,10 +1,8 @@
 # Grogu maintenance
 
-Grogu is a private downstream of OpenClaw. Git is the record of every change:
-`main` starts at the pinned stable upstream release in `upstream.json`, and all
-Grogu behavior lands through reviewed pull requests. Nothing here is deployed by
-merging; production keeps running its installed release until an explicit,
-verified cutover.
+Grogu is the backend for Alcove. Changes land through reviewed pull requests.
+Merging does not deploy anything. Production runs its installed release until
+an explicit, verified cutover.
 
 Alcove replaced the personal Grogu Gateway. Keep the Gateway's data. Do not
 start it.
@@ -19,17 +17,17 @@ For component work, see [Grogu compaction](plugins/grogu-compaction/README.md),
 
 ## What lives where
 
-| Kind                                  | Location                                         | Tracked |
-| ------------------------------------- | ------------------------------------------------ | ------- |
-| Runtime and UI changes                | normal source paths (`src/`, `packages/`, `ui/`) | yes     |
-| Maintenance tooling and policy        | `grogu/`                                         | yes     |
-| Pinned upstream release and toolchain | `grogu/upstream.json`, `grogu/toolchain.json`    | yes     |
-| Private deployment settings           | operator-owned configuration outside the repo    | never   |
-| Secrets                               | native OpenClaw secret refs only                 | never   |
-| State, sessions, temporary receipts   | OpenClaw state dir and the private recovery dir  | never   |
+| Kind                                | Location                                         | Tracked |
+| ----------------------------------- | ------------------------------------------------ | ------- |
+| Runtime and UI changes              | normal source paths (`src/`, `packages/`, `ui/`) | yes     |
+| Maintenance tooling and policy      | `grogu/`                                         | yes     |
+| Release build pins                  | `grogu/upstream.json`, `grogu/toolchain.json`    | yes     |
+| Private deployment settings         | operator-owned configuration outside the repo    | never   |
+| Secrets                             | native OpenClaw secret refs only                 | never   |
+| State, sessions, temporary receipts | OpenClaw state dir and the private recovery dir  | never   |
 
-Upstream GitHub workflows are kept for reference under
-`.github/upstream-workflows/`; only `grogu-ci.yml` and `grogu-upstream.yml` run.
+Only `grogu-ci.yml` runs. Some tests still read archived OpenClaw workflow
+definitions under `.github/upstream-workflows/`.
 Focused pull requests need `pnpm check:changed` and targeted tests for the
 touched contract. Use full `pnpm check` for broad changes: dependencies, the
 toolchain, shared config or tooling, or changes in several areas. Run one
@@ -38,16 +36,8 @@ they changed, and do not rerun checks when their inputs did not change.
 
 ## Repository history
 
-`main` carries the real upstream history (about 7 GiB packed at `v2026.10.7`),
-so each stable release is recorded as a merge parent and keeps its canonical
-commit ID. Upstream cuts every stable release on its own release branch, so
-consecutive releases diverge (v2026.10.10 is 842 commits behind v2026.10.7). The
-integration therefore merges with the pinned release as the explicit merge base:
-only Grogu's own changes since that release are carried onto the new one. On a new machine, clone with `git clone --filter=blob:none` to skip
-historical file contents. GitHub rejects single pushes over 2 GB, so seeding a
-new private origin means pushing `main` in first-parent steps that each stay
-under that limit (`git rev-list --objects --disk-usage <next> ^<previous>`
-sizes a step), then pushing the Grogu branches.
+The repository retains the [OpenClaw history](agent-workflow.md#find-the-owner).
+Clone with `git clone --filter=blob:none` to skip downloading historical file contents.
 
 ## Alcove feedback and usage
 
@@ -487,36 +477,6 @@ The [Apple News skill](templates/workspace-grogu/skills/apple-news/SKILL.md) gui
 bounded research through normal app controls and the existing subscription.
 It distinguishes articles read in News from public-source evidence and blocked app access.
 It creates original source-linked notes, not an article archive.
-
-## Taking in upstream releases
-
-1. `grogu-upstream.yml` runs daily (or on dispatch) in the private repository.
-   It finds the newest stable OpenClaw release, applies Grogu's delta to it with
-   `git merge-tree --merge-base=<pinned release>`, commits the result with `main`
-   and the release as parents in the rolling `grogu/upstream` branch, archives any new upstream workflows, updates
-   `upstream.json`, and opens or refreshes one draft PR. It never enables
-   auto-merge, deploys, or makes model requests.
-   - It needs the `GROGU_UPSTREAM_TOKEN` secret: a fine-grained token limited to
-     this repository with Contents, Pull requests, Actions, and Workflows write.
-     The built-in `GITHUB_TOKEN` cannot push upstream commits that touch
-     `.github/workflows`.
-   - Install scripts are skipped and Git hooks are disabled, so no
-     upstream-controlled code runs while that token is present.
-   - Checkout and the named upstream remote use `blob:none` partial clones.
-     Merge analysis retains full commit/tree ancestry and fetches only blobs
-     needed for the candidate tree. Disk and Git object-size checkpoints make
-     runner pressure visible without printing repository content.
-2. It dispatches `grogu-ci.yml` for the exact prepared commit, so the CI
-   evidence is pinned to that SHA.
-3. If the merge conflicts, the run fails, lists the conflicting files in the
-   job summary, and leaves the remote branch unchanged. Resolve it locally on a
-   branch from `main` with the same base:
-   `git merge-tree --write-tree --name-only -z --merge-base=<pinned commit> main <release commit>`
-   shows the conflicts; resolve them, record the release as the second parent,
-   update `upstream.json`, and open the PR by hand.
-4. Review the PR and CI. Merge only when green.
-5. Use the [protected Alcove release procedure](protected/release-cutover.md).
-   A merge does not deploy the release.
 
 ## Invariants checked in code
 

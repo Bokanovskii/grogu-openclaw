@@ -15,8 +15,11 @@ a change.
 | Protected HTTP API, streaming, admission, storage, and protected agents      | [`grogu/protected/`](protected/) and its [runtime runbook](protected/README.md)                                                                                  |
 | Shared client types and validators                                           | [`packages/gateway-protocol/`](../packages/gateway-protocol/) and its [package contract](../packages/gateway-protocol/README.md)                                 |
 | Protected macOS installation and fixed service helpers                       | [`grogu/deploy/protected-bootstrap-macos.sh`](deploy/protected-bootstrap-macos.sh) and the [protected deployment runbook](protected/release-entry.md#entrypoint) |
-| Host cleanup and upstream integration                                        | [Grogu maintenance](README.md)                                                                                                                                   |
+| Host cleanup                                                                 | [Grogu maintenance](README.md)                                                                                                                                   |
 | Member script worker feasibility and offline native boot prototype           | [Member script foundation](protected/member-script-foundation.md), not an enabled runtime                                                                        |
+
+This backend started from OpenClaw `v2026.10.7` (`157d8c2bc3ea2fa183afdc11088e69690bf8e64e`).
+The [OpenClaw license](../LICENSE) remains in the repository. No job syncs upstream releases.
 
 Alcove was previously named `Bokanovskii/grogu-protected`. A repository or
 product rename does not rename the installed service account or security

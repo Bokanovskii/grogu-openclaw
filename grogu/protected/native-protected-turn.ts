@@ -1085,8 +1085,6 @@ export async function runNativeProtectedTurn(options: {
     }
   };
   const journalActivity = new Map<string, ProtectedActivity>();
-  const activityOrder = new Map<string, number>();
-  let reasoningOffset = 0;
   const hostActivity = new Map<string, ProtectedActivity>();
   const activityStartedAt = new Map<string, number>();
   let started = 0;
@@ -2047,7 +2045,6 @@ export async function runNativeProtectedTurn(options: {
       }
       reasoning.push(event.text);
       hasWorkText = true;
-      reasoningOffset += event.text.length;
       turn.reasoningLength(event.text.length);
       await turn.reasoning(event.text);
     } else {
@@ -2152,9 +2149,6 @@ export async function runNativeProtectedTurn(options: {
           event.durationMs,
         );
       if (activity) {
-        if (activityOrder.size < 128 && !activityOrder.has(activity.id)) {
-          activityOrder.set(activity.id, reasoningOffset);
-        }
         if (event.status === "running") {
           activityStartedAt.set(event.callId, performance.now());
         } else {
@@ -2395,9 +2389,6 @@ export async function runNativeProtectedTurn(options: {
             label: status && status >= 400 ? `${label} (HTTP ${status})` : label,
             ...(status && status >= 400 && { detail: { httpStatus: status } }),
           };
-          if (activityOrder.size < 128) {
-            activityOrder.set(id, reasoningOffset);
-          }
           await turn.activity(activity);
           journalActivity.set(id, activity);
         }
@@ -2769,10 +2760,6 @@ export async function runNativeProtectedTurn(options: {
       const widgets = [...retainedWidgets].flatMap(([id, widget]) =>
         retainedActivity.get(id)?.failed ? [] : [widget],
       );
-      const activityOrderForJournal = activity.flatMap(({ id }) => {
-        const offset = activityOrder.get(id);
-        return offset === undefined ? [] : [{ activityId: id, reasoningOffset: offset }];
-      });
       const fallbackReason =
         continuation && answering !== selected
           ? reason === "timeout" || reason === "stall"
@@ -2834,10 +2821,6 @@ export async function runNativeProtectedTurn(options: {
           }),
           ...(modelFallback && { modelFallback }),
           ...(activity.length && { activity }),
-          ...(activityOrderForJournal.length === activity.length &&
-            activity.length && {
-              activityOrder: activityOrderForJournal,
-            }),
           ...(widgets.length && { widgets }),
           ...(retainedFiles.size && { files: [...retainedFiles.values()] }),
           ...(retainedSources.size && { sources: [...retainedSources.values()] }),

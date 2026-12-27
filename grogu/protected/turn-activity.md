@@ -10,6 +10,14 @@ title: "Turn activity and source evidence"
 
 [Protected runtime index](README.md)
 
+### Step order
+
+Live clients place each tool at the end of the work text received when its row
+first appears. Saved native turns rebuild both the work text and each position
+from the SDK journal. Tools declared together share a position and keep their
+live row order. A tool with no matching journal record stays visible without a text
+position. This also applies to older native turns when clients read them again.
+
 ### Step durations
 
 Activity items in

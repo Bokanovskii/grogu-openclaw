@@ -128,6 +128,7 @@ import {
 import { createProtectedServer } from "./server.js";
 import { protectedMaxFileBytes } from "./settings.js";
 import {
+  admitSyntheticReply,
   connectSyntheticCopilot,
   createSharingFixture,
   mockSyntheticWebPush,
@@ -9328,22 +9329,27 @@ void test("shared recipients see the same saved tool timeline as the chat owner"
   const { call, ok, id: profileId, useCanonicalTurns } = await createSharingFixture(t);
   useCanonicalTurns({
     models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
-    run: (turn) =>
-      publishSyntheticReply(turn, "Synthetic final reply", {
-        activityOrder: [{ activityId: "call_search", reasoningOffset: 12 }],
-        activity: [
-          {
-            id: "call_search",
-            kind: "search",
-            label: "Searching the web",
-            status: "done",
-            tool: "Web search",
-            finishedAt: connectorFinishedAt,
-            detail: { query: "owner private query", count: 1 },
-          },
-          ...connectorRows,
-        ],
-      }),
+    async run(turn) {
+      const publish = await admitSyntheticReply(turn);
+      await publish(
+        "Synthetic final reply",
+        {
+          activity: [
+            {
+              id: "call_search",
+              kind: "search",
+              label: "Searching the web",
+              status: "done",
+              tool: "Web search",
+              finishedAt: connectorFinishedAt,
+              detail: { query: "owner private query", count: 1 },
+            },
+            ...connectorRows,
+          ],
+        },
+        { toolInvocation: { toolCallId: "call_search", toolName: "web_search", arguments: {} } },
+      );
+    },
     async steer() {
       assert.fail("This fixture does not steer turns.");
     },
@@ -9377,7 +9383,7 @@ void test("shared recipients see the same saved tool timeline as the chat owner"
   const shared = await ok(await call("recipient", sharedRoute, {}));
   assert.ok(Value.Check(ProtectedSharedChatResponseSchema, shared));
   assert.deepEqual(ownerRead.chat.messages.at(-1)?.activityOrder, [
-    { activityId: "call_search", reasoningOffset: 12 },
+    { activityId: "call_search", reasoningOffset: 0 },
   ]);
   assert.deepEqual(shared.chat, ownerRead.chat);
 });

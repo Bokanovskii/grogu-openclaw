@@ -1786,7 +1786,6 @@ export function createProtectedChats(options: {
               | "fallbackReason"
               | "modelFallback"
               | "activity"
-              | "activityOrder"
               | "widgets"
               | "files"
             >;

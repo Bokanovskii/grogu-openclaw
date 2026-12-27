@@ -280,16 +280,41 @@ export async function projectSdkJournal(
     | { userId: string; turnId: string; unbound?: { apiCallId: string; text: string } }
     | undefined;
   const replyTurns = new Map<string, string>();
-  const notes = new Map<string, { offset: number; text: string }[]>();
-  const toolNoteCounts = new Map<string, Map<string, number>>();
+  const workByUserId = new Map<string, { text: string; positions: Map<string, number> }>();
   const toolCalls = new Map<string, Map<string, { input: unknown; result?: unknown }>>();
+  const workFor = (userId: string) => {
+    const existing = workByUserId.get(userId);
+    if (existing) {
+      return existing;
+    }
+    const work = { text: "", positions: new Map<string, number>() };
+    workByUserId.set(userId, work);
+    return work;
+  };
+  const flushReasoning = (userId: string, turnId: string | undefined) => {
+    if (!turnId) {
+      return;
+    }
+    const thought = reasoning.get(turnId)?.join("\n");
+    reasoning.delete(turnId);
+    if (thought) {
+      const work = workFor(userId);
+      work.text = work.text ? `${work.text}\n${thought}` : thought;
+    }
+  };
+  const placeTool = (userId: string, activityId: string | undefined) => {
+    if (activityId) {
+      const work = workFor(userId);
+      if (!work.positions.has(activityId)) {
+        work.positions.set(activityId, work.text.length);
+      }
+    }
+  };
   const moveReplyText = (userId: string) => {
     const reply = replyByUserId.get(userId);
     if (reply?.text.trim()) {
-      const list = notes.get(userId) ?? [];
-      const offset = reply.reasoning?.length ?? 0;
-      list.push({ offset, text: copilotWorkNote(reply.text, offset > 0 || list.length > 0) });
-      notes.set(userId, list);
+      const work = workFor(userId);
+      work.text += copilotWorkNote(reply.text, work.text.length > 0);
       reply.text = "";
       if (reply.status === "complete") {
         delete reply.status;
@@ -356,6 +381,10 @@ export async function projectSdkJournal(
       if (callId && event.type === "tool.execution_start" && !calls.has(callId)) {
         calls.set(callId, { input: event.data.arguments });
         toolCalls.set(currentUserId, calls);
+        if (event.agentId !== undefined && event.ephemeral !== true) {
+          flushReasoning(currentUserId, activeTurn?.turnId);
+          placeTool(currentUserId, callId);
+        }
       } else if (callId && event.type === "tool.execution_complete") {
         const call = calls.get(callId);
         if (call) {
@@ -547,19 +576,21 @@ export async function projectSdkJournal(
       activeTurn = undefined;
     } else if (
       currentUserId &&
-      isCopilotReplyToolStart({ ...event, data }, replyTurns.get(currentUserId))
+      isCopilotReplyToolStart(
+        { ...event, data },
+        activeTurn?.turnId ?? replyTurns.get(currentUserId),
+      )
     ) {
-      const positions = toolNoteCounts.get(currentUserId) ?? new Map<string, number>();
-      if (typeof data.toolCallId !== "string" || !positions.has(data.toolCallId)) {
+      const activityId = projectToolCallId(data.toolCallId);
+      if (!activityId || !workByUserId.get(currentUserId)?.positions.has(activityId)) {
         moveReplyText(currentUserId);
+        flushReasoning(
+          currentUserId,
+          typeof data.turnId === "string" ? data.turnId : activeTurn?.turnId,
+        );
+        placeTool(currentUserId, activityId);
         if (activeTurn) {
           activeTurn.unbound = undefined;
-        }
-      }
-      if (typeof data.toolCallId === "string") {
-        if (!positions.has(data.toolCallId)) {
-          positions.set(data.toolCallId, notes.get(currentUserId)?.length ?? 0);
-          toolNoteCounts.set(currentUserId, positions);
         }
       }
     } else if (
@@ -589,7 +620,8 @@ export async function projectSdkJournal(
               activeTurn.turnId === turnId
             ? activeTurn.userId
             : undefined;
-      const declaredTools = Array.isArray(data.toolRequests) && data.toolRequests.length > 0;
+      const requests = Array.isArray(data.toolRequests) ? data.toolRequests : [];
+      const declaredTools = requests.length > 0;
       if (!userId || !userEventByMessageId.has(userId)) {
         if (activeTurn && activeTurn.turnId === turnId && data.originatingMessageId === undefined) {
           const apiCallId = typeof data.apiCallId === "string" ? data.apiCallId : undefined;
@@ -609,56 +641,49 @@ export async function projectSdkJournal(
         }
         continue;
       }
-      if (!data.content.trim()) {
-        if (declaredTools) {
-          moveReplyText(userId);
-        }
-        continue;
-      }
-      if (turnId) {
-        replyTurns.set(userId, turnId);
-      }
-      if (userId === observedUserId) {
-        repeats?.append(data.content);
-      }
       const prior = replyByUserId.get(userId);
-      const thought = turnId ? reasoning.get(turnId)?.join("\n") : undefined;
       // A host-approved continuation owns the answer, not the work leading up to it.
       const superseded = approvedContinuation && prior ? messages.indexOf(prior) : -1;
-      if (prior && superseded === -1) {
-        recordTail(prior.id);
-        prior.text = joinCopilotAssistantText(prior.text, data.content);
-        if (thought) {
-          prior.reasoning = [prior.reasoning, thought].filter(Boolean).join("\n");
+      if (superseded !== -1 && data.content.trim()) {
+        moveReplyText(userId);
+      }
+      flushReasoning(userId, turnId);
+      if (turnId && (declaredTools || data.content.trim())) {
+        replyTurns.set(userId, turnId);
+      }
+      if (data.content.trim()) {
+        if (userId === observedUserId) {
+          repeats?.append(data.content);
         }
-      } else {
-        if (superseded !== -1) {
-          moveReplyText(userId);
-          messages.splice(superseded, 1);
+        if (prior && superseded === -1) {
+          recordTail(prior.id);
+          prior.text = joinCopilotAssistantText(prior.text, data.content);
+        } else {
+          if (superseded !== -1) {
+            messages.splice(superseded, 1);
+          }
+          const unbound = activeTurn?.unbound;
+          const reply: ProtectedMessage = {
+            ...(legacy?.native && publicImportedMessage(legacy, data.content)),
+            id: event.id,
+            role: "assistant",
+            text:
+              approvedContinuation && unbound && unbound.apiCallId === data.apiCallId
+                ? joinCopilotAssistantText(unbound.text, data.content)
+                : data.content,
+          };
+          append(reply, event.timestamp);
+          recordTail(reply.id);
+          replyByUserId.set(userId, reply);
+          replyUserByMessageId.set(reply.id, userId);
+          replyEventByMessageId.set(reply.id, event.id);
         }
-        const work = [prior?.reasoning, thought].filter(Boolean).join("\n");
-        const unbound = activeTurn?.unbound;
-        const reply: ProtectedMessage = {
-          ...(legacy?.native && publicImportedMessage(legacy, data.content)),
-          id: event.id,
-          role: "assistant",
-          text:
-            approvedContinuation && unbound && unbound.apiCallId === data.apiCallId
-              ? joinCopilotAssistantText(unbound.text, data.content)
-              : data.content,
-          ...(work ? { reasoning: work } : {}),
-        };
-        append(reply, event.timestamp);
-        recordTail(reply.id);
-        replyByUserId.set(userId, reply);
-        replyUserByMessageId.set(reply.id, userId);
-        replyEventByMessageId.set(reply.id, event.id);
       }
       if (declaredTools) {
         moveReplyText(userId);
-      }
-      if (turnId) {
-        reasoning.delete(turnId);
+        for (const request of requests) {
+          placeTool(userId, isRecord(request) ? projectToolCallId(request.toolCallId) : undefined);
+        }
       }
     } else if (event.type === "assistant.turn_end" && typeof data.turnId === "string") {
       // This ends one model iteration, not the request; failures and aborts emit it too.
@@ -694,32 +719,24 @@ export async function projectSdkJournal(
       markOutcome(data.originatingMessageId, event.id, "failed", event.timestamp);
     }
   }
-  for (const [userId, list] of notes) {
-    const reply = replyByUserId.get(userId);
-    if (!reply) {
-      continue;
+  for (const [userId, reply] of replyByUserId) {
+    // Native metadata from older hosts contains offsets into the live stream.
+    delete reply.activityOrder;
+    const work = workByUserId.get(userId);
+    if (work?.text) {
+      reply.reasoning = work.text;
     }
-    const base = reply.reasoning ?? "";
-    let merged = "";
-    let offset = 0;
-    for (const note of list) {
-      merged += base.slice(offset, note.offset) + note.text;
-      offset = note.offset;
-    }
-    reply.reasoning = merged + base.slice(offset);
-    if (reply.activityOrder) {
-      const positions = toolNoteCounts.get(userId);
-      reply.activityOrder = reply.activityOrder.map(({ activityId, reasoningOffset }) => {
-        const count = positions?.get(activityId);
-        const shift = list.reduce(
-          (length, note, index) =>
-            (count === undefined ? note.offset <= reasoningOffset : index < count)
-              ? length + note.text.length
-              : length,
-          0,
-        );
-        return { activityId, reasoningOffset: reasoningOffset + shift };
-      });
+    if (work && reply.activity?.length) {
+      const order = reply.activity
+        .flatMap(({ id: activityId }) => {
+          const reasoningOffset = work.positions.get(activityId);
+          return reasoningOffset === undefined ? [] : [{ activityId, reasoningOffset }];
+        })
+        .toSorted((a, b) => a.reasoningOffset - b.reasoningOffset)
+        .slice(0, 128);
+      if (order.length) {
+        reply.activityOrder = order;
+      }
     }
   }
   const images = new Map<string, SdkJournalImage>();

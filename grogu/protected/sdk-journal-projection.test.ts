@@ -154,32 +154,52 @@ test("joins only a whole-word overlap at an SDK message boundary", async () => {
 });
 
 test("reopened replies keep notes with their tools and only the final answer in chat", async () => {
+  const steps = ["Looking up the hours.", "Checking the exceptions."].flatMap((content, index) => {
+    const turnId = `call-${index}`;
+    const toolCallId = `tool-${index}`;
+    const events: { type: string; id: string; data: Record<string, unknown> }[] = [
+      { type: "assistant.turn_start", id: `start-${index}`, data: { turnId } },
+    ];
+    if (index === 0) {
+      events.push({
+        type: "assistant.reasoning",
+        id: "reasoning",
+        data: { turnId, content: "Rebuilt reasoning." },
+      });
+    }
+    events.push({
+      type: "assistant.message",
+      id: `note-${index}`,
+      data: {
+        turnId,
+        originatingMessageId: "u",
+        content,
+        ...(index === 0 && {
+          toolRequests: [{ toolCallId }, { toolCallId: "parallel-tool" }],
+        }),
+      },
+    });
+    if (index === 0) {
+      events.push({
+        type: "tool.execution_start",
+        id: "parallel-start",
+        data: { turnId, toolCallId: "parallel-tool" },
+      });
+    }
+    events.push(
+      { type: "tool.execution_start", id: `tool-start-${index}`, data: { turnId, toolCallId } },
+      { type: "tool.execution_complete", id: `tool-end-${index}`, data: { turnId, toolCallId } },
+      { type: "assistant.turn_end", id: `end-${index}`, data: { turnId } },
+    );
+    return events;
+  });
   const events = [
     {
       type: "user.message",
       id: "prompt",
       data: { messageId: "u", clientTurnId: "r", content: "Check the library." },
     },
-    ...["Looking up the hours.", "Checking the exceptions."].flatMap((content, index) => {
-      const turnId = `call-${index}`;
-      const toolCallId = `tool-${index}`;
-      return [
-        { type: "assistant.turn_start", id: `start-${index}`, data: { turnId } },
-        {
-          type: "assistant.message",
-          id: `note-${index}`,
-          data: {
-            turnId,
-            originatingMessageId: "u",
-            content,
-            ...(index === 0 && { toolRequests: [{ toolCallId }] }),
-          },
-        },
-        { type: "tool.execution_start", id: `tool-start-${index}`, data: { turnId, toolCallId } },
-        { type: "tool.execution_complete", id: `tool-end-${index}`, data: { turnId, toolCallId } },
-        { type: "assistant.turn_end", id: `end-${index}`, data: { turnId } },
-      ];
-    }),
+    ...steps,
     { type: "assistant.turn_start", id: "final-start", data: { turnId: "final" } },
     {
       type: "assistant.message",
@@ -214,9 +234,16 @@ test("reopened replies keep notes with their tools and only the final answer in 
             id: "note-0",
             role: "assistant",
             native: true,
+            activity: ["parallel-tool", "tool-0", "tool-1"].map((id) => ({
+              id,
+              kind: "tool",
+              label: "Tool",
+              status: "done",
+            })),
             activityOrder: [
-              { activityId: "tool-0", reasoningOffset: 0 },
-              { activityId: "tool-1", reasoningOffset: 0 },
+              { activityId: "parallel-tool", reasoningOffset: 3 },
+              { activityId: "tool-0", reasoningOffset: 3 },
+              { activityId: "tool-1", reasoningOffset: 3 },
             ],
           },
         ],
@@ -228,10 +255,11 @@ test("reopened replies keep notes with their tools and only the final answer in 
   assert.equal(result.messages[1]?.text, "The library opens at nine.");
   assert.equal(result.replyEventByMessageId.get(result.messages[1]!.id), "note-0");
 
-  const first = "Looking up the hours.\n\n";
+  const first = "Rebuilt reasoning.\n\nLooking up the hours.\n\n";
   const work = `${first}\n\nChecking the exceptions.\n\n`;
   assert.equal(result.messages[1]?.reasoning, work);
   assert.deepEqual(result.messages[1]?.activityOrder, [
+    { activityId: "parallel-tool", reasoningOffset: first.length },
     { activityId: "tool-0", reasoningOffset: first.length },
     { activityId: "tool-1", reasoningOffset: work.length },
   ]);
@@ -367,7 +395,7 @@ test("the first SDK checkpoint keeps the saved input without a failed reply", as
   ]);
 });
 
-test("a model continuation binds only its approved SDK answer to the original request", async () => {
+test("a model continuation binds only its approved SDK answer to the original request", async (t) => {
   const records = [
     {
       type: "user.message",
@@ -382,6 +410,11 @@ test("a model continuation binds only its approved SDK answer to the original re
     },
     { type: "assistant.turn_end", id: "end", data: { turnId: "0" } },
     { type: "assistant.turn_start", id: "continue", data: { turnId: "0" } },
+    {
+      type: "assistant.reasoning",
+      id: "continuation-reasoning",
+      data: { turnId: "0", content: "Now I can answer." },
+    },
     {
       type: "assistant.message",
       id: "first-chunk",
@@ -401,21 +434,42 @@ test("a model continuation binds only its approved SDK answer to the original re
     continuationOfRequestId: "request-id",
   } as const;
   const pending = await projectSdkJournal(chatId, records);
-  const projected = await projectSdkJournal(chatId, records, new Map([["answer", identity]]));
-  assert.deepEqual(projected.messages, [
-    pending.messages[0],
-    {
-      id: "answer",
-      role: "assistant",
-      text: "Found it.\n\nLuna answer",
-      reasoning: "Reading the thread.\n\n",
-      status: "complete",
-    },
-  ]);
-  assert.deepEqual(sdkJournalTailBoundary(projected, "prompt-id", "answer"), {
-    eventId: "prompt",
-    startIndex: 0,
-  });
+  const toolFirst = records.flatMap((record) =>
+    record.event.id === "first-chunk"
+      ? [
+          {
+            event: {
+              type: "tool.execution_start",
+              id: "lookup",
+              data: { turnId: "0", toolCallId: "lookup" },
+            },
+          },
+          record,
+        ]
+      : [record],
+  );
+  for (const [path, events] of [
+    ["message first", records],
+    ["tool first", toolFirst],
+  ] as const) {
+    await t.test(path, async () => {
+      const projected = await projectSdkJournal(chatId, events, new Map([["answer", identity]]));
+      assert.deepEqual(projected.messages, [
+        pending.messages[0],
+        {
+          id: "answer",
+          role: "assistant",
+          text: "Found it.\n\nLuna answer",
+          reasoning: "Reading the thread.\n\n\nNow I can answer.",
+          status: "complete",
+        },
+      ]);
+      assert.deepEqual(sdkJournalTailBoundary(projected, "prompt-id", "answer"), {
+        eventId: "prompt",
+        startIndex: 0,
+      });
+    });
+  }
 
   const wrongRequest = await projectSdkJournal(
     chatId,
@@ -576,8 +630,15 @@ test("saved steps show the same details as live, from the journal's tool input a
         id: "root",
         data: { messageId: "member", clientTurnId: "request", content: "Look" },
       },
+      { type: "assistant.turn_start", id: "turn", data: { turnId: data.turnId } },
       ...tool("read", input, { success: true, result: { content: "Page text" } }),
+      {
+        type: "assistant.reasoning",
+        id: "before",
+        data: { ...data, content: "Before the child." },
+      },
       ...tool("nested", { query: "q" }, { success: false, error: { message: "Failed" } }, "child"),
+      { type: "assistant.reasoning", id: "after", data: { ...data, content: "After the child." } },
       { type: "assistant.message", id: "answer", data: { ...data, content: "Done." } },
     ].map((event) => ({ event })),
     new Map([
@@ -593,6 +654,11 @@ test("saved steps show the same details as live, from the journal's tool input a
     ]),
   );
   const activity = result.messages.at(-1)?.activity;
+  assert.equal(result.messages.at(-1)?.reasoning, "Before the child.\nAfter the child.");
+  assert.deepEqual(result.messages.at(-1)?.activityOrder, [
+    { activityId: "read", reasoningOffset: 0 },
+    { activityId: "nested", reasoningOffset: "Before the child.".length },
+  ]);
   assert.deepEqual(
     activity?.map(({ details }) => details),
     [toolDetails(input, "Page text"), toolDetails({ query: "q" }, "Failed"), undefined],

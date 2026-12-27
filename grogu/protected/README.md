@@ -3932,7 +3932,8 @@ check when the reader is busy. It reads no message bodies or sender details.
 A text batch starts a Messages-only run after 10 quiet minutes or 30 minutes
 from the first detection, unless the automation is busy or in quiet hours.
 Any Personal Connections run that starts covers the waiting batch. Text runs
-do not change the hourly schedule for email.
+do not change the hourly schedule for email. An accepted run owns its tool
+work after the poll that queued it returns.
 
 After a restart, the check looks back up to 30 minutes, but not before the
 latest recorded run start. The hourly run remains the fallback for older

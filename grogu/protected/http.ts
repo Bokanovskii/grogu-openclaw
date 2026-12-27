@@ -136,6 +136,7 @@ import {
   DEFAULT_GITHUB_COPILOT_DOMAIN,
 } from "../../src/plugin-sdk/github-copilot-domain.js";
 import { wrapExternalContent } from "../../src/security/external-content.js";
+import { AsyncWorkScope, runOutsideAsyncWorkScope } from "../../src/shared/async-work-scope.js";
 import { createLazyRuntimeModule } from "../../src/shared/lazy-runtime.js";
 import { createPermitPool } from "../../src/shared/permit-pool.js";
 import type { ProtectedAutomationCheckDecision } from "../../src/state/protected-automation-pacing.js";
@@ -9555,8 +9556,12 @@ export function createProtectedHttp(options: {
       version: admission.definitionRevision,
       ...(textSince !== undefined && { messagesOnly: true }),
     });
+    // An accepted run outlives the request or poll that queued it.
+    const runWork = new AsyncWorkScope();
+    const startRun = (run: () => Promise<ProtectedAutomationCheckDecision | undefined>) =>
+      runOutsideAsyncWorkScope(() => runWork.track(run)).finally(() => runWork.drain());
     const completion = track(
-      (async () => {
+      startRun(async () => {
         let started = false;
         let invokedTurn = false;
         let runChatId: string | null = null;
@@ -10121,7 +10126,7 @@ export function createProtectedHttp(options: {
           activeAutomations.delete(automation.id);
           reconcileUncertainAutomationStorage();
         }
-      })(),
+      }),
     );
     const active = activeAutomations.get(automation.id);
     if (active) {

@@ -54,6 +54,7 @@ import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files
 import { onInternalDiagnosticEvent } from "../../src/infra/diagnostic-events.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
 import { fileLogTransport } from "../../src/logging/logger-file-transport.js";
+import { AsyncWorkScope, runWithTrackedCancellation } from "../../src/shared/async-work-scope.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import { runProtectedAutomationPersonalReadGrantForOwner } from "../../src/state/protected-automation-operations.js";
@@ -4460,6 +4461,7 @@ void test("member automation adds a topic and records fresh evidence by name on 
   t.mock.method(Date, "now", () => wallNow() + offset);
   const found = new Map<string, unknown>();
   const manualCheck = createDeferredCore<void>();
+  const dispatchManualTools = createDeferredCore<void>();
   const isolatedNotes = `synthetic-cursor\nLast total: 12\n${"a".repeat(17_000)}\nEnd of saved notes.`;
   const instructions = "What to check ".padEnd(16_383, "a") + ".";
   const whenToNotify = "When to notify ".padEnd(4_095, "b") + ".";
@@ -4566,14 +4568,18 @@ void test("member automation adds a topic and records fresh evidence by name on 
       assert.ok(tool && !Array.isArray(tool));
       if (found.has("member")) {
         try {
+          await dispatchManualTools.promise;
           assert.match(turn.input.text, /Last processed at 1000/u);
           assert.match(turn.input.text, /member source evidence/u);
           assert.doesNotMatch(turn.input.text, /Synthetic prior finding|Followed Research topics/u);
           const matches = (
-            await tool.execute("find-named", {
-              action: "lookup",
-              queries: ["member source evidence"],
-            })
+            await runWithTrackedCancellation(new AbortController().signal, (signal) =>
+              tool.execute(
+                "find-named",
+                { action: "lookup", queries: ["member source evidence"] },
+                signal,
+              ),
+            )
           ).details;
           assert.ok(isRecord(matches) && Array.isArray(matches.topics));
           const match: unknown = matches.topics[0];
@@ -4819,7 +4825,18 @@ void test("member automation adds a topic and records fresh evidence by name on 
       assert.equal(topic.serviceCount, 0);
       assert.equal(topic.origin, "automation");
       assert.deepEqual(topic.sessionRefs, []);
-      await ok(await invoke("owner", `/automations/${automation.id}/run`, { method: "POST" }), 202);
+      const admission = new AsyncWorkScope();
+      try {
+        await ok(
+          await admission.run(() =>
+            invoke("owner", `/automations/${automation.id}/run`, { method: "POST" }),
+          ),
+          202,
+        );
+        await admission.drain();
+      } finally {
+        dispatchManualTools.resolve();
+      }
       await manualCheck.promise;
     }
   }

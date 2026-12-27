@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { Check } from "typebox/value";
 import { ToolInputError } from "../../src/agents/tool-input-error.js";
 import { createSessionsHistoryTool } from "../../src/agents/tools/sessions-history-tool.js";
+import { AsyncWorkScope } from "../../src/shared/async-work-scope.js";
 import {
   describeInvalidRequest,
   memberToolSchema,
@@ -126,6 +127,15 @@ test("native Research refusals the model can correct are recorded as argument fa
   assert.equal(
     nativeHostToolFailureReason("sessions_send", refusal("research-check:revision")),
     "unknown",
+  );
+});
+
+test("host tools report a closed work scope as interrupted", async () => {
+  const scope = new AsyncWorkScope();
+  await scope.drain();
+  await assert.rejects(
+    scope.track(() => assert.fail("Closed scope admitted a tool")),
+    (error: unknown) => nativeHostToolFailureReason("automation_state", error) === "interrupted",
   );
 });
 

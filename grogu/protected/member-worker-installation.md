@@ -1165,7 +1165,7 @@ entering maintenance using the helper from the exact reviewed release:
 ```
 
 The helper takes the changed media from the reviewed installer's replacement
-contract and adds the pinned, [root-owned `root.img`](#recover-a-stopped-disk-that-cannot-be-mounted).
+contract and adds the pinned, [root-owned `root.img`](#recover-a-stopped-worker-disk).
 For a worker-only release that means only `worker` and `root.img`, even if the
 proof media contains seed and control images.
 With the candidate prepared and Alcove in

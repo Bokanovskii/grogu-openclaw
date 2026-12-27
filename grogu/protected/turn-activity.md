@@ -25,6 +25,11 @@ receipt under `activityDurations`, keyed by activity id. Each record holds at mo
 
 ### Step details
 
+A model's explicit completion or a qualified terminal receipt also completes
+earlier visible tool-call fragments in the same user turn. A child result or
+a later user turn does not complete unfinished parent output. Saved errors
+and interrupted replies keep their failure or interruption status.
+
 Replies link web facts and recommended items where they appear. If a page
 returns HTTP 404, the native fetch tool tells the model not to cite it. The
 same turn excludes that page from its native source cards.

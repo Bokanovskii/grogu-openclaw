@@ -1,6 +1,8 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { assertWorkflowIsolation } from "../../grogu/workflows.js";
 import { createGroguRuntimeFixture } from "../../src/agents/grogu-runtime.test-support.js";
 
@@ -40,5 +42,60 @@ describe("upstream automation quarantine", () => {
     await expect(assertWorkflowIsolation(fixture.directory)).rejects.toThrow(/locale-refresh/);
     fs.unlinkSync(path.join(active, "locale-refresh.yml"));
     await expect(assertWorkflowIsolation(fixture.directory)).resolves.toBeUndefined();
+  });
+
+  it("requires all protected fixture suites and runs each automation file once", () => {
+    const { jobs } = parse(fs.readFileSync(".github/workflows/grogu-ci.yml", "utf8"));
+    const gate = jobs["protected-owner-chat"];
+    const [requireSuites] = gate.steps;
+    const fixtureJobs = [
+      "protected-owner-chat-fixtures",
+      "protected-automation-fixtures",
+      "protected-maintenance-fixtures",
+    ];
+    expect(gate.needs).toEqual(fixtureJobs);
+    for (const job of fixtureJobs) {
+      expect(gate.if).toBe(`always() && ${jobs[job].if}`);
+      expect(jobs[job].outputs.test).toBe("${{ steps.test.outcome }}");
+      expect(requireSuites.env.TESTS_PASSED).toContain(`needs.${job}.outputs.test == 'success'`);
+    }
+    for (const [results, passed] of [
+      ["success success success", "true"],
+      ["success success success", "false"],
+      ["success success failure", "true"],
+      ["success success cancelled", "true"],
+      ["success success skipped", "true"],
+    ]) {
+      const run = () =>
+        execFileSync("bash", ["-c", requireSuites.run], {
+          env: { ...process.env, RESULTS: results, TESTS_PASSED: passed },
+          stdio: "pipe",
+        });
+      if (results === "success success success" && passed === "true") {
+        expect(run).not.toThrow();
+      } else {
+        expect(run).toThrow();
+      }
+    }
+    const selected = fixtureJobs.flatMap((job) => {
+      const { env, steps } = jobs[job];
+      const step = steps.find((candidate: { id?: string }) => candidate.id === "test");
+      return execFileSync("bash", ["-ec", `node() { printf '%s\\n' "$@"; }\n${step.run}`], {
+        env: { ...process.env, SUITE: env.SUITE },
+        encoding: "utf8",
+      })
+        .trim()
+        .split("\n")
+        .filter((arg) => arg.endsWith(".test.ts"));
+    });
+    const expected = fs
+      .readdirSync("grogu/protected")
+      .filter((file) =>
+        /^(?:(?:automation|maintain-automation|personal-mcp-scheduled|public-automation).*|owner-copilot-chat|research-lookup-reply|main-connector-tools-packaging)\.test\.ts$/u.test(
+          file,
+        ),
+      )
+      .map((file) => `grogu/protected/${file}`);
+    expect(selected.toSorted()).toEqual(expected.toSorted());
   });
 });

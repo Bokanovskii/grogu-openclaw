@@ -9,6 +9,7 @@ import { processCompletionsStream } from "../../packages/ai/src/transports/opena
 import { resolveModelAsync } from "../../src/agents/embedded-agent-runner/model.js";
 import { createWebSearchTool } from "../../src/agents/tools/web-search.js";
 import { makeZeroUsageSnapshot } from "../../src/agents/usage.js";
+import { parseDeploySettings } from "./deployment-settings.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import {
   parseRuntimeSettings,
@@ -20,6 +21,26 @@ import {
 } from "./settings.js";
 
 const serviceRoot = fileURLToPath(new URL("../..", import.meta.url));
+
+void test("deployment configuration keeps the files host separate from the app origin", () => {
+  const deployment = {
+    origin: "https://chat.example.net",
+    port: 19789,
+    accessIssuer: "https://example.cloudflareaccess.com",
+    accessAudience: "a".repeat(64),
+  };
+  const filesOrigin = "https://files.example.net";
+  assert.equal(parseDeploySettings({ ...deployment, filesOrigin }).filesOrigin, filesOrigin);
+  for (const invalid of [
+    { filesOrigin: deployment.origin },
+    { filesOrigin: `${deployment.origin}:8443` },
+    { filesOrigin: "https://credential@files.example.net" },
+    { origin: "http://chat.example.net" },
+    { origin: `${deployment.origin}/path` },
+  ]) {
+    assert.throws(() => parseDeploySettings({ ...deployment, ...invalid }));
+  }
+});
 
 void test("the delegation scope check accepts only explicit private repository denial", async () => {
   const request =

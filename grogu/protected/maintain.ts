@@ -806,6 +806,8 @@ async function main() {
       throw new Error("Missing isolated Sparky configuration.");
     }
     provider.apiKey = sparkyRef;
+    // The initial release check runs before the listener can create this directory.
+    await (await root(stateDir)).mkdir("users", { private: true });
     await configRoot.create("openclaw.json", `${JSON.stringify(config, null, 2)}\n`, {
       private: true,
       atomic: true,

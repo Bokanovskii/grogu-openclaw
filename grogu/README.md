@@ -436,6 +436,28 @@ changes a path or hash, update the pin before enabling the job. If the
 operator differs from `charlieward`, set the last argument in the plist to the
 approved login.
 
+On a fresh Apple silicon host, provision the cache tools as the approved
+operator, not as root or as the service account. Use a fresh working directory
+for the downloads. Do not replace an existing tool directory.
+
+```sh
+tools="$HOME/.local/share/grogu-runtime/tools"
+mkdir -p "$tools"
+test ! -e "$tools/node-v26.12.1" && test ! -e "$tools/pnpm-12.15.0" &&
+  curl -fsSLO https://nodejs.org/dist/v26.12.1/node-v26.12.1-darwin-arm64.tar.gz &&
+  curl -fsSLO https://nodejs.org/dist/v26.12.1/SHASUMS256.txt &&
+  grep '  node-v26.12.1-darwin-arm64.tar.gz$' SHASUMS256.txt | shasum -a 256 -c &&
+  tar -xzf node-v26.12.1-darwin-arm64.tar.gz &&
+  mv node-v26.12.1-darwin-arm64 "$tools/node-v26.12.1" &&
+  "$tools/node-v26.12.1/bin/node" \
+    "$tools/node-v26.12.1/lib/node_modules/npm/bin/npm-cli.js" \
+    install --ignore-scripts --no-package-lock --prefix "$tools/pnpm-12.15.0" \
+    @pnpm/exe.darwin-arm64@12.15.0
+```
+
+Run the preview before enabling the job. Stop if it reports a missing tool
+or a hash mismatch.
+
 ```sh
 sudo install -o root -g wheel -m 0555 grogu/deploy/host-storage-cleanup.py \
   /Library/PrivilegedHelperTools/ai.grogu.host-storage.py

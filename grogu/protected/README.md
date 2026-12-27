@@ -12,6 +12,7 @@ Find the operating guide or API contract for the task at hand.
 
 ## Access, setup, and releases
 
+- [Set up an Alcove host](setup.md): Prepare a Mac, external accounts, and the reviewed release artifacts.
 - [Runtime access and policy](runtime-access.md): Find the loopback API, Cloudflare Access, public assets, and request limits.
 - [Access invites and accounts](invites-and-accounts.md): Find invite admission and account management.
 - [Cloudflare policy helper](policy-helper.md): Install or reconcile the fixed policy helper.

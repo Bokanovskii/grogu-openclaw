@@ -167,19 +167,20 @@ bundled plugin distribution.
 bash grogu/deploy/build-protected-backend.sh "$BACKEND_SHA"
 ```
 
-Build the [entry archive](#upgrade-the-installed-entry) from the same commit
-for backend preflight. Compare the compiled modules, including bundled
-dependencies, rather than checking only the entry source filenames.
+Seal the build from the same clean checkout. Set `SEAL_DIR` to a new
+directory outside the checkout. The seal command packages the tracked source
+and built outputs. It writes `backend.tgz`, `entry.tar`, and `payload.sha256`.
 
-Initial native installation requires the built client at
-`protected-client/index.html`. Place the client build output there, not its
-source checkout. Preserve the hashed asset names.
+```sh
+bash grogu/deploy/seal-protected-backend.sh "$BACKEND_SHA" "$SEAL_DIR"
+```
 
-Before hashing the backend archive, include the complete `dist/` and required workspace
-build outputs with their matching source. Check that the archive contains
-`dist/protected-runtime-source/{manifest.json,source.bin}` and
-`dist/protected-startup-plugins/` with its manifest and four compiled plugins.
-Include `grogu-release.json` at the archive root:
+For the first native installation, pass the absolute path to the reviewed
+app's `dist` directory as the third argument. The command includes the app
+under `protected-client/` and preserves the hashed asset names. Omit that
+argument for later backend releases.
+
+The packer writes `grogu-release.json` at the archive root:
 
 ```json
 {
@@ -188,8 +189,7 @@ Include `grogu-release.json` at the archive root:
   "entry": {
     "entrySha256": "<entry.mjs SHA256 excluding the source banner>",
     "releaseSha256": "<release.mjs SHA256 excluding the source banner>"
-  },
-  "rollbackCompatibleWith": "<full installed backend commit>"
+  }
 }
 ```
 
@@ -199,8 +199,9 @@ These differ from the whole-file hashes passed to the native upgrader. Backend
 preparation rechecks the manifest pins under the deployment lock, before
 maintenance, so a separate entry change cannot slip in after preflight.
 
-Add `rollbackCompatibleWith` only when review proves compatibility with that
-exact predecessor. Record the paired-revision compatibility test and both full
+The packer does not certify rollback compatibility. An archive can include
+`rollbackCompatibleWith` only when review proves compatibility with that exact
+predecessor. Record the paired-revision compatibility test and both full
 commits in the release PR. Matching schema numbers alone do not certify recovery.
 Stored-format changes require migration and recovery qualification for the exact
 paired revisions, with documented recovery limits. If recovery needs
@@ -304,24 +305,13 @@ existing protected deployment owner. Make sure that
 `ai.grogu.protected-maintain run drain` is available. This command starts
 maintenance, so use it only during the approved adoption window.
 
-Build the separate entry artifacts from that reviewed backend source:
+On a new host, use the initial launcher from [host setup](setup.md). To inspect
+the generated files without installing them, run
+`bash grogu/deploy/protected-bootstrap-macos.sh --operator USER --render-definitions NEW_DIRECTORY`.
+Use a directory that does not yet exist. This command needs no credentials or
+sudo access.
 
-```sh
-node_modules/.bin/esbuild grogu/protected/release-entry-main.ts \
-  --bundle --platform=node --format=esm \
-  --banner:js='import { createRequire as createEntryRequire } from "node:module"; const require = createEntryRequire(import.meta.url);' \
-  --outfile=/absolute/private/entry/entry.mjs
-node_modules/.bin/esbuild grogu/protected/prepared-release-main.ts \
-  --bundle --platform=node --format=esm \
-  --banner:js='import { createRequire as createEntryRequire } from "node:module"; const require = createEntryRequire(import.meta.url);' \
-  --outfile=/absolute/private/entry/release.mjs
-COPYFILE_DISABLE=1 tar --format ustar -cf /absolute/private/entry.tar -C /absolute/private/entry entry.mjs release.mjs
-tar -tvf /absolute/private/entry.tar
-chmod 600 /absolute/private/entry.tar
-shasum -a 256 /absolute/private/entry.tar
-```
-
-Make sure that `tar -tvf` lists exactly two regular files: `entry.mjs` and `release.mjs`.
+Use `entry.tar` and its archive digest from [the backend seal command](#prepare-exact-artifacts).
 Use a private operator-owned staging directory on the protected Mac.
 Coordinate this one-time adoption with the current live deployment owner.
 The installer accepts only the reviewed predecessor helper digests:
@@ -368,24 +358,9 @@ It refuses an unsettled candidate and never clears failed runtime readiness.
 ### Upgrade the installed entry
 
 Entry code is separate from `service/`. The backend release preflight checks
-this pair before activation. Build both standalone modules from the same
-reviewed source revision as the backend archive. Preserve
-the existing two-file archive; bind the source in each module's first banner line:
-
-```sh
-source_commit='<full reviewed source commit>'
-banner="$(printf '// grogu-entry-source: %s\nimport { createRequire as createEntryRequire } from "node:module"; const require = createEntryRequire(import.meta.url);' "$source_commit")"
-node_modules/.bin/esbuild grogu/protected/release-entry-main.ts \
-  --bundle --platform=node --format=esm --banner:js="$banner" \
-  --outfile=/absolute/private/entry/entry.mjs
-node_modules/.bin/esbuild grogu/protected/prepared-release-main.ts \
-  --bundle --platform=node --format=esm --banner:js="$banner" \
-  --outfile=/absolute/private/entry/release.mjs
-COPYFILE_DISABLE=1 tar --format ustar -cf /absolute/private/entry.tar -C /absolute/private/entry entry.mjs release.mjs
-tar -tvf /absolute/private/entry.tar
-chmod 600 /absolute/private/entry.tar
-shasum -a 256 /absolute/private/entry.tar /absolute/private/entry/entry.mjs /absolute/private/entry/release.mjs
-```
+this pair before activation. Use `entry.tar` from
+[the backend seal command](#prepare-exact-artifacts) for the target revision.
+Its two modules carry the same source commit as the backend archive.
 
 The standalone modules must not load runtime files. The prepared release test
 extracts only these two modules and runs `release.mjs ready` with a local test socket.

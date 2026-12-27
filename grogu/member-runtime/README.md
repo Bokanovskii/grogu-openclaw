@@ -93,7 +93,7 @@ Requalify fresh and reopened live latency when changing the SDK pin.
 The offline guard detects RPC changes and misplaced calls, but does not measure
 SDK internals or provider latency.
 
-Use [offline preflight and a short live smoke](../protected/README.md#verification-and-release-gates)
+Use [offline preflight and a short live smoke](../protected/release-verification.md#verification-and-release-gates)
 for routine releases. Run paired latency tests only for changes to the Send path
 that can change when the worker starts the model request.
 

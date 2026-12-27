@@ -469,7 +469,7 @@ Use one virtio socket device for bounded typed host-guest requests.
 Keep Docker Engine and its socket inside the Linux guest.
 No request from the guest can select a host command, member identity, or grant.
 
-The fixed protected [deployment helpers](README.md#entrypoint) do not provision a VM.
+The fixed protected [deployment helpers](release-entry.md#entrypoint) do not provision a VM.
 Do not repurpose their service-account authority or add broad sudo rules.
 A reviewed worker installation and lifecycle operation must precede service integration.
 The worker remains separate from the protected HTTP listener and model provider.

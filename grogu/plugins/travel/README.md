@@ -32,7 +32,7 @@ not account or alert management.
 
 ## Connect the owner's account
 
-Follow [Connect Seats.aero on the protected Mac](../../protected/README.md#connect-seatsaero-on-the-protected-mac).
+Follow [Connect Seats.aero on the protected Mac](../../protected/travel-connection.md).
 Sign in with the owner's Seats.aero Pro account. Do not copy or share the
 callback URL. Settings shows whether the connection needs a new sign-in.
 

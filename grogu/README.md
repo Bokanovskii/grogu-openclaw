@@ -1236,7 +1236,7 @@ and the [Control UI guide](../docs/web/control-ui.md).
    copies. Release manifests are never certified for rollback because state
    migrations can be one-way. No routine local full backup is required.
    Protected recovery to a release without the artifact registry runs
-   [the legacy artifact restore](protected/README.md#restore-legacy-artifacts-before-a-rollback).
+   [the legacy artifact restore](protected/legacy-artifact-restore.md#restore-legacy-artifacts-before-a-rollback).
 
 ## Invariants checked in code
 

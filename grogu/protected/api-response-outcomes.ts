@@ -10,6 +10,8 @@ const requestFieldName = /^[A-Za-z][A-Za-z0-9_]{0,39}$/u;
 /** Private runtime-to-entry response metadata, stripped at the public listener. */
 export const protectedClientFailureHeader = "x-alcove-private-client-rejection";
 export const protectedApiTraceHeader = "x-alcove-private-api-trace";
+export const protectedApiRequestIdHeader = "x-alcove-private-api-request-id";
+export const protectedApiTestHeader = "x-alcove-private-api-test";
 const protectedBase = "/api/protected/v1";
 const accessBase = "/request-access/api";
 const methods = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
@@ -530,6 +532,7 @@ const failureIdentity = {
   at_ms: z.int().nonnegative(),
   trace_id: z.string().regex(idPattern).nullable(),
   count: z.int().positive(),
+  test_traffic: z.literal(1).optional(),
 };
 export const hostFailureReasons = z.enum([
   "entry_start_failed",
@@ -558,6 +561,7 @@ export const protectedFailure = z.discriminatedUnion("kind", [
     reason: z.union([z.literal("http_status"), allowed(reasons)]),
     field: z.string().regex(requestFieldName).nullable(),
     latency_ms: z.int().nonnegative(),
+    request_id: z.string().regex(idPattern).optional(),
   }),
   z
     .strictObject({
@@ -603,6 +607,8 @@ export function protectedApiFailure(
   elapsed: number,
   field?: string,
   traceId?: string,
+  requestId?: string,
+  testTraffic = false,
 ): ProtectedFailure | undefined {
   if (!isNonSuccessStatus(status)) {
     return;
@@ -623,10 +629,15 @@ export function protectedApiFailure(
     reason: protectedApiResponseReason(reason) ?? "http_status",
     field: field && requestFieldName.test(field) ? field : null,
     latency_ms: Math.max(0, Math.round(elapsed)),
+    ...(requestId && idPattern.test(requestId) && { request_id: requestId }),
+    ...(testTraffic && { test_traffic: 1 }),
   };
 }
 
-export function protectedAppFailure(encoded: string): ProtectedFailure | undefined {
+export function protectedAppFailure(
+  encoded: string,
+  testTraffic = false,
+): ProtectedFailure | undefined {
   const value = safeParseJson(Buffer.from(encoded, "base64url").toString("utf8"));
   if (!isRecord(value)) {
     return;
@@ -646,6 +657,7 @@ export function protectedAppFailure(encoded: string): ProtectedFailure | undefin
     request_id: value.requestId ?? null,
     build: value.build,
     count: value.count,
+    ...(testTraffic && { test_traffic: 1 }),
   });
   return parsed.data?.kind === "http" || parsed.data?.kind === "host" ? undefined : parsed.data;
 }

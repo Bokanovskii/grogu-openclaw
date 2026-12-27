@@ -28,14 +28,13 @@ import {
 import { resolveProtectedTelemetryDatabase } from "./telemetry-store-path.js";
 
 type FailureFields<T> = T extends ProtectedFailure ? keyof T : never;
+type FailureValue<T, K> = T extends ProtectedFailure ? (K extends keyof T ? T[K] : never) : never;
 
 type TelemetryDatabase = {
   traces: TelemetryWrite["traces"][number];
   spans: TelemetryWrite["spans"][number];
   failures: {
-    [K in FailureFields<ProtectedFailure>]:
-      | (ProtectedFailure extends infer R ? (R extends Record<K, unknown> ? R[K] : never) : never)
-      | null;
+    [K in FailureFields<ProtectedFailure>]: FailureValue<ProtectedFailure, K> | null;
   };
   events:
     | (Omit<TelemetryWrite["events"][number], "facts"> & { facts_json: string })
@@ -77,7 +76,7 @@ function openTelemetryDatabase(directory: string, create = true): DatabaseSync {
       if (version === telemetrySchemaVersion) {
         return;
       }
-      if (version !== 0 && version !== 1) {
+      if (version !== 0 && version !== 1 && version !== 2) {
         throw new Error("Unsupported protected telemetry schema version");
       }
       if (version === 0) {
@@ -135,7 +134,8 @@ function openTelemetryDatabase(directory: string, create = true): DatabaseSync {
         CREATE INDEX events_type_recent ON events(type, at_ms);
         `);
       }
-      db.exec(`
+      if (version !== 2) {
+        db.exec(`
         CREATE TABLE failures (
           failure_id TEXT PRIMARY KEY NOT NULL,
           at_ms INTEGER NOT NULL,
@@ -154,6 +154,10 @@ function openTelemetryDatabase(directory: string, create = true): DatabaseSync {
           count INTEGER NOT NULL
         ) STRICT;
         CREATE INDEX failures_recent ON failures(at_ms);
+        `);
+      }
+      db.exec(`
+        ALTER TABLE failures ADD COLUMN test_traffic INTEGER CHECK (test_traffic = 1);
         PRAGMA user_version=${telemetrySchemaVersion};
       `);
     });

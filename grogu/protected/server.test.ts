@@ -12,7 +12,9 @@ import {
   encodeProtectedClientFailure,
   protectedApiFieldHeader,
   protectedApiReasonHeader,
+  protectedApiRequestIdHeader,
   protectedApiResponseReason,
+  protectedApiTestHeader,
   protectedApiTraceHeader,
   protectedClientFailureHeader,
 } from "./api-response-outcomes.js";
@@ -81,6 +83,8 @@ void test("entry failures survive runtime downtime and are queryable without req
     origin,
     async (request) => {
       const requestPath = new URL(request.url).pathname;
+      assert.equal(request.headers.has(protectedApiTestHeader), false);
+      assert.equal(request.headers.has(protectedApiRequestIdHeader), false);
       if (request.method === "DELETE") {
         throw new Error("Synthetic private handler error.");
       }
@@ -100,6 +104,7 @@ void test("entry failures survive runtime downtime and are queryable without req
             [protectedApiReasonHeader]: "invalid_request",
             [protectedApiFieldHeader]: request.headers.get("x-test-field") ?? "",
             [protectedApiTraceHeader]: traceId,
+            [protectedApiRequestIdHeader]: traceId,
           },
         });
       }
@@ -112,7 +117,12 @@ void test("entry failures survive runtime downtime and are queryable without req
       if (requestPath === "/request-access/api/status") {
         return new Response(null, {
           status: 404,
-          headers: { [protectedApiReasonHeader]: "not_found" },
+          headers: {
+            [protectedApiReasonHeader]: "not_found",
+            ...(new URL(request.url).searchParams.has("fixture") && {
+              [protectedApiTestHeader]: "1",
+            }),
+          },
         });
       }
       return new Response(null, { status: 204 });
@@ -136,10 +146,19 @@ void test("entry failures survive runtime downtime and are queryable without req
     ["/api/protected/v1/some-private-path", "GET", 204],
     ["/api/protected/v1/me", "GET", 304],
     ["/request-access/api/status", "GET", 404],
+    ["/request-access/api/status?fixture", "GET", 404],
   ] as const) {
-    const response = await fetch(`${entryUrl}${route}`, { method, redirect: "manual" });
+    const response = await fetch(`${entryUrl}${route}`, {
+      method,
+      redirect: "manual",
+      headers: {
+        [protectedApiTestHeader]: "1",
+        [protectedApiRequestIdHeader]: traceId,
+      },
+    });
     assert.equal(response.status, status);
     assert.equal(response.headers.has(protectedApiReasonHeader), false);
+    assert.equal(response.headers.has(protectedApiTestHeader), false);
     await response.body?.cancel();
   }
   // The runtime names the rejected request field; the entry logs only a well-formed name.
@@ -151,6 +170,7 @@ void test("entry failures survive runtime downtime and are queryable without req
     assert.equal(response.status, 400);
     assert.equal(response.headers.has(protectedApiFieldHeader), false);
     assert.equal(response.headers.has(protectedApiTraceHeader), false);
+    assert.equal(response.headers.has(protectedApiRequestIdHeader), false);
     await response.body?.cancel();
   }
   const report = {
@@ -270,12 +290,25 @@ void test("entry failures survive runtime downtime and are queryable without req
     ["crash", "uncaught_error", 1, 1],
     ["http", "http_status", 1, 1],
     ["http", "invalid_request", 9, 3],
-    ["http", "not_found", 1, 1],
+    ["http", "not_found", 2, 2],
     ["http", "operation_failed", 1, 1],
     ["http", "service_maintenance", 8, 1],
     ["response", "schema_mismatch", 1, 1],
     ["stream", "schema_mismatch", 3, 1],
   ]);
+  assert.deepEqual(
+    await read(`
+      SELECT test_traffic, request_id FROM failures
+      WHERE reason = 'not_found' OR trace_id IS NOT NULL
+      ORDER BY test_traffic, request_id
+    `),
+    [
+      [null, null],
+      [null, traceId],
+      [null, traceId],
+      [1, null],
+    ],
+  );
   assert.deepEqual(
     await read(`
     SELECT f.field, t.outcome FROM failures f JOIN traces t USING (trace_id)
@@ -308,7 +341,7 @@ void test("entry failures survive runtime downtime and are queryable without req
   assert.deepEqual(
     await read(`
       SELECT name FROM telemetry_catalog
-      WHERE (name = 'failures' AND instr(fields_json, '"count"') > 0)
+      WHERE (name = 'failures' AND instr(fields_json, '"test_traffic"') > 0)
          OR (name = 'tool.call' AND instr(fields_json, '"outcome"') > 0)
       ORDER BY name
     `),

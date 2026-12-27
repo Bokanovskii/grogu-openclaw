@@ -69,6 +69,8 @@ import {
 import {
   encodeProtectedClientFailure,
   protectedApiFailure,
+  protectedApiRequestIdHeader,
+  protectedApiTestHeader,
   protectedAppFailure,
 } from "./api-response-outcomes.js";
 import {
@@ -780,9 +782,20 @@ void test("the owner test grant can read the shared model catalog but not change
   });
   const catalog = "/model-fallback?catalog=1";
   assert.deepEqual(await ok(await call("admin", catalog)), { models: [] });
-  const deniedMember = await call("recipient", catalog);
+  const deniedMember = await call("recipient", catalog, {
+    headers: { [protectedApiTestHeader]: "1" },
+  });
   assert.equal(deniedMember.status, 403);
+  assert.equal(deniedMember.headers.has(protectedApiTestHeader), false);
   assert.equal(await errorCode(deniedMember), "owner_required");
+
+  const requestId = randomUUID();
+  const refusedSend = await call("admin", "/first-turns", {
+    method: "POST",
+    body: { provider: "sparky", text: "Synthetic Send", requestId, selectedAgentId: "nonexistent" },
+  });
+  assert.equal(await errorCode(refusedSend), "agent_unavailable");
+  assert.equal(refusedSend.headers.get(protectedApiRequestIdHeader), requestId);
 
   for (const storage of ["isolated", "owner"]) {
     const headers: Record<string, string> =
@@ -796,6 +809,7 @@ void test("the owner test grant can read the shared model catalog but not change
       headers,
     });
     assert.equal(deniedWrite.status, 403);
+    assert.equal(deniedWrite.headers.get(protectedApiTestHeader), "1");
     assert.equal(await errorCode(deniedWrite), "owner_required");
   }
 });

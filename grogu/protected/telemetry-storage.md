@@ -25,12 +25,18 @@ legacy diagnostics still follow their own rules.
 
 `failures` records non-2xx HTTP replies and app-reported crashes, connection
 failures, and unreadable responses or streams. A server-issued `trace_id`
-links a Send refusal to its run when one exists. App `request_id` is a
-client-reported alias, not a trace identity. Routes and schema paths are
+links a Send refusal to its run when one exists. `request_id` is a client
+alias, not a trace identity; HTTP failures keep it when the server has parsed
+a valid Send request ID. Routes and schema paths are
 templates; error classes and build IDs are bounded. The table contains no
 messages, request bodies, identifiers extracted from routes, or member names.
-Sum `count` for occurrences. Identical unlinked HTTP failures are coalesced
-over roughly one second and keep the latest time and largest header latency.
+Sum `count` for occurrences. Report `test_traffic = 1` separately: only the
+server's admitted owner-test identity sets it. NULL includes historical and
+pre-admission failures, so it is not proof of member traffic. Schema 3 adds
+the nullable column in place without rewriting existing evidence.
+Identical HTTP failures without trace or request IDs are coalesced within
+their traffic group over roughly one second, keeping the latest time and
+largest header latency.
 App retries with the same report ID count once.
 
 `kind = 'host'` records runtime and entry startup failures, observed tunnel

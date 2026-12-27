@@ -86,8 +86,16 @@ export function createFailureHandoff(stateDir: string) {
   }
   function enqueue(row: ProtectedFailure) {
     const key =
-      row.kind === "http" && !row.trace_id
-        ? JSON.stringify([row.kind, row.method, row.route, row.status, row.reason, row.field])
+      row.kind === "http" && !row.trace_id && !row.request_id
+        ? JSON.stringify([
+            row.kind,
+            row.method,
+            row.route,
+            row.status,
+            row.reason,
+            row.field,
+            row.test_traffic,
+          ])
         : row.failure_id;
     const prior = pending.get(key);
     if (row.kind === "http" && prior?.kind === "http") {

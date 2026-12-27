@@ -678,7 +678,7 @@ export const telemetryWorkerWrite = z.strictObject({
 export type TelemetryWorkerWrite = z.infer<typeof telemetryWorkerWrite>;
 
 export const telemetryDatabaseName = "telemetry.sqlite";
-export const telemetrySchemaVersion = 2;
+export const telemetrySchemaVersion = 3;
 export const protectedTelemetryRetentionMs = 90 * 86_400_000;
 export const telemetryWorkerCommand = z.union([
   telemetryWorkerWrite,

@@ -205,6 +205,28 @@ test("the Send trace keeps tool receipts beyond the legacy limit and records an 
   assert.equal(gap.reason, "upstream_truncation");
 });
 
+test("native host dispatch records wait from the first start without marking guest calls", (t) => {
+  let now = 1_000;
+  t.mock.method(performance, "now", () => now);
+  const timing = createProtectedTurnTiming(now);
+  timing.toolCalls.retainForTrace();
+  timing.toolCalls.start("host", "sessions_list");
+  timing.toolCalls.start("guest", "web_fetch");
+  now = 3_400;
+  timing.toolCalls.start("host", "sessions_list", 10);
+  timing.toolCalls.noteHostDispatch("host", now);
+  for (const id of ["host", "guest"]) {
+    timing.toolCalls.finish(id, { status: "done" });
+  }
+  const [host, guest] = timing
+    .qualificationSpans("send")
+    .toolEvents.map((row) => telemetryEvent.parse(row));
+  assert.equal(host?.type, "tool.call");
+  assert.equal(host.facts.dispatch_wait_ms, 2_400);
+  assert.equal(guest?.type, "tool.call");
+  assert.equal(guest.facts.dispatch_wait_ms, undefined);
+});
+
 test("a live trace receives each call as it ends and the turn end sends only unwritten calls", () => {
   const timing = createProtectedTurnTiming(performance.now());
   const live: { id: string; status: string }[] = [];

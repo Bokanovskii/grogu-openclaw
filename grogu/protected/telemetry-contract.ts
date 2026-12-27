@@ -458,7 +458,11 @@ export const telemetryEvent = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     ...eventIdentity,
-    type: z.literal("tool.call").describe("Host-observed tool operation, outcome, and metadata."),
+    type: z
+      .literal("tool.call")
+      .describe(
+        "Host-observed tool operation and outcome. dispatch_wait_ms measures observed tool start to host dispatch; messages_queue_ms measures the Messages connector lease wait.",
+      ),
     schema_version: z.literal(1),
     phase: z.null(),
     reason: id.nullable(),
@@ -482,6 +486,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
         .optional(),
       duration_ms: time,
       earlier_identical_calls: time.nullable().optional(),
+      dispatch_wait_ms: time.optional(),
       ...messagesReadPhaseFacts,
       chat_search: chatSearchFacts.optional(),
       input_bytes: time.nullable(),

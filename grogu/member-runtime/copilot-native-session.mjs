@@ -892,8 +892,6 @@ function nativeFetchFailureCode(code, details, httpStatus, requestedUrl) {
   if (
     code === "ECONNRESET" ||
     code === "ECONNREFUSED" ||
-    // The SDK hides DNS, connect, and TLS handshake causes behind this fixed text.
-    matches(/^web_fetch could not retrieve this URL: a transport-level failure\b/u) ||
     matches(
       /\b(?:ECONNRESET|ECONNREFUSED|error sending request|tcp connect error|connection refused|connection reset|connection closed before message completed|network (?:is )?unreachable|no route to host|host is down|connection aborted|broken pipe|unexpected eof|http2 error|received unexpected message from connection|error writing a body to connection|error shutting down connection|close_notify)\b/iu,
     )
@@ -935,7 +933,7 @@ function mcpToolReportedReason(text) {
     ["unavailable", /\b(?:temporarily unavailable|service unavailable|try again later)\b/iu],
     [
       "invalid_arguments",
-      /^(?:invalid|unsupported) \w+|^unknown (?:field|parameter|argument|option|value)\b|\b(?:is|are) required\b|\bmust (?:be|use|include)\b|\bnot a valid\b/iu,
+      /^(?:invalid|unsupported) \w+|^unknown (?:field|parameter|argument|option|value)\b|^(?:start date cannot be after end date|end date cannot be in the past)\.|\b(?:is|are) required\b|\bmust (?:be|use|include)\b|\bnot a valid\b/iu,
     ],
   ];
   return rules.find(([, pattern]) => pattern.test(head))?.[0] ?? "tool_reported_error";

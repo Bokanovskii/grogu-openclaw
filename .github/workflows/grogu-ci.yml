@@ -115,15 +115,17 @@ jobs:
             ' "${typed[@]}"
             node scripts/run-tsgo.mjs -p .artifacts-pr-tsconfig.json --noEmit
           fi
-  # The owner Copilot chat fixture loads the protected plugins through captured plugin builds,
-  # which need the Alcove host build. It runs in its own job so the build
-  # does not consume the send-path budget. The macOS sandbox launcher is local-only; the
-  # ephemeral runner provides the isolation here.
-  protected-owner-chat:
-    if: github.event_name == 'pull_request'
+  # Keep fixture processes serial within each runner. The ephemeral runners replace the
+  # local macOS sandbox launcher; owner chat needs the host build for captured plugins.
+  protected-owner-chat-fixtures:
+    if: &protected-fixture-pr github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    steps:
+    env:
+      SUITE: chat
+    outputs: &protected-fixture-outputs
+      test: ${{ steps.test.outcome }}
+    steps: &protected-fixture-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -136,13 +138,66 @@ jobs:
           pnpm install --frozen-lockfile
       - name: Build the Alcove host
         run: node --import ./scripts/tsx.mjs scripts/build-all.mts alcoveHost
-      - name: Owner Copilot chat, protected automations, and packaged connector fixtures
+      - name: Run protected fixture suite
+        id: test
         run: |
+          case "$SUITE" in
+            chat)
+              set -- grogu/protected/owner-copilot-chat.test.ts \
+                grogu/protected/research-lookup-reply.test.ts \
+                grogu/protected/main-connector-tools-packaging.test.ts
+              ;;
+            automations)
+              set -- grogu/protected/{automation*,personal-mcp-scheduled*,public-automation*}.test.ts
+              ;;
+            maintenance)
+              set -- grogu/protected/maintain-automation*.test.ts
+              ;;
+            *)
+              echo "::error::Unknown protected fixture suite: $SUITE"
+              exit 1
+              ;;
+          esac
           node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
-            --test-concurrency=1 --test-timeout=300000 \
-            grogu/protected/owner-copilot-chat.test.ts grogu/protected/research-lookup-reply.test.ts \
-            grogu/protected/main-connector-tools-packaging.test.ts \
-            grogu/protected/{automation*,maintain-automation*,personal-mcp-scheduled*,public-automation*}.test.ts
+            --test-concurrency=1 --test-timeout=300000 "$@"
+  protected-automation-fixtures:
+    if: *protected-fixture-pr
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SUITE: automations
+    outputs: *protected-fixture-outputs
+    steps: *protected-fixture-steps
+  protected-maintenance-fixtures:
+    if: *protected-fixture-pr
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SUITE: maintenance
+    outputs: *protected-fixture-outputs
+    steps: *protected-fixture-steps
+  # The required check also needs a receipt from each test step, not just job results.
+  protected-owner-chat:
+    if: always() && github.event_name == 'pull_request'
+    needs:
+      - protected-owner-chat-fixtures
+      - protected-automation-fixtures
+      - protected-maintenance-fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every protected fixture suite
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          TESTS_PASSED: >-
+            ${{ needs.protected-owner-chat-fixtures.outputs.test == 'success' &&
+                needs.protected-automation-fixtures.outputs.test == 'success' &&
+                needs.protected-maintenance-fixtures.outputs.test == 'success' }}
+        run: |
+          if [[ "$RESULTS" != "success success success" || "$TESTS_PASSED" != "true" ]]; then
+            echo "::error::protected fixture suites did not all pass (jobs: $RESULTS; tests passed: $TESTS_PASSED)"
+            exit 1
+          fi
   # The Research ledger contract runs on every pull request.
   research-topics:
     if: github.event_name == 'pull_request'

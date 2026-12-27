@@ -24,10 +24,7 @@ import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-
 import { protectedWorkerOutcome } from "../../src/state/protected-run-details.js";
 import { setCanonicalUserPreferences } from "../../src/state/user-preferences.js";
 import { captureEnv } from "../../src/test-utils/env.js";
-import {
-  nativeAutomationAuthoringTools,
-  nativeBaseToolNames,
-} from "../member-runtime/copilot-base-tools.mjs";
+import { nativeBaseToolNames } from "../member-runtime/copilot-base-tools.mjs";
 import { ProtectedError } from "./errors.js";
 import { readProtectedTurnToolEvidence } from "./feedback-store.js";
 import { managedResearchId } from "./managed-research.js";
@@ -1617,9 +1614,7 @@ async function prepareNativeTurns(
                       ...nativeBaseToolNames(frame.model),
                       ...frame.tools.map(({ name }) => name),
                     ]
-                      .filter(
-                        (name) => name !== "view" && !nativeAutomationAuthoringTools.has(name),
-                      )
+                      .filter((name) => name !== "view" && name !== "automations_propose")
                       .map((name) => ({ name, deferLoading: name === "research_topics" })),
                   }),
                 });
@@ -4799,6 +4794,7 @@ async function prepareNativeTurns(
     assert.equal(searchDone.diagnostics.outcome, "complete");
     assert.equal(searchDone.diagnostics.issue, undefined);
     const missingTools = [
+      { name: "automations_propose", reason: "missing_from_sdk_catalog" },
       { name: "view", reason: "missing_from_sdk_catalog" },
       { name: "web_search", reason: "github_search_startup_timeout" },
     ];

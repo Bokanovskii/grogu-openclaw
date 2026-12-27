@@ -11,6 +11,33 @@ import type { TelemetryWrite } from "./telemetry-contract.js";
 import { publishHostFailure } from "./telemetry-failure-handoff.js";
 import { createProtectedTelemetryWriter } from "./telemetry-store.js";
 
+test("groups protected warm and automation action failures by redacted routes", () => {
+  const base = "/api/protected/v1";
+  for (const [requestPath, method, route] of [
+    ["/chat-warm", "POST", "/chat-warm"],
+    ...Object.entries({
+      publication: "PUT",
+      follow: "DELETE",
+      notifications: "PUT",
+      "how-to-check/history": "GET",
+      "how-to-check/restore": "POST",
+    }).map(
+      ([action, verb]) =>
+        [`/automations/private-id/${action}`, verb, `/automations/:automation/${action}`] as const,
+    ),
+    ["/automations/private-id/notifications/extra", "PUT", "/:unmatched"],
+  ] as const) {
+    const failure = protectedApiFailure(
+      `${base}${requestPath}`,
+      method,
+      503,
+      "operation_failed",
+      2,
+    );
+    assert.equal(failure && "route" in failure && failure.route, `${base}${route}`, requestPath);
+  }
+});
+
 test("commits linked evidence despite invalid siblings and gives each rejected row a receipt", async (t) => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "alcove-telemetry-"));
   const writer = createProtectedTelemetryWriter(stateDir);

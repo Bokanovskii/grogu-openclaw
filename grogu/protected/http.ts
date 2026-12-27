@@ -220,6 +220,9 @@ import {
   protectedApiTestHeader,
   protectedApiTraceHeader,
   protectedApiResponseReason,
+  protectedAutomationHowToCheckRoute,
+  protectedAutomationPublicationRoute,
+  protectedChatWarmPath,
   protectedClientFailureHeader,
 } from "./api-response-outcomes.js";
 import {
@@ -627,7 +630,6 @@ const ownerPushTestCooldownMs = 60_000;
 const inboxPreviewLimit = 4000;
 const automationStartTimeoutMs = 60_000;
 const preparedAutomationModelsTtlMs = 60_000;
-const chatWarmPath = "/chat-warm";
 const chatWarmBinding = (sessionHash: string, accountId: string | null, grantId?: string) =>
   JSON.stringify([sessionHash, accountId, grantId]);
 const ownCopilotSpareBinding = (accountId: string) => JSON.stringify([accountId]);
@@ -10220,7 +10222,7 @@ export function createProtectedHttp(options: {
     const timing = createProtectedTurnTiming(performance.now());
     const path = new URL(request.url).pathname;
     const filePage = isFilePage(path);
-    const isChatWarm = path === `${base}${chatWarmPath}` && request.method === "POST";
+    const isChatWarm = path === `${base}${protectedChatWarmPath}` && request.method === "POST";
     let warmChatId: string | null = null;
     const logChatWarmFailure = (reason: string, status: number) => {
       if (isChatWarm) {
@@ -14596,9 +14598,7 @@ export function createProtectedHttp(options: {
         }
         return json({ runs: publicResults });
       }
-      const publicAutomation = /^\/automations\/([^/]+)\/(publication|follow|notifications)$/u.exec(
-        pathname,
-      );
+      const publicAutomation = protectedAutomationPublicationRoute.exec(pathname);
       if (publicAutomation && (method === "PUT" || method === "DELETE")) {
         const automationId = publicAutomation[1]!;
         const target = publicAutomation[2];
@@ -14878,9 +14878,9 @@ export function createProtectedHttp(options: {
         const result: ProtectedAutomationResponse = { automation: record };
         return json(result);
       }
-      const methodHistory = /^\/automations\/([^/]+)\/how-to-check\/history$/u.exec(pathname);
-      if (methodHistory && method === "GET") {
-        const automationId = methodHistory[1]!;
+      const methodAction = protectedAutomationHowToCheckRoute.exec(pathname);
+      if (methodAction?.[2] === "history" && method === "GET") {
+        const automationId = methodAction[1]!;
         if (
           !automationCatalog?.capabilities.automations.list ||
           isManagedAutomation(profile.id, automationId)
@@ -14901,7 +14901,7 @@ export function createProtectedHttp(options: {
         const result: ProtectedAutomationHowToCheckHistoryResponse = { versions };
         return json(result);
       }
-      const methodRestore = /^\/automations\/([^/]+)\/how-to-check\/restore$/u.exec(pathname);
+      const methodRestore = methodAction?.[2] === "restore" ? methodAction : null;
       if ((automationMatch && method === "PATCH") || (methodRestore && method === "POST")) {
         if (!automationCatalog?.capabilities.automations.create) {
           return notFound();

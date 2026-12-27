@@ -25,6 +25,7 @@ import { computeUsageTokenTotals } from "../../src/infra/session-cost-usage-pric
 import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
+import { AsyncWorkScopeClosedError } from "../../src/shared/async-work-scope.js";
 import { sdkErrorDiagnosticPrefix } from "../../src/state/protected-feedback-contract.js";
 import {
   isConnectorReadStage,
@@ -311,7 +312,7 @@ export function nativeHostToolFailureReason(
   ) {
     return "timeout";
   }
-  if (errorClass === "AbortError") {
+  if (errorClass === "AbortError" || code === "async_work_scope_closed") {
     return "interrupted";
   }
   if (httpStatus === 429) {
@@ -365,6 +366,7 @@ function nativeHostToolFailureCode(
     error instanceof Error ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
   return (
     (tool === "file" ? alcoveFileFailureCode(code) : undefined) ??
+    (error instanceof AsyncWorkScopeClosedError ? "async_work_scope_closed" : undefined) ??
     (error instanceof MemberWorkerFailure
       ? memberWorkerAdmissionCode(error)
       : error instanceof MemberWorkerControlTimeout

@@ -16,6 +16,12 @@ const currentWorkScopeAncestry = resolveGlobalSingleton(
   () => new AsyncLocalStorage<AsyncWorkScopeFrame>(),
 );
 
+export class AsyncWorkScopeClosedError extends Error {
+  constructor() {
+    super("Async work scope is closed");
+  }
+}
+
 /** Joins cooperating descendants even when their caller returns a cached value first. */
 export class AsyncWorkScope {
   private readonly pending = new Set<Promise<unknown>>();
@@ -48,7 +54,7 @@ export class AsyncWorkScope {
   /** Enters synchronous work without inspecting or assimilating its return value. */
   run<T>(run: () => T): T {
     if (this.phase === "closed") {
-      throw new Error("Async work scope is closed");
+      throw new AsyncWorkScopeClosedError();
     }
     // Synchronous work is removed in finally and needs no promise cleanup reactions.
     const operation = createDeferredCore();
@@ -63,7 +69,7 @@ export class AsyncWorkScope {
 
   track<T>(run: () => T | Promise<T>): Promise<T> {
     if (this.phase === "closed") {
-      return Promise.reject(new Error("Async work scope is closed"));
+      return Promise.reject(new AsyncWorkScopeClosedError());
     }
     // Register before invoking without delaying received node results behind
     // a subsequent socket-close event. Async descendants inherit this exact owner.

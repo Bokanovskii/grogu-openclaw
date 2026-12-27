@@ -39,7 +39,6 @@ import { copilotWorkNote } from "../member-runtime/copilot-assistant-text.mjs";
 import {
   githubSearchToolName,
   loadPluginParameters,
-  nativeAutomationAuthoringTools,
   nativeBaseToolNames,
 } from "../member-runtime/copilot-base-tools.mjs";
 import {
@@ -2435,18 +2434,9 @@ export async function runNativeProtectedTurn(options: {
         await onEvent(event, selected);
       },
       onToolExposure(snapshots, admittedTools) {
-        const restoresAutomationPlugin = turn.loadedPlugins?.some(
-          ({ plugin }) => plugin === "automations",
-        );
         turn.noteNativeToolExposure?.(
           snapshots,
-          [
-            ...[...admittedTools].filter(
-              (name) => restoresAutomationPlugin || !nativeAutomationAuthoringTools.has(name),
-            ),
-            ...nativeBaseToolNames(model),
-            githubSearchToolName,
-          ],
+          [...admittedTools, ...nativeBaseToolNames(model), githubSearchToolName],
           searchFailure,
         );
         const dispatchCatalog = snapshots.find(({ phase }) => phase === "dispatch");

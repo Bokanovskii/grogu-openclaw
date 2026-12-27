@@ -47,29 +47,29 @@ RECOVERY_ROOT = "recovery-root.img"
 RENAME_SWAP = 0x00000002
 RENAME_EXCL = 0x00000004
 # A reviewed media transition must pin a predecessor that issues clean-stop receipts.
-MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "ac587b5a7df4baa8da1c5813f723f51530b41f3fef6315def2d3e0610eb6ae50"
+MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "664bd16edfe5ed7af4a5284e325e20b743142e174963364df14884595ccc28d1"
 DISK_BYTES = 8 * 1024**3
 DISK_FREE_FLOOR = 1024**3
 CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
+    "control.iso": "d348d16a07f03a79f95bbada6a5d2a86a804fcf3ed472d4b9acfeef1cea56695",
+    "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
+    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
+    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
+    "seed.iso": "b818f596f79effd3f46b180d8f83de1b26dcc915a091c0d50ec41820fb3653af",
+    "worker": "f644975122608a7a52400f2f0aeb9262eac6d5203d7310bf650cade6dc4d6d08",
+}
+# The guest media and native worker activate with the protected host.
+MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
+MEDIA_REPLACEMENT_FROM_PINS = {
     "control.iso": "ed9c410408cd74361a18eefe716025bcbf3e53098c9c8ded6e50e5b11f633f5b",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
     "seed.iso": "cc3cb8e00f1a108d7b1865c1df8137c423b6b3644ed26b2dec026f7cc2ebade8",
     "worker": "664bd16edfe5ed7af4a5284e325e20b743142e174963364df14884595ccc28d1",
-}
-# The guest media and native worker activate with the protected host.
-MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
-MEDIA_REPLACEMENT_FROM_PINS = {
-    "control.iso": "b1369dd30ddff3aad54235d5a416d8e1386a99dec52226dd76874988ed260fb2",
-    "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
-    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
-    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
-    "seed.iso": "0aac1ee482d54d79df81ebb515abbbc2a27a7df58c30b7bfd706f788429526ce",
-    "worker": "ac587b5a7df4baa8da1c5813f723f51530b41f3fef6315def2d3e0610eb6ae50",
 }
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"
 MEDIA_ROLLBACK_INSTALLER_SHA256 = None

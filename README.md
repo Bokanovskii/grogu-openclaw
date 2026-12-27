@@ -21,31 +21,12 @@ flowchart LR
 - Automations run on a schedule as regular chats.
 - Replies continue and save when the browser disconnects.
 
-## Develop and test
+## Get started
 
-Use Node 26.12.1 and pnpm 12.15.0. The history is large, so clone without old file contents:
-
-```sh
-git clone --filter=blob:none https://github.com/Bokanovskii/grogu-openclaw.git
-cd grogu-openclaw
-pnpm install --frozen-lockfile
-npm ci --prefix grogu/member-runtime --ignore-scripts
-```
-
-Run one focused test file:
-
-```sh
-node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test grogu/protected/agents.test.ts
-```
-
-Check the Alcove documentation:
-
-```sh
-node scripts/check-grogu-docs.mjs
-```
-
-The tests use synthetic data. They need no account and no running service.
-On macOS, [isolated HTTP verification](grogu/protected/isolated-verification.md) tests the whole API on the loopback network.
+- [Develop and test locally](grogu/development.md)
+- [Set up a self-hosted backend](grogu/protected/setup.md)
+- [Contribute to the backend](CONTRIBUTING.md)
+- [Handle security reports](SECURITY.md)
 
 ## Layout
 

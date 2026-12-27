@@ -14,7 +14,7 @@ failures even when their runs completed.
 Times are Unix milliseconds. A missing row or field is unknown, not success.
 Join run evidence on `trace_id`; a client `request_id` is not a run key. Count
 runs from `traces`, not from joined rows. Sum `failures.count` for occurrences.
-Report test traffic separately; treat unclassified traffic as unknown.
+Report test traffic (`test_traffic = 1`) separately from the rest.
 
 For recent HTTP or app failures, start with:
 

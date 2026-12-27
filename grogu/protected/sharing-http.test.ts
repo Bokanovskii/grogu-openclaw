@@ -5031,6 +5031,76 @@ void test("owner-test /me does not reconcile Research", async (t) => {
   assert.ok(admitted.has(storageProfileId), "Startup must admit the isolated storage profile.");
 });
 
+void test("owner-test Research reads and Close use the selected storage profile", async (t) => {
+  const factory = memberResearchFactory();
+  const { app, call, id, ok } = await createSharingFixture(t, async (turn) => {
+    const tool = factory.create({
+      sessionKey: turn.target.sessionKey,
+      sessionId: turn.id,
+      assertInvocationCurrent: turn.assertCurrent,
+      toolRuntimeBindings: { "research-topics": turn.researchTopics },
+    });
+    assert.ok(tool && !Array.isArray(tool));
+    await tool.execute("add-topic", {
+      action: "add",
+      id: turn.input.text,
+      title: "Synthetic Research topic",
+    });
+  });
+  for (const [member, topic] of [
+    ["admin", "owner-topic"],
+    ["development", "test-topic"],
+  ] as const) {
+    const { chat } = await ok(await call(member, "/chats", { method: "POST", body: {} }));
+    const response = await call(member, `/chats/${chat.id}/turns`, {
+      method: "POST",
+      body: { text: topic, provider: "sparky", model: "synthetic" },
+    });
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /"type":"done"/u);
+  }
+  await app.startAutomations(() => {});
+
+  const base = "/research/topics";
+  const isolated = { "x-test-login": "owner-test", "x-grogu-profile": id("development") };
+  const ownerStorage = {
+    ...isolated,
+    "x-grogu-profile": id("admin"),
+    "x-grogu-owner-storage": "owner",
+  };
+  const list = async (headers: Record<string, string>) =>
+    (await ok(await call("admin", base, { headers }))).topics.map(
+      (topic: { id: string }) => topic.id,
+    );
+  const detail = (topic: string, headers: Record<string, string>) =>
+    call("admin", `${base}/${topic}?lane=member`, { headers });
+
+  assert.deepEqual(await list(ownerStorage), ["owner-topic"]);
+  assert.equal((await ok(await detail("owner-topic", ownerStorage))).topic.id, "owner-topic");
+  await ok(await detail("test-topic", ownerStorage), 404);
+  assert.deepEqual(await list(isolated), ["test-topic"]);
+  const { topic } = await ok(await detail("test-topic", isolated));
+  assert.equal(topic.id, "test-topic");
+  await ok(await detail("owner-topic", isolated), 404);
+
+  const closed = await ok(
+    await call("admin", `${base}/test-topic/close`, {
+      method: "POST",
+      headers: isolated,
+      body: {
+        requestId: "close-test-topic",
+        expectedRevision: topic.revision,
+        lane: "member",
+        confirm: true,
+      },
+    }),
+  );
+  assert.equal(closed.outcome.topicId, "test-topic");
+  await ok(await detail("test-topic", isolated), 404);
+  assert.deepEqual(await list(isolated), []);
+  assert.deepEqual(await list(ownerStorage), ["owner-topic"]);
+});
+
 void test("scheduled Personal Connections keeps its notification decision and stages only a useful alert", async (t) => {
   let notify = false;
   const pending: unknown[] = [];

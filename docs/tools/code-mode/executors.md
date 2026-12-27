@@ -81,7 +81,7 @@ when a configured QuickJS executor is unavailable.
 
 Set `agents.entries.<agent>.tools.codeMode.executor` to override the global
 selection for one agent. An agent that omits it inherits the global choice.
-See [Code Mode configuration](/tools/code-mode/configuration) for activation
+See [Code Mode configuration](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/configuration.md) for activation
 precedence and limits.
 
 ## Understand waits and limits
@@ -114,7 +114,7 @@ setting caps total Gateway RSS. Worker overhead and host-side tool results also
 consume memory. A retained Node context can use more total host memory than a
 size-limited QuickJS snapshot. The shared limit of 64 suspended cells and
 reserved resume slots still applies; there is no separate global memory quota. See
-[Code Mode internals](/tools/code-mode/internals#run-and-snapshot-lifecycle)
+[Code Mode internals](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/internals.md#run-and-snapshot-lifecycle)
 for state ownership and retention.
 
 ## Upgrade an existing configuration
@@ -135,7 +135,7 @@ isolation. The retired `runtime` field is not a runtime alias; use
 
 ## Related
 
-- [Code Mode quickstart](/tools/code-mode/quickstart)
-- [Code Mode configuration](/tools/code-mode/configuration)
+- [Code Mode quickstart](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/quickstart.md)
+- [Code Mode configuration](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/configuration.md)
 - [Security](/gateway/security)
 - [Sandboxing](/gateway/sandboxing)

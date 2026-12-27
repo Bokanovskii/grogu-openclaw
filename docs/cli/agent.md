@@ -21,7 +21,7 @@ When `--session-id` finds an existing session in an agent's storage partition, i
 
 A completed turn exits `0`. Error, timeout, and cancellation outcomes exit `1`, after any text or JSON result is written. A received `SIGINT` or `SIGTERM` instead preserves the signal-specific exit status described below.
 
-Related: [Agent send tool](/tools/agent-send)
+Related: [Agent send tool](https://github.com/openclaw/openclaw/blob/main/docs/tools/agent-send.md)
 
 ## `agent exec`
 
@@ -41,7 +41,7 @@ With the Codex runtime, `agent exec` uses OpenClaw's shell and filesystem tools
 instead of Codex-native execution, keeping tool cleanup under the one-shot run's
 owner. Ordinary Gateway-backed Codex turns keep their native tool surface.
 
-When your tool policy enables `browser`, local browser control works without a Gateway. Explicit Gateway or node routing and sandbox restrictions still apply; see [Node browser proxy](/tools/browser/remote#node-browser-proxy-zero-config-default).
+When your tool policy enables `browser`, local browser control works without a Gateway. Explicit Gateway or node routing and sandbox restrictions still apply; see [Node browser proxy](https://github.com/openclaw/openclaw/blob/main/docs/tools/browser/remote.md#node-browser-proxy-zero-config-default).
 
 Use `--state-dir <dir>` to retain sessions and other run state. The directory must already exist and is never created or deleted by the command. A retained state directory requires exclusive ownership: exec refuses to start while a Gateway or another embedded writer owns it, then holds the state lock for the complete run. Omit `--state-dir` for isolated temporary state, or stop the Gateway first with `openclaw gateway stop`.
 
@@ -438,4 +438,4 @@ Common fields:
 ## Related
 
 - [CLI reference](/cli)
-- [Agent runtime](/concepts/agent)
+- [Agent runtime](https://github.com/openclaw/openclaw/blob/main/docs/concepts/agent.md)

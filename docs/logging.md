@@ -121,7 +121,7 @@ openclaw doctor
 ### Control UI (web)
 
 The Control UI's **Logs** tab tails the same file using `logs.tail`.
-See [Control UI](/web/control-ui) for how to open it.
+See [Control UI](https://github.com/openclaw/openclaw/blob/main/docs/web/control-ui.md) for how to open it.
 
 ### Channel-only logs
 
@@ -563,7 +563,7 @@ session/thread identifiers, titles, credentials and raw errors. Existing trace
 context may accompany the log; no trace or audit identity is created. These are
 ordinary performance logs and do not change [audit collection](/gateway/audit),
 authorization, cache behavior or deadlines. Their sanitized attributes may flow
-through an already-enabled [OpenTelemetry log exporter](/gateway/opentelemetry/privacy-and-trace-context)
+through an already-enabled [OpenTelemetry log exporter](https://github.com/openclaw/openclaw/blob/main/docs/gateway/opentelemetry/privacy-and-trace-context.md)
 even when content capture is off. Missing logs do not prove an absence of stalls.
 
 ### Lifecycle queue waits
@@ -1001,7 +1001,7 @@ stages before attributing a long turn to Gateway startup. A simultaneous
 `liveness warning` with high event-loop delay
 can explain delays across several sessions.
 
-For shorter delays, [profiler flags](/diagnostics/flags#profiler-flags) lower the
+For shorter delays, [profiler flags](https://github.com/openclaw/openclaw/blob/main/docs/diagnostics/flags.md#profiler-flags) lower the
 warning thresholds. They are not required to diagnose a multi-second startup
 stall.
 
@@ -1115,7 +1115,7 @@ Two adjacent surfaces:
   `logging.file` without raising `logging.level`. Flags are case-insensitive
   and support wildcards (`telegram.*`, `*`). Configure under `diagnostics.flags`
   or via the `OPENCLAW_DIAGNOSTICS=...` env override. Full guide:
-  [Diagnostics flags](/diagnostics/flags).
+  [Diagnostics flags](https://github.com/openclaw/openclaw/blob/main/docs/diagnostics/flags.md).
 
 For OTLP export to a collector, see [OpenTelemetry export](/gateway/opentelemetry).
 
@@ -1129,7 +1129,7 @@ For OTLP export to a collector, see [OpenTelemetry export](/gateway/opentelemetr
 ## Related
 
 - [OpenTelemetry export](/gateway/opentelemetry) — OTLP/HTTP export, metric/span catalog, privacy model
-- [Diagnostics flags](/diagnostics/flags) — targeted debug-log flags
-- [Gateway logging internals](/gateway/logging) — WS log styles, subsystem prefixes, and console capture
+- [Diagnostics flags](https://github.com/openclaw/openclaw/blob/main/docs/diagnostics/flags.md) — targeted debug-log flags
+- [Gateway logging internals](https://github.com/openclaw/openclaw/blob/main/docs/gateway/logging.md) — WS log styles, subsystem prefixes, and console capture
 - [Configuration reference](/gateway/config-observability#diagnostics) — full `diagnostics.*` field reference
 - [`openclaw logs`](/cli/logs) — tail Gateway logs over RPC from the CLI

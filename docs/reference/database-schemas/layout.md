@@ -244,7 +244,7 @@ The default archive directory is
 `<sha256>.jsonl.zst`. A database in a directory named `agent` uses its sibling
 `sessions/cold/` directory; other store layouts use `cold/` beside the database.
 These files contain authoritative history. See
-[cold transcript storage](/reference/session-management-compaction/maintenance#cold-transcript-storage)
+[cold transcript storage](https://github.com/openclaw/openclaw/blob/main/docs/reference/session-management-compaction/maintenance.md#cold-transcript-storage)
 for retention and restoration, and
 [agent schema 20](/reference/database-schemas/agent-schema-history#cold-transcript-storage)
 for the schema and update contract.
@@ -687,7 +687,7 @@ not grant admission or perform cleanup.
 
 The immutable adapter uses that same installation-sibling control database path,
 with one `immutable_installation` row instead of a package operation. The accepted
-[immutable update design](/reference/team-immutable-update-design#detect-and-adopt-an-immutable-installation)
+[immutable update design](https://github.com/openclaw/openclaw/blob/main/docs/reference/team-immutable-update-design.md#detect-and-adopt-an-immutable-installation)
 binds explicit adoption to the physical installation and current generation,
 system service and account, state/config/profile, pinned external runtime, and
 official source. Its strict version-1 descriptor is canonical adoption state;

@@ -48,7 +48,7 @@ Same-turn steering is the default. A prompt that arrives mid-run is injected int
 
 Messages from channels using durable ingress admission, including Discord and Telegram, keep separate followup turns: `collect` behaves like `followup` there. Each message owns an exclusive admission lifecycle so one source cannot commit before another rejects a combined turn. Compatible Gateway `chat.send` inputs use non-exclusive lifecycles and can still collect.
 
-For runtime-specific timing and dependency behavior, see [Steering queue](/concepts/queue-steering). For the explicit `/steer <message>` command, see [Steer](/tools/steer).
+For runtime-specific timing and dependency behavior, see [Steering queue](https://github.com/openclaw/openclaw/blob/main/docs/concepts/queue-steering.md). For the explicit `/steer <message>` command, see [Steer](https://github.com/openclaw/openclaw/blob/main/docs/tools/steer.md).
 
 Gateway input retains its authenticated operator and original scope ceiling while
 queued or delegated to a child. Collecting messages or steering an active run
@@ -205,13 +205,13 @@ does not repeat their effects.
 - Heartbeat embedded runs use the bounded `cron-nested` lane for global admission so slow background work does not block inbound replies, while their configured heartbeat session lane still serializes work for that session.
 - Additional lanes may exist (e.g. `cron`, `cron-nested`, `nested`) so background jobs can run in parallel without blocking inbound replies. Isolated cron agent turns hold a `cron` slot while their inner agent execution uses `cron-nested`. Shared non-cron `nested` flows keep their own lane behavior. These detached runs remain owned by their native runtime.
 - Ordinary sub-agent execution uses `subagent:<immediate session>`. `agents.defaults.subagents.maxConcurrent` defaults to `8` for each session; independent sessions and nested orchestrators do not share those slots. The separate `maxChildrenPerAgent` admission limit still applies. [Codex-native subagents](/plugins/codex-harness) use Codex's own scheduler.
-- [Swarm](/tools/swarm) collector children use `subagent:swarm:<schedulerGroupKey>`, capped by the group's resolved `tools.swarm.maxConcurrent` (default `32`). They do not occupy their parent's ordinary sub-agent lane. An ordinary child spawned by a collector uses that collector's own session lane. Swarm's `maxChildrenPerGroup` and `maxTotalPerGroup` remain separate admission limits. Lane diagnostics identify the swarm lane and its group key.
+- [Swarm](https://github.com/openclaw/openclaw/blob/main/docs/tools/swarm.md) collector children use `subagent:swarm:<schedulerGroupKey>`, capped by the group's resolved `tools.swarm.maxConcurrent` (default `32`). They do not occupy their parent's ordinary sub-agent lane. An ordinary child spawned by a collector uses that collector's own session lane. Swarm's `maxChildrenPerGroup` and `maxTotalPerGroup` remain separate admission limits. Lane diagnostics identify the swarm lane and its group key.
 - Per-session lanes guarantee that only one agent run touches a given session at a time.
 - No external dependencies or background worker threads; pure TypeScript + promises.
 
 ## Background work
 
-Skill Workshop reviews and plugin background completions, including [dreaming](/concepts/dreaming), share a separate budget of **three concurrent runs**. Workshop reviews use at most one slot; each plugin can use up to three available slots. This keeps maintenance work out of foreground reply capacity while bounding its total concurrency. These limits are built in and need no configuration.
+Skill Workshop reviews and plugin background completions, including [dreaming](https://github.com/openclaw/openclaw/blob/main/docs/concepts/dreaming.md), share a separate budget of **three concurrent runs**. Workshop reviews use at most one slot; each plugin can use up to three available slots. This keeps maintenance work out of foreground reply capacity while bounding its total concurrency. These limits are built in and need no configuration.
 
 Schedulers that await background work do not occupy this budget themselves. Only the dispatched work holds a slot, through completion or cancellation cleanup, so a scheduler cannot block the child it is waiting for. Cancelled queued work is removed before it starts; Gateway restart or runtime retirement prevents stale completions from starting or returning results.
 
@@ -233,8 +233,8 @@ The Control UI **System busyness** overlay and `diagnostics.lanes` report this w
 
 ## Related
 
-- [Agent loop](/concepts/agent-loop)
+- [Agent loop](https://github.com/openclaw/openclaw/blob/main/docs/concepts/agent-loop.md)
 - [Session management](/concepts/session)
-- [Steering queue](/concepts/queue-steering)
-- [Steer](/tools/steer)
-- [Retry policy](/concepts/retry)
+- [Steering queue](https://github.com/openclaw/openclaw/blob/main/docs/concepts/queue-steering.md)
+- [Steer](https://github.com/openclaw/openclaw/blob/main/docs/tools/steer.md)
+- [Retry policy](https://github.com/openclaw/openclaw/blob/main/docs/concepts/retry.md)

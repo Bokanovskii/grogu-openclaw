@@ -121,7 +121,7 @@ Proactive heartbeat behavior is opt-in:
 - **Human check-in**: create a scheduled job if you want an occasional
   lightweight "anything you need?" message, and constrain its schedule to avoid
   night-time pings in your configured local timezone (see
-  [Timezone](/concepts/timezone)).
+  [Timezone](https://github.com/openclaw/openclaw/blob/main/docs/concepts/timezone.md)).
 
 Heartbeat still handles node completion events. Host exec, CLI watchdog, ACP parent relay, immediate HTTP hooks, restart continuations, and session-state notices use ordinary session execution. A completion carrying a captured delivery route returns to that account, conversation, and thread; the monitor's configured `target`, `to`, or `accountId` cannot redirect it. Intentional `target: "none"`, direct-message restrictions, notification opt-outs, and disabled heartbeat controls still apply. Plugin normalization that would change the captured route fails closed. Ordinary scheduled heartbeats retain their configured destinations.
 
@@ -579,5 +579,5 @@ To avoid this, use `isolatedSession: true` to run heartbeats in a fresh session.
 ## Related
 
 - [Automation](/automation) - all automation mechanisms at a glance
-- [Timezone](/concepts/timezone) - how timezone affects heartbeat scheduling
+- [Timezone](https://github.com/openclaw/openclaw/blob/main/docs/concepts/timezone.md) - how timezone affects heartbeat scheduling
 - [Troubleshooting](/automation/cron-jobs#troubleshooting) - debugging automation issues

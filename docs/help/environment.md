@@ -94,13 +94,13 @@ the `openclaw` subtree are preserved.
 
 ### Gateway and authentication
 
-| Variable                                  | Purpose                                                                                                                                                                                                                  |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `OPENCLAW_GATEWAY_URL`                    | Override the remote Gateway URL used by clients.                                                                                                                                                                         |
-| `OPENCLAW_GATEWAY_PORT`                   | Override the local Gateway port.                                                                                                                                                                                         |
-| `OPENCLAW_GATEWAY_TOKEN`                  | Supply token authentication for Gateway servers and clients.                                                                                                                                                             |
-| `OPENCLAW_GATEWAY_PASSWORD`               | Supply password authentication for Gateway servers and clients.                                                                                                                                                          |
-| `OPENCLAW_MAX_PREAUTH_CONNECTIONS_PER_IP` | Cap outstanding unauthenticated WebSocket connections per resolved client IP (default `128`; positive integer). See [pre-auth connection limits](/gateway/security/rate-limiting#unauthenticated-websocket-connections). |
+| Variable                                  | Purpose                                                                                                                                                                                                                                                                        |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `OPENCLAW_GATEWAY_URL`                    | Override the remote Gateway URL used by clients.                                                                                                                                                                                                                               |
+| `OPENCLAW_GATEWAY_PORT`                   | Override the local Gateway port.                                                                                                                                                                                                                                               |
+| `OPENCLAW_GATEWAY_TOKEN`                  | Supply token authentication for Gateway servers and clients.                                                                                                                                                                                                                   |
+| `OPENCLAW_GATEWAY_PASSWORD`               | Supply password authentication for Gateway servers and clients.                                                                                                                                                                                                                |
+| `OPENCLAW_MAX_PREAUTH_CONNECTIONS_PER_IP` | Cap outstanding unauthenticated WebSocket connections per resolved client IP (default `128`; positive integer). See [pre-auth connection limits](https://github.com/openclaw/openclaw/blob/main/docs/gateway/security/rate-limiting.md#unauthenticated-websocket-connections). |
 
 ### Provider credentials
 
@@ -188,7 +188,7 @@ Use one of these trusted sources for provider credentials instead:
 
 If you previously stored provider keys or endpoint routing values only in a workspace `.env`, move them to one of the trusted sources above. Workspace `.env` can still provide ordinary project variables that are not credentials, endpoint redirects, host overrides, or `OPENCLAW_*` runtime controls.
 
-See [Workspace `.env` files](/gateway/security/secrets-and-storage#workspace-env-files) for the security rationale.
+See [Workspace `.env` files](https://github.com/openclaw/openclaw/blob/main/docs/gateway/security/secrets-and-storage.md#workspace-env-files) for the security rationale.
 
 ## Config `env` block
 
@@ -403,5 +403,5 @@ legacy prefix with `OPENCLAW_` (for example `CLAWDBOT_GATEWAY_TOKEN` to
 ## Related
 
 - [Gateway configuration](/gateway/configuration)
-- [FAQ: env vars and .env loading](/help/faq#env-vars-and-env-loading)
+- [FAQ: env vars and .env loading](https://github.com/openclaw/openclaw/blob/main/docs/help/faq.md#env-vars-and-env-loading)
 - [Models overview](/concepts/models)

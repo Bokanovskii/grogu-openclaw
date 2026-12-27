@@ -86,7 +86,7 @@ need a restart; a failed supervisor or broker launch reports the same warning.
 `--deep` and `--all` also show delivery queue warnings for dead-lettered messages
 and pressured inbound lanes. These warnings include pending, claimed, and blocked
 message counts even when a channel connection is healthy. See
-[Queue warnings](/gateway/health#queue-warnings).
+[Queue warnings](https://github.com/openclaw/openclaw/blob/main/docs/gateway/health.md#queue-warnings).
 
 Plain `openclaw status` stays on the fast read-only path and marks memory as
 `not checked` instead of unavailable when it skips memory inspection. Heavy
@@ -105,7 +105,7 @@ command. Cold device-token worker initialization happens during request preparat
 before the RPC timeout starts; connection token reads remain fresh. Compare
 `openclaw gateway call status --json` with `openclaw status --json`
 to separate the Gateway response from local report collection. Gateway
-[Prometheus RPC timings](/gateway/prometheus) exclude CLI startup and connection
+[Prometheus RPC timings](https://github.com/openclaw/openclaw/blob/main/docs/gateway/prometheus.md) exclude CLI startup and connection
 setup; a slow CLI can finish without a slow Gateway handler.
 
 When the Gateway is reachable and authorized, `status --json` uses its status

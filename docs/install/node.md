@@ -17,7 +17,7 @@ node -v
 
 `v26.12.1` or newer is the recommended default. `v24.22.1` or newer 24.x is also supported and is the LTS line used by CI. These releases reject the keys compromised in the October 2026 eMudhra incident. Node 22, 23, 25, Node 24 before 24.22.1, and Node 26 before 26.12.1 are unsupported. If Node is missing or outside this range, pick an install method below.
 
-Upgrade Node before updating OpenClaw to avoid SQLite TEXT truncation. See [Node.js compatibility](/install/node-compatibility) for the SQLite safety floors and macOS/ARMv7 support limits.
+Upgrade Node before updating OpenClaw to avoid SQLite TEXT truncation. See [Node.js compatibility](https://github.com/openclaw/openclaw/blob/main/docs/install/node-compatibility.md) for the SQLite safety floors and macOS/ARMv7 support limits.
 
 ### Update from the CLI
 

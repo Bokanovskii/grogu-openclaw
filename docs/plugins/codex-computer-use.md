@@ -26,7 +26,7 @@ successful response.
 Use this page when OpenClaw is already using the native Codex harness. For the
 runtime setup itself, see [Codex harness](/plugins/codex-harness).
 
-This is distinct from OpenClaw's built-in [node-backed computer tool](/nodes/computer-use). Use the built-in tool when the same agent contract should control a paired Mac whether the agent runs on the Gateway or another node. Use Codex Computer Use when Codex app-server should own local MCP installation, permissions, and native tool calls.
+This is distinct from OpenClaw's built-in [node-backed computer tool](https://github.com/openclaw/openclaw/blob/main/docs/nodes/computer-use.md). Use the built-in tool when the same agent contract should control a paired Mac whether the agent runs on the Gateway or another node. Use Codex Computer Use when Codex app-server should own local MCP installation, permissions, and native tool calls.
 
 ## OpenClaw.app and Peekaboo
 
@@ -36,7 +36,7 @@ app's local Accessibility and Screen Recording grants for Peekaboo's own
 automation tools. That bridge does not install or proxy Codex Computer Use, and
 Codex Computer Use does not call through the PeekabooBridge socket.
 
-Use [Peekaboo bridge](/platforms/mac/peekaboo) when you want OpenClaw.app to be
+Use [Peekaboo bridge](https://github.com/openclaw/openclaw/blob/main/docs/platforms/mac/peekaboo.md) when you want OpenClaw.app to be
 a permission-aware host for Peekaboo CLI automation. Use this page when a
 Codex-mode OpenClaw agent should have Codex's native `computer-use` MCP plugin
 available before the turn starts.
@@ -416,7 +416,7 @@ tools when available, and the specific message for the failing setup step.
 This Codex-owned Computer Use path runs on macOS, where the MCP server may need
 local OS permissions before it can inspect or control apps. (For cross-platform
 desktop control on Windows and Linux node hosts, see the
-[cua-computer fulfiller](/nodes/computer-use#windows-and-linux-experimental-direct-sdk).)
+[cua-computer fulfiller](https://github.com/openclaw/openclaw/blob/main/docs/nodes/computer-use.md#windows-and-linux-experimental-direct-sdk).)
 If OpenClaw says Computer Use is installed but the MCP server is unavailable,
 verify the Codex-side Computer Use setup first:
 
@@ -477,5 +477,5 @@ discovered local or remote marketplace.
 ## Related
 
 - [Codex harness](/plugins/codex-harness)
-- [Peekaboo bridge](/platforms/mac/peekaboo)
+- [Peekaboo bridge](https://github.com/openclaw/openclaw/blob/main/docs/platforms/mac/peekaboo.md)
 - [iOS app](/platforms/ios)

@@ -54,7 +54,7 @@ updates:
 
   # Docker base images
   - package-ecosystem: docker
-    directory: /
+    directory: /grogu/member-runtime
     schedule:
       interval: weekly
     cooldown:

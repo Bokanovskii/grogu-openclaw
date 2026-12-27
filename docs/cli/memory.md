@@ -31,8 +31,8 @@ dreaming consolidation sidecar:
   Memory Core's sidecar index and print a notice saying so (on stderr with
   `--json`).
 
-Related: [Memory](/concepts/memory) concept, [Dreaming](/concepts/dreaming),
-[Memory config reference](/reference/memory-config), [Memory Wiki](/plugins/memory-wiki),
+Related: [Memory](https://github.com/openclaw/openclaw/blob/main/docs/concepts/memory.md) concept, [Dreaming](https://github.com/openclaw/openclaw/blob/main/docs/concepts/dreaming.md),
+[Memory config reference](/reference/memory-config), [Memory Wiki](https://github.com/openclaw/openclaw/blob/main/docs/plugins/memory-wiki.md),
 [wiki](/cli/wiki), [Plugins](/tools/plugin).
 
 ## JSON availability
@@ -76,7 +76,7 @@ server, model, capability, and endpoint diagnostics.
 If the `Dreaming` line stays `off` even with `dreaming.enabled: true`, or
 scheduled sweeps never seem to run, the managed dreaming cron depends on the
 default agent's heartbeat firing to trigger reconciliation. See
-[Dreaming](/concepts/dreaming) for scheduling details.
+[Dreaming](https://github.com/openclaw/openclaw/blob/main/docs/concepts/dreaming.md) for scheduling details.
 
 Status also lists any extra search paths from `memory.search.extraPaths`.
 Storage diagnostics show the shared agent database file, WAL, reusable free pages,
@@ -167,7 +167,7 @@ transcripts, and other durable agent state. Never delete it or its `-wal`,
 `-shm`, or `-journal` sidecars to reset a memory index. Use `memory index --force`
 to rebuild, or [`memory reset`](/cli/memory#memory-reset) to clear the derived index and
 embedding cache; see
-[Safe index recovery](/concepts/memory-builtin#safe-index-recovery).
+[Safe index recovery](https://github.com/openclaw/openclaw/blob/main/docs/concepts/memory-builtin.md#safe-index-recovery).
 </Warning>
 
 ## `memory reset`
@@ -200,7 +200,7 @@ openclaw memory index --agent main
 ```
 
 Reset does not shrink the database file or restore data already lost by deleting
-it. To reclaim disk space, follow [disk-space recovery](/concepts/memory-builtin#reclaim-disk-space)
+it. To reclaim disk space, follow [disk-space recovery](https://github.com/openclaw/openclaw/blob/main/docs/concepts/memory-builtin.md#reclaim-disk-space)
 before rebuilding. It is not a privacy purge: use [`memory forget`](/cli/memory#memory-forget) to remove
 tracked memory derived from selected sessions and prevent re-ingestion.
 
@@ -229,7 +229,7 @@ alongside stale search results, and clears them after a fresh search.
 
 Remove identifiable memory artifacts derived from selected sessions and record
 those sessions as forgotten in one agent's store. See
-[Memory provenance and deletion](/concepts/memory-provenance) for the
+[Memory provenance and deletion](https://github.com/openclaw/openclaw/blob/main/docs/concepts/memory-provenance.md) for the
 relationship between lineage, admission policy, and deletion coverage.
 
 <Warning>
@@ -600,7 +600,7 @@ Scheduled defaults (`plugins.entries.memory-core.config.dreaming`):
 }
 ```
 
-Full key list and phase details: [Dreaming](/concepts/dreaming),
+Full key list and phase details: [Dreaming](https://github.com/openclaw/openclaw/blob/main/docs/concepts/dreaming.md),
 [Memory config reference](/reference/memory-config#dreaming).
 
 ## SecretRef gateway dependency
@@ -613,4 +613,4 @@ unavailable, the command fails fast. This requires a gateway supporting the
 ## Related
 
 - [CLI reference](/cli)
-- [Memory overview](/concepts/memory)
+- [Memory overview](https://github.com/openclaw/openclaw/blob/main/docs/concepts/memory.md)

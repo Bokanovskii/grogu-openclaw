@@ -103,8 +103,8 @@ owner and requester before effects. Worktree creation also carries
 `expectedRepoIdentity` as the captured repository directory's `device:inode`.
 These fields identify the intended owner and target; they grant no permission.
 See [worktree request and result contracts](/concepts/managed-worktrees#gateway-methods),
-[channel pairing](/gateway/protocol/rpc-system-and-channels#channel-dm-pairing),
-and [approval snapshots](/gateway/protocol/rpc-devices-nodes-and-approvals#approval-families).
+[channel pairing](https://github.com/openclaw/openclaw/blob/main/docs/gateway/protocol/rpc-system-and-channels.md#channel-dm-pairing),
+and [approval snapshots](https://github.com/openclaw/openclaw/blob/main/docs/gateway/protocol/rpc-devices-nodes-and-approvals.md#approval-families).
 
 ### Refusals and uncertain outcomes
 

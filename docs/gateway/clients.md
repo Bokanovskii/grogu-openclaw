@@ -353,5 +353,5 @@ before each upgrade.
 
 - [Gateway protocol](/gateway/protocol)
 - [Embedding OpenClaw](/gateway/embedding)
-- [Gateway RPC reference](/reference/rpc)
+- [Gateway RPC reference](https://github.com/openclaw/openclaw/blob/main/docs/reference/rpc.md)
 - [Gateway integrations for external apps](/gateway/external-apps)

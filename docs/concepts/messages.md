@@ -126,7 +126,7 @@ Messages with separate durable ingress admission, including Discord and Telegram
 
 The queue uses a built-in 500ms debounce for steer, followup, and collect batching. `messages.queue.cap` defaults to 20 queued messages, and `messages.queue.drop` defaults to `summarize` (`old` and `new` are also available). Configure per-channel overrides via `messages.queue.byChannel` and `messages.queue.debounceMsByChannel`.
 
-Details: [Command queue](/concepts/queue) and [Steering queue](/concepts/queue-steering).
+Details: [Command queue](/concepts/queue) and [Steering queue](https://github.com/openclaw/openclaw/blob/main/docs/concepts/queue-steering.md).
 
 ## Channel run ownership
 
@@ -147,7 +147,7 @@ Block streaming sends partial replies as the model produces text blocks; chunkin
 - `agents.defaults.humanDelay` (human-like pause between block replies)
 - Channel overrides: `*.streaming.block.enabled` and `*.streaming.block.coalesce` on bundled channels; stale flat keys are migrated by `openclaw doctor --fix`. Block streaming is off unless explicitly enabled, on every channel including Telegram. QQ Bot is the exception: it has no `streaming.block` keys and streams block replies unless `channels.qqbot.streaming.mode` is `"off"`.
 
-Details: [Streaming + chunking](/concepts/streaming).
+Details: [Streaming + chunking](https://github.com/openclaw/openclaw/blob/main/docs/concepts/streaming.md).
 
 ## Reasoning visibility and tokens
 
@@ -155,7 +155,7 @@ Details: [Streaming + chunking](/concepts/streaming).
 - Reasoning content still counts toward token usage when the model produces it.
 - Telegram supports streaming reasoning into a transient draft bubble that is deleted after final delivery; use `/reasoning on` for persistent reasoning output.
 
-Details: [Thinking + reasoning directives](/tools/thinking) and [Token use](/reference/token-use).
+Details: [Thinking + reasoning directives](https://github.com/openclaw/openclaw/blob/main/docs/tools/thinking.md) and [Token use](https://github.com/openclaw/openclaw/blob/main/docs/reference/token-use.md).
 
 ## Prefixes, threading, and replies
 
@@ -179,13 +179,13 @@ Defaults live under `agents.defaults.silentReply.group`; `surfaces.<id>.silentRe
 
 Generic internal runner failures stay quiet for optional turns that have not shown visible output, including groups explicitly configured to allow silence. Required turns still receive an error. Classified recovery guidance, such as missing-auth, rate-limit, or overload notices, remains deliverable, and visible progress receives a failure outcome rather than being left unfinished. Direct chats show compact failure copy by default; raw runner details show only when `/verbose full` is enabled.
 
-Reply requirements come from admission, not model control tokens. Confirmed delivery or still-owned delivery prevents duplicate recovery; see [Reply shaping](/concepts/agent-loop#reply-shaping).
+Reply requirements come from admission, not model control tokens. Confirmed delivery or still-owned delivery prevents duplicate recovery; see [Reply shaping](https://github.com/openclaw/openclaw/blob/main/docs/concepts/agent-loop.md#reply-shaping).
 
 ## Related
 
 - [Channel inbound API](/plugins/sdk-channel-inbound) - receive orchestration and acknowledgment policy
 - [Channel outbound API](/plugins/sdk-channel-outbound) - durable sends and delivery receipts
-- [Streaming](/concepts/streaming) - real-time message delivery
-- [Retry](/concepts/retry) - message delivery retry behavior
+- [Streaming](https://github.com/openclaw/openclaw/blob/main/docs/concepts/streaming.md) - real-time message delivery
+- [Retry](https://github.com/openclaw/openclaw/blob/main/docs/concepts/retry.md) - message delivery retry behavior
 - [Queue](/concepts/queue) - message processing queue
 - [Channels](/channels) - messaging platform integrations

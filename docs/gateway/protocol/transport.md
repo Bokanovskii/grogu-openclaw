@@ -38,7 +38,7 @@ that supervise the Gateway as a child process, see
 - First frame **must** be a `connect` request.
 - The default budget allows 128 outstanding unauthenticated connections per
   resolved client IP. Successful authentication or closure releases the slot.
-  See [pre-auth connection limits](/gateway/security/rate-limiting#unauthenticated-websocket-connections)
+  See [pre-auth connection limits](https://github.com/openclaw/openclaw/blob/main/docs/gateway/security/rate-limiting.md#unauthenticated-websocket-connections)
   for shared-NAT behavior and the environment override.
 - Pre-connect frames are capped at 64 KiB (`MAX_PREAUTH_PAYLOAD_BYTES`). After
   handshake, follow `hello-ok.policy.maxPayload` and

@@ -47,7 +47,7 @@ cleanup. It releases those resources after the invocation's actual work
 settles, even when a cleanup warning has already reported a timeout. Forced
 process exit can still interrupt asynchronous disposal. Caller-owned programs
 and Gateway startup do not become executable CLI owners merely by calling a CLI
-helper; see [retained SDK contracts](/plugins/sdk-migration/compatibility-policy#retained-helper-contracts).
+helper; see [retained SDK contracts](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/compatibility-policy.md#retained-helper-contracts).
 
 `api.registerCli(registrar, opts?)` accepts two kinds of command metadata:
 

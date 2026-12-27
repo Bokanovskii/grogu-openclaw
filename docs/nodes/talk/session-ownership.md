@@ -21,7 +21,7 @@ discovering providers, so missing ownership returns its setup error promptly.
 
 Omitting `sessionKey` selects the same owned main session as a bare `main` key;
 both enforce sharing, incognito, and operator-role restrictions. Main aliases
-honor `session.scope` and the configured [main session](/concepts/main-session) key. A shared fixed store retains
+honor `session.scope` and the configured [main session](https://github.com/openclaw/openclaw/blob/main/docs/concepts/main-session.md) key. A shared fixed store retains
 its recorded owner for unqualified keys, and conflicting explicit ownership is rejected
 even when a main alias becomes `global`. If routing or access changes during
 startup, creation fails rather than switching sessions; retry the request.

@@ -138,7 +138,7 @@ calling these helpers. `clearAccountEntryFields` additionally accepts `channelId
 to select prepared metadata, or an explicit policy without `channelId`.
 
 Declare the rule in
-[`channelAccountKeyPolicies`](/plugins/manifest/surfaces#channelaccountkeypolicies-reference)
+[`channelAccountKeyPolicies`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#channelaccountkeypolicies-reference)
 so generic channel readers and writers receive the same policy. Deletion reruns
 the selector on the proposed remaining map and refuses a deletion that would
 activate a colliding row. Creation with `allowMissing: true` rejects reserved

@@ -337,7 +337,7 @@ A successful installation or `openclaw doctor --fix` does not verify native Code
 For OpenAI API models, configure an API-key auth profile.
 Explicitly select `agentRuntime.id: "openclaw"` for the models you use.
 API-key access uses OpenAI Platform billing, separate from a ChatGPT/Codex subscription.
-See [OpenAI setup](/providers/openai/setup) and [runtime selection](/providers/openai/runtimes#implicit-agent-runtime).
+See [OpenAI setup](https://github.com/openclaw/openclaw/blob/main/docs/providers/openai/setup.md) and [runtime selection](/providers/openai/runtimes#implicit-agent-runtime).
 
 With `--node-only`, `install-cli.sh` stops after provisioning Node into `<prefix>/tools/node-v<version>` and updating the `<prefix>/tools/node` alias. It skips Git, OpenClaw installation, onboarding, and Gateway service work. This mode refuses musl Linux and FreeBSD. Update their system Node packages manually.
 
@@ -609,4 +609,4 @@ Use non-interactive flags/env vars for predictable runs.
 
 - [Install overview](/install)
 - [Updating](/install/updating)
-- [Uninstall](/install/uninstall)
+- [Uninstall](https://github.com/openclaw/openclaw/blob/main/docs/install/uninstall.md)

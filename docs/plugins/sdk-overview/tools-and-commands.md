@@ -98,7 +98,7 @@ Structured `surfaces` may include `openclaw_main`, `codex_app_server`,
 `cli_backend`, `acp_backend`, or `subagent`. `pi_main` remains a deprecated alias
 for `openclaw_main`; the compatibility registry deprecated it on 2026-07-25 with
 a `removeAfter` date of 2026-10-01 (see the
-[removal timeline](/plugins/sdk-migration/removal-timeline)). Omit `surfaces` for
+[removal timeline](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removal-timeline.md)). Omit `surfaces` for
 intentional all-surface guidance. Do
 not pass an empty `surfaces` array; it is rejected so accidental scope loss does
 not become global prompt text.

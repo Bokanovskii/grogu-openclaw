@@ -60,4 +60,4 @@ session but does not identify an active OpenClaw run or its original caller
 permissions, so ordinary channel text cannot claim that question. See
 [Ask user](/tools/ask-user).
 
-See also: [Control UI URLs](/web/urls), [Devices](/cli/devices), [Gateway CLI](/cli/gateway), [MCP CLI](/cli/mcp), and [ACP CLI](/cli/acp).
+See also: [Control UI URLs](https://github.com/openclaw/openclaw/blob/main/docs/web/urls.md), [Devices](/cli/devices), [Gateway CLI](/cli/gateway), [MCP CLI](/cli/mcp), and [ACP CLI](/cli/acp).

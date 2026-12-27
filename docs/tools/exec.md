@@ -46,7 +46,7 @@ Applies to gateway, sandbox, and node `system.run` execution. `timeoutSeconds: 0
 Codex foreground `node_exec` inherits this budget, including per-agent defaults,
 instead of the ordinary dynamic-tool timeout. Node transport waits remain bounded
 even when the command timer is disabled; Stop and turn cancellation still apply.
-See [Codex timeouts](/plugins/codex-harness-reference/timeouts).
+See [Codex timeouts](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-reference/timeouts.md).
 </ParamField>
 
 <ParamField path="pty" type="boolean" default="false">
@@ -92,7 +92,7 @@ Notes:
 - Sandboxed exec excludes that identity unless `agents.entries.<id>.tools.github.allowInSandbox: true`. This agent-only opt-in supports Docker and Podman, including role-required sandboxes: the profile is mounted read-only at `/openclaw/github`, and commands receive its managed token and Git author. Effective shared scope refuses injection with a warning; security audit warns for every opt-in. See [sandbox GitHub identity](/gateway/config-tools/github-identity#sandbox-opt-in).
 - Secret egress sets `NODE_USE_ENV_PROXY=1` so supported Node.js global `fetch` clients honor the process-scoped proxy. It does not use `NODE_OPTIONS`.
 - For channel-origin runs, OpenClaw also exposes a narrow sender/chat identity JSON payload in `OPENCLAW_CHANNEL_CONTEXT` when the channel provided those ids.
-- Capable nodes receive channel/subagent routing context separately from custom environment overrides and inject the fixed markers themselves. See [node execution context](/nodes/node-exec#channel-and-subagent-context) for capability negotiation and mixed-version behavior.
+- Capable nodes receive channel/subagent routing context separately from custom environment overrides and inject the fixed markers themselves. See [node execution context](https://github.com/openclaw/openclaw/blob/main/docs/nodes/node-exec.md#channel-and-subagent-context) for capability negotiation and mixed-version behavior.
 - `exec` cannot run `openclaw channels login` or `/approve` shell commands: `openclaw channels login` is an interactive channel-auth flow, and `/approve` needs to go through the approval command handler, not a shell. Run channel login in a terminal on the gateway host, or use a channel-specific login agent tool when one exists (for example `whatsapp_login`).
 - Important: sandboxing is **off by default**. If sandboxing is off, implicit `host=auto` resolves to `gateway`. Explicit `host=sandbox` still fails closed instead of silently running on the gateway host. Enable sandboxing or use `host=gateway` with approvals.
 - Python script preflight checks for common shell-syntax mistakes only inspect files inside the effective `workdir` boundary. If a script path resolves outside `workdir`, the file check is skipped. JavaScript source is left to Node, which returns its normal diagnostics and exit code; statements before a runtime error may already have executed. Separate restrictions on ambiguous Python/Node interpreter commands still apply. Preflight skips entirely when `host=gateway` and the effective policy is `security=full` with `ask=off`.
@@ -148,7 +148,7 @@ Example:
 | `auto`      | `allowlist` | `on-miss` | Allowlist/safe-bin matches run directly; eligible misses receive an `allow`, `deny`, or `ask` verdict from the native reviewer. |
 | `full`      | `full`      | `off`     | No ordinary policy prompts; see [strict inline eval](#inline-eval-strictinlineeval).                                            |
 
-Use `/exec ask=always` with a message to require human approval for that run. It does not persist to later messages. Use [session permission modes](/gateway/permission-modes) for session-wide policy.
+Use `/exec ask=always` with a message to require human approval for that run. It does not persist to later messages. Use [session permission modes](https://github.com/openclaw/openclaw/blob/main/docs/gateway/permission-modes.md) for session-wide policy.
 
 Auto-review approval is single-use. The reviewer returns `allow`, `deny`, or `ask`: `allow` runs a low- or medium-risk command once. `deny` returns a reason to the agent, which must choose a materially safer alternative or ask the user rather than work around the denial. `ask` requests human approval. Commands containing reviewer-directed text are denied back to the agent so it can rewrite the command. They do not directly escalate to human approval. Reviewer failures, timeouts, and invalid responses also ask a human. On the gateway, three consecutive reviewer denials for a session escalate the third command to human approval. A reviewer allowance or resolved human approval resets the count.
 
@@ -181,7 +181,7 @@ Configured `tools.exec.mode: "full"` alone does not skip this check. Gateway exe
 - A full-permission session keeps effective security `full` and ask `off`.
 - Elevated-full execution is permitted and both the exec policy and host approvals allow `full`/`off`.
 
-These paths skip the approval owner that detects strict inline evaluation. Tightening a full session's ask mode restores that evaluation, even when the session still bypasses host approval-file floors. See [Session permission modes](/gateway/permission-modes) and [Elevated mode](/tools/elevated).
+These paths skip the approval owner that detects strict inline evaluation. Tightening a full session's ask mode restores that evaluation, even when the session still bypasses host approval-file floors. See [Session permission modes](https://github.com/openclaw/openclaw/blob/main/docs/gateway/permission-modes.md) and [Elevated mode](/tools/elevated).
 
 For ordinary configured full/off execution without prompts for these forms, leave `strictInlineEval` unset or set it to `false`. `askFallback: "full"` does not satisfy strict inline-eval approval when detection runs.
 
@@ -235,7 +235,7 @@ Example:
 
 `/exec` is only honored for **authorized senders** through channel allowlists/pairing and access groups. Access-group enforcement is always on. It does not write config. Authorized external channel senders may persist placement defaults. Internal gateway/webchat clients need `operator.admin` to do so. Turn-scoped `security` and `ask` do not require that persistence permission.
 
-A standalone `/exec security=deny` acknowledges the run-only setting but starts no agent run and does not affect the next message. Use [session permission modes](/gateway/permission-modes) to keep a policy across messages.
+A standalone `/exec security=deny` acknowledges the run-only setting but starts no agent run and does not affect the next message. Use [session permission modes](https://github.com/openclaw/openclaw/blob/main/docs/gateway/permission-modes.md) to keep a policy across messages.
 
 The `execSecurity` and `execAsk` fields in `sessions.patch` and `sessions.patchMany` were retired in 2026.8.1. They remain in the protocol v4 wire schema, but requests containing either field (including `null`) are rejected with `INVALID_REQUEST` and replacement guidance. Set `permissionMode` (`read-only`, `guarded`, `workspace`, or `full`) for session-wide policy, or use `/exec` with a message for a single run.
 
@@ -352,5 +352,5 @@ Notes:
 - [Background Process](/gateway/background-process) — long-running exec and process tool
 - [Security](/gateway/security) — tool policy and elevated access
 - [Code Mode](/tools/code-mode) — a runtime where the model writes a program that calls the hidden tool catalog
-- [`apply_patch`](/tools/apply-patch) — apply a structured edit instead of shelling out
-- [Tokenjuice](/tools/tokenjuice) — compacting large command output
+- [`apply_patch`](https://github.com/openclaw/openclaw/blob/main/docs/tools/apply-patch.md) — apply a structured edit instead of shelling out
+- [Tokenjuice](https://github.com/openclaw/openclaw/blob/main/docs/tools/tokenjuice.md) — compacting large command output

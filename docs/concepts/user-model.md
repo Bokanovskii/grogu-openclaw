@@ -72,7 +72,7 @@ workspace-root `USER.md` remains shared regardless of the workspace directory's 
 Codex connections without a managed inference relay use shared workspace
 preferences only: they omit the selected personal overlay because native thread
 instructions can be inherited by child agents. Managed relay connections retain
-parent-only personal-profile delivery. See [Codex workspace bootstrap files](/plugins/codex-harness-reference/workspace-bootstrap-files#skills-persona-and-memory-without-a-managed-relay).
+parent-only personal-profile delivery. See [Codex workspace bootstrap files](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-reference/workspace-bootstrap-files.md#skills-persona-and-memory-without-a-managed-relay).
 
 Files are refreshed on later turns. Reassigning the session changes personal
 context on the next new turn, not the running turn. Another participant can steer
@@ -123,7 +123,7 @@ The Control UI labels this presence **Shared owner** in the People sidebar, acti
 
 On macOS, an owner without a saved avatar uses the Gateway host account's user picture. Uploading an avatar in **Settings → Profile → Identity** overrides that default. The picture stays a local, process-cached default rather than a saved profile upload. Restart the Gateway after changing it in macOS. This applies only to the shared owner profile, not to people signed in with their own identities. Unavailable pictures fall back to initials.
 
-GitHub-backed sign-in is supported through Cloudflare Access and Tailscale Serve. For Cloudflare Access, the Gateway accepts identity enrichment only after successful `trusted-proxy` authentication with the standard Access email header and a required Access assertion header. It calls the Access identity endpoint and requires the returned email to match the authenticated proxy principal. The account ID comes from the GitHub identity provider, or from an explicitly configured [trusted OIDC claim](/gateway/cloudflare-access#verified-github-credit-through-oidc). It then resolves the canonical GitHub login from that numeric account ID. For Tailscale Serve, the Gateway resolves the verified GitHub-backed Tailscale login through GitHub. Both paths record the immutable numeric account ID plus the current canonical login.
+GitHub-backed sign-in is supported through Cloudflare Access and Tailscale Serve. For Cloudflare Access, the Gateway accepts identity enrichment only after successful `trusted-proxy` authentication with the standard Access email header and a required Access assertion header. It calls the Access identity endpoint and requires the returned email to match the authenticated proxy principal. The account ID comes from the GitHub identity provider, or from an explicitly configured [trusted OIDC claim](https://github.com/openclaw/openclaw/blob/main/docs/gateway/cloudflare-access.md#verified-github-credit-through-oidc). It then resolves the canonical GitHub login from that numeric account ID. For Tailscale Serve, the Gateway resolves the verified GitHub-backed Tailscale login through GitHub. Both paths record the immutable numeric account ID plus the current canonical login.
 
 OIDC without a trusted GitHub claim keeps email-only sign-in and any existing linked identity. Trusted OIDC enrichment preserves an existing email profile's role and saved co-author preference; conflicting identities require explicit administrator linking rather than an automatic merge or email reassignment.
 
@@ -378,14 +378,14 @@ Keep the superseded entry next to its replacement so the current directive is un
 
 ## Choose the right file
 
-| Information                                                                      | Store it in                                    |
-| -------------------------------------------------------------------------------- | ---------------------------------------------- |
-| Stable preference or communication style                                         | `USER.md`                                      |
-| Relationship or active-project fact that changes how the user should be assisted | `USER.md`                                      |
-| Durable non-profile fact, decision, or lesson                                    | `MEMORY.md`                                    |
-| Detailed observation or running context                                          | `memory/YYYY-MM-DD.md`                         |
-| Event-conditioned future action                                                  | [Standing intents](/concepts/standing-intents) |
-| Exact-time or recurring action                                                   | [Scheduled task](/automation/cron-jobs)        |
+| Information                                                                      | Store it in                                                                                          |
+| -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Stable preference or communication style                                         | `USER.md`                                                                                            |
+| Relationship or active-project fact that changes how the user should be assisted | `USER.md`                                                                                            |
+| Durable non-profile fact, decision, or lesson                                    | `MEMORY.md`                                                                                          |
+| Detailed observation or running context                                          | `memory/YYYY-MM-DD.md`                                                                               |
+| Event-conditioned future action                                                  | [Standing intents](https://github.com/openclaw/openclaw/blob/main/docs/concepts/standing-intents.md) |
+| Exact-time or recurring action                                                   | [Scheduled task](/automation/cron-jobs)                                                              |
 
 ## Keep it compact
 
@@ -396,13 +396,13 @@ When `USER.md` approaches the cap:
 1. Remove stale superseded entries (keep the replacement next to the old entry so the current directive stays unambiguous).
 2. Move durable facts and lessons that do not change how you should be assisted into `MEMORY.md`.
 3. Move detailed observations and running project context into daily `memory/YYYY-MM-DD.md` files.
-4. Use [standing intents](/concepts/standing-intents) for event-conditioned future actions, so the trigger stays injected without the full detail.
+4. Use [standing intents](https://github.com/openclaw/openclaw/blob/main/docs/concepts/standing-intents.md) for event-conditioned future actions, so the trigger stays injected without the full detail.
 
-`MEMORY.md` is injected with the workspace bootstrap under the normal per-file budget in eligible private sessions — subagent, cron, group, and channel sessions omit root memory, and memory without trusted provenance is filtered out (see [Memory provenance](/concepts/memory-provenance)). Daily memory files are retrieved on demand, so detail moved to daily memory stays reachable without spending the always-injected `USER.md` budget. When the fixed cap limits `USER.md`, `openclaw doctor` names the cap and recommends compacting the file. If the shared total budget also limits injection, Doctor keeps the advice to reduce total bootstrap content or tune `bootstrapTotalMaxChars`.
+`MEMORY.md` is injected with the workspace bootstrap under the normal per-file budget in eligible private sessions — subagent, cron, group, and channel sessions omit root memory, and memory without trusted provenance is filtered out (see [Memory provenance](https://github.com/openclaw/openclaw/blob/main/docs/concepts/memory-provenance.md)). Daily memory files are retrieved on demand, so detail moved to daily memory stays reachable without spending the always-injected `USER.md` budget. When the fixed cap limits `USER.md`, `openclaw doctor` names the cap and recommends compacting the file. If the shared total budget also limits injection, Doctor keeps the advice to reduce total bootstrap content or tune `bootstrapTotalMaxChars`.
 
 ## Related
 
-- [Memory overview](/concepts/memory)
-- [Memory architecture](/concepts/memory-architecture)
-- [Standing intents](/concepts/standing-intents)
+- [Memory overview](https://github.com/openclaw/openclaw/blob/main/docs/concepts/memory.md)
+- [Memory architecture](https://github.com/openclaw/openclaw/blob/main/docs/concepts/memory-architecture.md)
+- [Standing intents](https://github.com/openclaw/openclaw/blob/main/docs/concepts/standing-intents.md)
 - [Agent workspace](/concepts/agent-workspace)

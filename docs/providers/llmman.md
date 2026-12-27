@@ -889,7 +889,7 @@ container, or service account.
   </Accordion>
 
   <Accordion title="Memory embeddings">
-    llmman serves `/v1/embeddings` for GGUF embedding models, so [memory search](/concepts/memory) can use it through the generic `openai-compatible` embedding provider:
+    llmman serves `/v1/embeddings` for GGUF embedding models, so [memory search](https://github.com/openclaw/openclaw/blob/main/docs/concepts/memory.md) can use it through the generic `openai-compatible` embedding provider:
 
     ```bash
     llmman pull embeddinggemma
@@ -1012,7 +1012,7 @@ container, or service account.
 </AccordionGroup>
 
 <Note>
-More help: [Troubleshooting](/help/troubleshooting) and [FAQ](/help/faq).
+More help: [Troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/help/troubleshooting.md) and [FAQ](https://github.com/openclaw/openclaw/blob/main/docs/help/faq.md).
 </Note>
 
 ## Related

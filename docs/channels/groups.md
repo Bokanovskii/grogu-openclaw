@@ -81,8 +81,8 @@ existing channel configuration, preserving its credentials and allowlists:
 The setting uses each channel's existing configuration scopes; account-scoped
 configuration uses the corresponding paths under `accounts.<id>` where supported.
 For a narrower change, set the option on an existing allowed channel entry. See
-the [Discord example](/channels/discord/access-control#bot-created-threads) and
-[Slack example](/channels/slack/access-control#bot-created-threads).
+the [Discord example](https://github.com/openclaw/openclaw/blob/main/docs/channels/discord/access-control.md#bot-created-threads) and
+[Slack example](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/access-control.md#bot-created-threads).
 
 | Channel         | Configuration scopes                | Thread ownership evidence                                                           |
 | --------------- | ----------------------------------- | ----------------------------------------------------------------------------------- |
@@ -111,11 +111,11 @@ its reply.
 The transport must deliver unmentioned messages before OpenClaw can apply the
 policy:
 
-- Discord needs [Message Content Intent](/channels/discord/setup#quick-setup)
+- Discord needs [Message Content Intent](https://github.com/openclaw/openclaw/blob/main/docs/channels/discord/setup.md#quick-setup)
   enabled in both the Developer Portal and the OpenClaw account configuration.
 - Microsoft Teams needs the [`ChannelMessage.Read.Group` RSC permission](/channels/msteams/access-control#mentions-in-bot-created-threads).
-- Slack needs channel membership and the matching [`message.channels` or `message.groups` event subscription](/channels/slack/manifest-and-scopes#manifest-and-scope-checklist).
-- Telegram needs [privacy mode disabled or group-admin status](/channels/telegram/setup#privacy-mode-and-group-visibility).
+- Slack needs channel membership and the matching [`message.channels` or `message.groups` event subscription](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/manifest-and-scopes.md#manifest-and-scope-checklist).
+- Telegram needs [privacy mode disabled or group-admin status](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/setup.md#privacy-mode-and-group-visibility).
 
 The current Google Chat interaction webhook does not provide ordinary unmentioned
 space messages or thread-owner metadata, so it does not expose this option.
@@ -200,9 +200,9 @@ By default OpenClaw keeps context as received: allowlists decide who can trigger
 
 Set it per channel (`channels.<channel>.contextVisibility`), per account (`channels.<channel>.accounts.<accountId>.contextVisibility`), or globally (`channels.defaults.contextVisibility`). Channels that fetch supplemental context (Discord, Feishu, iMessage, Matrix, Mattermost, Microsoft Teams, QQBot, Signal, Slack, Telegram, WhatsApp) apply the policy when building inbound context; unknown policy combinations fail closed and omit the context.
 
-These modes filter channel-supplied supplemental context only. Tool policy and the owner-only tool inventory are still selected from the current turn's originating requester, not every sender represented in the prompt. See [Requester-scoped controls and prompt context](/gateway/security/hardened-baseline#requester-scoped-controls-and-prompt-context).
+These modes filter channel-supplied supplemental context only. Tool policy and the owner-only tool inventory are still selected from the current turn's originating requester, not every sender represented in the prompt. See [Requester-scoped controls and prompt context](https://github.com/openclaw/openclaw/blob/main/docs/gateway/security/hardened-baseline.md#requester-scoped-controls-and-prompt-context).
 
-![Group message flow](/images/groups-flow.svg)
+![Group message flow](https://github.com/openclaw/openclaw/blob/main/docs/images/groups-flow.svg)
 
 If you want...
 
@@ -214,7 +214,7 @@ If you want...
 | Only you can trigger in groups               | `groupPolicy: "allowlist"`, `groupAllowFrom: ["+1555..."]` |
 | Reuse one trusted sender set across channels | `groupAllowFrom: ["accessGroup:operators"]`                |
 
-For reusable sender allowlists, see [Access groups](/channels/access-groups).
+For reusable sender allowlists, see [Access groups](https://github.com/openclaw/openclaw/blob/main/docs/channels/access-groups.md).
 
 ## Session keys
 
@@ -261,7 +261,7 @@ This gives you one agent "brain" (shared workspace + memory), but two execution 
 - **Groups**: sandbox + restricted tools
 
 <Note>
-If you need truly separate workspaces/personas ("personal" and "public" must never mix), use a second agent + bindings. See [Multi-Agent Routing](/concepts/multi-agent).
+If you need truly separate workspaces/personas ("personal" and "public" must never mix), use a second agent + bindings. See [Multi-Agent Routing](https://github.com/openclaw/openclaw/blob/main/docs/concepts/multi-agent.md).
 </Note>
 
 <Tabs>
@@ -317,7 +317,7 @@ If you need truly separate workspaces/personas ("personal" and "public" must nev
 
 Related:
 
-- Configuration keys and defaults: [Gateway configuration](/gateway/config-agents/sandbox#agentsdefaultssandbox)
+- Configuration keys and defaults: [Gateway configuration](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-agents/sandbox.md#agentsdefaultssandbox)
 - Debugging why a tool is blocked: [Sandbox vs Tool Policy vs Elevated](/gateway/sandbox-vs-tool-policy-vs-elevated)
 - Bind mounts details: [Sandboxing](/gateway/sandboxing#multiple-folders-for-one-agent)
 
@@ -694,8 +694,8 @@ The agent system prompt includes a group intro on the first turn of a new group 
 <a id="whatsapp-system-prompts" />
 <a id="whatsapp-specifics" />
 
-- [Broadcast groups](/channels/broadcast-groups)
-- [Channel routing](/channels/channel-routing)
-- [Group messages](/channels/group-messages) — WhatsApp-only behavior (history injection, mention handling details)
+- [Broadcast groups](https://github.com/openclaw/openclaw/blob/main/docs/channels/broadcast-groups.md)
+- [Channel routing](https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md)
+- [Group messages](https://github.com/openclaw/openclaw/blob/main/docs/channels/group-messages.md) — WhatsApp-only behavior (history injection, mention handling details)
 - [Pairing](/channels/pairing)
 - [WhatsApp](/channels/whatsapp#system-prompts) — canonical WhatsApp system prompt rules, including group and direct prompt resolution, wildcard behavior, and account override semantics

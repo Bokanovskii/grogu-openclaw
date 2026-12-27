@@ -152,8 +152,8 @@ In `"non-main"` mode, group/channel keys are _not_ main. Use the main session ke
 
 ## Related
 
-- [Session permission modes](/gateway/permission-modes) -- session roots and escalation reviewers
+- [Session permission modes](https://github.com/openclaw/openclaw/blob/main/docs/gateway/permission-modes.md) -- session roots and escalation reviewers
 - [Sandboxing](/gateway/sandboxing) -- full sandbox reference (modes, scopes, backends, images)
-- [Multi-Agent Sandbox & Tools](/tools/multi-agent-sandbox-tools) -- per-agent overrides and precedence
+- [Multi-Agent Sandbox & Tools](https://github.com/openclaw/openclaw/blob/main/docs/tools/multi-agent-sandbox-tools.md) -- per-agent overrides and precedence
 - [Elevated Mode](/tools/elevated)
-- [OpenShell](/gateway/openshell) — a managed sandbox backend that runs the sandbox layer over SSH
+- [OpenShell](https://github.com/openclaw/openclaw/blob/main/docs/gateway/openshell.md) — a managed sandbox backend that runs the sandbox layer over SSH

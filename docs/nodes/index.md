@@ -19,56 +19,56 @@ to the same node-host command surface used by `openclaw node run`. Do not start 
 second CLI node on that Mac; the app runs the matching CLI node-host runtime as
 an internal worker and remains the sole Gateway connection and node identity.
 The app's **Instances** UI shows each device under a friendly hardware name; see
-[Device model database](/reference/device-models) for how Apple model
+[Device model database](https://github.com/openclaw/openclaw/blob/main/docs/reference/device-models.md) for how Apple model
 identifiers are vendored and mapped.
 
 Nodes are **peripherals**, not gateways: they don't run the gateway service, and channel messages (Telegram, WhatsApp, etc.) land on the gateway, not on nodes.
 
-Troubleshooting runbook: [/nodes/troubleshooting](/nodes/troubleshooting)
+Troubleshooting runbook: [/nodes/troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/nodes/troubleshooting.md)
 
 ## Node pages
 
 Set up a node:
 
-- [Node pairing and status](/nodes/pairing-and-status) - Approve a node, read its status and host stats, and upgrade a fleet in order.
+- [Node pairing and status](https://github.com/openclaw/openclaw/blob/main/docs/nodes/pairing-and-status.md) - Approve a node, read its status and host stats, and upgrade a fleet in order.
 - [Run a node host](/nodes/node-host) - Foreground, service, SSH-tunnel, and headless hosts, their identity state, and system commands.
 
 Give a node work:
 
-- [Run commands on a node](/nodes/node-exec) - Allowlist commands, point exec at a node, invoke raw RPC, and bind a target.
-- [Node-hosted MCP servers and skills](/nodes/mcp-and-skills) - Publish MCP tools, skills, and local model inference from the node machine.
-- [Host OpenClaw sessions on a node](/nodes/session-hosting) - Worker session hosting, device placement, capacity, and container isolation.
-- [Node session catalogs](/nodes/session-catalogs) - Codex, Claude, OpenCode, and Pi sessions discovered on the Gateway and paired nodes.
-- [Node file transfers](/nodes/file-transfers) - Terminal uploads and the File Transfer plugin's directory listing, fetch, and write tools.
+- [Run commands on a node](https://github.com/openclaw/openclaw/blob/main/docs/nodes/node-exec.md) - Allowlist commands, point exec at a node, invoke raw RPC, and bind a target.
+- [Node-hosted MCP servers and skills](https://github.com/openclaw/openclaw/blob/main/docs/nodes/mcp-and-skills.md) - Publish MCP tools, skills, and local model inference from the node machine.
+- [Host OpenClaw sessions on a node](https://github.com/openclaw/openclaw/blob/main/docs/nodes/session-hosting.md) - Worker session hosting, device placement, capacity, and container isolation.
+- [Node session catalogs](https://github.com/openclaw/openclaw/blob/main/docs/nodes/session-catalogs.md) - Codex, Claude, OpenCode, and Pi sessions discovered on the Gateway and paired nodes.
+- [Node file transfers](https://github.com/openclaw/openclaw/blob/main/docs/nodes/file-transfers.md) - Terminal uploads and the File Transfer plugin's directory listing, fetch, and write tools.
 
 Govern and invoke device capabilities:
 
-- [Node command policy](/nodes/command-policy) - Platform default allowlists, dangerous-command opt-ins, and the `gateway.nodes` config.
-- [Node device commands](/nodes/device-commands) - Widget panel, camera, screen recording, location, SMS, and device data helpers.
+- [Node command policy](https://github.com/openclaw/openclaw/blob/main/docs/nodes/command-policy.md) - Platform default allowlists, dangerous-command opt-ins, and the `gateway.nodes` config.
+- [Node device commands](https://github.com/openclaw/openclaw/blob/main/docs/nodes/device-commands.md) - Widget panel, camera, screen recording, location, SMS, and device data helpers.
 
 Node capabilities in depth:
 
-- [Active computer presence](/nodes/presence) - Which Mac the Gateway treats as active, and where node alerts land.
-- [Camera capture](/nodes/camera) - Per-platform photo and clip limits and the capture pipeline.
-- [Computer use](/nodes/computer-use) - Desktop control on a paired node, and the gates around it.
-- [Location command](/nodes/location-command) - Full parameter and response shape for `location.get`.
+- [Active computer presence](https://github.com/openclaw/openclaw/blob/main/docs/nodes/presence.md) - Which Mac the Gateway treats as active, and where node alerts land.
+- [Camera capture](https://github.com/openclaw/openclaw/blob/main/docs/nodes/camera.md) - Per-platform photo and clip limits and the capture pipeline.
+- [Computer use](https://github.com/openclaw/openclaw/blob/main/docs/nodes/computer-use.md) - Desktop control on a paired node, and the gates around it.
+- [Location command](https://github.com/openclaw/openclaw/blob/main/docs/nodes/location-command.md) - Full parameter and response shape for `location.get`.
 - [Talk mode](/nodes/talk) - Live voice conversation on a node.
 - [Voice wake](/nodes/voicewake) - Wake-word capture on a node.
 - [Media understanding](/nodes/media-understanding) - How the agent reads node-captured media.
-- [Media playback](/nodes/media-playback) - Playing audio and video through a node.
-- [Image and media support](/nodes/images) - Image formats and attachment handling.
+- [Media playback](https://github.com/openclaw/openclaw/blob/main/docs/nodes/media-playback.md) - Playing audio and video through a node.
+- [Image and media support](https://github.com/openclaw/openclaw/blob/main/docs/nodes/images.md) - Image formats and attachment handling.
 - [Audio and voice notes](/nodes/audio) - Audio capture and voice-note handling.
-- [Node troubleshooting](/nodes/troubleshooting) - Pairing, foreground, permission, and tool failures.
+- [Node troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/nodes/troubleshooting.md) - Pairing, foreground, permission, and tool failures.
 - [`openclaw nodes`](/cli/nodes) - CLI reference for listing, inspecting, and managing nodes.
 
 ## Where each section moved
 
 Every anchor this page used to publish still resolves here. Each entry below carries the original anchor and links to its new home.
 
-**[Node pairing and status](/nodes/pairing-and-status)**
+**[Node pairing and status](https://github.com/openclaw/openclaw/blob/main/docs/nodes/pairing-and-status.md)**
 
-- <a id="pairing-%2B-status" /><a id="pairing-+-status" />[Pairing + status](/nodes/pairing-and-status#pairing-+-status)
-- <a id="version-skew-and-upgrade-order" />[Version skew and upgrade order](/nodes/pairing-and-status#version-skew-and-upgrade-order)
+- <a id="pairing-%2B-status" /><a id="pairing-+-status" />[Pairing + status](https://github.com/openclaw/openclaw/blob/main/docs/nodes/pairing-and-status.md#pairing-+-status)
+- <a id="version-skew-and-upgrade-order" />[Version skew and upgrade order](https://github.com/openclaw/openclaw/blob/main/docs/nodes/pairing-and-status.md#version-skew-and-upgrade-order)
 
 **[Run a node host](/nodes/node-host)**
 
@@ -84,48 +84,48 @@ Every anchor this page used to publish still resolves here. Each entry below car
 - <a id="headless-node-host-(cross-platform)" /><a id="headless-node-host-cross-platform" />[Headless node host (cross-platform)](/nodes/node-host#headless-node-host-cross-platform)
 - <a id="mac-node-mode" />[Mac node mode](/nodes/node-host#mac-node-mode)
 
-**[Node-hosted MCP servers and skills](/nodes/mcp-and-skills)**
+**[Node-hosted MCP servers and skills](https://github.com/openclaw/openclaw/blob/main/docs/nodes/mcp-and-skills.md)**
 
-- <a id="node-hosted-mcp-servers" />[Node-hosted MCP servers](/nodes/mcp-and-skills#node-hosted-mcp-servers)
-- <a id="node-hosted-skills" />[Node-hosted skills](/nodes/mcp-and-skills#node-hosted-skills)
-- <a id="local-model-inference" />[Local model inference](/nodes/mcp-and-skills#local-model-inference)
+- <a id="node-hosted-mcp-servers" />[Node-hosted MCP servers](https://github.com/openclaw/openclaw/blob/main/docs/nodes/mcp-and-skills.md#node-hosted-mcp-servers)
+- <a id="node-hosted-skills" />[Node-hosted skills](https://github.com/openclaw/openclaw/blob/main/docs/nodes/mcp-and-skills.md#node-hosted-skills)
+- <a id="local-model-inference" />[Local model inference](https://github.com/openclaw/openclaw/blob/main/docs/nodes/mcp-and-skills.md#local-model-inference)
 
-**[Run commands on a node](/nodes/node-exec)**
+**[Run commands on a node](https://github.com/openclaw/openclaw/blob/main/docs/nodes/node-exec.md)**
 
-- <a id="allowlist-the-commands" />[Allowlist the commands](/nodes/node-exec#allowlist-the-commands)
-- <a id="point-exec-at-the-node" />[Point exec at the node](/nodes/node-exec#point-exec-at-the-node)
-- <a id="invoking-commands" />[Invoking commands](/nodes/node-exec#invoking-commands)
-- <a id="exec-node-binding" />[Exec node binding](/nodes/node-exec#exec-node-binding)
+- <a id="allowlist-the-commands" />[Allowlist the commands](https://github.com/openclaw/openclaw/blob/main/docs/nodes/node-exec.md#allowlist-the-commands)
+- <a id="point-exec-at-the-node" />[Point exec at the node](https://github.com/openclaw/openclaw/blob/main/docs/nodes/node-exec.md#point-exec-at-the-node)
+- <a id="invoking-commands" />[Invoking commands](https://github.com/openclaw/openclaw/blob/main/docs/nodes/node-exec.md#invoking-commands)
+- <a id="exec-node-binding" />[Exec node binding](https://github.com/openclaw/openclaw/blob/main/docs/nodes/node-exec.md#exec-node-binding)
 
-**[Node session catalogs](/nodes/session-catalogs)**
+**[Node session catalogs](https://github.com/openclaw/openclaw/blob/main/docs/nodes/session-catalogs.md)**
 
-- <a id="codex-sessions-and-transcripts" />[Codex sessions and transcripts](/nodes/session-catalogs#codex-sessions-and-transcripts)
-- <a id="claude-sessions-and-transcripts" />[Claude sessions and transcripts](/nodes/session-catalogs#claude-sessions-and-transcripts)
-- <a id="opencode-and-pi-sessions" />[OpenCode and Pi sessions](/nodes/session-catalogs#opencode-and-pi-sessions)
+- <a id="codex-sessions-and-transcripts" />[Codex sessions and transcripts](https://github.com/openclaw/openclaw/blob/main/docs/nodes/session-catalogs.md#codex-sessions-and-transcripts)
+- <a id="claude-sessions-and-transcripts" />[Claude sessions and transcripts](https://github.com/openclaw/openclaw/blob/main/docs/nodes/session-catalogs.md#claude-sessions-and-transcripts)
+- <a id="opencode-and-pi-sessions" />[OpenCode and Pi sessions](https://github.com/openclaw/openclaw/blob/main/docs/nodes/session-catalogs.md#opencode-and-pi-sessions)
 
-- <a id="openclaw-sessions-and-transcripts" />[OpenClaw sessions and transcripts](/nodes/session-catalogs#openclaw-sessions-and-transcripts)
+- <a id="openclaw-sessions-and-transcripts" />[OpenClaw sessions and transcripts](https://github.com/openclaw/openclaw/blob/main/docs/nodes/session-catalogs.md#openclaw-sessions-and-transcripts)
 
-**[Host OpenClaw sessions on a node](/nodes/session-hosting)**
+**[Host OpenClaw sessions on a node](https://github.com/openclaw/openclaw/blob/main/docs/nodes/session-hosting.md)**
 
-- <a id="host-openclaw-sessions" />[Host OpenClaw sessions](/nodes/session-hosting#host-openclaw-sessions)
-- <a id="isolate-hosted-worker-sessions-in-containers" />[Isolate hosted worker sessions in containers](/nodes/session-hosting#isolate-hosted-worker-sessions-in-containers)
+- <a id="host-openclaw-sessions" />[Host OpenClaw sessions](https://github.com/openclaw/openclaw/blob/main/docs/nodes/session-hosting.md#host-openclaw-sessions)
+- <a id="isolate-hosted-worker-sessions-in-containers" />[Isolate hosted worker sessions in containers](https://github.com/openclaw/openclaw/blob/main/docs/nodes/session-hosting.md#isolate-hosted-worker-sessions-in-containers)
 
-**[Node file transfers](/nodes/file-transfers)**
+**[Node file transfers](https://github.com/openclaw/openclaw/blob/main/docs/nodes/file-transfers.md)**
 
-- <a id="terminal-file-uploads" />[Terminal file uploads](/nodes/file-transfers#terminal-file-uploads)
-- <a id="agent-file-transfers" />[Agent file transfers](/nodes/file-transfers#agent-file-transfers)
+- <a id="terminal-file-uploads" />[Terminal file uploads](https://github.com/openclaw/openclaw/blob/main/docs/nodes/file-transfers.md#terminal-file-uploads)
+- <a id="agent-file-transfers" />[Agent file transfers](https://github.com/openclaw/openclaw/blob/main/docs/nodes/file-transfers.md#agent-file-transfers)
 
-**[Node command policy](/nodes/command-policy)**
+**[Node command policy](https://github.com/openclaw/openclaw/blob/main/docs/nodes/command-policy.md)**
 
-- <a id="command-policy" />[Command policy](/nodes/command-policy#command-policy)
-- <a id="config-(openclaw.json)" /><a id="config-openclaw-json" />[Config (`openclaw.json`)](/nodes/command-policy#config-openclaw-json)
-- <a id="permissions-map" />[Permissions map](/nodes/command-policy#permissions-map)
+- <a id="command-policy" />[Command policy](https://github.com/openclaw/openclaw/blob/main/docs/nodes/command-policy.md#command-policy)
+- <a id="config-(openclaw.json)" /><a id="config-openclaw-json" />[Config (`openclaw.json`)](https://github.com/openclaw/openclaw/blob/main/docs/nodes/command-policy.md#config-openclaw-json)
+- <a id="permissions-map" />[Permissions map](https://github.com/openclaw/openclaw/blob/main/docs/nodes/command-policy.md#permissions-map)
 
-**[Node device commands](/nodes/device-commands)**
+**[Node device commands](https://github.com/openclaw/openclaw/blob/main/docs/nodes/device-commands.md)**
 
-- <a id="macos-widget-panel" />[macOS widget panel](/nodes/device-commands#macos-widget-panel)
-- <a id="photos-%2B-videos-(node-camera)" /><a id="photos-+-videos-node-camera" />[Photos + videos (node camera)](/nodes/device-commands#photos-+-videos-node-camera)
-- <a id="screen-recordings-(nodes)" /><a id="screen-recordings-nodes" />[Screen recordings (nodes)](/nodes/device-commands#screen-recordings-nodes)
-- <a id="location-(nodes)" /><a id="location-nodes" />[Location (nodes)](/nodes/device-commands#location-nodes)
-- <a id="sms-(android-nodes)" /><a id="sms-android-nodes" />[SMS (Android nodes)](/nodes/device-commands#sms-android-nodes)
-- <a id="device-and-personal-data-commands" />[Device and personal data commands](/nodes/device-commands#device-and-personal-data-commands)
+- <a id="macos-widget-panel" />[macOS widget panel](https://github.com/openclaw/openclaw/blob/main/docs/nodes/device-commands.md#macos-widget-panel)
+- <a id="photos-%2B-videos-(node-camera)" /><a id="photos-+-videos-node-camera" />[Photos + videos (node camera)](https://github.com/openclaw/openclaw/blob/main/docs/nodes/device-commands.md#photos-+-videos-node-camera)
+- <a id="screen-recordings-(nodes)" /><a id="screen-recordings-nodes" />[Screen recordings (nodes)](https://github.com/openclaw/openclaw/blob/main/docs/nodes/device-commands.md#screen-recordings-nodes)
+- <a id="location-(nodes)" /><a id="location-nodes" />[Location (nodes)](https://github.com/openclaw/openclaw/blob/main/docs/nodes/device-commands.md#location-nodes)
+- <a id="sms-(android-nodes)" /><a id="sms-android-nodes" />[SMS (Android nodes)](https://github.com/openclaw/openclaw/blob/main/docs/nodes/device-commands.md#sms-android-nodes)
+- <a id="device-and-personal-data-commands" />[Device and personal data commands](https://github.com/openclaw/openclaw/blob/main/docs/nodes/device-commands.md#device-and-personal-data-commands)

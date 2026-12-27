@@ -31,7 +31,7 @@ URL-valued messages work in either position, including
 Use `openclaw tui <url>` when you need another TUI option; `--local`, `--url`,
 and `--session` conflict with a session URL.
 
-Related guide: [TUI](/web/tui)
+Related guide: [TUI](https://github.com/openclaw/openclaw/blob/main/docs/web/tui.md)
 
 ## Options
 
@@ -90,12 +90,12 @@ Aliases: `openclaw chat` and `openclaw terminal` invoke this command with
 - Local mode adds `/auth [provider]` to the TUI command surface.
 - Plugin approval gates still apply in local mode: tools that require approval
   prompt for a decision in the terminal, nothing is silently auto-approved.
-- [`ask_user` questions](/web/tui#questions) appear as interactive prompts in
+- [`ask_user` questions](https://github.com/openclaw/openclaw/blob/main/docs/web/tui.md#questions) appear as interactive prompts in
   both modes. Esc collapses a prompt without answering; `/question` reopens it.
-- Gateway mode accepts [`secrets`](/tools/secrets) requests in a masked input
+- Gateway mode accepts [`secrets`](https://github.com/openclaw/openclaw/blob/main/docs/tools/secrets.md) requests in a masked input
   with a read-only allowed-host list. Local mode cannot fulfill store-bound
   requests; use `openclaw secrets store` or the Control UI with a running Gateway.
-- Session [goals](/tools/goal) appear in the footer and can be managed with
+- Session [goals](https://github.com/openclaw/openclaw/blob/main/docs/tools/goal.md) appear in the footer and can be managed with
   `/goal`.
 
 ## Session target errors
@@ -148,15 +148,15 @@ Then inside the TUI:
 ```
 
 Apply targeted fixes with `openclaw config set` or `openclaw configure`, then
-rerun `openclaw config validate`. See [TUI](/web/tui) and
+rerun `openclaw config validate`. See [TUI](https://github.com/openclaw/openclaw/blob/main/docs/web/tui.md) and
 [Config](/cli/config).
 
 ## Related
 
 - [CLI reference](/cli)
-- [TUI](/web/tui)
-- [Control UI URLs](/web/urls)
+- [TUI](https://github.com/openclaw/openclaw/blob/main/docs/web/tui.md)
+- [Control UI URLs](https://github.com/openclaw/openclaw/blob/main/docs/web/urls.md)
 - [Devices](/cli/devices)
-- [Goal](/tools/goal)
+- [Goal](https://github.com/openclaw/openclaw/blob/main/docs/tools/goal.md)
 - [`openclaw attach`](/cli/attach) — launch Claude Code with a temporary session-scoped Gateway MCP grant
 - [`openclaw resume`](/cli/resume) — attach this TUI to an existing Gateway session

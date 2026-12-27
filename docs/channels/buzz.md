@@ -329,7 +329,7 @@ workspace, or model while one Gateway and Buzz bot serve all of them:
 ```
 
 The channel-wide binding sends other admitted Buzz rooms to `support`.
-See [Channel routing](/channels/channel-routing) for matching precedence.
+See [Channel routing](https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md) for matching precedence.
 
 ## Access control
 

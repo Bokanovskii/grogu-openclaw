@@ -31,7 +31,7 @@ A Gateway can remain healthy for browser users while node hosting is unavailable
 - **Machine authentication:** Tailscale identity headers do not authenticate node-role connections. In `gateway.auth.mode: "trusted-proxy"`, a new node also cannot supply the proxy's user identity headers. To use a shared token, switch to token mode and configure `gateway.auth.token` with a SecretRef; trusted-proxy mode rejects mixed token configuration. A trusted-proxy Gateway can use `gateway.auth.password` only for clean loopback/direct callers. See [trusted-proxy mixed token configuration](/gateway/trusted-proxy-auth#mixed-token-configuration).
 - **Node onboarding URL:** With only the default `gateway.bind: "loopback"` and no advertised endpoint, `openclaw devices join-code` reports that the Gateway is only bound to loopback and recommends `gateway.publicOrigin` as the primary fix. For public HTTPS ingress, set it to the proxy's reachable origin. Existing Tailscale Serve, `gateway.remote.url`, bind-derived addresses, and the pairing-specific `plugins.entries.device-pair.config.publicUrl` override retain their precedence; `publicOrigin` supplies the loopback fallback. Remote join URLs require TLS; enabling LAN bind alone does not enable plaintext remote join URLs. Explicitly configured loopback endpoints can produce HTTP join URLs, but the joining machine must be able to reach that loopback endpoint, for example through a local tunnel. Plaintext LAN pairing can use a setup code directly.
 - **Node onboarding support:** Join-code creation and `/j` redemption are core Gateway operations. They do not require enabling the `device-pair` plugin, even though its retained `publicUrl` configuration field can supply an endpoint. See [Join codes](/cli/devices#openclaw-devices-join-code) for the printed `npx -y openclaw connect <url> --service --session-host` command and the command-only alternative.
-- **Device session runtime:** Paired-device runners support the embedded OpenClaw runtime and explicitly authorized Codex `remote-exec`; ACPX routes cannot dispatch to a paired device. Codex requires `codex.exec-server.stdio.v1` in `gateway.nodes.commands.allow` plus its normal pairing and invocation approvals. Runtime policy belongs on provider/model routes, not the ignored whole-agent runtime keys. Multi-agent rosters must also set `agents.ownership: "explicit"`. See [Codex paired-device placement](/plugins/codex-harness/placement#run-codex-on-a-paired-device) and [runtime policy](/gateway/config-agents/runtime-and-cli-backends#runtime-policy).
+- **Device session runtime:** Paired-device runners support the embedded OpenClaw runtime and explicitly authorized Codex `remote-exec`; ACPX routes cannot dispatch to a paired device. Codex requires `codex.exec-server.stdio.v1` in `gateway.nodes.commands.allow` plus its normal pairing and invocation approvals. Runtime policy belongs on provider/model routes, not the ignored whole-agent runtime keys. Multi-agent rosters must also set `agents.ownership: "explicit"`. See [Codex paired-device placement](/plugins/codex-harness/placement#run-codex-on-a-paired-device) and [runtime policy](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-agents/runtime-and-cli-backends.md#runtime-policy).
 - **Edge routing:** When a reverse proxy or access edge fronts the Gateway, the node must satisfy edge auth on the join request, its main Gateway WebSocket, and the worker WebSocket. Keep WebSocket upgrade enabled for `/__openclaw__/worker`. You can instead exempt `/j/*` and `/__openclaw__/worker` from edge identity auth because both routes enforce their own short-lived credentials. See [worker protocol](/gateway/protocol/handshake#worker-role-and-closed-protocol).
 
 For a Cloudflare Access-fronted Gateway:
@@ -72,7 +72,7 @@ capability, or permission expansion still creates an approval request.
 Gateway command policy and the node host's [exec approvals](/tools/exec-approvals)
 still apply. Local exec approvals default to `full` with `ask: "off"`; configure
 them before using the link if that access is too broad. See
-[Node pairing](/gateway/pairing#one-paste-node-pairing).
+[Node pairing](https://github.com/openclaw/openclaw/blob/main/docs/gateway/pairing.md#one-paste-node-pairing).
 
 `node run` also accepts `--pair`, `--context-path` (Gateway WS context path), `--tls`, `--tls-fingerprint <sha256>`, and `--node-id` (override the legacy client instance ID; this does not reset pairing). On macOS, pass `--share-installed-apps` to advertise `device.apps`; sharing is off by default. Use `--no-share-installed-apps` to disable a previously saved opt-in.
 
@@ -107,7 +107,7 @@ Notes:
 
 Pass `--commands <ids>` to `openclaw node run`, `openclaw node install`, or
 `openclaw connect` to advertise only an explicit comma-separated list of exact
-command IDs. For example, a [Session Share](/plugins/session-share) node can
+command IDs. For example, a [Session Share](https://github.com/openclaw/openclaw/blob/main/docs/plugins/session-share.md) node can
 publish sessions without exposing execution or other machine capabilities:
 
 ```bash
@@ -220,7 +220,7 @@ The device and node request IDs are distinct. An initial unapproved surface has
 no effective commands. SSH-verified and bootstrap enrollment can approve the
 first surface automatically; trusted-network device approval alone does not.
 Later expansions need approval, while previously approved commands that remain
-declared and allowed can still run. [Gateway command policy](/nodes/command-policy)
+declared and allowed can still run. [Gateway command policy](https://github.com/openclaw/openclaw/blob/main/docs/nodes/command-policy.md)
 and node-local exec approvals remain separate gates.
 
 Naming options:

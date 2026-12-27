@@ -49,7 +49,7 @@ offline, start it after configuration.
   </Step>
   <Step title="Configure provider and webhook">
     Set config under `plugins.entries.voice-call.config` (see
-    [Configuration](/plugins/voice-call/configuration)). At minimum: `provider`, provider
+    [Configuration](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/configuration.md)). At minimum: `provider`, provider
     credentials, `fromNumber`, and a publicly reachable webhook URL. With
     multiple agents, also set `agentId` to the agent that should own calls.
 
@@ -100,77 +100,77 @@ resolve here.
 
 ### Voice call configuration
 
-[Voice call configuration](/plugins/voice-call/configuration) — plugin config keys, the call owner, the full config reference table, and session scope.
+[Voice call configuration](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/configuration.md) — plugin config keys, the call owner, the full config reference table, and session scope.
 
-- <a id="configuration"></a>[Configuration](/plugins/voice-call/configuration#configuration)
-- <a id="choose-the-call-owner"></a>[Choose the call owner](/plugins/voice-call/configuration#choose-the-call-owner)
-- <a id="config-reference"></a>[Config reference](/plugins/voice-call/configuration#config-reference)
-- <a id="provider-exposure-and-security-notes"></a>[Provider exposure and security notes](/plugins/voice-call/configuration#provider-exposure-and-security-notes)
-- <a id="streaming-connection-caps"></a>[Streaming connection caps](/plugins/voice-call/configuration#streaming-connection-caps)
-- <a id="legacy-config-migrations"></a>[Legacy config migrations](/plugins/voice-call/configuration#legacy-config-migrations)
-- <a id="session-scope"></a>[Session scope](/plugins/voice-call/configuration#session-scope)
+- <a id="configuration"></a>[Configuration](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/configuration.md#configuration)
+- <a id="choose-the-call-owner"></a>[Choose the call owner](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/configuration.md#choose-the-call-owner)
+- <a id="config-reference"></a>[Config reference](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/configuration.md#config-reference)
+- <a id="provider-exposure-and-security-notes"></a>[Provider exposure and security notes](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/configuration.md#provider-exposure-and-security-notes)
+- <a id="streaming-connection-caps"></a>[Streaming connection caps](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/configuration.md#streaming-connection-caps)
+- <a id="legacy-config-migrations"></a>[Legacy config migrations](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/configuration.md#legacy-config-migrations)
+- <a id="session-scope"></a>[Session scope](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/configuration.md#session-scope)
 
 ### Voice call realtime and streaming
 
-[Voice call realtime and streaming](/plugins/voice-call/realtime-and-streaming) — full-duplex realtime voice, hangup detection, tool and consult policy, agent voice context, and Twilio Media Streams transcription.
+[Voice call realtime and streaming](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/realtime-and-streaming.md) — full-duplex realtime voice, hangup detection, tool and consult policy, agent voice context, and Twilio Media Streams transcription.
 
-- <a id="realtime-voice-conversations"></a>[Realtime voice conversations](/plugins/voice-call/realtime-and-streaming#realtime-voice-conversations)
-- <a id="hangup-detection"></a>[Hangup detection](/plugins/voice-call/realtime-and-streaming#hangup-detection)
-- <a id="tool-policy"></a>[Tool policy](/plugins/voice-call/realtime-and-streaming#tool-policy)
-- <a id="agent-voice-context"></a>[Agent voice context](/plugins/voice-call/realtime-and-streaming#agent-voice-context)
-- <a id="realtime-provider-examples"></a>[Realtime provider examples](/plugins/voice-call/realtime-and-streaming#realtime-provider-examples)
-- <a id="google-gemini-live"></a>[Google Gemini Live](/plugins/voice-call/realtime-and-streaming#google-gemini-live)
-- <a id="openai"></a>[OpenAI realtime example](/plugins/voice-call/realtime-and-streaming#openai)
-- <a id="streaming-transcription"></a>[Streaming transcription](/plugins/voice-call/realtime-and-streaming#streaming-transcription)
-- <a id="streaming-provider-examples"></a>[Streaming provider examples](/plugins/voice-call/realtime-and-streaming#streaming-provider-examples)
-- <a id="openai-2"></a>[OpenAI streaming example](/plugins/voice-call/realtime-and-streaming#openai-2)
-- <a id="xai"></a>[xAI](/plugins/voice-call/realtime-and-streaming#xai)
+- <a id="realtime-voice-conversations"></a>[Realtime voice conversations](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/realtime-and-streaming.md#realtime-voice-conversations)
+- <a id="hangup-detection"></a>[Hangup detection](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/realtime-and-streaming.md#hangup-detection)
+- <a id="tool-policy"></a>[Tool policy](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/realtime-and-streaming.md#tool-policy)
+- <a id="agent-voice-context"></a>[Agent voice context](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/realtime-and-streaming.md#agent-voice-context)
+- <a id="realtime-provider-examples"></a>[Realtime provider examples](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/realtime-and-streaming.md#realtime-provider-examples)
+- <a id="google-gemini-live"></a>[Google Gemini Live](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/realtime-and-streaming.md#google-gemini-live)
+- <a id="openai"></a>[OpenAI realtime example](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/realtime-and-streaming.md#openai)
+- <a id="streaming-transcription"></a>[Streaming transcription](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/realtime-and-streaming.md#streaming-transcription)
+- <a id="streaming-provider-examples"></a>[Streaming provider examples](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/realtime-and-streaming.md#streaming-provider-examples)
+- <a id="openai-2"></a>[OpenAI streaming example](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/realtime-and-streaming.md#openai-2)
+- <a id="xai"></a>[xAI](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/realtime-and-streaming.md#xai)
 
 ### Voice call TTS and inbound calls
 
-[Voice call TTS and inbound calls](/plugins/voice-call/tts-and-inbound-calls) — telephony text-to-speech, inbound policy and per-number routing, the spoken output contract, conversation startup, and the stale call reaper.
+[Voice call TTS and inbound calls](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/tts-and-inbound-calls.md) — telephony text-to-speech, inbound policy and per-number routing, the spoken output contract, conversation startup, and the stale call reaper.
 
-- <a id="tts-for-calls"></a>[TTS for calls](/plugins/voice-call/tts-and-inbound-calls#tts-for-calls)
-- <a id="tts-examples"></a>[TTS examples](/plugins/voice-call/tts-and-inbound-calls#tts-examples)
-- <a id="core-tts-only"></a>[Core TTS only](/plugins/voice-call/tts-and-inbound-calls#core-tts-only)
-- <a id="override-to-elevenlabs-calls-only"></a>[Override to ElevenLabs (calls only)](/plugins/voice-call/tts-and-inbound-calls#override-to-elevenlabs-calls-only)
-- <a id="openai-model-override-deep-merge"></a>[OpenAI model override (deep-merge)](/plugins/voice-call/tts-and-inbound-calls#openai-model-override-deep-merge)
-- <a id="inbound-calls"></a>[Inbound calls](/plugins/voice-call/tts-and-inbound-calls#inbound-calls)
-- <a id="per-number-routing"></a>[Per-number routing](/plugins/voice-call/tts-and-inbound-calls#per-number-routing)
-- <a id="spoken-output-contract"></a>[Spoken output contract](/plugins/voice-call/tts-and-inbound-calls#spoken-output-contract)
-- <a id="conversation-startup-behavior"></a>[Conversation startup behavior](/plugins/voice-call/tts-and-inbound-calls#conversation-startup-behavior)
-- <a id="twilio-stream-disconnect-grace"></a>[Twilio stream disconnect grace](/plugins/voice-call/tts-and-inbound-calls#twilio-stream-disconnect-grace)
-- <a id="stale-call-reaper"></a>[Stale call reaper](/plugins/voice-call/tts-and-inbound-calls#stale-call-reaper)
+- <a id="tts-for-calls"></a>[TTS for calls](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/tts-and-inbound-calls.md#tts-for-calls)
+- <a id="tts-examples"></a>[TTS examples](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/tts-and-inbound-calls.md#tts-examples)
+- <a id="core-tts-only"></a>[Core TTS only](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/tts-and-inbound-calls.md#core-tts-only)
+- <a id="override-to-elevenlabs-calls-only"></a>[Override to ElevenLabs (calls only)](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/tts-and-inbound-calls.md#override-to-elevenlabs-calls-only)
+- <a id="openai-model-override-deep-merge"></a>[OpenAI model override (deep-merge)](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/tts-and-inbound-calls.md#openai-model-override-deep-merge)
+- <a id="inbound-calls"></a>[Inbound calls](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/tts-and-inbound-calls.md#inbound-calls)
+- <a id="per-number-routing"></a>[Per-number routing](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/tts-and-inbound-calls.md#per-number-routing)
+- <a id="spoken-output-contract"></a>[Spoken output contract](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/tts-and-inbound-calls.md#spoken-output-contract)
+- <a id="conversation-startup-behavior"></a>[Conversation startup behavior](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/tts-and-inbound-calls.md#conversation-startup-behavior)
+- <a id="twilio-stream-disconnect-grace"></a>[Twilio stream disconnect grace](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/tts-and-inbound-calls.md#twilio-stream-disconnect-grace)
+- <a id="stale-call-reaper"></a>[Stale call reaper](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/tts-and-inbound-calls.md#stale-call-reaper)
 
 ### Voice call security and interfaces
 
-[Voice call security and interfaces](/plugins/voice-call/security-and-interfaces) — webhook signature and forwarding-header security, plus the CLI, agent tool, and Gateway RPC surfaces.
+[Voice call security and interfaces](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/security-and-interfaces.md) — webhook signature and forwarding-header security, plus the CLI, agent tool, and Gateway RPC surfaces.
 
-- <a id="webhook-security"></a>[Webhook security](/plugins/voice-call/security-and-interfaces#webhook-security)
-- <a id="param-webhook-security-allowed-hosts"></a>[webhookSecurity.allowedHosts](/plugins/voice-call/security-and-interfaces#param-webhook-security-allowed-hosts)
-- <a id="param-webhook-security-trust-forwarding-headers"></a>[webhookSecurity.trustForwardingHeaders](/plugins/voice-call/security-and-interfaces#param-webhook-security-trust-forwarding-headers)
-- <a id="param-webhook-security-trusted-proxy-ips"></a>[webhookSecurity.trustedProxyIPs](/plugins/voice-call/security-and-interfaces#param-webhook-security-trusted-proxy-ips)
-- <a id="cli"></a>[CLI](/plugins/voice-call/security-and-interfaces#cli)
-- <a id="agent-tool"></a>[Agent tool](/plugins/voice-call/security-and-interfaces#agent-tool)
-- <a id="gateway-rpc"></a>[Gateway RPC](/plugins/voice-call/security-and-interfaces#gateway-rpc)
+- <a id="webhook-security"></a>[Webhook security](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/security-and-interfaces.md#webhook-security)
+- <a id="param-webhook-security-allowed-hosts"></a>[webhookSecurity.allowedHosts](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/security-and-interfaces.md#param-webhook-security-allowed-hosts)
+- <a id="param-webhook-security-trust-forwarding-headers"></a>[webhookSecurity.trustForwardingHeaders](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/security-and-interfaces.md#param-webhook-security-trust-forwarding-headers)
+- <a id="param-webhook-security-trusted-proxy-ips"></a>[webhookSecurity.trustedProxyIPs](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/security-and-interfaces.md#param-webhook-security-trusted-proxy-ips)
+- <a id="cli"></a>[CLI](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/security-and-interfaces.md#cli)
+- <a id="agent-tool"></a>[Agent tool](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/security-and-interfaces.md#agent-tool)
+- <a id="gateway-rpc"></a>[Gateway RPC](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/security-and-interfaces.md#gateway-rpc)
 
 ### Voice call troubleshooting
 
-[Voice call troubleshooting](/plugins/voice-call/troubleshooting) — fixes for setup, webhook exposure, credentials, signature verification, Google Meet dial-in, and silent realtime calls.
+[Voice call troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/troubleshooting.md) — fixes for setup, webhook exposure, credentials, signature verification, Google Meet dial-in, and silent realtime calls.
 
-- <a id="troubleshooting"></a>[Troubleshooting](/plugins/voice-call/troubleshooting#troubleshooting)
-- <a id="call-placement-fails-to-save-its-initial-record"></a>[Call placement fails to save its initial record](/plugins/voice-call/troubleshooting#call-placement-fails-to-save-its-initial-record)
-- <a id="setup-fails-webhook-exposure"></a>[Setup fails webhook exposure](/plugins/voice-call/troubleshooting#setup-fails-webhook-exposure)
-- <a id="provider-credentials-fail"></a>[Provider credentials fail](/plugins/voice-call/troubleshooting#provider-credentials-fail)
-- <a id="calls-start-but-provider-webhooks-do-not-arrive"></a>[Calls start but provider webhooks do not arrive](/plugins/voice-call/troubleshooting#calls-start-but-provider-webhooks-do-not-arrive)
-- <a id="signature-verification-fails"></a>[Signature verification fails](/plugins/voice-call/troubleshooting#signature-verification-fails)
-- <a id="google-meet-twilio-joins-fail"></a>[Google Meet Twilio joins fail](/plugins/voice-call/troubleshooting#google-meet-twilio-joins-fail)
-- <a id="realtime-call-has-no-speech"></a>[Realtime call has no speech](/plugins/voice-call/troubleshooting#realtime-call-has-no-speech)
+- <a id="troubleshooting"></a>[Troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/troubleshooting.md#troubleshooting)
+- <a id="call-placement-fails-to-save-its-initial-record"></a>[Call placement fails to save its initial record](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/troubleshooting.md#call-placement-fails-to-save-its-initial-record)
+- <a id="setup-fails-webhook-exposure"></a>[Setup fails webhook exposure](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/troubleshooting.md#setup-fails-webhook-exposure)
+- <a id="provider-credentials-fail"></a>[Provider credentials fail](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/troubleshooting.md#provider-credentials-fail)
+- <a id="calls-start-but-provider-webhooks-do-not-arrive"></a>[Calls start but provider webhooks do not arrive](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/troubleshooting.md#calls-start-but-provider-webhooks-do-not-arrive)
+- <a id="signature-verification-fails"></a>[Signature verification fails](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/troubleshooting.md#signature-verification-fails)
+- <a id="google-meet-twilio-joins-fail"></a>[Google Meet Twilio joins fail](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/troubleshooting.md#google-meet-twilio-joins-fail)
+- <a id="realtime-call-has-no-speech"></a>[Realtime call has no speech](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/troubleshooting.md#realtime-call-has-no-speech)
 
 ## Related
 
 - [Talk mode](/nodes/talk)
-- [Text-to-speech](/tools/tts)
+- [Text-to-speech](https://github.com/openclaw/openclaw/blob/main/docs/tools/tts.md)
 - [Voice wake](/nodes/voicewake)
 - [Google Meet plugin](/plugins/google-meet) - Meet calls, including Twilio sessions delegated through Voice Call
 - [`openclaw voicecall`](/cli/voicecall) - the plugin-provided CLI command, which appears only when this plugin is installed

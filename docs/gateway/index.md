@@ -95,7 +95,7 @@ Why this set matters:
 
 All of these run on the main Gateway port and use the same trusted operator auth boundary as the rest of the Gateway HTTP API.
 
-Admin HTTP RPC (`POST /api/v1/admin/rpc`) is a separate, default-off plugin route for host tooling that cannot use WebSocket RPC. See [Admin HTTP RPC](/plugins/admin-http-rpc).
+Admin HTTP RPC (`POST /api/v1/admin/rpc`) is a separate, default-off plugin route for host tooling that cannot use WebSocket RPC. See [Admin HTTP RPC](https://github.com/openclaw/openclaw/blob/main/docs/plugins/admin-http-rpc.md).
 
 ### Port and bind precedence
 
@@ -164,7 +164,7 @@ OPENCLAW_CONFIG_PATH=~/.openclaw/a.json OPENCLAW_STATE_DIR=~/.openclaw-a opencla
 OPENCLAW_CONFIG_PATH=~/.openclaw/b.json OPENCLAW_STATE_DIR=~/.openclaw-b openclaw gateway --port 19002
 ```
 
-Detailed setup: [/gateway/multiple-gateways](/gateway/multiple-gateways).
+Detailed setup: [/gateway/multiple-gateways](https://github.com/openclaw/openclaw/blob/main/docs/gateway/multiple-gateways.md).
 
 ## Remote access
 
@@ -183,7 +183,7 @@ must send `token`/`password` even over the tunnel. For identity-bearing modes,
 the request still has to satisfy that auth path.
 </Warning>
 
-See: [Remote Gateway](/gateway/remote), [Authentication](/gateway/authentication), [Tailscale](/gateway/tailscale).
+See: [Remote Gateway](https://github.com/openclaw/openclaw/blob/main/docs/gateway/remote.md), [Authentication](/gateway/authentication), [Tailscale](/gateway/tailscale).
 
 ## Supervision and service lifecycle
 
@@ -423,9 +423,9 @@ For full diagnosis ladders, use [Gateway Troubleshooting](/gateway/troubleshooti
 - [Configuration](/gateway/configuration)
 - [Gateway troubleshooting](/gateway/troubleshooting)
 - [Background exec and process tool](/gateway/background-process) — the agent-facing exec and process tool, not a Gateway service control
-- [Health](/gateway/health)
+- [Health](https://github.com/openclaw/openclaw/blob/main/docs/gateway/health.md)
 - [Doctor](/gateway/doctor)
 - [Authentication](/gateway/authentication)
-- [Remote access](/gateway/remote)
+- [Remote access](https://github.com/openclaw/openclaw/blob/main/docs/gateway/remote.md)
 - [Secrets management](/gateway/secrets)
 - [CLI backends](/gateway/cli-backends) — running an external CLI agent as a Gateway backend

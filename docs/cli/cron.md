@@ -114,7 +114,7 @@ to replace a job's schedule:
 `--tz` applies to cron schedules and offset-less `--at` timestamps, while
 `--exact` and `--stagger` apply only to cron schedules. None of these three
 flags is valid with exit or stream schedules. See
-[Automation schedules](/automation/cron-jobs/schedules#schedule-types) for stream lifecycle,
+[Automation schedules](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/schedules.md#schedule-types) for stream lifecycle,
 batching limits, and trigger details.
 
 On creation, omit `--command-cwd`, `--on-exit-cwd`, or `--stream-cwd` to use
@@ -168,7 +168,7 @@ Isolated automation chat delivery is shared between the agent and the runner:
 - `webhook` posts the finished payload to a URL.
 - `none` disables runner fallback delivery.
 
-For an isolated agent-turn job bound at creation to a routeless conversation, `announce` commits the final visible result there instead. WebChat shows it live and after reload, and retrying the commit does not duplicate it. A deleted or reset creating conversation records a delivery failure. Explicit channel, recipient, account, and thread settings keep normal channel resolution; `webhook` and `none` are unchanged. See [Automation delivery](/automation/cron-jobs/delivery).
+For an isolated agent-turn job bound at creation to a routeless conversation, `announce` commits the final visible result there instead. WebChat shows it live and after reload, and retrying the commit does not duplicate it. A deleted or reset creating conversation records a delivery failure. Explicit channel, recipient, account, and thread settings keep normal channel resolution; `webhook` and `none` are unchanged. See [Automation delivery](https://github.com/openclaw/openclaw/blob/main/docs/automation/cron-jobs/delivery.md).
 
 Use `automations add|create --webhook <url>` or `automations edit <job-id> --webhook <url>` to set webhook delivery. Do not combine `--webhook` with chat delivery flags such as `--announce`, `--no-deliver`, `--channel`, `--to`, `--thread-id`, or `--account`.
 

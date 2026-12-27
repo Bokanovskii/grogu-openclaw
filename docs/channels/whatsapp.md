@@ -204,7 +204,7 @@ meowcaller pair --store "$state_dir/wa-voip.db"
 
   <Step title="Configure TTS and call from WhatsApp">
 
-    Configure a telephony-capable [TTS provider](/tools/tts), then send a request such as `Call me and say the build finished.` The tool resolves the sender from trusted inbound context, synthesizes a temporary private WAV file, runs MeowCaller for a bounded call window, and deletes the audio file afterward. OpenClaw passes the account's store explicitly, waits for a zero exit status after answer/playback/hangup, and treats a timeout or nonzero exit as a failed tool call.
+    Configure a telephony-capable [TTS provider](https://github.com/openclaw/openclaw/blob/main/docs/tools/tts.md), then send a request such as `Call me and say the build finished.` The tool resolves the sender from trusted inbound context, synthesizes a temporary private WAV file, runs MeowCaller for a bounded call window, and deletes the audio file afterward. OpenClaw passes the account's store explicitly, waits for a zero exit status after answer/playback/hangup, and treats a timeout or nonzero exit as a failed tool call.
 
   </Step>
 </Steps>
@@ -729,7 +729,7 @@ Primary reference: [Configuration reference - WhatsApp](/gateway/config-channels
 - [Pairing](/channels/pairing)
 - [Groups](/channels/groups)
 - [Security](/gateway/security)
-- [Channel routing](/channels/channel-routing)
-- [Reactions](/tools/reactions)
-- [Multi-agent routing](/concepts/multi-agent)
+- [Channel routing](https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md)
+- [Reactions](https://github.com/openclaw/openclaw/blob/main/docs/tools/reactions.md)
+- [Multi-agent routing](https://github.com/openclaw/openclaw/blob/main/docs/concepts/multi-agent.md)
 - [Troubleshooting](/channels/troubleshooting)

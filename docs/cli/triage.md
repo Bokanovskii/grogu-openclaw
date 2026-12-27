@@ -203,4 +203,4 @@ Embedded repair exits with 0 when its validation proves resolution, 2 when a tim
 
 `--run` cannot be combined with `--json`, `--non-interactive`, or `--agent`.
 
-Related: [Doctor](/cli/doctor), [Gateway](/cli/gateway), and [Troubleshooting](/help/troubleshooting).
+Related: [Doctor](/cli/doctor), [Gateway](/cli/gateway), and [Troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/help/troubleshooting.md).

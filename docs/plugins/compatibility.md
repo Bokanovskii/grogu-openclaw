@@ -129,7 +129,7 @@ triage; use the published-artifact sweep before authorizing removal.
 
 The deprecated `sourceVisibleReplies` harness field remains supported because
 July 2026 releases of `@openclaw/codex` still produce it. Use
-[`deliveryDefaults.visibleReplies`](/plugins/sdk-agent-harness/sessions-and-results#harness-delivery-defaults)
+[`deliveryDefaults.visibleReplies`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-agent-harness/sessions-and-results.md#harness-delivery-defaults)
 in new plugins. Terminal-result aliases also remain supported for published
 producers, including `openclaw-deepseek-harness@0.2.0`.
 
@@ -149,7 +149,7 @@ migration for other releases or plugins.
 
 `openclaw/plugin-sdk/session-store-runtime` and `resolveStorePath(...)` remain
 supported. The removed exports, option types, and package-root aliases are
-listed in the [session API migration guide](/plugins/sdk-migration/removed-surfaces#removed-session-and-transcript-file-apis).
+listed in the [session API migration guide](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removed-surfaces.md#removed-session-and-transcript-file-apis).
 This retirement changes the supported SDK surface; canonical SQLite storage
 and legacy-state import and Doctor migrations remain unchanged.
 
@@ -160,7 +160,7 @@ Its September 11, 2026 deprecation uses the `next-plugin-sdk-major` removal gate
 with editor annotations and documentation rather than new runtime warnings.
 Existing synchronous methods, plugin trust eligibility, and transactional callback
 semantics remain unchanged. Migrate to awaited `openKeyedStore` operations using
-the [state-store migration guide](/plugins/sdk-runtime/state-and-system#synchronous-keyed-store-migration).
+the [state-store migration guide](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-runtime/state-and-system.md#synchronous-keyed-store-migration).
 Removal still requires a supported external-plugin migration and explicit
 breaking-release approval.
 

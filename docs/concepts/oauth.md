@@ -150,8 +150,8 @@ plan](https://support.anthropic.com/en/articles/11845131-using-claude-code-with-
 
 If you want other subscription-style options in OpenClaw, see [OpenAI
 Codex](/providers/openai), [Qwen Cloud Coding
-Plan](/providers/qwen), [MiniMax Coding Plan](/providers/minimax),
-and [Z.AI / GLM Coding Plan](/providers/zai).
+Plan](https://github.com/openclaw/openclaw/blob/main/docs/providers/qwen.md), [MiniMax Coding Plan](https://github.com/openclaw/openclaw/blob/main/docs/providers/minimax.md),
+and [Z.AI / GLM Coding Plan](https://github.com/openclaw/openclaw/blob/main/docs/providers/zai.md).
 </Warning>
 
 ## OAuth exchange (how login works)
@@ -294,7 +294,7 @@ Related docs:
 
 ## Related
 
-- [OpenAI authentication](/providers/openai/authentication) - login methods, identity, and capabilities
+- [OpenAI authentication](https://github.com/openclaw/openclaw/blob/main/docs/providers/openai/authentication.md) - login methods, identity, and capabilities
 - [Authentication](/gateway/authentication) - model provider auth overview
 - [Secrets](/gateway/secrets) - credential storage and SecretRef
 - [Configuration Reference](/gateway/config-secrets-env#auth-storage) - auth config keys

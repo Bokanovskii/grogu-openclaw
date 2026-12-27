@@ -231,7 +231,7 @@ setup token cannot create or synchronize channels.
 as the account-level `workspace` and defaults to that value. `section` controls
 the ClickClack sidebar section and defaults to `Sessions`. When
 `controlUrlBase` is set, the managed channel links back to the canonical
-[Control UI session path](/web/urls#session-and-dashboard-urls).
+[Control UI session path](https://github.com/openclaw/openclaw/blob/main/docs/web/urls.md#session-and-dashboard-urls).
 
 Enable discussions on exactly one ClickClack account. The gateway provider has
 no account selector, so multiple enabled discussion accounts are rejected
@@ -599,4 +599,4 @@ OpenClaw only needs current `bot:write` for normal agent chat and command-menu s
 - [Pairing](/channels/pairing)
 - [Groups](/channels/groups)
 - [Bot loop protection](/channels/bot-loop-protection)
-- [Access groups](/channels/access-groups)
+- [Access groups](https://github.com/openclaw/openclaw/blob/main/docs/channels/access-groups.md)

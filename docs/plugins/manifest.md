@@ -6,7 +6,7 @@ read_when:
 title: "Plugin manifest"
 ---
 
-This page covers the **native OpenClaw plugin manifest**, `openclaw.plugin.json`. For compatible bundle layouts (Agent Plugins, Codex, Claude, Cursor), see [Plugin bundles](/plugins/bundles).
+This page covers the **native OpenClaw plugin manifest**, `openclaw.plugin.json`. For compatible bundle layouts (Agent Plugins, Codex, Claude, Cursor), see [Plugin bundles](https://github.com/openclaw/openclaw/blob/main/docs/plugins/bundles.md).
 
 Compatible bundle formats use their own manifest files instead:
 
@@ -48,70 +48,70 @@ The anchors from the single-page version still resolve here.
 
 ### Model fields
 
-[Manifest model fields](/plugins/manifest/models) — Manifest model catalog, shorthand family, id normalization, and pricing fields.
+[Manifest model fields](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/models.md) — Manifest model catalog, shorthand family, id normalization, and pricing fields.
 
-- <a id="modelsupport-reference"></a>[`modelSupport`](/plugins/manifest/models#modelsupport-reference)
-- <a id="modelcatalog-reference"></a>[`modelCatalog`](/plugins/manifest/models#modelcatalog-reference)
-- <a id="modelidnormalization-reference"></a>[`modelIdNormalization`](/plugins/manifest/models#modelidnormalization-reference)
-- <a id="modelpricing-reference"></a>[`modelPricing`](/plugins/manifest/models#modelpricing-reference)
-- <a id="openclaw-provider-index"></a>[OpenClaw Provider Index](/plugins/manifest/models#openclaw-provider-index)
+- <a id="modelsupport-reference"></a>[`modelSupport`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/models.md#modelsupport-reference)
+- <a id="modelcatalog-reference"></a>[`modelCatalog`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/models.md#modelcatalog-reference)
+- <a id="modelidnormalization-reference"></a>[`modelIdNormalization`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/models.md#modelidnormalization-reference)
+- <a id="modelpricing-reference"></a>[`modelPricing`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/models.md#modelpricing-reference)
+- <a id="openclaw-provider-index"></a>[OpenClaw Provider Index](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/models.md#openclaw-provider-index)
 
 ### Provider fields
 
-[Manifest provider fields](/plugins/manifest/providers) — Manifest generation, media-understanding, endpoint, and request provider metadata.
+[Manifest provider fields](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/providers.md) — Manifest generation, media-understanding, endpoint, and request provider metadata.
 
-- <a id="generation-provider-metadata-reference"></a>[`imageGenerationProviderMetadata`, `videoGenerationProviderMetadata`, `musicGenerationProviderMetadata`](/plugins/manifest/providers#generation-provider-metadata-reference)
-- <a id="mediaunderstandingprovidermetadata-reference"></a>[`mediaUnderstandingProviderMetadata`](/plugins/manifest/providers#mediaunderstandingprovidermetadata-reference)
-- <a id="providerendpoints-reference"></a>[`providerEndpoints`](/plugins/manifest/providers#providerendpoints-reference)
-- <a id="providerrequest-reference"></a>[`providerRequest`](/plugins/manifest/providers#providerrequest-reference)
+- <a id="generation-provider-metadata-reference"></a>[`imageGenerationProviderMetadata`, `videoGenerationProviderMetadata`, `musicGenerationProviderMetadata`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/providers.md#generation-provider-metadata-reference)
+- <a id="mediaunderstandingprovidermetadata-reference"></a>[`mediaUnderstandingProviderMetadata`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/providers.md#mediaunderstandingprovidermetadata-reference)
+- <a id="providerendpoints-reference"></a>[`providerEndpoints`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/providers.md#providerendpoints-reference)
+- <a id="providerrequest-reference"></a>[`providerRequest`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/providers.md#providerrequest-reference)
 
 ### Setup and auth fields
 
-[Manifest setup and auth fields](/plugins/manifest/setup-and-auth) — Manifest setup descriptors, auth choices, conversation discovery, and config UI hints.
+[Manifest setup and auth fields](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/setup-and-auth.md) — Manifest setup descriptors, auth choices, conversation discovery, and config UI hints.
 
-- <a id="native-conversation-discovery"></a>[`setup.nativeSessionCatalog`](/plugins/manifest/setup-and-auth#native-conversation-discovery)
-- <a id="providerauthchoices-reference"></a>[`providerAuthChoices`](/plugins/manifest/setup-and-auth#providerauthchoices-reference)
-- <a id="setup-reference"></a>[`setup`, `providerUsageAuthEnvVars`](/plugins/manifest/setup-and-auth#setup-reference)
-- <a id="setup.providers-reference"></a><a id="setup-providers-reference"></a>[`setup.providers`](/plugins/manifest/setup-and-auth#setup-providers-reference)
-- <a id="setup-fields"></a>[`setup` field table](/plugins/manifest/setup-and-auth#setup-fields)
-- [`configGroups`](/plugins/manifest/setup-and-auth#configgroups-reference)
-- <a id="uihints-reference"></a>[`uiHints`](/plugins/manifest/setup-and-auth#uihints-reference)
+- <a id="native-conversation-discovery"></a>[`setup.nativeSessionCatalog`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/setup-and-auth.md#native-conversation-discovery)
+- <a id="providerauthchoices-reference"></a>[`providerAuthChoices`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/setup-and-auth.md#providerauthchoices-reference)
+- <a id="setup-reference"></a>[`setup`, `providerUsageAuthEnvVars`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/setup-and-auth.md#setup-reference)
+- <a id="setup.providers-reference"></a><a id="setup-providers-reference"></a>[`setup.providers`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/setup-and-auth.md#setup-providers-reference)
+- <a id="setup-fields"></a>[`setup` field table](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/setup-and-auth.md#setup-fields)
+- [`configGroups`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/setup-and-auth.md#configgroups-reference)
+- <a id="uihints-reference"></a>[`uiHints`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/setup-and-auth.md#uihints-reference)
 
 ### Capability fields
 
-[Manifest capability fields](/plugins/manifest/capabilities) — Manifest capability ownership, tool availability metadata, and activation planning.
+[Manifest capability fields](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/capabilities.md) — Manifest capability ownership, tool availability metadata, and activation planning.
 
-- <a id="contracts-reference"></a>[`contracts`](/plugins/manifest/capabilities#contracts-reference)
-- [`decisionModels`](/plugins/manifest/capabilities#decision-models-reference)
-- <a id="tool-metadata-reference"></a>[`toolMetadata`](/plugins/manifest/capabilities#tool-metadata-reference)
-- <a id="activation-reference"></a>[`activation`](/plugins/manifest/capabilities#activation-reference)
+- <a id="contracts-reference"></a>[`contracts`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/capabilities.md#contracts-reference)
+- [`decisionModels`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/capabilities.md#decision-models-reference)
+- <a id="tool-metadata-reference"></a>[`toolMetadata`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/capabilities.md#tool-metadata-reference)
+- <a id="activation-reference"></a>[`activation`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/capabilities.md#activation-reference)
 
 ### Host surface fields
 
-[Manifest host surface fields](/plugins/manifest/surfaces) — Manifest fields for icons, CLI, MCP, Control UI, dashboard, QA, channel, and backup surfaces.
+[Manifest host surface fields](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md) — Manifest fields for icons, CLI, MCP, Control UI, dashboard, QA, channel, and backup surfaces.
 
-- <a id="plugin-icon"></a>[Plugin icon, `doctorContract`, `doctorHealthChecks`, `sessionRouteStateOwners`](/plugins/manifest/surfaces#plugin-icon)
-- <a id="transcript-sources-reference"></a>[`transcriptSources`](/plugins/manifest/surfaces#transcript-sources-reference)
-- <a id="backupresources-reference"></a>[`backupResources`](/plugins/manifest/surfaces#backupresources-reference)
-- <a id="mcp-server-reference"></a>[`mcpServers`](/plugins/manifest/surfaces#mcp-server-reference)
-- [`uiCapabilities`](/plugins/manifest/surfaces#ui-capabilities)
-- <a id="controlui-reference"></a>[`controlUi`](/plugins/manifest/surfaces#controlui-reference)
-- [`themes`](/plugins/manifest/surfaces#themes)
-- <a id="dashboard-reference"></a>[`dashboard`](/plugins/manifest/surfaces#dashboard-reference)
-- <a id="catalog-reference"></a>[`catalog`](/plugins/manifest/surfaces#catalog-reference)
-- <a id="clicommands-reference"></a>[`cliCommands`](/plugins/manifest/surfaces#clicommands-reference)
-- <a id="commandaliases-reference"></a>[`commandAliases`](/plugins/manifest/surfaces#commandaliases-reference)
-- <a id="qarunners-reference"></a>[`qaRunners`](/plugins/manifest/surfaces#qarunners-reference)
-- <a id="channelconfigs-reference"></a>[`channelConfigs`](/plugins/manifest/surfaces#channelconfigs-reference)
-- [`channelAccountKeyPolicies`](/plugins/manifest/surfaces#channelaccountkeypolicies-reference)
-- <a id="replacing-another-channel-plugin"></a>[`channelConfigs.<id>.preferOver`](/plugins/manifest/surfaces#replacing-another-channel-plugin)
+- <a id="plugin-icon"></a>[Plugin icon, `doctorContract`, `doctorHealthChecks`, `sessionRouteStateOwners`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#plugin-icon)
+- <a id="transcript-sources-reference"></a>[`transcriptSources`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#transcript-sources-reference)
+- <a id="backupresources-reference"></a>[`backupResources`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#backupresources-reference)
+- <a id="mcp-server-reference"></a>[`mcpServers`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#mcp-server-reference)
+- [`uiCapabilities`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#ui-capabilities)
+- <a id="controlui-reference"></a>[`controlUi`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#controlui-reference)
+- [`themes`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#themes)
+- <a id="dashboard-reference"></a>[`dashboard`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#dashboard-reference)
+- <a id="catalog-reference"></a>[`catalog`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#catalog-reference)
+- <a id="clicommands-reference"></a>[`cliCommands`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#clicommands-reference)
+- <a id="commandaliases-reference"></a>[`commandAliases`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#commandaliases-reference)
+- <a id="qarunners-reference"></a>[`qaRunners`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#qarunners-reference)
+- <a id="channelconfigs-reference"></a>[`channelConfigs`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#channelconfigs-reference)
+- [`channelAccountKeyPolicies`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#channelaccountkeypolicies-reference)
+- <a id="replacing-another-channel-plugin"></a>[`channelConfigs.<id>.preferOver`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#replacing-another-channel-plugin)
 
 ### Config and secret fields
 
-[Manifest config and secret fields](/plugins/manifest/config-and-secrets) — Manifest dangerous-flag, SecretRef migration, and secret provider preset metadata.
+[Manifest config and secret fields](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/config-and-secrets.md) — Manifest dangerous-flag, SecretRef migration, and secret provider preset metadata.
 
-- <a id="configcontracts-reference"></a>[`configContracts`](/plugins/manifest/config-and-secrets#configcontracts-reference)
-- <a id="secretproviderintegrations-reference"></a>[`secretProviderIntegrations`](/plugins/manifest/config-and-secrets#secretproviderintegrations-reference)
+- <a id="configcontracts-reference"></a>[`configContracts`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/config-and-secrets.md#configcontracts-reference)
+- <a id="secretproviderintegrations-reference"></a>[`secretProviderIntegrations`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/config-and-secrets.md#secretproviderintegrations-reference)
 
 ### Manifest and package.json fields
 
@@ -245,33 +245,33 @@ The anchors from the single-page version still resolve here.
 | `providerAuthAliases`                | No       | `Record<string, AuthAlias>`  | Provider ids that reuse another provider for auth lookup. A `baseUrls` condition applies only when that provider's configured endpoint matches; stored credentials retain their provider identity.                                                                                                                                                                                               |
 | `providerAuthChoices`                | No       | `object[]`                   | Cheap auth-choice metadata for onboarding pickers, preferred-provider resolution, and simple CLI flag wiring.                                                                                                                                                                                                                                                                                    |
 | `activation`                         | No       | `object`                     | Cheap activation planner metadata for startup, provider, command, channel, route, and capability-triggered loading. Metadata only; plugin runtime still owns actual behavior.                                                                                                                                                                                                                    |
-| `backupResources`                    | No       | `object[]`                   | Manifest-owned durable or regenerable state- or agent-relative backup resources. Applied only for effectively activated, loadable plugins without executing their runtime. See [backupResources reference](/plugins/manifest/surfaces#backupresources-reference).                                                                                                                                |
+| `backupResources`                    | No       | `object[]`                   | Manifest-owned durable or regenerable state- or agent-relative backup resources. Applied only for effectively activated, loadable plugins without executing their runtime. See [backupResources reference](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#backupresources-reference).                                                                          |
 | `setup`                              | No       | `object`                     | Cheap setup/onboarding descriptors that discovery and setup surfaces can inspect without loading plugin runtime.                                                                                                                                                                                                                                                                                 |
 | `doctorContract`                     | No       | `object`                     | Declares which dynamic doctor-contract surfaces the plugin artifact exports so doctor loads only relevant modules.                                                                                                                                                                                                                                                                               |
 | `doctorHealthChecks`                 | No       | `boolean`                    | Declares health-check registration in the selected plugin's public API. Read by the Codex doctor health API.                                                                                                                                                                                                                                                                                     |
 | `sessionRouteStateOwners`            | No       | `object[]`                   | Static session-route ownership for doctor cleanup. Each entry declares an `id`, `label`, and optional `providerIds`, `runtimeIds`, `cliSessionKeys`, and `authProfilePrefixes`.                                                                                                                                                                                                                  |
 | `qaRunners`                          | No       | `object[]`                   | Cheap QA runner descriptors used by the shared `openclaw qa` host before plugin runtime loads.                                                                                                                                                                                                                                                                                                   |
-| `uiCapabilities`                     | No       | `string[]`                   | Static UI contribution kinds displayed in the plugin’s Capabilities section without activation. Omission means unspecified; `[]` declares none. See [UI capabilities](/plugins/manifest/surfaces#ui-capabilities).                                                                                                                                                                               |
-| `dashboard`                          | No       | `object`                     | Dashboard widget data bindings and action verbs. Each entry is validated against a Gateway method registered by this plugin with the required read or write scope. See [dashboard reference](/plugins/manifest/surfaces#dashboard-reference).                                                                                                                                                    |
-| `mcpServers`                         | No       | `Record<string, object>`     | Static MCP server definitions contributed while this plugin is enabled. Relative command arguments and working directories resolve from the plugin root. Operator `mcp.servers` entries override or disable definitions with the same name. See [MCP server reference](/plugins/manifest/surfaces#mcp-server-reference).                                                                         |
-| `themes`                             | No       | `object[]`                   | Static theme IDs, names, descriptions, and plugin-relative JSON sources. Enabled plugins contribute to the shared settings and agent theme catalog; plugin reload refreshes palette edits without a Gateway restart. See [Themes](/plugins/manifest/surfaces#themes).                                                                                                                            |
+| `uiCapabilities`                     | No       | `string[]`                   | Static UI contribution kinds displayed in the plugin’s Capabilities section without activation. Omission means unspecified; `[]` declares none. See [UI capabilities](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#ui-capabilities).                                                                                                                         |
+| `dashboard`                          | No       | `object`                     | Dashboard widget data bindings and action verbs. Each entry is validated against a Gateway method registered by this plugin with the required read or write scope. See [dashboard reference](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#dashboard-reference).                                                                                              |
+| `mcpServers`                         | No       | `Record<string, object>`     | Static MCP server definitions contributed while this plugin is enabled. Relative command arguments and working directories resolve from the plugin root. Operator `mcp.servers` entries override or disable definitions with the same name. See [MCP server reference](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#mcp-server-reference).                   |
+| `themes`                             | No       | `object[]`                   | Static theme IDs, names, descriptions, and plugin-relative JSON sources. Enabled plugins contribute to the shared settings and agent theme catalog; plugin reload refreshes palette edits without a Gateway restart. See [Themes](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#themes).                                                                      |
 | `contracts`                          | No       | `object`                     | Static capability ownership snapshot for external auth hooks, embeddings, speech, realtime transcription, realtime voice, media-understanding, image/video/music generation, web fetch, web search, worker providers, document/web-content extraction, and tool ownership.                                                                                                                       |
-| `transcriptSources`                  | No       | `Record<string, object>`     | Static transcript source names and auto-start locator requirements for IDs declared in `contracts.transcriptSourceProviders`. See [Transcript sources reference](/plugins/manifest/surfaces#transcript-sources-reference).                                                                                                                                                                       |
-| `configContracts`                    | No       | `object`                     | Manifest-owned config behavior consumed by generic core helpers: dangerous-flag detection, SecretRef migration targets, and legacy config-path narrowing. See [configContracts reference](/plugins/manifest/config-and-secrets#configcontracts-reference).                                                                                                                                       |
+| `transcriptSources`                  | No       | `Record<string, object>`     | Static transcript source names and auto-start locator requirements for IDs declared in `contracts.transcriptSourceProviders`. See [Transcript sources reference](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#transcript-sources-reference).                                                                                                                 |
+| `configContracts`                    | No       | `object`                     | Manifest-owned config behavior consumed by generic core helpers: dangerous-flag detection, SecretRef migration targets, and legacy config-path narrowing. See [configContracts reference](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/config-and-secrets.md#configcontracts-reference).                                                                                 |
 | `mediaUnderstandingProviderMetadata` | No       | `Record<string, object>`     | Cheap media-understanding defaults for provider ids declared in `contracts.mediaUnderstandingProviders`.                                                                                                                                                                                                                                                                                         |
 | `imageGenerationProviderMetadata`    | No       | `Record<string, object>`     | Cheap image-generation auth metadata for provider ids declared in `contracts.imageGenerationProviders`, including provider-owned auth aliases and base-url guards.                                                                                                                                                                                                                               |
 | `videoGenerationProviderMetadata`    | No       | `Record<string, object>`     | Cheap video-generation auth metadata for provider ids declared in `contracts.videoGenerationProviders`, including provider-owned auth aliases and base-url guards.                                                                                                                                                                                                                               |
 | `musicGenerationProviderMetadata`    | No       | `Record<string, object>`     | Cheap music-generation auth metadata for provider ids declared in `contracts.musicGenerationProviders`, including provider-owned auth aliases and base-url guards.                                                                                                                                                                                                                               |
 | `toolMetadata`                       | No       | `Record<string, object>`     | Cheap availability metadata for plugin-owned tools declared in `contracts.tools`. Use it when a tool should not load runtime unless config, env, or auth evidence exists.                                                                                                                                                                                                                        |
 | `channelConfigs`                     | No       | `Record<string, object>`     | Manifest-owned channel config metadata merged into discovery and validation surfaces before runtime loads.                                                                                                                                                                                                                                                                                       |
-| `channelAccountKeyPolicies`          | No       | `Record<string, object>`     | Stored account-key selection rules for declared channels. See [account-key policies](/plugins/manifest/surfaces#channelaccountkeypolicies-reference).                                                                                                                                                                                                                                            |
+| `channelAccountKeyPolicies`          | No       | `Record<string, object>`     | Stored account-key selection rules for declared channels. See [account-key policies](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#channelaccountkeypolicies-reference).                                                                                                                                                                                      |
 | `skills`                             | No       | `string[]`                   | Skill directories to load, relative to the plugin root.                                                                                                                                                                                                                                                                                                                                          |
 | `name`                               | No       | `string`                     | Human-readable plugin name.                                                                                                                                                                                                                                                                                                                                                                      |
 | `description`                        | No       | `string`                     | Short summary shown in plugin surfaces.                                                                                                                                                                                                                                                                                                                                                          |
 | `catalog`                            | No       | `object`                     | Optional presentation hints for plugin catalog surfaces. This metadata does not install, enable, or grant trust to a plugin.                                                                                                                                                                                                                                                                     |
 | `categories`                         | No       | `string[]`                   | One to three controlled catalog category slugs, ordered with the primary category first. Bundled plugins must declare exactly one active category.                                                                                                                                                                                                                                               |
 | `version`                            | No       | `string`                     | Informational plugin version.                                                                                                                                                                                                                                                                                                                                                                    |
-| `configGroups`                       | No       | `object[]`                   | Author-defined Settings sections with unique ids, titles, optional integer order, and immediate config property names. See [configGroups](/plugins/manifest/setup-and-auth#configgroups-reference).                                                                                                                                                                                              |
+| `configGroups`                       | No       | `object[]`                   | Author-defined Settings sections with unique ids, titles, optional integer order, and immediate config property names. See [configGroups](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/setup-and-auth.md#configgroups-reference).                                                                                                                                        |
 | `uiHints`                            | No       | `Record<string, object>`     | UI labels, placeholders, and sensitivity hints for config fields.                                                                                                                                                                                                                                                                                                                                |
 
 An `AuthAlias` is either a provider id string or an object with `provider` and
@@ -430,7 +430,7 @@ See [Configuration reference](/gateway/configuration-reference#plugins) for the 
 - `channels`, `providers`, `cliBackends`, and `skills` can all be omitted when a plugin does not need them.
 - `providerCatalogEntry` must stay lightweight and should not import broad runtime code; use it for static provider catalog metadata or narrow discovery descriptors, not request-time execution.
 - Exclusive plugin kinds are selected through `plugins.slots.*`: `kind: "memory"` via `plugins.slots.memory` (default `memory-core`), `kind: "context-engine"` via `plugins.slots.contextEngine` (default `legacy`).
-- Declare exclusive plugin kind in this manifest. Bundled plugins use manifest kinds without loading their runtime during enablement. Runtime-entry `OpenClawPluginDefinition.kind` was deprecated on 2026-07-25 and remains only as a compatibility fallback for older external plugins; its removal gate is 2026-10-01. See the [compatibility policy](/plugins/sdk-migration/compatibility-policy#compatibility-policy).
+- Declare exclusive plugin kind in this manifest. Bundled plugins use manifest kinds without loading their runtime during enablement. Runtime-entry `OpenClawPluginDefinition.kind` was deprecated on 2026-07-25 and remains only as a compatibility fallback for older external plugins; its removal gate is 2026-10-01. See the [compatibility policy](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/compatibility-policy.md#compatibility-policy).
 - Env-var metadata in `setup.providers[].envVars` is declarative only. Status, audit, cron delivery validation, and other read-only surfaces still apply plugin trust and effective activation policy before treating an env var as configured.
 - For runtime wizard metadata that requires provider code, see [Provider runtime hooks](/plugins/architecture-internals#provider-runtime-hooks).
 - If your plugin depends on native modules, document the build steps and any package-manager allowlist requirements (for example, pnpm `allow-build-scripts` + `pnpm rebuild <package>`).
@@ -447,22 +447,22 @@ See [Configuration reference](/gateway/configuration-reference#plugins) for the 
   <Card title="SDK overview" href="/plugins/sdk-overview" icon="book">
     Plugin SDK reference and subpath imports.
   </Card>
-  <Card title="Model fields" href="/plugins/manifest/models" icon="list">
+  <Card title="Model fields" href="https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/models.md" icon="list">
     Manifest model catalog, shorthand family, id normalization, and pricing fields.
   </Card>
-  <Card title="Provider fields" href="/plugins/manifest/providers" icon="list">
+  <Card title="Provider fields" href="https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/providers.md" icon="list">
     Manifest generation, media-understanding, endpoint, and request provider metadata.
   </Card>
-  <Card title="Setup and auth fields" href="/plugins/manifest/setup-and-auth" icon="list">
+  <Card title="Setup and auth fields" href="https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/setup-and-auth.md" icon="list">
     Manifest setup descriptors, auth choices, conversation discovery, and config UI hints.
   </Card>
-  <Card title="Capability fields" href="/plugins/manifest/capabilities" icon="list">
+  <Card title="Capability fields" href="https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/capabilities.md" icon="list">
     Manifest capability ownership, tool availability metadata, and activation planning.
   </Card>
-  <Card title="Host surface fields" href="/plugins/manifest/surfaces" icon="list">
+  <Card title="Host surface fields" href="https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md" icon="list">
     Manifest fields for icons, CLI, MCP, Control UI, dashboard, QA, channel, and backup surfaces.
   </Card>
-  <Card title="Config and secret fields" href="/plugins/manifest/config-and-secrets" icon="list">
+  <Card title="Config and secret fields" href="https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/config-and-secrets.md" icon="list">
     Manifest dangerous-flag, SecretRef migration, and secret provider preset metadata.
   </Card>
   <Card title="Manifest vs package.json" href="/plugins/manifest/package-json" icon="list">

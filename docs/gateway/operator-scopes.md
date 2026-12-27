@@ -13,7 +13,7 @@ not hostile multi-tenant isolation. For strong separation between people,
 teams, or machines, run separate Gateways under separate OS users or hosts.
 
 Related: [Security](/gateway/security), [Gateway protocol](/gateway/protocol),
-[Gateway pairing](/gateway/pairing), [Devices CLI](/cli/devices).
+[Gateway pairing](https://github.com/openclaw/openclaw/blob/main/docs/gateway/pairing.md), [Devices CLI](/cli/devices).
 
 ## Connection roles
 
@@ -613,7 +613,7 @@ can approve, reject, rotate, revoke, or remove only its own device entry.
 `node.pair.*` capability approvals are stored on the paired device record in
 the shared SQLite pairing store. Gateways migrate any remaining entries from
 the retired standalone `nodes/paired.json` store into those records once at
-startup. See [Gateway pairing](/gateway/pairing) for details.
+startup. See [Gateway pairing](https://github.com/openclaw/openclaw/blob/main/docs/gateway/pairing.md) for details.
 
 `node.pair.approve` derives extra required scopes from the pending request's
 command list:

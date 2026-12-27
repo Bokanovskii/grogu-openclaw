@@ -449,7 +449,7 @@ private recovered copy and acquires current ownership before allowing SQLite to
 repair the source. Ordinary update and status reads do not perform that repair.
 Repairing preparation-only metadata never enables activation.
 
-The [immutable update design](/reference/team-immutable-update-design#three-proposed-prs)
+The [immutable update design](https://github.com/openclaw/openclaw/blob/main/docs/reference/team-immutable-update-design.md#three-proposed-prs)
 records the preparation, activation, and recovery contracts. Existing
 published updaters need explicit adoption after installing an immutable-capable
 release; candidate code cannot change the behavior of an older installed updater.
@@ -723,7 +723,7 @@ There is no `--verbose` flag. Use `--dry-run` to preview planned actions,
 `--json` for machine-readable results, and `openclaw update status --json`
 for channel, availability, and the latest durable update report. Gateway console verbosity (`--verbose`) and
 file log level (`logging.level: "debug"`/`"trace"`) are independent knobs; see
-[Gateway logging](/gateway/logging).
+[Gateway logging](https://github.com/openclaw/openclaw/blob/main/docs/gateway/logging.md).
 
 For global package installs (npm, pnpm, or bun), `--no-restart` skips only the
 updater's managed restart. The running Gateway restarts itself when its watcher

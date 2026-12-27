@@ -118,7 +118,7 @@ Array position is attachment identity. Per-fact `transcribed`, `messageId`, and
 plus `buildChannelInboundMediaPayload(...)`, remain available only as deprecated
 compatibility. The compatibility registry deprecated them on 2026-07-24 with a
 `removeAfter` date of 2026-10-01; see the
-[removal timeline](/plugins/sdk-migration/removal-timeline). New plugins should
+[removal timeline](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removal-timeline.md). New plugins should
 not construct or read them.
 
 Bundled/native channels that already receive the injected plugin runtime
@@ -181,7 +181,7 @@ buffer or count deliveries to enforce `maxTurns`. The group budget is
 process-local and non-resumable. Configured ACP bindings retain exclusive
 ownership of their route.
 
-See [Broadcast groups](/channels/broadcast-groups) for the operator config and
+See [Broadcast groups](https://github.com/openclaw/openclaw/blob/main/docs/channels/broadcast-groups.md) for the operator config and
 [Inbound mention policy](/plugins/sdk-channel-plugins#inbound-mention-policy)
 for participant-aware admission.
 

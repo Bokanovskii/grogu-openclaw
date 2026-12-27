@@ -66,7 +66,7 @@ Save to `~/.openclaw/openclaw.json` and you can DM the bot from that number.
 
 > JSON5 lets you use comments and trailing commas. Regular JSON works too.
 
-This example leaves `agents.defaults.timeoutSeconds` unset, so ordinary agent runs use the 48-hour default. Set a whole-run limit only when your workflow needs one; see [Agent runtime](/concepts/agent-loop#timeouts).
+This example leaves `agents.defaults.timeoutSeconds` unset, so ordinary agent runs use the 48-hour default. Set a whole-run limit only when your workflow needs one; see [Agent runtime](https://github.com/openclaw/openclaw/blob/main/docs/concepts/agent-loop.md#timeouts).
 
 ```json5
 {
@@ -698,7 +698,7 @@ Only enable direct mutable name/email/nick matching with each channel's `dangero
 - If you set `dmPolicy: "open"`, the matching `allowFrom` list must include `"*"`.
 - Provider IDs differ (phone numbers, user IDs, channel IDs). Use the provider docs to confirm the format.
 - Optional sections to add later: `web`, `browser`, `ui`, `discovery`, `plugins`, `talk`, `signal`, `imessage`.
-- See [Providers](/providers) and [Troubleshooting](/gateway/troubleshooting) for deeper setup notes.
+- See [Providers](https://github.com/openclaw/openclaw/blob/main/docs/providers/index.md) and [Troubleshooting](/gateway/troubleshooting) for deeper setup notes.
 
 ## Related
 

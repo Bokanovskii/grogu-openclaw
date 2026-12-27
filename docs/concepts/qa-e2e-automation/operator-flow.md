@@ -284,7 +284,7 @@ approval, agent completion, and resolved-update sequence can finish.
 The operator checklist, GitHub workflow dispatch command, evidence-comment
 contract, hydrate-mode decision table, timing interpretation, and failure
 handling steps live in
-[Mantis Slack Desktop Runbook](/concepts/mantis-slack-desktop-runbook).
+[Mantis Slack Desktop Runbook](https://github.com/openclaw/openclaw/blob/main/docs/concepts/mantis-slack-desktop-runbook.md).
 
 For an agent/CV style desktop task, run:
 

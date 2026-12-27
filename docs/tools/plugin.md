@@ -17,7 +17,7 @@ Use this page to install a plugin, apply its configuration, verify the runtime
 loaded it, and route common setup failures. For command-only examples, see
 [Manage plugins](/plugins/manage-plugins). For the generated inventory of
 bundled, official external, and source-only plugins, see
-[Plugin inventory](/plugins/plugin-inventory).
+[Plugin inventory](https://github.com/openclaw/openclaw/blob/main/docs/plugins/plugin-inventory.md).
 
 ## Requirements
 
@@ -170,7 +170,7 @@ hooks are loaded, so use `security.installPolicy` for operator-owned install
 decisions instead. The flag does not override a block or policy failure.
 It also does not bypass `before_install` hook blocks.
 
-See [Skills config](/tools/skills-config#operator-install-policy-security-installpolicy)
+See [Skills config](https://github.com/openclaw/openclaw/blob/main/docs/tools/skills-config.md#operator-install-policy-security-installpolicy)
 for the shared `security.installPolicy` exec schema used by both skills and
 plugins.
 
@@ -255,7 +255,7 @@ OpenClaw recognizes two plugin formats:
 
 Both formats appear in `openclaw plugins list`, `openclaw plugins inspect`,
 `openclaw plugins enable`, and `openclaw plugins disable`. See
-[Plugin bundles](/plugins/bundles) for the bundle compatibility boundary and
+[Plugin bundles](https://github.com/openclaw/openclaw/blob/main/docs/plugins/bundles.md) for the bundle compatibility boundary and
 [Building plugins](/plugins/building-plugins) for native plugin authoring.
 
 ## Plugin hooks
@@ -316,15 +316,15 @@ compiled bundled code and cleanup limitations.
 
 ## Troubleshooting
 
-| Symptom                                                        | Check                                                                                                                                      | Fix                                                                                                                              |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| Plugin appears in `plugins list` but runtime hooks do not run  | Use `openclaw plugins inspect <id> --runtime --json` and confirm the active Gateway with `gateway status --deep --require-rpc`             | Check activation errors; reload after source edits or repairs. For config changes, check reload mode and plugin restart prefixes |
-| Duplicate channel or tool ownership diagnostics appear         | Run `openclaw plugins list --enabled --verbose`, inspect each suspected plugin with `--runtime --json`, and compare channel/tool ownership | Disable one owner, remove stale installs, or use manifest `preferOver` for intentional replacement                               |
-| Config says a plugin is missing                                | Check [Plugin inventory](/plugins/plugin-inventory) for whether it is bundled, official external, or source-only                           | Install the external package, enable the bundled plugin, or remove stale config                                                  |
-| Config is invalid during install                               | Read the validation message and run `openclaw doctor --fix` if it points to stale plugin state                                             | Doctor can quarantine invalid plugin config by disabling the entry and removing the invalid payload                              |
-| Plugin path is blocked for suspicious ownership or permissions | Inspect the diagnostic before the config error                                                                                             | Fix filesystem ownership/permissions, then run `openclaw plugins registry --refresh`                                             |
-| `OPENCLAW_NIX_MODE=1` blocks lifecycle commands                | Confirm the install is managed by Nix                                                                                                      | Change plugin selection in the Nix source instead of using plugin mutator commands                                               |
-| Dependency import fails at runtime                             | Check whether the plugin was installed through npm/git/ClawHub or loaded from a local path                                                 | Run `openclaw plugins update <id>`, reinstall the source, or install local plugin dependencies yourself                          |
+| Symptom                                                        | Check                                                                                                                                                                  | Fix                                                                                                                              |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Plugin appears in `plugins list` but runtime hooks do not run  | Use `openclaw plugins inspect <id> --runtime --json` and confirm the active Gateway with `gateway status --deep --require-rpc`                                         | Check activation errors; reload after source edits or repairs. For config changes, check reload mode and plugin restart prefixes |
+| Duplicate channel or tool ownership diagnostics appear         | Run `openclaw plugins list --enabled --verbose`, inspect each suspected plugin with `--runtime --json`, and compare channel/tool ownership                             | Disable one owner, remove stale installs, or use manifest `preferOver` for intentional replacement                               |
+| Config says a plugin is missing                                | Check [Plugin inventory](https://github.com/openclaw/openclaw/blob/main/docs/plugins/plugin-inventory.md) for whether it is bundled, official external, or source-only | Install the external package, enable the bundled plugin, or remove stale config                                                  |
+| Config is invalid during install                               | Read the validation message and run `openclaw doctor --fix` if it points to stale plugin state                                                                         | Doctor can quarantine invalid plugin config by disabling the entry and removing the invalid payload                              |
+| Plugin path is blocked for suspicious ownership or permissions | Inspect the diagnostic before the config error                                                                                                                         | Fix filesystem ownership/permissions, then run `openclaw plugins registry --refresh`                                             |
+| `OPENCLAW_NIX_MODE=1` blocks lifecycle commands                | Confirm the install is managed by Nix                                                                                                                                  | Change plugin selection in the Nix source instead of using plugin mutator commands                                               |
+| Dependency import fails at runtime                             | Check whether the plugin was installed through npm/git/ClawHub or loaded from a local path                                                                             | Run `openclaw plugins update <id>`, reinstall the source, or install local plugin dependencies yourself                          |
 
 When an enabled managed plugin fails payload verification during Gateway
 startup, OpenClaw quarantines that exact installed plugin root for the boot and
@@ -462,19 +462,19 @@ it inside the tool factory.
 
 For dependency roots, package metadata validation, registry records, startup
 reload behavior, and legacy cleanup, see
-[Plugin dependency resolution](/plugins/dependency-resolution).
+[Plugin dependency resolution](https://github.com/openclaw/openclaw/blob/main/docs/plugins/dependency-resolution.md).
 
 ## Related
 
 - [Manage plugins](/plugins/manage-plugins) - command examples for list, install, update, uninstall, and publish
 - [`openclaw plugins`](/cli/plugins) - full CLI reference
-- [Plugin inventory](/plugins/plugin-inventory) - generated bundled and external plugin list
-- [Plugin reference](/plugins/reference) - generated per-plugin reference pages
-- [Community plugins](/plugins/community) - ClawHub discovery and docs PR policy
-- [Plugin dependency resolution](/plugins/dependency-resolution) - install roots, registry records, and runtime boundaries
+- [Plugin inventory](https://github.com/openclaw/openclaw/blob/main/docs/plugins/plugin-inventory.md) - generated bundled and external plugin list
+- [Plugin reference](https://github.com/openclaw/openclaw/blob/main/docs/plugins/reference.md) - generated per-plugin reference pages
+- [Community plugins](https://github.com/openclaw/openclaw/blob/main/docs/plugins/community.md) - ClawHub discovery and docs PR policy
+- [Plugin dependency resolution](https://github.com/openclaw/openclaw/blob/main/docs/plugins/dependency-resolution.md) - install roots, registry records, and runtime boundaries
 - [Building plugins](/plugins/building-plugins) - native plugin authoring guide
 - [Plugin SDK overview](/plugins/sdk-overview) - runtime registration, hooks, and API fields
 - [Plugin manifest](/plugins/manifest) - manifest and package metadata
 - [Context engines](/concepts/context-engine) - pluggable context assembly plugins
-- [Diffs](/tools/diffs) - read-only diff viewer and file renderer (optional plugin tool)
+- [Diffs](https://github.com/openclaw/openclaw/blob/main/docs/tools/diffs.md) - read-only diff viewer and file renderer (optional plugin tool)
 - [ACP agents — setup](/tools/acp-agents-setup) - configuring a plugin-provided ACP agent

@@ -457,6 +457,6 @@ If you need to restrict permissions, set `nonInteractivePermissions` to `deny` s
 ## Related
 
 - [ACP agents](/tools/acp-agents) — overview, operator runbook, concepts
-- [Sub-agents](/tools/subagents)
-- [Multi-agent routing](/concepts/multi-agent)
-- [ACPx plugin reference](/plugins/reference/acpx) — the acpx runtime plugin's manifest and config, including the Pi session catalog
+- [Sub-agents](https://github.com/openclaw/openclaw/blob/main/docs/tools/subagents.md)
+- [Multi-agent routing](https://github.com/openclaw/openclaw/blob/main/docs/concepts/multi-agent.md)
+- [ACPx plugin reference](https://github.com/openclaw/openclaw/blob/main/docs/plugins/reference/acpx.md) — the acpx runtime plugin's manifest and config, including the Pi session catalog

@@ -164,4 +164,4 @@ curl -sS http://127.0.0.1:18789/tools/invoke \
 ## Related
 
 - [Gateway protocol](/gateway/protocol)
-- [Tools and plugins](/tools)
+- [Tools and plugins](https://github.com/openclaw/openclaw/blob/main/docs/tools/index.md)

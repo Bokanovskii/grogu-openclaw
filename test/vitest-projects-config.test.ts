@@ -526,7 +526,6 @@ describe("projects vitest config", () => {
     "extensions/agentsapi/agentsapi-attempt.test.ts",
     "extensions/litellm/index.test.ts",
     "extensions/qa-lab/src/codex-plugin-lifecycle.test.ts",
-    "extensions/qa-lab/src/gateway-child-artifacts.test.ts",
     "extensions/qa-lab/src/gateway-child.test.ts",
     "extensions/qa-lab/src/providers/shared/auth-store.test.ts",
   ])("routes real extension database consumer %s to its fork owner", (file) => {

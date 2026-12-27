@@ -41,15 +41,15 @@ existing OpenClaw channel conversations, use
 This page is an index. ACP agents is documented on seven pages, one per reader
 job. Open the page that matches your task.
 
-| Page                                                            | Read it when                                                               |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| [ACP agents quickstart](/tools/acp-agents/quickstart)           | You are installing the ACP runtime plugin or choosing a harness target id. |
-| [ACP agents operator runbook](/tools/acp-agents/runbook)        | You run `/acp` from chat and need the flow, lifecycle, and routing rules.  |
-| [ACP agents bindings](/tools/acp-agents/bindings)               | You are binding a conversation, thread, or configured `bindings[]` entry.  |
-| [ACP agents sessions](/tools/acp-agents/sessions)               | You need `sessions_spawn` parameters or the `--bind` and `--thread` modes. |
-| [ACP agents delivery model](/tools/acp-agents/delivery)         | You are debugging completion delivery, resume, or the sandbox boundary.    |
-| [ACP agents controls](/tools/acp-agents/controls)               | You need the `/acp` command reference and runtime option mapping.          |
-| [ACP agents troubleshooting](/tools/acp-agents/troubleshooting) | You hit an ACP error message and need the likely cause and fix.            |
+| Page                                                                                                                  | Read it when                                                               |
+| --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| [ACP agents quickstart](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/quickstart.md)           | You are installing the ACP runtime plugin or choosing a harness target id. |
+| [ACP agents operator runbook](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/runbook.md)        | You run `/acp` from chat and need the flow, lifecycle, and routing rules.  |
+| [ACP agents bindings](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md)               | You are binding a conversation, thread, or configured `bindings[]` entry.  |
+| [ACP agents sessions](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md)               | You need `sessions_spawn` parameters or the `--bind` and `--thread` modes. |
+| [ACP agents delivery model](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/delivery.md)         | You are debugging completion delivery, resume, or the sandbox boundary.    |
+| [ACP agents controls](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/controls.md)               | You need the `/acp` command reference and runtime option mapping.          |
+| [ACP agents troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/troubleshooting.md) | You hit an ACP error message and need the likely cause and fix.            |
 
 ## ACP versus sub-agents
 
@@ -64,7 +64,7 @@ is enabled. Use **sub-agents** when you want OpenClaw-native delegated runs.
 | Main commands | `/acp ...`                            | `/subagents ...`                   |
 | Spawn tool    | `sessions_spawn` with `runtime:"acp"` | `sessions_spawn` (default runtime) |
 
-See also [Sub-agents](/tools/subagents).
+See also [Sub-agents](https://github.com/openclaw/openclaw/blob/main/docs/tools/subagents.md).
 
 ## How ACP runs Claude Code
 
@@ -98,79 +98,79 @@ Every section heading from the previous single-page version keeps its anchor
 here, so an existing link such as `/tools/acp-agents#persistent-channel-bindings`
 still resolves. Each entry points at the page that now holds the content.
 
-- <a id="does-this-work-out-of-the-box%3F" /><a id="does-this-work-out-of-the-box" />[Does this work out of the box?](/tools/acp-agents/quickstart#does-this-work-out-of-the-box)
-- <a id="first-run-gotchas" />[First-run gotchas](/tools/acp-agents/quickstart#first-run-gotchas)
-- <a id="runtime-prerequisites" />[Runtime prerequisites](/tools/acp-agents/quickstart#runtime-prerequisites)
-- <a id="supported-harness-targets" />[Supported harness targets](/tools/acp-agents/quickstart#supported-harness-targets)
-- <a id="operator-runbook" />[Operator runbook](/tools/acp-agents/runbook#operator-runbook)
-- <a id="spawn" />[Spawn](/tools/acp-agents/runbook#spawn)
-- <a id="work" />[Work](/tools/acp-agents/runbook#work)
-- <a id="check-state" />[Check state](/tools/acp-agents/runbook#check-state)
-- <a id="tune" />[Tune](/tools/acp-agents/runbook#tune)
-- <a id="steer" />[Steer](/tools/acp-agents/runbook#steer)
-- <a id="stop" />[Stop](/tools/acp-agents/runbook#stop)
-- <a id="lifecycle-details" />[Lifecycle details](/tools/acp-agents/runbook#lifecycle-details)
-- <a id="native-codex-routing-rules" />[Native Codex routing rules](/tools/acp-agents/runbook#native-codex-routing-rules)
-- <a id="model-provider-runtime-selection-cheat-sheet" />[Model / provider / runtime selection cheat sheet](/tools/acp-agents/runbook#model-provider-runtime-selection-cheat-sheet)
-- <a id="acp-routing-natural-language-triggers" />[ACP-routing natural-language triggers](/tools/acp-agents/runbook#acp-routing-natural-language-triggers)
-- <a id="bound-sessions" />[Bound sessions](/tools/acp-agents/bindings#bound-sessions)
-- <a id="mental-model" />[Mental model](/tools/acp-agents/bindings#mental-model)
-- <a id="current-conversation-binds" />[Current-conversation binds](/tools/acp-agents/bindings#current-conversation-binds)
-- <a id="binding-rules-and-exclusivity" />[Binding rules and exclusivity](/tools/acp-agents/bindings#binding-rules-and-exclusivity)
-- <a id="thread-bound-sessions" />[Thread-bound sessions](/tools/acp-agents/bindings#thread-bound-sessions)
-- <a id="thread-supporting-channels" />[Thread-supporting channels](/tools/acp-agents/bindings#thread-supporting-channels)
-- <a id="persistent-channel-bindings" />[Persistent channel bindings](/tools/acp-agents/bindings#persistent-channel-bindings)
-- <a id="binding-model" />[Binding model](/tools/acp-agents/bindings#binding-model)
-- <a id="param-bindings-type" />[`bindings[].type`](/tools/acp-agents/bindings#param-bindings-type)
-- <a id="param-bindings-match" />[`bindings[].match`](/tools/acp-agents/bindings#param-bindings-match)
-- <a id="param-bindings-agent-id" />[`bindings[].agentId`](/tools/acp-agents/bindings#param-bindings-agent-id)
-- <a id="param-bindings-acp-mode" />[`bindings[].acp.mode`](/tools/acp-agents/bindings#param-bindings-acp-mode)
-- <a id="param-bindings-acp-label" />[`bindings[].acp.label`](/tools/acp-agents/bindings#param-bindings-acp-label)
-- <a id="param-bindings-acp-cwd" />[`bindings[].acp.cwd`](/tools/acp-agents/bindings#param-bindings-acp-cwd)
-- <a id="param-bindings-acp-backend" />[`bindings[].acp.backend`](/tools/acp-agents/bindings#param-bindings-acp-backend)
-- <a id="runtime-defaults-per-agent" />[Runtime defaults per agent](/tools/acp-agents/bindings#runtime-defaults-per-agent)
-- <a id="example" />[Example](/tools/acp-agents/bindings#example)
-- <a id="behavior" />[Behavior](/tools/acp-agents/bindings#behavior)
-- <a id="start-acp-sessions" />[Start ACP sessions](/tools/acp-agents/sessions#start-acp-sessions)
-- <a id="from-sessions_spawn" />[From `sessions_spawn`](/tools/acp-agents/sessions#from-sessions_spawn)
-- <a id="from-%2Facp-command" />[From `/acp` command](/tools/acp-agents/sessions#from-%2Facp-command)
-- <a id="sessions_spawn-parameters" />[`sessions_spawn` parameters](/tools/acp-agents/sessions#sessions_spawn-parameters)
-- <a id="param-task" />[`task`](/tools/acp-agents/sessions#param-task)
-- <a id="param-runtime" />[`runtime`](/tools/acp-agents/sessions#param-runtime)
-- <a id="param-agent-id" />[`agentId`](/tools/acp-agents/sessions#param-agent-id)
-- <a id="param-thread" />[`thread`](/tools/acp-agents/sessions#param-thread)
-- <a id="param-mode" />[`mode`](/tools/acp-agents/sessions#param-mode)
-- <a id="param-cwd" />[`cwd`](/tools/acp-agents/sessions#param-cwd)
-- <a id="param-label" />[`label`](/tools/acp-agents/sessions#param-label)
-- <a id="param-resume-session-id" />[`resumeSessionId`](/tools/acp-agents/sessions#param-resume-session-id)
-- <a id="param-stream-to" />[`streamTo`](/tools/acp-agents/sessions#param-stream-to)
-- <a id="param-model" />[`model`](/tools/acp-agents/sessions#param-model)
-- <a id="param-thinking" />[`thinking`](/tools/acp-agents/sessions#param-thinking)
-- <a id="spawn-bind-and-thread-modes" />[Spawn bind and thread modes](/tools/acp-agents/sessions#spawn-bind-and-thread-modes)
-- <a id="bind-here%7Coff" />[`--bind here|off`](/tools/acp-agents/sessions#bind-here%7Coff)
-- <a id="thread-auto%7Chere%7Coff" />[`--thread auto|here|off`](/tools/acp-agents/sessions#thread-auto%7Chere%7Coff)
-- <a id="delivery-model" />[Delivery model](/tools/acp-agents/delivery#delivery-model)
-- <a id="interactive-acp-sessions" />[Interactive ACP sessions](/tools/acp-agents/delivery#interactive-acp-sessions)
-- <a id="parent-owned-one-shot-acp-sessions" />[Parent-owned one-shot ACP sessions](/tools/acp-agents/delivery#parent-owned-one-shot-acp-sessions)
-- <a id="sessions-send-and-a2a-delivery" />[`sessions_send` and A2A delivery](/tools/acp-agents/delivery#sessions-send-and-a2a-delivery)
-- <a id="resume-an-existing-session" />[Resume an existing session](/tools/acp-agents/delivery#resume-an-existing-session)
-- <a id="post-deploy-smoke-test" />[Post-deploy smoke test](/tools/acp-agents/delivery#post-deploy-smoke-test)
-- <a id="sandbox-compatibility" />[Sandbox compatibility](/tools/acp-agents/delivery#sandbox-compatibility)
-- <a id="session-target-resolution" />[Session target resolution](/tools/acp-agents/controls#session-target-resolution)
-- <a id="session-owner-and-harness" />[Session owner and harness](/tools/acp-agents/controls#session-owner-and-harness)
-- <a id="acp-controls" />[ACP controls](/tools/acp-agents/controls#acp-controls)
-- <a id="runtime-options-mapping" />[Runtime options mapping](/tools/acp-agents/controls#runtime-options-mapping)
-- <a id="troubleshooting" />[Troubleshooting](/tools/acp-agents/troubleshooting#troubleshooting)
+- <a id="does-this-work-out-of-the-box%3F" /><a id="does-this-work-out-of-the-box" />[Does this work out of the box?](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/quickstart.md#does-this-work-out-of-the-box)
+- <a id="first-run-gotchas" />[First-run gotchas](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/quickstart.md#first-run-gotchas)
+- <a id="runtime-prerequisites" />[Runtime prerequisites](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/quickstart.md#runtime-prerequisites)
+- <a id="supported-harness-targets" />[Supported harness targets](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/quickstart.md#supported-harness-targets)
+- <a id="operator-runbook" />[Operator runbook](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/runbook.md#operator-runbook)
+- <a id="spawn" />[Spawn](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/runbook.md#spawn)
+- <a id="work" />[Work](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/runbook.md#work)
+- <a id="check-state" />[Check state](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/runbook.md#check-state)
+- <a id="tune" />[Tune](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/runbook.md#tune)
+- <a id="steer" />[Steer](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/runbook.md#steer)
+- <a id="stop" />[Stop](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/runbook.md#stop)
+- <a id="lifecycle-details" />[Lifecycle details](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/runbook.md#lifecycle-details)
+- <a id="native-codex-routing-rules" />[Native Codex routing rules](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/runbook.md#native-codex-routing-rules)
+- <a id="model-provider-runtime-selection-cheat-sheet" />[Model / provider / runtime selection cheat sheet](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/runbook.md#model-provider-runtime-selection-cheat-sheet)
+- <a id="acp-routing-natural-language-triggers" />[ACP-routing natural-language triggers](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/runbook.md#acp-routing-natural-language-triggers)
+- <a id="bound-sessions" />[Bound sessions](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md#bound-sessions)
+- <a id="mental-model" />[Mental model](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md#mental-model)
+- <a id="current-conversation-binds" />[Current-conversation binds](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md#current-conversation-binds)
+- <a id="binding-rules-and-exclusivity" />[Binding rules and exclusivity](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md#binding-rules-and-exclusivity)
+- <a id="thread-bound-sessions" />[Thread-bound sessions](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md#thread-bound-sessions)
+- <a id="thread-supporting-channels" />[Thread-supporting channels](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md#thread-supporting-channels)
+- <a id="persistent-channel-bindings" />[Persistent channel bindings](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md#persistent-channel-bindings)
+- <a id="binding-model" />[Binding model](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md#binding-model)
+- <a id="param-bindings-type" />[`bindings[].type`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md#param-bindings-type)
+- <a id="param-bindings-match" />[`bindings[].match`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md#param-bindings-match)
+- <a id="param-bindings-agent-id" />[`bindings[].agentId`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md#param-bindings-agent-id)
+- <a id="param-bindings-acp-mode" />[`bindings[].acp.mode`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md#param-bindings-acp-mode)
+- <a id="param-bindings-acp-label" />[`bindings[].acp.label`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md#param-bindings-acp-label)
+- <a id="param-bindings-acp-cwd" />[`bindings[].acp.cwd`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md#param-bindings-acp-cwd)
+- <a id="param-bindings-acp-backend" />[`bindings[].acp.backend`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md#param-bindings-acp-backend)
+- <a id="runtime-defaults-per-agent" />[Runtime defaults per agent](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md#runtime-defaults-per-agent)
+- <a id="example" />[Example](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md#example)
+- <a id="behavior" />[Behavior](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/bindings.md#behavior)
+- <a id="start-acp-sessions" />[Start ACP sessions](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md#start-acp-sessions)
+- <a id="from-sessions_spawn" />[From `sessions_spawn`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md#from-sessions_spawn)
+- <a id="from-%2Facp-command" />[From `/acp` command](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md#from-%2Facp-command)
+- <a id="sessions_spawn-parameters" />[`sessions_spawn` parameters](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md#sessions_spawn-parameters)
+- <a id="param-task" />[`task`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md#param-task)
+- <a id="param-runtime" />[`runtime`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md#param-runtime)
+- <a id="param-agent-id" />[`agentId`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md#param-agent-id)
+- <a id="param-thread" />[`thread`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md#param-thread)
+- <a id="param-mode" />[`mode`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md#param-mode)
+- <a id="param-cwd" />[`cwd`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md#param-cwd)
+- <a id="param-label" />[`label`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md#param-label)
+- <a id="param-resume-session-id" />[`resumeSessionId`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md#param-resume-session-id)
+- <a id="param-stream-to" />[`streamTo`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md#param-stream-to)
+- <a id="param-model" />[`model`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md#param-model)
+- <a id="param-thinking" />[`thinking`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md#param-thinking)
+- <a id="spawn-bind-and-thread-modes" />[Spawn bind and thread modes](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md#spawn-bind-and-thread-modes)
+- <a id="bind-here%7Coff" />[`--bind here|off`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md#bind-here%7Coff)
+- <a id="thread-auto%7Chere%7Coff" />[`--thread auto|here|off`](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/sessions.md#thread-auto%7Chere%7Coff)
+- <a id="delivery-model" />[Delivery model](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/delivery.md#delivery-model)
+- <a id="interactive-acp-sessions" />[Interactive ACP sessions](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/delivery.md#interactive-acp-sessions)
+- <a id="parent-owned-one-shot-acp-sessions" />[Parent-owned one-shot ACP sessions](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/delivery.md#parent-owned-one-shot-acp-sessions)
+- <a id="sessions-send-and-a2a-delivery" />[`sessions_send` and A2A delivery](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/delivery.md#sessions-send-and-a2a-delivery)
+- <a id="resume-an-existing-session" />[Resume an existing session](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/delivery.md#resume-an-existing-session)
+- <a id="post-deploy-smoke-test" />[Post-deploy smoke test](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/delivery.md#post-deploy-smoke-test)
+- <a id="sandbox-compatibility" />[Sandbox compatibility](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/delivery.md#sandbox-compatibility)
+- <a id="session-target-resolution" />[Session target resolution](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/controls.md#session-target-resolution)
+- <a id="session-owner-and-harness" />[Session owner and harness](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/controls.md#session-owner-and-harness)
+- <a id="acp-controls" />[ACP controls](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/controls.md#acp-controls)
+- <a id="runtime-options-mapping" />[Runtime options mapping](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/controls.md#runtime-options-mapping)
+- <a id="troubleshooting" />[Troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/tools/acp-agents/troubleshooting.md#troubleshooting)
 
 ## Related
 
 - [ACP agents - setup](/tools/acp-agents-setup)
-- [Agent bindings](/concepts/agent-bindings)
-- [Agent send](/tools/agent-send)
+- [Agent bindings](https://github.com/openclaw/openclaw/blob/main/docs/concepts/agent-bindings.md)
+- [Agent send](https://github.com/openclaw/openclaw/blob/main/docs/tools/agent-send.md)
 - [CLI Backends](/gateway/cli-backends)
 - [Codex harness](/plugins/codex-harness)
 - [Codex harness runtime](/plugins/codex-harness-runtime)
-- [Multi-agent sandbox tools](/tools/multi-agent-sandbox-tools)
+- [Multi-agent sandbox tools](https://github.com/openclaw/openclaw/blob/main/docs/tools/multi-agent-sandbox-tools.md)
 - [`openclaw acp` (bridge mode)](/cli/acp)
-- [Sub-agents](/tools/subagents)
-- [Steer](/tools/steer) — active-run steering and queued ACP follow-ups
+- [Sub-agents](https://github.com/openclaw/openclaw/blob/main/docs/tools/subagents.md)
+- [Steer](https://github.com/openclaw/openclaw/blob/main/docs/tools/steer.md) — active-run steering and queued ACP follow-ups

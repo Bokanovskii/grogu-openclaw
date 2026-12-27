@@ -18,7 +18,7 @@ working chat session.
 <Tip>
 Check your Node version with `node --version`.
 **Windows users:** the native Windows Hub app is the easiest desktop path. The
-PowerShell installer and WSL2 Gateway paths are also supported. See [Windows](/platforms/windows).
+PowerShell installer and WSL2 Gateway paths are also supported. See [Windows](https://github.com/openclaw/openclaw/blob/main/docs/platforms/windows.md).
 Need to install Node? See [Node setup](/install/node).
 </Tip>
 
@@ -52,7 +52,7 @@ run `openclaw gateway install`. Run `openclaw` for the TUI or
         curl -fsSL https://openclaw.ai/install.sh | bash
         ```
         <img
-  src="/assets/install-script.svg"
+  src="https://github.com/openclaw/openclaw/blob/main/docs/assets/install-script.svg"
   alt="Install Script Process"
   className="rounded-lg"
 />
@@ -165,7 +165,7 @@ It runs read-only health checks, writes a sanitized prompt describing what it fo
 
 Nothing leaves your machine until you choose an agent, and secrets, tokens, raw chat payloads, and raw logs are excluded from the prompt.
 
-To read the findings yourself instead, run [`openclaw doctor`](/cli/doctor). For symptom-first routes, see [Troubleshooting](/help/troubleshooting).
+To read the findings yourself instead, run [`openclaw doctor`](/cli/doctor). For symptom-first routes, see [Troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/help/troubleshooting.md).
 
 ## What to do next
 
@@ -179,7 +179,7 @@ To read the findings yourself instead, run [`openclaw doctor`](/cli/doctor). For
   <Card title="Configure the Gateway" href="/gateway/configuration" icon="settings">
     Models, tools, sandbox, and advanced settings.
   </Card>
-  <Card title="Browse tools" href="/tools" icon="wrench">
+  <Card title="Browse tools" href="https://github.com/openclaw/openclaw/blob/main/docs/tools/index.md" icon="wrench">
     Browser, exec, web search, skills, and plugins.
   </Card>
 </Columns>
@@ -198,7 +198,7 @@ Full reference: [Environment variables](/help/environment).
 
 - [Install overview](/install)
 - [Channels overview](/channels)
-- [Setup](/start/setup)
-- [Personal assistant setup](/start/openclaw) - end-to-end guide to a dedicated number that behaves like an always-on assistant
+- [Setup](https://github.com/openclaw/openclaw/blob/main/docs/start/setup.md)
+- [Personal assistant setup](https://github.com/openclaw/openclaw/blob/main/docs/start/openclaw.md) - end-to-end guide to a dedicated number that behaves like an always-on assistant
 - [Triage](/cli/triage)
-- [Troubleshooting](/help/troubleshooting)
+- [Troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/help/troubleshooting.md)

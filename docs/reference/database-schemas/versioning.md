@@ -437,7 +437,7 @@ readers ignore it safely.
 
 Installing OpenClaw manually through npm bypasses the updater guard. Database open checks still refuse an incompatible build.
 
-Structured [Goal controls](/tools/goal#gateway-requests-and-retries) use a lazy
+Structured [Goal controls](https://github.com/openclaw/openclaw/blob/main/docs/tools/goal.md#gateway-requests-and-retries) use a lazy
 per-agent `session_goal_operations` table without changing the schema version.
 Goal start/resume commits the Goal transition, input turn, run lifecycle, and
 operation receipt in one transaction. Management operations commit the Goal

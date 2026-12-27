@@ -196,7 +196,7 @@ the service binding; it is not permission to overwrite another deployment's
 package. A protected service definition uses deployment-owner instructions instead;
 `--force` cannot replace a sealed mount. Dry-run returns the same refusal. Recorded attempts remain in update
 history and are shown by Doctor. If the active CLI and service point at different
-installations, follow [Gateway service recovery](/cli/doctor/recovery#gateway-service-recovery)
+installations, follow [Gateway service recovery](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/recovery.md#gateway-service-recovery)
 to select the intended installation while preserving its state and service account.
 An older updater that refuses before staging cannot load a candidate's improved
 diagnostics; resolve its prefix mismatch before retrying the update.
@@ -607,7 +607,7 @@ Do not overwrite receipt-bound originals to repair them. Changed or newly
 appeared transcripts can contain history absent from SQLite and still block
 readiness. Check `openclaw update status --json`, stop the Gateway, and run
 `openclaw doctor --session-sqlite recover --session-sqlite-all-agents` before
-retrying. See [session recovery](/cli/doctor/sqlite-maintenance).
+retrying. See [session recovery](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/sqlite-maintenance.md).
 
 ## CLI fallback
 

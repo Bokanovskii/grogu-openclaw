@@ -54,7 +54,7 @@ Add `--apns-reachable` to also open an APNs HTTP/2 CONNECT tunnel through the pr
 
 Exits with code 1 when proxy config or destination checks fail.
 
-See [Network Proxy](/security/network-proxy) for deployment guidance and denial semantics.
+See [Network Proxy](https://github.com/openclaw/openclaw/blob/main/docs/security/network-proxy.md) for deployment guidance and denial semantics.
 
 ## Debug proxy
 
@@ -99,5 +99,5 @@ wrap their rows under `sessions` and `rows`, respectively.
 ## Related
 
 - [CLI reference](/cli)
-- [Network Proxy](/security/network-proxy)
+- [Network Proxy](https://github.com/openclaw/openclaw/blob/main/docs/security/network-proxy.md)
 - [Trusted proxy auth](/gateway/trusted-proxy-auth)

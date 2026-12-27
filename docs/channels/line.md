@@ -229,7 +229,7 @@ Allowlists and policies:
 - `channels.line.groups."*"` is the defaults entry for every group and room, not a fallback that a named entry replaces. A named entry overrides `"*"` field by field, so each field the named entry omits is taken from `"*"`. This matches how `requireMention` already resolves through the shared group scope tree. See [Groups](/channels/groups).
 - Upgrade check: if you set `enabled` or `allowFrom` only on `channels.line.groups."*"` while also listing a named group or room, those wildcard values now apply to that named entry as well. Earlier releases returned the named entry alone, so wildcard-only fields never reached it. Before upgrading, review any `"*"` entry that sets `enabled: false` or narrows `allowFrom`, and repeat the value on a named entry that should keep its current access.
 - Quoting one of the bot's own messages counts as addressing it, so a group reply made with LINE's quote gesture reaches the agent without an explicit mention. Set `channels.defaults.implicitMentions.quotedBot: false` to stop it from bypassing the mention requirement. LINE reads that shared default and has no channel-scoped `implicitMentions` block of its own. See [Groups](/channels/groups). The bot recognizes a quote of its own message from the most recent ones it remembers sending (a few hundred per account), so quoting an older message, or one sent before the last Gateway restart, still needs a mention.
-- Static sender access groups can be referenced from `allowFrom`, `groupAllowFrom`, and per-group `allowFrom` with `accessGroup:<name>`. See [Access groups](/channels/access-groups).
+- Static sender access groups can be referenced from `allowFrom`, `groupAllowFrom`, and per-group `allowFrom` with `accessGroup:<name>`. See [Access groups](https://github.com/openclaw/openclaw/blob/main/docs/channels/access-groups.md).
 - Runtime note: if `channels.line` is completely missing, runtime falls back to `groupPolicy="allowlist"` for group checks (even if `channels.defaults.groupPolicy` is set).
 
 LINE IDs are case-sensitive. Valid IDs look like:
@@ -378,7 +378,7 @@ instead of waiting for the whole reply. It is off by default, and
 
 Per-account override: `channels.line.accounts.<id>.streaming`. These are the
 block-mode streaming controls shared across channels; see
-[Streaming](/concepts/streaming).
+[Streaming](https://github.com/openclaw/openclaw/blob/main/docs/concepts/streaming.md).
 
 Each block LINE receives is a separate message, and LINE counts messages against
 the channel's monthly quota, so leaving this off keeps a long reply to the fewest
@@ -593,5 +593,5 @@ link-local, and private-network targets.
 - [Channels Overview](/channels) — all supported channels
 - [Pairing](/channels/pairing) — DM authentication and pairing flow
 - [Groups](/channels/groups) — group chat behavior and mention gating
-- [Channel routing](/channels/channel-routing) — session routing for messages
+- [Channel routing](https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md) — session routing for messages
 - [Security](/gateway/security) — access model and hardening

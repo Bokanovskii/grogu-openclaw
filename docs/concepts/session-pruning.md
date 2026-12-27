@@ -17,7 +17,7 @@ entries are not rewritten.
 
 ## Why it matters
 
-Long sessions accumulate tool output that inflates the context window. This increases cost and can force [compaction](/concepts/compaction) sooner than necessary.
+Long sessions accumulate tool output that inflates the context window. This increases cost and can force [compaction](https://github.com/openclaw/openclaw/blob/main/docs/concepts/compaction.md) sooner than necessary.
 
 Pruning is especially valuable for **Anthropic prompt caching**. It reduces the
 tool content that must be cached and keeps later requests on the reduced prefix.
@@ -162,12 +162,12 @@ They complement each other -- pruning keeps tool output lean between compaction 
 
 ## Further reading
 
-- [Compaction](/concepts/compaction): summarization-based context reduction
-- [`agents.defaults.contextPruning`](/gateway/config-agents/heartbeat-compaction-and-streaming#agents.defaults.contextpruning): all pruning config knobs (`contextPruning.*`)
+- [Compaction](https://github.com/openclaw/openclaw/blob/main/docs/concepts/compaction.md): summarization-based context reduction
+- [`agents.defaults.contextPruning`](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-agents/heartbeat-compaction-and-streaming.md#agents.defaults.contextpruning): all pruning config knobs (`contextPruning.*`)
 
 ## Related
 
 - [Session management](/concepts/session)
-- [Session tools](/concepts/session-tool)
+- [Session tools](https://github.com/openclaw/openclaw/blob/main/docs/concepts/session-tool.md)
 - [Context engine](/concepts/context-engine)
 - [Transcript hygiene](/reference/transcript-hygiene) - in-memory, provider-specific transcript sanitization applied before a run

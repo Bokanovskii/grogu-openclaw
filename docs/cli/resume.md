@@ -132,4 +132,4 @@ openclaw resume --handoff <payload>
 
 - [TUI](/cli/tui)
 - [Sessions](/cli/sessions)
-- [TUI guide](/web/tui)
+- [TUI guide](https://github.com/openclaw/openclaw/blob/main/docs/web/tui.md)

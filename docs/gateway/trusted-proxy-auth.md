@@ -234,7 +234,7 @@ Browsers attach a device identity on every origin, including plain HTTP, so firs
 Scope implications:
 
 - Device-less Control UI WebSocket sessions cannot self-declare permissions. OpenClaw clears their requested scope list to `[]`, then applies any matching server-side `identityScopes` grant after proxy identity verification.
-- If methods fail with `missing scope` after a successful WebSocket connect, reload so the browser pairs its device identity, or approve the pending device request. See [Control UI insecure HTTP](/web/control-ui/connect-and-pair#insecure-http).
+- If methods fail with `missing scope` after a successful WebSocket connect, reload so the browser pairs its device identity, or approve the pending device request. See [Control UI insecure HTTP](https://github.com/openclaw/openclaw/blob/main/docs/web/control-ui/connect-and-pair.md#insecure-http).
 
 Reverse-proxy scope capping: if your proxy sends `x-openclaw-scopes` on the Control UI WebSocket upgrade request, OpenClaw caps device enrollment or upgrade requests and the final union of device-authorized and identity-granted session scopes. This header does not grant scopes; it only narrows authority. When `deviceAutoApprove.enabled` is true, the cap also limits the persistent device grant written by [automatic device approval](#automatic-device-approval).
 
@@ -248,7 +248,7 @@ Custom WebSocket clients are not Control UI sessions. The retired Control UI
 upgrade input does not grant temporary access to arbitrary
 `client.mode: "backend"` or CLI-shaped clients. Custom automation should use
 device identity/pairing, the reserved direct-local `client.id: "gateway-client"`
-backend helper path, or the [admin HTTP RPC plugin](/plugins/admin-http-rpc)
+backend helper path, or the [admin HTTP RPC plugin](https://github.com/openclaw/openclaw/blob/main/docs/plugins/admin-http-rpc.md)
 when an HTTP request/response surface is a better fit.
 
 ## Operator scopes header
@@ -324,7 +324,7 @@ Use one TLS termination point and apply HSTS there.
 ## Proxy setup examples
 
 Cloudflare Access is covered end to end, including the tunnel and node routes, in
-[Cloudflare Tunnel and Access](/gateway/cloudflare-access).
+[Cloudflare Tunnel and Access](https://github.com/openclaw/openclaw/blob/main/docs/gateway/cloudflare-access.md).
 
 <AccordionGroup>
   <Accordion title="Pomerium">
@@ -603,7 +603,7 @@ A Gateway token cannot replace proxy authentication. Do not send identity header
     Fix:
 
     - For Control UI, reload the dashboard so the browser generates device identity and completes pairing (works over HTTP too).
-    - For custom automation, use device identity/pairing, the reserved direct-local `gateway-client` backend helper path, or [admin HTTP RPC](/plugins/admin-http-rpc).
+    - For custom automation, use device identity/pairing, the reserved direct-local `gateway-client` backend helper path, or [admin HTTP RPC](https://github.com/openclaw/openclaw/blob/main/docs/plugins/admin-http-rpc.md).
     - Do not add the retired `gateway.controlUi.dangerouslyDisableDeviceAuth` key to current config; it is ignored and `openclaw doctor --fix` removes it.
 
   </Accordion>
@@ -644,7 +644,7 @@ A Gateway token cannot replace proxy authentication. Do not send identity header
 
 - [Configuration](/gateway/configuration) — config reference
 - [Operator scopes](/gateway/operator-scopes) — roles, scopes, and approval checks
-- [Remote access](/gateway/remote) — other remote access patterns
+- [Remote access](https://github.com/openclaw/openclaw/blob/main/docs/gateway/remote.md) — other remote access patterns
 - [Security](/gateway/security) — full security guide
 - [Tailscale](/gateway/tailscale) — simpler alternative for tailnet-only access
 - [Security audit checks](/gateway/security/audit-checks) — the catalog entry for the trusted-proxy findings

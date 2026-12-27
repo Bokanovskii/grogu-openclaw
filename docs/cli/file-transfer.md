@@ -75,5 +75,5 @@ exits 0, so a repeated upgrade script stays quiet.
 ## Related
 
 - [CLI reference](/cli)
-- [Node file transfers](/nodes/file-transfers)
-- [File Transfer plugin reference](/plugins/reference/file-transfer)
+- [Node file transfers](https://github.com/openclaw/openclaw/blob/main/docs/nodes/file-transfers.md)
+- [File Transfer plugin reference](https://github.com/openclaw/openclaw/blob/main/docs/plugins/reference/file-transfer.md)

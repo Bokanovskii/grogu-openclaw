@@ -250,7 +250,7 @@ and observe lifecycle drain until idle or the update step deadline. At the
 deadline, outstanding write custody refuses the stop with its owner phase;
 remaining turns can be interrupted with a recorded warning.
 Operator-owned drop-ins must be inspected and updated separately because reinstalling
-the base unit preserves them. See [Linux services](/platforms/linux).
+the base unit preserves them. See [Linux services](https://github.com/openclaw/openclaw/blob/main/docs/platforms/linux.md).
 
 ### Maintenance custody observations
 
@@ -559,7 +559,7 @@ candidate recognizes the existing update marker and, once the managed process is
 running, uses the five-minute startup watchdog instead of the standalone
 60-second deadline. Migration, listener, and health transitions do not reset this
 bound. The old updater's subprocess timeout also remains in force. An exhausted
-wait reports the last observed startup phase. Standalone restarts use the [progress-gated readiness wait](/cli/gateway/restart-and-supervision#restart-the-gateway).
+wait reports the last observed startup phase. Standalone restarts use the [progress-gated readiness wait](https://github.com/openclaw/openclaw/blob/main/docs/cli/gateway/restart-and-supervision.md#restart-the-gateway).
 Verification facts and measured downtime are retained in the
 [update run report](/cli/update#run-history-and-reports).
 
@@ -879,7 +879,7 @@ because OpenClaw cannot safely mint message-action authority without the
 original channel-ingress claim. The terminal notice directs the user to start a
 replacement with `/new` or `/reset`.
 
-A recovered Control UI turn can finish [pinned dashboard widgets](/tools/show-widget)
+A recovered Control UI turn can finish [pinned dashboard widgets](https://github.com/openclaw/openclaw/blob/main/docs/tools/show-widget.md)
 using the interrupted turn's exact session and recovery claim. A browser connection
 does not survive the restart: recovery retains dashboard authoring, while inline
 and device presentation still require their normal client capabilities.
@@ -1105,7 +1105,7 @@ channels.start --params '{"channel":"<id>"}'`
   per interrupted cycle. Exhaustion tombstones that session until it is
   inspected and replaced.
 - **Metrics:** recovery activity is exported via
-  [Prometheus](/gateway/prometheus) as `openclaw_session_recovery_total` and
+  [Prometheus](https://github.com/openclaw/openclaw/blob/main/docs/gateway/prometheus.md) as `openclaw_session_recovery_total` and
   `openclaw_session_recovery_age_seconds`.
 - **Logs:** recovery decisions are logged under the
   `main-session-restart-recovery` and `agents/subagent-registry`

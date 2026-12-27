@@ -364,5 +364,5 @@ Full configuration: [Gateway configuration](/gateway/configuration)
 - [Channels Overview](/channels) - all supported channels
 - [Pairing](/channels/pairing) - DM authentication and pairing flow
 - [Groups](/channels/groups) - group chat behavior and mention gating
-- [Channel routing](/channels/channel-routing) - session routing for messages
+- [Channel routing](https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md) - session routing for messages
 - [Security](/gateway/security) - access model and hardening

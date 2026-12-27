@@ -169,7 +169,7 @@ cannot preserve input ordering across a larger source-wide job.
 
 ## Decision models (contract version 1)
 
-Start with [Decision models](/concepts/decision-models) for model choices,
+Start with [Decision models](https://github.com/openclaw/openclaw/blob/main/docs/concepts/decision-models.md) for model choices,
 configuration, and Choice/Score/Boolean rubric examples. This section defines
 the provider and consumer SDK contract.
 
@@ -206,8 +206,8 @@ sent to the selected provider may incur its normal usage charges. Plugin disable
 wins; installing a tool or credential alone does not select a provider. Vendor adapters
 own transport and model-specific translation; no vendor is a core dependency.
 
-The [ONNX plugin](/plugins/onnx) supplies local classifiers; the
-[TypeSafe AI plugin](/plugins/typesafe) supplies hosted Jev and local System One
+The [ONNX plugin](https://github.com/openclaw/openclaw/blob/main/docs/plugins/onnx.md) supplies local classifiers; the
+[TypeSafe AI plugin](https://github.com/openclaw/openclaw/blob/main/docs/plugins/typesafe.md) supplies hosted Jev and local System One
 adapters, including Kev. Both plugins require
 separate installation, explicit setup, and role selection.
 
@@ -324,5 +324,5 @@ Optional model `capabilities` describe supported question types, input limits an
 their accounting scope, Boolean criteria requirements, and confidence semantics.
 The core `decision_evaluate` tool uses these same manifest facts for guidance;
 provider readiness does not change its definition. See the
-[manifest reference](/plugins/manifest/capabilities#decision-models-reference)
+[manifest reference](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/capabilities.md#decision-models-reference)
 for the bounded descriptor fields.

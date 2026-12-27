@@ -327,7 +327,7 @@ a saved policy is not proof that the running Gateway applied it.
     loading the full agent runtime just to select a credential. The deprecated
     `agent-runtime` exports remain available for compatibility. Use the narrower
     `provider-auth` route in new code. See the [removal
-    timeline](/plugins/sdk-migration/removal-timeline) for the dates and gates
+    timeline](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/removal-timeline.md) for the dates and gates
     that govern deprecated surfaces named on this page and its child pages.
 
     Bundled custom API-key methods can use `captureProviderApiKey` and
@@ -382,7 +382,7 @@ a saved policy is not proof that the running Gateway applied it.
 
     For live `/models` discovery, catalog helpers, pricing normalization, and
     the narrower single-provider entry point, see [Provider model
-    catalogs](/plugins/sdk-provider-plugins/model-catalogs).
+    catalogs](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/model-catalogs.md).
 
   </Step>
 
@@ -421,8 +421,8 @@ a saved policy is not proof that the running Gateway applied it.
     incrementally as your provider requires them.
 
     Start with the shared family builders in [Provider hook
-    families](/plugins/sdk-provider-plugins/hook-families), then wire individual
-    hooks with [Provider hook wiring](/plugins/sdk-provider-plugins/runtime-hooks).
+    families](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/hook-families.md), then wire individual
+    hooks with [Provider hook wiring](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/runtime-hooks.md).
 
   </Step>
 
@@ -437,9 +437,9 @@ a saved policy is not proof that the running Gateway applied it.
     [Internals: Capability Ownership](/plugins/architecture#capability-ownership-model).
 
     Register the audio capabilities from [Provider voice
-    capabilities](/plugins/sdk-provider-plugins/voice-and-audio). Register
+    capabilities](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/voice-and-audio.md). Register
     embeddings, generation, fetch, and search from [Provider media and
-    search](/plugins/sdk-provider-plugins/media-and-search).
+    search](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/media-and-search.md).
 
   </Step>
 
@@ -584,42 +584,42 @@ resolve here.
 
 ### Provider model catalogs
 
-[Provider model catalogs](/plugins/sdk-provider-plugins/model-catalogs) — Live model discovery, catalog helpers, pricing normalization, and the single-provider entry helper.
+[Provider model catalogs](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/model-catalogs.md) — Live model discovery, catalog helpers, pricing normalization, and the single-provider entry helper.
 
-- <a id="live-model-discovery"></a>[Live model discovery](/plugins/sdk-provider-plugins/model-catalogs#live-model-discovery)
+- <a id="live-model-discovery"></a>[Live model discovery](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/model-catalogs.md#live-model-discovery)
 
 ### Provider hook families
 
-[Provider hook families](/plugins/sdk-provider-plugins/hook-families) — Shared replay, stream, and tool-compat family builders and the SDK seams behind them.
+[Provider hook families](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/hook-families.md) — Shared replay, stream, and tool-compat family builders and the SDK seams behind them.
 
-- <a id="sdk-seams-powering-the-family-builders"></a>[SDK seams powering the family builders](/plugins/sdk-provider-plugins/hook-families#sdk-seams-powering-the-family-builders)
+- <a id="sdk-seams-powering-the-family-builders"></a>[SDK seams powering the family builders](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/hook-families.md#sdk-seams-powering-the-family-builders)
 
 ### Provider hook wiring
 
-[Provider hook wiring](/plugins/sdk-provider-plugins/runtime-hooks) — Per-hook wiring for auth exchange, headers, transport identity, usage, and the hook order table.
+[Provider hook wiring](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/runtime-hooks.md) — Per-hook wiring for auth exchange, headers, transport identity, usage, and the hook order table.
 
-- <a id="token-exchange"></a>[Token exchange](/plugins/sdk-provider-plugins/runtime-hooks#token-exchange)
-- <a id="custom-headers"></a>[Custom headers](/plugins/sdk-provider-plugins/runtime-hooks#custom-headers)
-- <a id="native-transport-identity"></a>[Native transport identity](/plugins/sdk-provider-plugins/runtime-hooks#native-transport-identity)
-- <a id="usage-and-billing"></a>[Usage and billing](/plugins/sdk-provider-plugins/runtime-hooks#usage-and-billing)
-- <a id="common-provider-hooks"></a>[Common provider hooks](/plugins/sdk-provider-plugins/runtime-hooks#common-provider-hooks)
+- <a id="token-exchange"></a>[Token exchange](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/runtime-hooks.md#token-exchange)
+- <a id="custom-headers"></a>[Custom headers](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/runtime-hooks.md#custom-headers)
+- <a id="native-transport-identity"></a>[Native transport identity](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/runtime-hooks.md#native-transport-identity)
+- <a id="usage-and-billing"></a>[Usage and billing](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/runtime-hooks.md#usage-and-billing)
+- <a id="common-provider-hooks"></a>[Common provider hooks](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/runtime-hooks.md#common-provider-hooks)
 
 ### Provider voice capabilities
 
-[Provider voice capabilities](/plugins/sdk-provider-plugins/voice-and-audio) — Speech, realtime transcription, realtime voice, and media understanding capabilities.
+[Provider voice capabilities](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/voice-and-audio.md) — Speech, realtime transcription, realtime voice, and media understanding capabilities.
 
-- <a id="speech-tts"></a>[Speech (TTS)](/plugins/sdk-provider-plugins/voice-and-audio#speech-tts)
-- <a id="realtime-transcription"></a>[Realtime transcription](/plugins/sdk-provider-plugins/voice-and-audio#realtime-transcription)
-- <a id="realtime-voice"></a>[Realtime voice](/plugins/sdk-provider-plugins/voice-and-audio#realtime-voice)
-- <a id="media-understanding"></a>[Media understanding](/plugins/sdk-provider-plugins/voice-and-audio#media-understanding)
+- <a id="speech-tts"></a>[Speech (TTS)](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/voice-and-audio.md#speech-tts)
+- <a id="realtime-transcription"></a>[Realtime transcription](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/voice-and-audio.md#realtime-transcription)
+- <a id="realtime-voice"></a>[Realtime voice](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/voice-and-audio.md#realtime-voice)
+- <a id="media-understanding"></a>[Media understanding](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/voice-and-audio.md#media-understanding)
 
 ### Provider media and search
 
-[Provider media and search](/plugins/sdk-provider-plugins/media-and-search) — Embeddings, image and video generation, web fetch, and web search capabilities.
+[Provider media and search](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/media-and-search.md) — Embeddings, image and video generation, web fetch, and web search capabilities.
 
-- <a id="embeddings"></a>[Embeddings](/plugins/sdk-provider-plugins/media-and-search#embeddings)
-- <a id="image-and-video-generation"></a>[Image and video generation](/plugins/sdk-provider-plugins/media-and-search#image-and-video-generation)
-- <a id="web-fetch-and-search"></a>[Web fetch and search](/plugins/sdk-provider-plugins/media-and-search#web-fetch-and-search)
+- <a id="embeddings"></a>[Embeddings](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/media-and-search.md#embeddings)
+- <a id="image-and-video-generation"></a>[Image and video generation](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/media-and-search.md#image-and-video-generation)
+- <a id="web-fetch-and-search"></a>[Web fetch and search](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-provider-plugins/media-and-search.md#web-fetch-and-search)
 
 ## Related
 

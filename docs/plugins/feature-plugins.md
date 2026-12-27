@@ -364,7 +364,7 @@ Custom element definitions belong to the browser document. If a plugin changes
 an existing custom element class, reload the browser tab as well, or use a new
 versioned tag name.
 
-Backend changes use [plugin update or Reload](/cli/plugins/uninstall-and-update)
+Backend changes use [plugin update or Reload](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/uninstall-and-update.md)
 to replace the running plugin without restarting the Gateway. Browser
 reload does not replace backend services or change an already running agent's
 tool catalog.

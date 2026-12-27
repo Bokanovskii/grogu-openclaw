@@ -228,7 +228,7 @@ observations and reconciliation; the protected REST PUT above owns the SHA-pinne
 dispatch. The existing retained outcome owns `priorCiAdmin` evidence and retains
 its baseline/prior head and tested merge objects. Exact PR/policy facts and the
 landing-parent audit still apply; active prior-CI admission may accept verified
-forward-main movement as described below. See the [landing workflow](../.agents/skills/openclaw-pr-maintainer/references/landing.md#explicit-prior-ci-admin-landing)
+forward-main movement as described below. See the [landing workflow](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/landing.md#explicit-prior-ci-admin-landing)
 for the evidence fields and supported policy limits.
 
 ## Generated Outputs

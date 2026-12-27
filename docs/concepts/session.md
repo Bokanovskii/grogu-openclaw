@@ -12,11 +12,11 @@ from: DMs, group chats, cron jobs, etc. All session state is owned by the
 **gateway**; UI clients query the gateway for session data.
 
 To continue the same Gateway-owned session in the Control UI, terminal, or a
-coding harness, see [Session synchronization and attachment](/concepts/session-attachment).
+coding harness, see [Session synchronization and attachment](https://github.com/openclaw/openclaw/blob/main/docs/concepts/session-attachment.md).
 
 For the personal-agent default — one rolling conversation shared by all your
 DM channels, with group activity and background work flowing into it — see
-[The main session](/concepts/main-session).
+[The main session](https://github.com/openclaw/openclaw/blob/main/docs/concepts/main-session.md).
 
 ## How messages are routed
 
@@ -66,17 +66,17 @@ visible to Bob.
 
 `session.dmScope` options:
 
-| Value                      | Behavior                                                 |
-| -------------------------- | -------------------------------------------------------- |
-| `main` (default)           | All DMs share the [main session](/concepts/main-session) |
-| `per-peer`                 | Isolate by sender, across channels                       |
-| `per-channel-peer`         | Isolate by channel + sender (recommended)                |
-| `per-account-channel-peer` | Isolate by account + channel + sender                    |
+| Value                      | Behavior                                                                                                       |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `main` (default)           | All DMs share the [main session](https://github.com/openclaw/openclaw/blob/main/docs/concepts/main-session.md) |
+| `per-peer`                 | Isolate by sender, across channels                                                                             |
+| `per-channel-peer`         | Isolate by channel + sender (recommended)                                                                      |
+| `per-account-channel-peer` | Isolate by account + channel + sender                                                                          |
 
 Slack Agent View and Assistant View DMs are the exception: each visible root gets
 its own `:thread:<rootTs>` session on top of the base that `dmScope` selects, so
 those conversations stay isolated even under `main`. See
-[Agent View DMs](/channels/slack/threads-and-sessions#agent-view-dms).
+[Agent View DMs](https://github.com/openclaw/openclaw/blob/main/docs/channels/slack/threads-and-sessions.md#agent-view-dms).
 
 <Tip>
 If the same person contacts you from multiple channels, use
@@ -93,7 +93,7 @@ Channel docking and manual cross-channel reply focus have been removed. The
 channel.
 
 Use `session.identityLinks` to associate a person's identities for DM session
-routing, or [thread-bound sessions](/tools/subagents#thread-bound-sessions) to
+routing, or [thread-bound sessions](https://github.com/openclaw/openclaw/blob/main/docs/tools/subagents.md#thread-bound-sessions) to
 keep a supported conversation attached to a subagent. These are separate
 features; neither restores manual cross-channel docking.
 
@@ -102,10 +102,10 @@ features; neither restores manual cross-channel docking.
 `session.groupScope` controls where non-direct peers store conversation
 context:
 
-| Value                 | Behavior                                                                                  |
-| --------------------- | ----------------------------------------------------------------------------------------- |
-| `per-group` (default) | Keep each group, room, or channel in its existing channel-scoped session                  |
-| `main`                | Route groups, rooms, and channels into the agent's [main session](/concepts/main-session) |
+| Value                 | Behavior                                                                                                                                        |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `per-group` (default) | Keep each group, room, or channel in its existing channel-scoped session                                                                        |
+| `main`                | Route groups, rooms, and channels into the agent's [main session](https://github.com/openclaw/openclaw/blob/main/docs/concepts/main-session.md) |
 
 A route binding can override the global value. This is useful when only a
 named team room should join the main conversation:
@@ -160,7 +160,7 @@ This setting does not change session keys, DM scope, routing, delivery, or
 `memory/*.md` also keeps its existing behavior. The current memory provider
 must support protected private transcript recall; context engines such as
 Lossless Claw remain independent and can run alongside it. See
-[Active Memory](/concepts/active-memory#remember-across-conversations) for setup
+[Active Memory](https://github.com/openclaw/openclaw/blob/main/docs/concepts/active-memory.md#remember-across-conversations) for setup
 and runtime details.
 
 ## Session lifecycle
@@ -462,14 +462,14 @@ Preview any maintenance run with `openclaw sessions cleanup --dry-run`.
 
 ## Related
 
-- [Session search](/concepts/session-search) - full-text recall across past transcripts
+- [Session search](https://github.com/openclaw/openclaw/blob/main/docs/concepts/session-search.md) - full-text recall across past transcripts
 - [Session Pruning](/concepts/session-pruning) - trimming tool results
-- [Compaction](/concepts/compaction) - summarizing long conversations
-- [Session Tools](/concepts/session-tool) - agent tools for cross-session work
+- [Compaction](https://github.com/openclaw/openclaw/blob/main/docs/concepts/compaction.md) - summarizing long conversations
+- [Session Tools](https://github.com/openclaw/openclaw/blob/main/docs/concepts/session-tool.md) - agent tools for cross-session work
 - [Session Management Deep Dive](/reference/session-management-compaction) -
   store schema, transcripts, send policy, origin metadata, and advanced config
-- [Multi-Agent](/concepts/multi-agent) - routing and session isolation across agents
-- [Multi-agent sandbox and tools](/tools/multi-agent-sandbox-tools) - per-agent sandbox and tool restrictions, including session visibility
+- [Multi-Agent](https://github.com/openclaw/openclaw/blob/main/docs/concepts/multi-agent.md) - routing and session isolation across agents
+- [Multi-agent sandbox and tools](https://github.com/openclaw/openclaw/blob/main/docs/tools/multi-agent-sandbox-tools.md) - per-agent sandbox and tool restrictions, including session visibility
 - [Transcript hygiene](/reference/transcript-hygiene) - in-memory, provider-specific transcript sanitization applied before a run
 - [Command queue](/concepts/queue)
-- [Channel routing](/channels/channel-routing) - how inbound messages are routed to sessions
+- [Channel routing](https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md) - how inbound messages are routed to sessions

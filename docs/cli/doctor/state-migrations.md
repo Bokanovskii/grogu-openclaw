@@ -347,7 +347,7 @@ If the shared target already contains every legacy profile with identical creden
 Stop OpenClaw processes and back up both databases named in the warning before reconciling them locally. For each differing profile, choose the credential to retain and make its complete entry agree in both stores; copy source-only profiles into the target without replacing unrelated profiles. Resolve malformed payloads or differing store metadata and runtime state in the named records, then rerun `openclaw doctor --fix`. Do not delete either database or the migration receipts to silence a conflict. Pending relocation receipts retain the original source digest through interrupted cleanup. After relocation completes, main-agent rows without a pending relocation receipt remain ordinary per-agent overrides.
 
 For the retired QMD memory backend, including config rewrites and derived
-workspace cleanup, see [Migrating from QMD](/concepts/memory-builtin#migrating-from-qmd).
+workspace cleanup, see [Migrating from QMD](https://github.com/openclaw/openclaw/blob/main/docs/concepts/memory-builtin.md#migrating-from-qmd).
 
 This includes retired MCP OAuth files under `<state-dir>/mcp-oauth/*.json`. Stop the Gateway before repair. Doctor imports valid credentials into `<state-dir>/state/openclaw.sqlite`, preserves an existing canonical SQLite session when both stores exist, drops the obsolete persisted OAuth `state` value, and uses its receipt to prevent a recreated stale file from resurrecting logged-out credentials. Retired `.lock` sidecars fail closed: if Doctor reports a stale owner, verify that no older OpenClaw process is running, remove that sidecar, and rerun Doctor.
 
@@ -401,7 +401,7 @@ separate backup of its configured data before relying on recovery, and ask its
 maintainer to add backup support. Plugin authors should declare external files
 and databases through `collectBackupResources`; an explicit empty list is
 appropriate for migrations that change only core-captured state or have no data
-resources. See the [plugin migration contract](/plugins/sdk-migration/compatibility-policy).
+resources. See the [plugin migration contract](https://github.com/openclaw/openclaw/blob/main/docs/plugins/sdk-migration/compatibility-policy.md).
 
 Bundled Canvas and Memory Core migrations declare their legacy data sources.
 Crabbox's shared SQLite records are core-captured; the retired Workboard check

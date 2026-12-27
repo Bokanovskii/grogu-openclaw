@@ -9,7 +9,7 @@ title: "Tailscale"
 OpenClaw can auto-configure Tailscale **Serve** (tailnet) or **Funnel** (public) for the Gateway dashboard and WebSocket port. This keeps the gateway bound to loopback while Tailscale provides HTTPS, routing, and (for Serve) identity headers.
 
 <Note>
-Looking for the step-by-step setup? See [Give your Gateway a stable HTTPS URL](/gateway/stable-https-url).
+Looking for the step-by-step setup? See [Give your Gateway a stable HTTPS URL](https://github.com/openclaw/openclaw/blob/main/docs/gateway/stable-https-url.md).
 </Note>
 
 ## Modes
@@ -58,7 +58,7 @@ Connect a native or CLI client from another Tailnet device:
 
 The browser Control UI can create and sign device identity over the direct plain-HTTP address using pure-JavaScript Ed25519. With token/password auth, the shared secret still does not replace browser device identity.
 
-Plain HTTP remains a downgraded transport: identity signing does not encrypt the page, shared secret, or Gateway traffic. Prefer Tailscale Serve for HTTPS. See [Insecure HTTP](/web/control-ui#insecure-http).
+Plain HTTP remains a downgraded transport: identity signing does not encrypt the page, shared secret, or Gateway traffic. Prefer Tailscale Serve for HTTPS. See [Insecure HTTP](https://github.com/openclaw/openclaw/blob/main/docs/web/control-ui.md#insecure-http).
 
 Loading the Control UI from the Tailnet address itself is a private same-origin request and needs no `gateway.controlUi.allowedOrigins` entry. Public or cross-origin browser deployments need an allowed origin.
 
@@ -121,7 +121,7 @@ Scope of the bypass:
 
 ### Externally managed Serve and Funnel
 
-You can point a native Tailscale Serve or Funnel route at the ordinary Gateway listener when another service owns the route. Configure the route's immediate source narrowly in `gateway.trustedProxies`, and ensure it overwrites or safely rebuilds `X-Forwarded-For`. OpenClaw then treats the request as generic `trusted-proxy` ingress, uses the forwarded client address for rate limits, and applies the configured gateway auth mode normally. Because Funnel is public, Gateway-protected routes reject externally managed Funnel ingress when `gateway.auth.mode` is `none`. Configure token, password, or trusted-proxy authentication. The aggregate health, readiness, and startup checks retain their existing unauthenticated responses, without exposing detailed readiness or startup data. See [Health and readiness](/gateway/health).
+You can point a native Tailscale Serve or Funnel route at the ordinary Gateway listener when another service owns the route. Configure the route's immediate source narrowly in `gateway.trustedProxies`, and ensure it overwrites or safely rebuilds `X-Forwarded-For`. OpenClaw then treats the request as generic `trusted-proxy` ingress, uses the forwarded client address for rate limits, and applies the configured gateway auth mode normally. Because Funnel is public, Gateway-protected routes reject externally managed Funnel ingress when `gateway.auth.mode` is `none`. Configure token, password, or trusted-proxy authentication. The aggregate health, readiness, and startup checks retain their existing unauthenticated responses, without exposing detailed readiness or startup data. See [Health and readiness](https://github.com/openclaw/openclaw/blob/main/docs/gateway/health.md).
 
 This compatibility path does not grant managed Tailscale semantics. `gateway.auth.allowTailscale` cannot provide tokenless auth. OpenClaw does not call `tailscale whois`. It does not own or clean up the external route. Without an explicitly trusted source and a valid non-loopback forwarded client address, Gateway-authenticated routes fail with `proxy_attribution_required`. If the proxy connects over loopback, adding `127.0.0.1` to `trustedProxies` explicitly trusts same-host processes to supply proxy attribution. Keep token or password auth enabled unless every process on the host belongs to the same trust boundary.
 
@@ -187,6 +187,6 @@ Avoid Funnel for browser control. Treat node pairing like operator access.
 
 ## Related
 
-- [Remote access](/gateway/remote)
-- [Discovery](/gateway/discovery)
+- [Remote access](https://github.com/openclaw/openclaw/blob/main/docs/gateway/remote.md)
+- [Discovery](https://github.com/openclaw/openclaw/blob/main/docs/gateway/discovery.md)
 - [Authentication](/gateway/authentication)

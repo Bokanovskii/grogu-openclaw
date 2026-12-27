@@ -75,7 +75,7 @@ and 60,000 total, controlled by `bootstrapMaxChars` and
 4,000-character cap. Duplicate paths are removed. Subagents retain only
 `AGENTS.md`; cron and non-private conversations have additional context/privacy
 filters. Inspect the actual injected result with `/context detail`; see
-[Context](/concepts/context).
+[Context](https://github.com/openclaw/openclaw/blob/main/docs/concepts/context.md).
 
 `TOOLS.md` is not a recognized runtime bootstrap basename.
 `openclaw doctor --fix` archives workspace-root `TOOLS.md` and merges customized

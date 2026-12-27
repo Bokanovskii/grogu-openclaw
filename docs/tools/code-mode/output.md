@@ -374,11 +374,11 @@ When later cells need the full data, return `await results.save(value)` instead
 of emitting the value. The bounded reference preview is separate from the
 complete saved JSON; `results.load(id)` lets later code select a smaller
 projection without refetching. See
-[Reuse data across cells](/tools/code-mode/quickstart#reuse-data-across-cells)
+[Reuse data across cells](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/quickstart.md#reuse-data-across-cells)
 for limits. References expire when the current reply ends; never reuse ids from
 earlier turns. Use `await store(key, value)` and `await load(key)` for small JSON
 values needed across turns and restarts in the same session; see the
-[session store](/tools/code-mode/guest-api#session-store).
+[session store](https://github.com/openclaw/openclaw/blob/main/docs/tools/code-mode/guest-api.md#session-store).
 
 Interactive `exec`/`wait` also preserve an oversized final object or array
 automatically when their final display projection would truncate it. A saved

@@ -187,7 +187,7 @@ and [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
 These rules describe the Codex connection's authentication, not credentials used
 by shell subprocesses or separately configured OpenClaw tools. For those
 boundaries, refresh failure handling, and explicit credential imports, see
-[Codex auth and environment isolation](/plugins/codex-harness-reference/auth).
+[Codex auth and environment isolation](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-reference/auth.md).
 
 ## Supervise Codex sessions
 

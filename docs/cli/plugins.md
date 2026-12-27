@@ -25,7 +25,7 @@ IDs and Gateway method names retain the plugin's declared spelling.
   <Card title="Manage plugins" href="/plugins/manage-plugins">
     Quick examples for install, list, update, uninstall, and publishing.
   </Card>
-  <Card title="Plugin bundles" href="/plugins/bundles">
+  <Card title="Plugin bundles" href="https://github.com/openclaw/openclaw/blob/main/docs/plugins/bundles.md">
     Bundle compatibility model.
   </Card>
   <Card title="Plugin manifest" href="/plugins/manifest">
@@ -82,14 +82,14 @@ Native OpenClaw plugins ship `openclaw.plugin.json` with an inline JSON Schema (
 This page is an index. `openclaw plugins` is documented on six pages, one per
 reader job. Open the page that matches your task.
 
-| Page                                                              | Read it when                                                                     |
-| ----------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| [Author plugins](/cli/plugins/authoring)                          | You are scaffolding, building, validating, or packing a plugin project.          |
-| [Install plugins](/cli/plugins/install)                           | You are installing from ClawHub, npm, git, a path, an archive, or a marketplace. |
-| [List installed plugins](/cli/plugins/list)                       | You want the installed inventory, discovery diagnostics, or the plugin index.    |
-| [Uninstall and update plugins](/cli/plugins/uninstall-and-update) | You are removing or reloading a plugin, or updating its version and source.      |
-| [Inspect and diagnose plugins](/cli/plugins/inspect-and-diagnose) | You need plugin identity, runtime registrations, load errors, or registry state. |
-| [Marketplace feeds](/cli/plugins/marketplace)                     | You are browsing, listing, or refreshing a marketplace or hosted signed feed.    |
+| Page                                                                                                                    | Read it when                                                                     |
+| ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| [Author plugins](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/authoring.md)                          | You are scaffolding, building, validating, or packing a plugin project.          |
+| [Install plugins](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/install.md)                           | You are installing from ClawHub, npm, git, a path, an archive, or a marketplace. |
+| [List installed plugins](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/list.md)                       | You want the installed inventory, discovery diagnostics, or the plugin index.    |
+| [Uninstall and update plugins](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/uninstall-and-update.md) | You are removing or reloading a plugin, or updating its version and source.      |
+| [Inspect and diagnose plugins](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/inspect-and-diagnose.md) | You need plugin identity, runtime registrations, load errors, or registry state. |
+| [Marketplace feeds](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/marketplace.md)                     | You are browsing, listing, or refreshing a marketplace or hosted signed feed.    |
 
 ## Where each section moved
 
@@ -97,39 +97,39 @@ Every section anchor from the previous single-page version keeps its id here,
 so an existing link such as `/cli/plugins#registry` still resolves. Each entry
 points at the page that now holds the content.
 
-- <a id="author" />[Author](/cli/plugins/authoring#author)
-- <a id="feature-scaffold-and-artifacts" />[Feature scaffold and artifacts](/cli/plugins/authoring#feature-scaffold-and-artifacts)
-- <a id="provider-scaffold" />[Provider scaffold](/cli/plugins/authoring#provider-scaffold)
-- <a id="install" />[Install](/cli/plugins/install#install)
-- <a id="config-includes-and-invalid-config-repair" />[Config includes and invalid-config repair](/cli/plugins/install#config-includes-and-invalid-config-repair)
-- <a id="force-confirmation-and-reinstall-vs-update" />[`--force` confirmation and reinstall vs update](/cli/plugins/install#force-confirmation-and-reinstall-vs-update)
-- <a id="pin-scope" />[`--pin` scope](/cli/plugins/install#pin-scope)
-- <a id="acknowledge-install-policy-warning" />[`--acknowledge-install-policy-warning`](/cli/plugins/install#acknowledge-install-policy-warning)
-- <a id="clawhub-security-audit" />[ClawHub Security Audit](/cli/plugins/install#clawhub-security-audit)
-- <a id="hook-packs-and-npm-specs" />[Hook packs and npm specs](/cli/plugins/install#hook-packs-and-npm-specs)
-- <a id="git-repositories" />[Git repositories](/cli/plugins/install#git-repositories)
-- <a id="archives" />[Archives](/cli/plugins/install#archives)
-- <a id="marketplace-shorthand" />[Marketplace shorthand](/cli/plugins/install#marketplace-shorthand)
-- <a id="marketplace-sources" />[Marketplace sources](/cli/plugins/install#marketplace-sources)
-- <a id="remote-marketplace-rules" />[Remote marketplace rules](/cli/plugins/install#remote-marketplace-rules)
-- <a id="list" />[List](/cli/plugins/list#list)
-- <a id="param-enabled" />[`--enabled`](/cli/plugins/list#param-enabled)
-- <a id="param-verbose" />[`--verbose`](/cli/plugins/list#param-verbose)
-- <a id="param-json" />[`--json`](/cli/plugins/list#param-json)
-- <a id="plugin-index" />[Plugin index](/cli/plugins/list#plugin-index)
-- <a id="reload" />[Reload](/cli/plugins/uninstall-and-update#reload)
-- <a id="uninstall" />[Uninstall](/cli/plugins/uninstall-and-update#uninstall)
-- <a id="update" />[Update](/cli/plugins/uninstall-and-update#update)
-- <a id="resolving-plugin-id-vs-npm-spec" />[Resolving plugin id vs npm spec](/cli/plugins/uninstall-and-update#resolving-plugin-id-vs-npm-spec)
-- <a id="beta-channel-updates" />[Beta channel updates](/cli/plugins/uninstall-and-update#beta-channel-updates)
-- <a id="existing-plugin-source-choices" />[Existing plugin source choices](/cli/plugins/uninstall-and-update#existing-plugin-source-choices)
-- <a id="version-checks-and-integrity-drift" />[Version checks and integrity drift](/cli/plugins/uninstall-and-update#version-checks-and-integrity-drift)
-- <a id="acknowledge-install-policy-warning-on-update" />[`--acknowledge-install-policy-warning` on update](/cli/plugins/uninstall-and-update#acknowledge-install-policy-warning-on-update)
-- <a id="clawhub-security-audit-on-update" />[ClawHub Security Audit on update](/cli/plugins/uninstall-and-update#clawhub-security-audit-on-update)
-- <a id="inspect" />[Inspect](/cli/plugins/inspect-and-diagnose#inspect)
-- <a id="doctor" />[Doctor](/cli/plugins/inspect-and-diagnose#doctor)
-- <a id="registry" />[Registry](/cli/plugins/inspect-and-diagnose#registry)
-- <a id="marketplace" />[Marketplace](/cli/plugins/marketplace#marketplace)
+- <a id="author" />[Author](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/authoring.md#author)
+- <a id="feature-scaffold-and-artifacts" />[Feature scaffold and artifacts](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/authoring.md#feature-scaffold-and-artifacts)
+- <a id="provider-scaffold" />[Provider scaffold](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/authoring.md#provider-scaffold)
+- <a id="install" />[Install](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/install.md#install)
+- <a id="config-includes-and-invalid-config-repair" />[Config includes and invalid-config repair](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/install.md#config-includes-and-invalid-config-repair)
+- <a id="force-confirmation-and-reinstall-vs-update" />[`--force` confirmation and reinstall vs update](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/install.md#force-confirmation-and-reinstall-vs-update)
+- <a id="pin-scope" />[`--pin` scope](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/install.md#pin-scope)
+- <a id="acknowledge-install-policy-warning" />[`--acknowledge-install-policy-warning`](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/install.md#acknowledge-install-policy-warning)
+- <a id="clawhub-security-audit" />[ClawHub Security Audit](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/install.md#clawhub-security-audit)
+- <a id="hook-packs-and-npm-specs" />[Hook packs and npm specs](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/install.md#hook-packs-and-npm-specs)
+- <a id="git-repositories" />[Git repositories](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/install.md#git-repositories)
+- <a id="archives" />[Archives](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/install.md#archives)
+- <a id="marketplace-shorthand" />[Marketplace shorthand](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/install.md#marketplace-shorthand)
+- <a id="marketplace-sources" />[Marketplace sources](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/install.md#marketplace-sources)
+- <a id="remote-marketplace-rules" />[Remote marketplace rules](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/install.md#remote-marketplace-rules)
+- <a id="list" />[List](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/list.md#list)
+- <a id="param-enabled" />[`--enabled`](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/list.md#param-enabled)
+- <a id="param-verbose" />[`--verbose`](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/list.md#param-verbose)
+- <a id="param-json" />[`--json`](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/list.md#param-json)
+- <a id="plugin-index" />[Plugin index](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/list.md#plugin-index)
+- <a id="reload" />[Reload](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/uninstall-and-update.md#reload)
+- <a id="uninstall" />[Uninstall](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/uninstall-and-update.md#uninstall)
+- <a id="update" />[Update](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/uninstall-and-update.md#update)
+- <a id="resolving-plugin-id-vs-npm-spec" />[Resolving plugin id vs npm spec](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/uninstall-and-update.md#resolving-plugin-id-vs-npm-spec)
+- <a id="beta-channel-updates" />[Beta channel updates](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/uninstall-and-update.md#beta-channel-updates)
+- <a id="existing-plugin-source-choices" />[Existing plugin source choices](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/uninstall-and-update.md#existing-plugin-source-choices)
+- <a id="version-checks-and-integrity-drift" />[Version checks and integrity drift](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/uninstall-and-update.md#version-checks-and-integrity-drift)
+- <a id="acknowledge-install-policy-warning-on-update" />[`--acknowledge-install-policy-warning` on update](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/uninstall-and-update.md#acknowledge-install-policy-warning-on-update)
+- <a id="clawhub-security-audit-on-update" />[ClawHub Security Audit on update](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/uninstall-and-update.md#clawhub-security-audit-on-update)
+- <a id="inspect" />[Inspect](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/inspect-and-diagnose.md#inspect)
+- <a id="doctor" />[Doctor](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/inspect-and-diagnose.md#doctor)
+- <a id="registry" />[Registry](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/inspect-and-diagnose.md#registry)
+- <a id="marketplace" />[Marketplace](https://github.com/openclaw/openclaw/blob/main/docs/cli/plugins/marketplace.md#marketplace)
 
 ## Related
 

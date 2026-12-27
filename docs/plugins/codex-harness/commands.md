@@ -122,7 +122,7 @@ Fast (`priority`) instead and skips the Ultrafast catalog check. Fast, active Au
 and unspecified controls never automatically upgrade. A native `serviceTier:
 "ultrafast"` also starts from `priority` until the shared selection requests it.
 Standard and inactive Auto remain off.
-See [app-server transport](/plugins/codex-harness-reference/app-server-transport)
+See [app-server transport](https://github.com/openclaw/openclaw/blob/main/docs/plugins/codex-harness-reference/app-server-transport.md)
 for catalog checks and fallback behavior.
 
 `/codex fast status` and `/codex binding` report native preference state, not

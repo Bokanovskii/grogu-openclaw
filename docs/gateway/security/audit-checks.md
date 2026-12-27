@@ -171,4 +171,4 @@ instead have unproven ownership. Ingress diagnostics distinguish
 - [Security](/gateway/security)
 - [Configuration](/gateway/configuration)
 - [Trusted proxy auth](/gateway/trusted-proxy-auth)
-- [Gateway exposure runbook](/gateway/security/exposure-runbook) — the pre-flight checklist for the exposure findings above
+- [Gateway exposure runbook](https://github.com/openclaw/openclaw/blob/main/docs/gateway/security/exposure-runbook.md) — the pre-flight checklist for the exposure findings above

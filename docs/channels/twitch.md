@@ -404,7 +404,7 @@ When replying in a Twitch conversation, omit `to` to use the current conversatio
 
 ## Related
 
-- [Channel routing](/channels/channel-routing) — session routing for messages
+- [Channel routing](https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md) — session routing for messages
 - [Channels Overview](/channels) — all supported channels
 - [Groups](/channels/groups) — group chat behavior and mention gating
 - [Pairing](/channels/pairing) — DM authentication and pairing flow

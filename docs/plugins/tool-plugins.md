@@ -214,7 +214,7 @@ retired.
 
 Set `async: false` on a concrete tool the model uses to wait, as
 `sessions_yield` does. On GPT-6 Astra requests that use
-[async function calls](/providers/openai/models), OpenClaw marks other direct
+[async function calls](https://github.com/openclaw/openclaw/blob/main/docs/providers/openai/models.md), OpenClaw marks other direct
 function tools async but keeps this one synchronous, so the response pauses at
 the call and the next request delivers earlier async results first. Other
 providers, Code Mode, and calls through the Tool Search catalog are unchanged;
@@ -287,7 +287,7 @@ Set `hideFromChannelProgress: true` on the concrete factory tool to keep its
 transient activity out of channel progress drafts. Lifecycle events and the
 final tool result still flow normally. OpenClaw preserves the current factory's
 flag when normalizing its schema; omitted or `false` leaves normal progress
-behavior in place. See [Progress drafts](/concepts/progress-drafts).
+behavior in place. See [Progress drafts](https://github.com/openclaw/openclaw/blob/main/docs/concepts/progress-drafts.md).
 
 Factories still declare a fixed tool name up front. Use `definePluginEntry`
 directly when the plugin computes tool names dynamically or combines tools

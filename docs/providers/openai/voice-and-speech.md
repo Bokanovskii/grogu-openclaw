@@ -364,7 +364,7 @@ sidebarTitle: "Voice and speech"
     lifetime. Explicit `realtime.consultPolicy: "always"` is rejected for
     GPT-Live. `openclaw_end_call` and custom `realtime.tools` require native
     function-tool support and remain unavailable on GPT-Live; delegation does
-    not expose them. See [GPT-Live in Voice Call](/plugins/voice-call/realtime-and-streaming#gpt-live).
+    not expose them. See [GPT-Live in Voice Call](https://github.com/openclaw/openclaw/blob/main/docs/plugins/voice-call/realtime-and-streaming.md#gpt-live).
 
     Both credential types stay in the Gateway. The single-use offer broker
     exchanges the browser's SDP and returns only the answer SDP; it does not

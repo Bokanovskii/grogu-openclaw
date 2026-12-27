@@ -22,9 +22,9 @@ maintenance, and [removing ClawHub skills](/cli/skills#remove-a-clawhub-skill).
 Related:
 
 - Skills system: [Skills](/tools/skills)
-- Skill authoring: [Creating skills](/tools/creating-skills)
-- Skill Workshop: [Skill Workshop](/tools/skill-workshop)
-- Skills config: [Skills config](/tools/skills-config)
+- Skill authoring: [Creating skills](https://github.com/openclaw/openclaw/blob/main/docs/tools/creating-skills.md)
+- Skill Workshop: [Skill Workshop](https://github.com/openclaw/openclaw/blob/main/docs/tools/skill-workshop.md)
+- Skills config: [Skills config](https://github.com/openclaw/openclaw/blob/main/docs/tools/skills-config.md)
 
 ## Commands
 
@@ -334,7 +334,7 @@ existing session. Removal preserves already selected revisions. See
 `openclaw skills workshop` inspects and manages the learned (Workshop) skills
 of the selected agent. Agents create and update these skills themselves; every
 change applies immediately and saves the previous version first. See
-[Skill Workshop](/tools/skill-workshop).
+[Skill Workshop](https://github.com/openclaw/openclaw/blob/main/docs/tools/skill-workshop.md).
 
 ```bash
 openclaw skills workshop list

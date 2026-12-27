@@ -114,7 +114,7 @@ Owner page: [Gateway authentication](/gateway/authentication) — auth modes, to
 
 ## Device identity and pairing
 
-Owner page: [Gateway pairing](/gateway/pairing) — the approval flow, device records, and CLI surfaces behind these fields.
+Owner page: [Gateway pairing](https://github.com/openclaw/openclaw/blob/main/docs/gateway/pairing.md) — the approval flow, device records, and CLI surfaces behind these fields.
 
 - Nodes should include a stable device identity (`device.id`) derived from a
   keypair fingerprint.
@@ -193,7 +193,7 @@ Migration target:
 
 ## TLS and pinning
 
-Owner page: [Remote access](/gateway/remote) — configuring `gateway.tls` and obtaining the fingerprint clients pin.
+Owner page: [Remote access](https://github.com/openclaw/openclaw/blob/main/docs/gateway/remote.md) — configuring `gateway.tls` and obtaining the fingerprint clients pin.
 
 - TLS is supported for WS connections (`gateway.tls` config).
 - Clients may optionally pin the gateway cert fingerprint via

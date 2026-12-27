@@ -487,8 +487,8 @@ Tool Search should fail closed:
 
 ## Related
 
-- [Tools and plugins](/tools)
-- [Multi-agent sandbox and tools](/tools/multi-agent-sandbox-tools)
+- [Tools and plugins](https://github.com/openclaw/openclaw/blob/main/docs/tools/index.md)
+- [Multi-agent sandbox and tools](https://github.com/openclaw/openclaw/blob/main/docs/tools/multi-agent-sandbox-tools.md)
 - [Exec tool](/tools/exec)
 - [ACP agents setup](/tools/acp-agents-setup)
 - [Building plugins](/plugins/building-plugins)

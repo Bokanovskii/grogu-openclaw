@@ -11,7 +11,7 @@ title: "Browser"
 
 Manage OpenClaw's browser control surface and run browser actions: lifecycle, profiles, tabs, snapshots, screenshots, navigation, input, state emulation, and debugging.
 
-Related: [Browser tool](/tools/browser)
+Related: [Browser tool](https://github.com/openclaw/openclaw/blob/main/docs/tools/browser.md)
 
 ## Common flags
 
@@ -53,7 +53,7 @@ openclaw browser --browser-profile openclaw tabs
 openclaw browser --browser-profile openclaw open https://example.com
 ```
 
-Detailed guidance: [Browser troubleshooting](/tools/browser/troubleshooting#cdp-startup-failure-vs-navigation-ssrf-block)
+Detailed guidance: [Browser troubleshooting](https://github.com/openclaw/openclaw/blob/main/docs/tools/browser/troubleshooting.md#cdp-startup-failure-vs-navigation-ssrf-block)
 
 ## Lifecycle
 
@@ -91,7 +91,7 @@ If `openclaw browser` is an unknown command, check `plugins.allow` in `~/.opencl
 
 An explicit root `browser` block (for example `browser.enabled=true` or `browser.profiles.<name>`) also activates the bundled browser plugin under a restrictive plugin allowlist.
 
-Related: [Browser tool](/tools/browser/setup#missing-browser-command-or-tool)
+Related: [Browser tool](https://github.com/openclaw/openclaw/blob/main/docs/tools/browser/setup.md#missing-browser-command-or-tool)
 
 ## Profiles
 
@@ -237,7 +237,7 @@ prints the old Bearer header with a warning only while
 without printing a credential. Use `--json` for machine output. Warnings remain
 on stderr so stdout stays valid JSON.
 
-Setup, security model, and recovery steps: [Chrome extension](/tools/chrome-extension).
+Setup, security model, and recovery steps: [Chrome extension](https://github.com/openclaw/openclaw/blob/main/docs/tools/chrome-extension.md).
 
 Run installation on the machine hosting Chrome. In the macOS app,
 **Dashboard → Settings → This Mac → Browser → Set up Chrome on this Mac** invokes
@@ -351,7 +351,7 @@ openclaw browser batch --actions-file plan.json
 openclaw browser batch --actions-file - --continue
 ```
 
-`openclaw browser batch` sends a `kind="batch"` `/act` request with nested `BrowserActRequest` actions (`wait`, `click`, `type`, `evaluate`, ...) — not `open`/`navigate`/`snapshot`/`screenshot`, which are CLI subcommands, not `/act` kinds. `--continue` sets `stopOnError=false` (default stops on first error). `--target-id` scopes the whole batch to one tab. A failed nested action makes the command exit nonzero. Use `--json` to retain the ordered `results` response. See [Browser batch CLI](/tools/browser-control#browser-batch-cli) for the full contract (ref lifecycle, target id conflicts, error summary). `batch` is not supported on `profile="user"` / existing-session profiles.
+`openclaw browser batch` sends a `kind="batch"` `/act` request with nested `BrowserActRequest` actions (`wait`, `click`, `type`, `evaluate`, ...) — not `open`/`navigate`/`snapshot`/`screenshot`, which are CLI subcommands, not `/act` kinds. `--continue` sets `stopOnError=false` (default stops on first error). `--target-id` scopes the whole batch to one tab. A failed nested action makes the command exit nonzero. Use `--json` to retain the ordered `results` response. See [Browser batch CLI](https://github.com/openclaw/openclaw/blob/main/docs/tools/browser-control.md#browser-batch-cli) for the full contract (ref lifecycle, target id conflicts, error summary). `batch` is not supported on `profile="user"` / existing-session profiles.
 
 If navigation or a closed page stops the batch, text output reports the action number and skipped count. Take a fresh snapshot before continuing with dependent actions.
 
@@ -450,9 +450,9 @@ If the Gateway runs on a different machine than the browser, run a **node host**
 
 Automatic routing prefers the Gateway host's browser and uses a single connected browser node only when local browser capability is unavailable. Use `gateway.nodes.browser.mode` to control this fallback and `gateway.nodes.browser.node` to explicitly select a node, including when the host has a browser. A stopped local managed browser with an installed executable still stays local.
 
-Security + remote setup: [Browser tool](/tools/browser), [Remote access](/gateway/remote), [Tailscale](/gateway/tailscale), [Security](/gateway/security)
+Security + remote setup: [Browser tool](https://github.com/openclaw/openclaw/blob/main/docs/tools/browser.md), [Remote access](https://github.com/openclaw/openclaw/blob/main/docs/gateway/remote.md), [Tailscale](/gateway/tailscale), [Security](/gateway/security)
 
 ## Related
 
 - [CLI reference](/cli)
-- [Browser](/tools/browser)
+- [Browser](https://github.com/openclaw/openclaw/blob/main/docs/tools/browser.md)

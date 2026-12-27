@@ -72,7 +72,7 @@ Run `claude setup-token` on any machine with Claude Code installed. It prints a 
 openclaw models auth login --provider anthropic --method setup-token
 ```
 
-The command requires an interactive TTY. See [`openclaw models`](/cli/models#auth-profiles) for the auth-profile commands that manage the stored token afterwards, and [Anthropic](/providers/anthropic) for the provider-side details.
+The command requires an interactive TTY. See [`openclaw models`](/cli/models#auth-profiles) for the auth-profile commands that manage the stored token afterwards, and [Anthropic](https://github.com/openclaw/openclaw/blob/main/docs/providers/anthropic.md) for the provider-side details.
 
 ## Manual token entry
 
@@ -120,7 +120,7 @@ Notes:
 - If auth exists but OpenClaw can't resolve a model that can be tested for that provider, the check reports `status: no_model`.
 - Rate-limit cooldowns can be model-scoped: a profile cooling down for one model can still serve a sibling model on the same provider.
 
-Optional ops scripts (systemd/Termux): [Auth monitoring scripts](/help/scripts#auth-monitoring-scripts).
+Optional ops scripts (systemd/Termux): [Auth monitoring scripts](https://github.com/openclaw/openclaw/blob/main/docs/help/scripts.md#auth-monitoring-scripts).
 
 ## API key rotation (gateway)
 
@@ -213,5 +213,5 @@ Run `openclaw models status` to see which profile is expiring. If an Anthropic t
 ## Related
 
 - [Secrets management](/gateway/secrets)
-- [Remote access](/gateway/remote)
+- [Remote access](https://github.com/openclaw/openclaw/blob/main/docs/gateway/remote.md)
 - [Auth storage](/concepts/oauth)

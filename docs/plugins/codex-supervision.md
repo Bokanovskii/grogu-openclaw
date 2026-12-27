@@ -115,7 +115,7 @@ Its private supervision binding uses the supervision connection for source
 reads, canonical branch creation, history injection, and every later turn. With
 the default local connection, that preserves the native user Codex home, auth,
 and provider configuration without changing the default for other sessions.
-Watched adopted Chats also participate in [session state awareness](/concepts/session-state).
+Watched adopted Chats also participate in [session state awareness](https://github.com/openclaw/openclaw/blob/main/docs/concepts/session-state.md).
 
 For the default local supervision connection, the store is shared with native
 Codex clients. OpenClaw does not assume that another client shares the same live
@@ -251,7 +251,7 @@ Opening an existing session in a terminal also requires a local stdio source or
 a paired node that advertises terminal resume. Unix and WebSocket catalogs
 connected directly to the Gateway remain available for browsing and Chat
 continuation. For terminal access, open a native client configured for that server.
-See [native CLI creation](/web/control-ui/sessions-and-sidebar#start-a-native-coding-cli) for UI controls
+See [native CLI creation](https://github.com/openclaw/openclaw/blob/main/docs/web/control-ui/sessions-and-sidebar.md#start-a-native-coding-cli) for UI controls
 and prerequisites. Existing catalog viewing, resume, and Chat continuation keep
 their separate ownership contracts.
 
@@ -695,6 +695,6 @@ settings.
 - [Codex harness](/plugins/codex-harness)
 - [Codex harness reference](/plugins/codex-harness-reference)
 - [Codex harness runtime](/plugins/codex-harness-runtime)
-- [Codex supervision architecture](/specs/codex-supervision)
+- [Codex supervision architecture](https://github.com/openclaw/openclaw/blob/main/docs/specs/codex-supervision.md)
 - [Nodes](/nodes)
 - [Gateway security](/gateway/security)

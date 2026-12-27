@@ -158,7 +158,7 @@ use `openclaw doctor --fix --non-interactive` during a planned maintenance windo
 This is repair maintenance: Doctor can apply supported repairs and migrations,
 and manages the matching Gateway's stop and restart. Externally supervised
 Gateways must be stopped and restarted through their owning supervisor. See
-[Run doctor](/cli/doctor/running#postures) for ownership and repair behavior.
+[Run doctor](https://github.com/openclaw/openclaw/blob/main/docs/cli/doctor/running.md#postures) for ownership and repair behavior.
 Removing the runtime schedule changes no configuration, schema, migration,
 update, or rollback contract.
 

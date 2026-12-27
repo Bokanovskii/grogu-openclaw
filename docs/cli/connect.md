@@ -30,7 +30,7 @@ npx -y openclaw connect https://gateway.example/j/<shortcode> --service --sessio
 
 Only use session hosting on a machine you trust as shared Gateway infrastructure.
 The printed command makes that consent explicit with `--session-host`; the node
-runtime's default remains non-hosting. See [Session hosting](/nodes/session-hosting).
+runtime's default remains non-hosting. See [Session hosting](https://github.com/openclaw/openclaw/blob/main/docs/nodes/session-hosting.md).
 For a command-only node, omit `--session-host` and keep `--service`.
 The `-y` flag skips npm's package-install confirmation, not OpenClaw pairing or
 session-hosting consent.
@@ -56,7 +56,7 @@ npx openclaw connect https://gateway.example/j/<shortcode> --display-name "Build
 The node stays in the foreground until you stop it.
 
 To expose only selected commands, pass a comma-separated list of exact command
-IDs. For a [Session Share](/plugins/session-share) node:
+IDs. For a [Session Share](https://github.com/openclaw/openclaw/blob/main/docs/plugins/session-share.md) node:
 
 ```bash
 openclaw connect <join-url> \

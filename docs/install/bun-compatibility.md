@@ -6,7 +6,7 @@ read_when:
   - You need to select a SQLite library for Bun on macOS
 ---
 
-Bun is an explicit opt-in runtime for standalone OpenClaw CLI, Gateway, and managed node host installations. Node remains their primary and recommended runtime. The native macOS app and fresh local Tauri installations on Linux use the OpenClaw Bun fork for their app-managed runtime. This reference covers Bun requirements and compatibility; see [Bun](/install/bun) for standalone installation and opt-in steps, or [Node.js compatibility](/install/node-compatibility) for Node requirements.
+Bun is an explicit opt-in runtime for standalone OpenClaw CLI, Gateway, and managed node host installations. Node remains their primary and recommended runtime. The native macOS app and fresh local Tauri installations on Linux use the OpenClaw Bun fork for their app-managed runtime. This reference covers Bun requirements and compatibility; see [Bun](https://github.com/openclaw/openclaw/blob/main/docs/install/bun.md) for standalone installation and opt-in steps, or [Node.js compatibility](https://github.com/openclaw/openclaw/blob/main/docs/install/node-compatibility.md) for Node requirements.
 
 Plugin resolution stays with Bun's native/Jiti loader and `Bun.plugin` on Bun, even when `Module.registerHooks` is available; Node uses `Module.registerHooks`. Windows paths alone do not force native loading: captured source uses the same capability-based selection as other platforms, and retiring a plugin generation removes its native and Jiti cache records. Native SDK aliases return platform-native filenames from `require.resolve()`; Jiti transformation maps retain their own path spelling.
 
@@ -14,7 +14,7 @@ Plugin resolution stays with Bun's native/Jiti loader and `Bun.plugin` on Bun, e
 
 Node fallback and build processes require Node **24.22.1+ or 26.12.1+** for the eMudhra compromised-key rejection fix. Updating Node does not change Bun's independent TLS verifier or its release qualification.
 
-OpenClaw requires **Bun 1.4.0+**, an available **`node:sqlite`** API, and the same [WAL-safe SQLite floor as Node](/install/node-compatibility#why-the-floors-exist).
+OpenClaw requires **Bun 1.4.0+**, an available **`node:sqlite`** API, and the same [WAL-safe SQLite floor as Node](https://github.com/openclaw/openclaw/blob/main/docs/install/node-compatibility.md#why-the-floors-exist).
 
 | Platform | SQLite library Bun uses                       | Extension loading              | What OpenClaw does                                   |
 | -------- | --------------------------------------------- | ------------------------------ | ---------------------------------------------------- |
@@ -29,10 +29,10 @@ The platform defaults come from [Bun's SQLite build policy](https://github.com/o
 Both desktop apps and CI consume the single `scripts/lib/openclaw-bun.json` pin.
 Every repin requires both CI's paired Bun replay and Bun-only smoke, and the
 native macOS app's checks and two-binary test set; a failure in either blocks the
-pin for all consumers. See [shared runtime pin](/platforms/mac/dev-setup#shared-bun-pin-and-repin-gate).
+pin for all consumers. See [shared runtime pin](https://github.com/openclaw/openclaw/blob/main/docs/platforms/mac/dev-setup.md#shared-bun-pin-and-repin-gate).
 The Linux Tauri app leaves existing Gateway services unchanged on startup and
 updates. Switching to its current bundled Bun requires **Use bundled runtime…**;
-see [explicit runtime selection](/platforms/linux#adopt-the-bundled-runtime).
+see [explicit runtime selection](https://github.com/openclaw/openclaw/blob/main/docs/platforms/linux.md#adopt-the-bundled-runtime).
 macOS Tauri keeps its existing runtime behavior, separate from the native macOS
 app. Windows Tauri retains its existing runtime until a signed fork Windows build
 is available; an unsigned dry-run is not shippable.
@@ -44,15 +44,15 @@ Chrome-extension setup run on that Bun executable with
 `OPENCLAW_SQLITE_LIBRARY` pointing to the bundled library. These helpers need no
 Node or Homebrew SQLite installation. Bundled native libraries remain Team-signed;
 only the Bun executable disables library validation to load runtime-installed
-plugin addons. See the [signing tradeoff](/platforms/mac/signing).
+plugin addons. See the [signing tradeoff](https://github.com/openclaw/openclaw/blob/main/docs/platforms/mac/signing.md).
 
 The package includes the CLI, Gateway, Control UI, npm, and `sqlite-vec`. Fresh
 local profiles use the bundled Gateway. Eligible app-managed Node services
 migrate through the installed updater before a same-version switch to Bun,
 with verified Node rollback. Independently managed services and saved operator
 runtime pins remain with their existing owner. See
-[Gateway on macOS](/platforms/mac/bundled-gateway) and
-[macOS developer setup](/platforms/mac/dev-setup).
+[Gateway on macOS](https://github.com/openclaw/openclaw/blob/main/docs/platforms/mac/bundled-gateway.md) and
+[macOS developer setup](https://github.com/openclaw/openclaw/blob/main/docs/platforms/mac/dev-setup.md).
 
 <a id="sqlite-library-selection" />
 
@@ -108,7 +108,7 @@ When the KNN child cannot load extensions, memory search falls back to a batched
 
 The browser plugin starts its helper processes with the Bun executable that runs OpenClaw, so browser automation needs no separate Node installation:
 
-- **Chrome MCP:** [existing-session profiles](/tools/browser/existing-session) start the packaged Chrome DevTools MCP server on Bun for `--autoConnect`, `browserUrl`, and `wsEndpoint` attaches. Actions, snapshots, screenshots, coordinate clicks, waits across cross-site navigations, and cleanup of the server process tree behave as on Node. A custom `mcpCommand` runs as configured.
+- **Chrome MCP:** [existing-session profiles](https://github.com/openclaw/openclaw/blob/main/docs/tools/browser/existing-session.md) start the packaged Chrome DevTools MCP server on Bun for `--autoConnect`, `browserUrl`, and `wsEndpoint` attaches. Actions, snapshots, screenshots, coordinate clicks, waits across cross-site navigations, and cleanup of the server process tree behave as on Node. A custom `mcpCommand` runs as configured.
 - **Chrome extension:** on macOS and Linux, the native messaging host and the relay daemon it starts use the runtime that ran `openclaw browser extension install`.
 
 ## Bun-only installs
@@ -188,7 +188,7 @@ existing CLI location. The app must regenerate the launcher when its runtime or
 package root changes.
 
 Bun's uninstall cleanup removes dangling symlinks but can leave a generated shell
-launcher behind; see [Remove the CLI](/install/uninstall#remove-the-cli).
+launcher behind; see [Remove the CLI](https://github.com/openclaw/openclaw/blob/main/docs/install/uninstall.md#remove-the-cli).
 
 Published updaters through 2026.9.6 cannot update a Bun-only install. They do not set this marker, so the new package's preinstall stops staging (`global-install-failed`). If the caller sets the marker, their own bare `node` check fails to start instead (`update-executor-settlement-failed`). Both refusals happen before the Gateway stops, and it keeps running. A fixed version must drive the update; installing a fixed candidate cannot change the updater already running.
 
@@ -263,7 +263,7 @@ config or state. Gateway startup logs include the decision and its reason.
 - **Headless node updates on Windows:** a node host running on Bun still prepares updates with npm because Bun's Windows binary launchers cannot be staged. A Windows Bun-only host logs that failure at each hourly check and keeps running its current version.
 - **Workspace installation:** `bun install` cannot resolve this repository's pnpm workspace layout. Use `pnpm install`.
 
-See [Bun](/install/bun) for the workflow and lifecycle trust commands.
+See [Bun](https://github.com/openclaw/openclaw/blob/main/docs/install/bun.md) for the workflow and lifecycle trust commands.
 
 ## History across releases
 
@@ -301,7 +301,7 @@ See [Bun](/install/bun) for the workflow and lifecycle trust commands.
 
 ## Related
 
-- [Bun](/install/bun)
+- [Bun](https://github.com/openclaw/openclaw/blob/main/docs/install/bun.md)
 - [Environment variables](/help/environment)
 - [Memory configuration](/reference/memory-config)
-- [Node.js compatibility](/install/node-compatibility)
+- [Node.js compatibility](https://github.com/openclaw/openclaw/blob/main/docs/install/node-compatibility.md)

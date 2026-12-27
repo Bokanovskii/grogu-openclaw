@@ -72,7 +72,7 @@ API. All three secret fields also accept plaintext or supported
 
 Run `openclaw config validate` and `openclaw channels status`. From an
 allowlisted account, mention the bot in a post. A successful turn produces a
-public reply beneath that post. Normal [channel bindings](/channels/channel-routing)
+public reply beneath that post. Normal [channel bindings](https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md)
 choose the agent and session; the plugin does not override session scope.
 
 For multiple bots, put account-specific values under
@@ -612,7 +612,7 @@ Check X before manually retrying an uncertain or partially sent reply.
 
 ## Related
 
-- [Channel routing](/channels/channel-routing)
+- [Channel routing](https://github.com/openclaw/openclaw/blob/main/docs/channels/channel-routing.md)
 - [Configuration](/gateway/configuration)
 - [Secrets](/gateway/secrets)
 - [Manage plugins](/plugins/manage-plugins)

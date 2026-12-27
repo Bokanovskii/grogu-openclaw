@@ -222,7 +222,7 @@ local proof.
     your plugin relies on trusted official plugin status, add a second proof
     through a catalog-backed official install or a published package path that
     records official trust. See
-    [Plugin dependency resolution](/plugins/dependency-resolution) for
+    [Plugin dependency resolution](https://github.com/openclaw/openclaw/blob/main/docs/plugins/dependency-resolution.md) for
     install-root and dependency ownership details.
 
   </Step>
@@ -262,7 +262,7 @@ a filled square behind the mark.
 One activity icon covers the plugin. Add `assets/activity/<tool-name>.svg` only
 for tools that need a distinct shape, using their exact `tools.effective` IDs.
 Include the assets in your published package and verify their presence with
-`npm pack --dry-run`. See the [activity icon contract](/plugins/manifest/surfaces#inline-activity-icons)
+`npm pack --dry-run`. See the [activity icon contract](https://github.com/openclaw/openclaw/blob/main/docs/plugins/manifest/surfaces.md#inline-activity-icons)
 for supported SVG geometry, size bounds, and fallback behavior.
 
 <a id="registering-agent-tools"></a>

@@ -17,7 +17,7 @@ access, waits for you to choose a connection, verifies your choice with a real
 completion, and opens the web dashboard with a foreground Gateway. **Custom setup** preserves the full
 guided flow. `openclaw setup` runs the same flow ([Setup](/cli/setup) covers
 the `--baseline` config-only variant). Windows desktop users can also start
-from [Windows Hub](/platforms/windows).
+from [Windows Hub](https://github.com/openclaw/openclaw/blob/main/docs/platforms/windows.md).
 
 Guided onboarding verifies your selected connection before starting the Gateway
 and AI chat. Detected connections and supported providers share the same picker;
@@ -87,7 +87,7 @@ DuckDuckGo, Exa, Firecrawl, Gemini, Grok, Kimi, MiniMax Search, Ollama Web
 Search, Perplexity, SearXNG, or Tavily. Some need an API key; others are
 key-free. Configure this later with `openclaw configure --section web`, or say
 `configure web search` in the OpenClaw chat to run the same provider setup
-conversationally. Docs: [Web tools](/tools/web).
+conversationally. Docs: [Web tools](https://github.com/openclaw/openclaw/blob/main/docs/tools/web.md).
 </Tip>
 
 ## Guided default
@@ -190,7 +190,7 @@ openclaw agent --agent coordinator --message "Research a topic and prepare a dra
 classic, or import onboarding. If an agent roster already exists, use
 `openclaw agents team create` instead.
 
-See [Team preset](/concepts/multi-agent#team-preset) for the delegation config and
+See [Team preset](https://github.com/openclaw/openclaw/blob/main/docs/concepts/multi-agent.md#team-preset) for the delegation config and
 [`agents team create`](/cli/agents#agents-team-create) to add a namespaced team
 to an existing installation.
 
@@ -221,8 +221,8 @@ directly instead of showing a menu that could discard the requested import.
     - Workspace default (or existing workspace)
     - Gateway port **18789**
     - Gateway auth **Token** (auto-generated, even on loopback)
-    - Tool policy: `tools.profile: "full"` when no profile is configured; explicit profiles and other policies are preserved. Execution permissions remain separate. See [Tool profiles](/gateway/config-tools/tool-policy#tool-profiles).
-    - DM sessions: onboarding preserves an explicit `session.dmScope` and otherwise leaves it unset, so the `"main"` default keeps all direct messages across channels in the agent's rolling main session—the personal-agent default. For shared or multi-user inboxes, use `"per-channel-peer"`; `openclaw security audit` recommends isolation when it detects multi-user DM traffic. Details: [CLI setup reference](/start/wizard-cli-reference#outputs-and-internals)
+    - Tool policy: `tools.profile: "full"` when no profile is configured; explicit profiles and other policies are preserved. Execution permissions remain separate. See [Tool profiles](https://github.com/openclaw/openclaw/blob/main/docs/gateway/config-tools/tool-policy.md#tool-profiles).
+    - DM sessions: onboarding preserves an explicit `session.dmScope` and otherwise leaves it unset, so the `"main"` default keeps all direct messages across channels in the agent's rolling main session—the personal-agent default. For shared or multi-user inboxes, use `"per-channel-peer"`; `openclaw security audit` recommends isolation when it detects multi-user DM traffic. Details: [CLI setup reference](https://github.com/openclaw/openclaw/blob/main/docs/start/wizard-cli-reference.md#outputs-and-internals)
     - Tailscale exposure **Off**
     - Telegram and WhatsApp DMs default to **allowlist**: Telegram asks for a numeric Telegram user ID, WhatsApp asks for a phone number
 
@@ -312,7 +312,7 @@ run `openclaw doctor` first.
 
 `--flow import` runs a detected migration flow (for example Hermes) in the
 classic wizard instead of fresh setup; see [Migrate](/cli/migrate) and the migration guides under
-[Install](/install/migrating-hermes). `openclaw onboard --modern` is a
+[Install](https://github.com/openclaw/openclaw/blob/main/docs/install/migrating-hermes.md). `openclaw onboard --modern` is a
 compatibility alias for [OpenClaw](/cli/openclaw). It uses the same
 inference gate as `openclaw setup`: verified inference starts the
 assistant, while an interactive failure returns to guided inference setup.
@@ -340,13 +340,13 @@ Notes:
 ## Full reference
 
 For detailed step-by-step behavior and config outputs, see
-[CLI setup reference](/start/wizard-cli-reference).
+[CLI setup reference](https://github.com/openclaw/openclaw/blob/main/docs/start/wizard-cli-reference.md).
 For non-interactive examples, see [CLI automation](/start/wizard-cli-automation).
 For the full flag reference, see [`openclaw onboard`](/cli/onboard).
 
 ## Related docs
 
 - CLI command reference: [`openclaw onboard`](/cli/onboard)
-- Onboarding overview: [Onboarding overview](/start/onboarding-overview)
-- macOS app onboarding: [Onboarding](/start/onboarding)
+- Onboarding overview: [Onboarding overview](https://github.com/openclaw/openclaw/blob/main/docs/start/onboarding-overview.md)
+- [macOS app onboarding](https://github.com/openclaw/openclaw/blob/main/docs/start/onboarding-overview.md#macos-app-onboarding)
 - Agent first-run ritual: [Agent Bootstrapping](/start/bootstrapping)

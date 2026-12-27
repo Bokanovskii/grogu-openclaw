@@ -262,7 +262,7 @@ the actor until that cleanup settles. Keep native handles, WAL maintenance, and
 prepared statements inside that backend. Send serializable domain commands and
 results across the boundary, never SQL strings, callbacks, or Kysely builders.
 Declare private build entries with
-[`openclaw.build.workerEntries`](/plugins/dependency-resolution#native-imports-from-a-standalone-source-build)
+[`openclaw.build.workerEntries`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/dependency-resolution.md#native-imports-from-a-standalone-source-build)
 and derive their locations from the loader's `api.runtimeSource` fact.
 
 Pass `existingOnly: true` when acquisition must preserve a missing database.
@@ -338,7 +338,7 @@ For a plugin-owned worker, pass `package: { name, distWorkerPath }` to
 `package.json` name and a worker path relative to its `dist` directory. The
 descriptor then supports bundled and standalone installations, including renamed
 installation directories. Declare the worker's source entry in
-[`openclaw.build.workerEntries`](/plugins/dependency-resolution#native-imports-from-a-standalone-source-build)
+[`openclaw.build.workerEntries`](https://github.com/openclaw/openclaw/blob/main/docs/plugins/dependency-resolution.md#native-imports-from-a-standalone-source-build)
 so package builds emit it.
 
 ### Webhook body rejection

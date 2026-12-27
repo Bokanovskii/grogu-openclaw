@@ -72,6 +72,8 @@ same pull request and remove the old rule.
   A paced run starts with its oldest due topics and records checks it completes,
   even without a finding. The next due time is a hint, not a deadline. Fixed
   and manual runs can see all assigned topics.
+  If an automation already checks an active topic, it checks new topics that
+  it adds. The member can change the checker.
 - A post covers one topic.
 
 ## Files and pages

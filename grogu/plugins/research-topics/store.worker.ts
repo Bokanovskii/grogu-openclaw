@@ -786,7 +786,21 @@ class Ledger {
                 now,
               )
             : end;
-        const row: Omit<Topic, "checkerId"> = {
+        const checkerId =
+          r.member &&
+          evidence.automationId &&
+          executeSqliteQuerySync(
+            db,
+            query
+              .selectFrom("topics")
+              .select("id")
+              .where("status", "=", "active")
+              .where("checkerId", "=", evidence.automationId)
+              .limit(1),
+          ).rows.length
+            ? evidence.automationId
+            : null;
+        const row: Topic = {
           id: request.id,
           title: request.title,
           shortTitle: request.shortTitle?.trim() ?? null,
@@ -827,6 +841,7 @@ class Ledger {
           ownerText: null,
           completedAtMs: null,
           automationId: evidence.automationId ?? null,
+          checkerId,
         };
         executeSqliteQuerySync(db, query.insertInto("topics").values(row));
         r.setLinks(row.id, {

@@ -4101,11 +4101,12 @@ void test("scheduled topic ownership survives a failed check and returns to Rese
   const futureId = "synthetic-future-topic";
   const seededAt = Date.now();
   const futureDue = seededAt + 12 * 86_400_000;
+  const decisionId = "synthetic-class-decision";
   const brief = "Verify whether the synthetic depot is ready.";
   let checkedPrompt: string | undefined;
   let recordedDue: string[] | undefined;
   let recordCheck = false;
-  let checkerStep: "fail" | "report" | "record" = "fail";
+  let checkerStep: "fail" | "report" | "record" | "add" = "fail";
   let checkedAgainAt: number | undefined;
   const {
     app,
@@ -4174,6 +4175,16 @@ void test("scheduled topic ownership survives a failed check and returns to Rese
                 nextDueAtMs: checkedAgainAt,
               },
             ],
+          });
+        } else if (checkerStep === "add") {
+          await tool.execute("add-decision", {
+            action: "add",
+            id: decisionId,
+            title: "Decide whether to book a ceramics class",
+            completionRule: "The member books or declines the class.",
+            workState: "monitoring",
+            monitoringReason: "Check when enrollment starts.",
+            nextDueAtMs: futureDue,
           });
         }
       } else if (turn.input.text.startsWith("Automation: Research")) {
@@ -4341,6 +4352,16 @@ void test("scheduled topic ownership survives a failed check and returns to Rese
   assert.equal((await detail(olderId)).nextDueAtMs, checkedAgainAt + 86_400_000);
   now = checkedAgainAt;
   assert.equal((await detail()).checkedBy.enabled, true);
+  checkerStep = "add";
+  const decisionRun = await run(checkerId);
+  await waitForTelemetry(stateDir, decisionRun.runId);
+  const decisionDetail = async () =>
+    (await ok(await invoked(`/research/topics/${decisionId}?lane=member`))).topic;
+  assert.equal((await decisionDetail()).checkedBy.id, checkerId);
+  const unlinked = await ok(
+    await patch({ topicIds: [topicId, futureId, olderId] }, enabled.automation.version),
+  );
+  assert.equal((await decisionDetail()).checkedBy, null);
   const dueIds = async () => {
     recordedDue = undefined;
     assert.ok(scheduled && "atMs" in scheduled, "Research should have a scheduled occurrence.");
@@ -4353,7 +4374,7 @@ void test("scheduled topic ownership survives a failed check and returns to Rese
     return scheduled.atMs - now;
   };
   assert.equal(await dueIds(), undefined, "Research should skip when its only topic is linked.");
-  const paused = await ok(await patch({ enabled: false }, enabled.automation.version));
+  const paused = await ok(await patch({ enabled: false }, unlinked.automation.version));
   assert.equal((await detail()).checkedBy.enabled, false);
   assert.deepEqual(await dueIds(), [topicId]);
   assert.equal(nextDelay(), 1_200_000, "Reading due topics alone should back off.");

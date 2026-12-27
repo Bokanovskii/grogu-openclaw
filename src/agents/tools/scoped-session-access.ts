@@ -3,6 +3,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { isPerAgentSessionStoreConfig } from "../../config/sessions/session-store-config.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
+import { SessionWorkStartChangedError } from "../../config/sessions/work-start-error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { beginSessionWorkAdmission } from "../../sessions/session-lifecycle-admission.js";
@@ -17,6 +18,30 @@ export type HostSessionTranscriptMessage = {
   timestamp?: number;
 };
 
+export type HostSessionSearchCandidate = {
+  sessionKey: string;
+  sessionId: string;
+  revision: string;
+};
+
+export type HostSessionSearch = (request: {
+  candidates: HostSessionSearchCandidate[];
+  query: string;
+  limit: number;
+  withSession: <T>(candidate: HostSessionSearchCandidate, run: () => Promise<T>) => Promise<T>;
+}) => Promise<{
+  hits: Array<{
+    sessionKey: string;
+    sessionId: string;
+    messageId: string;
+    role: HostSessionTranscriptMessage["role"];
+    timestamp: number;
+    snippet: string;
+    score: number;
+  }>;
+  incomplete: boolean;
+}>;
+
 export type HostSessionAccess = {
   assertCurrent: () => void;
   revalidate: () => Promise<void>;
@@ -29,12 +54,13 @@ export type HostSessionAccess = {
   };
   /** Set only when the resolver enforces same-owner isolated-run visibility. */
   readonly isolatedAutomationRunReads?: true;
-  readonly transcriptSearchMatch?: "prefix";
-  /** Optional authoritative transcript for an admitted session using a different store. */
+  /** Authoritative history for an admitted session using a different store. */
   readonly readTranscript?: (
     sessionKey: string,
     expectedSessionId: string,
   ) => Promise<readonly HostSessionTranscriptMessage[] | undefined>;
+  /** Search the host-owned committed transcripts of already admitted sessions. */
+  readonly searchTranscripts?: HostSessionSearch;
   postResult?: (request: {
     reference: string;
     message: string;
@@ -50,7 +76,10 @@ export type HostSessionAccess = {
     action: HostSessionAccessAction;
     requesterSessionKey: string;
     reference: string;
-  }) => Promise<{ sessionKey: string; sessionId: string; agentId: string } | undefined>;
+  }) => Promise<
+    | { sessionKey: string; sessionId: string; agentId: string; transcriptRevision?: string }
+    | undefined
+  >;
 };
 
 const hostSessionAccess = new AsyncLocalStorage<HostSessionAccess>();
@@ -144,7 +173,9 @@ export async function runWithScopedSessionAccess<T>(params: {
           throw read.error;
         }
         if (read.value?.sessionId !== expectedSessionId || read.value.archivedAt !== undefined) {
-          throw new Error(`Session "${params.targetSessionKey}" changed after access was granted.`);
+          throw new SessionWorkStartChangedError(
+            `Session "${params.targetSessionKey}" changed after access was granted.`,
+          );
         }
         await hostScope?.revalidate();
       },

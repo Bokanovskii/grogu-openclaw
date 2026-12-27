@@ -43,6 +43,7 @@ import { readSessionTransientLifetime } from "../../src/config/sessions/session-
 import { recoverTransientSessionEntries } from "../../src/config/sessions/session-transient-recovery.js";
 import { createSessionTranscriptHeader } from "../../src/config/sessions/transcript-header.js";
 import type { InternalSessionEntry, SessionEntry } from "../../src/config/sessions/types.js";
+import { SessionWorkStartChangedError } from "../../src/config/sessions/work-start-error.js";
 import {
   createAuthorizedUserFiles,
   type AuthorizedUserFiles,
@@ -62,6 +63,7 @@ import type {
   ProtectedChatWriteAdmission,
 } from "./chat-disclosures.js";
 import { removeChatFilesDirectory } from "./chat-files.js";
+import { createProtectedChatSearch } from "./chat-search.js";
 import {
   protectedChatSessionStore,
   validProtectedChatId as validId,
@@ -422,6 +424,7 @@ export function createProtectedChats(options: {
   agentCatalog: ProtectedAgentCatalog;
   usersRoot: Parameters<typeof createAuthorizedUserFiles>[0]["usersRoot"];
   encryption?: Parameters<typeof createAuthorizedUserFiles>[0]["encryption"];
+  assertStorageHostCurrent?: () => void;
   maxFileBytes: number | null;
   chatDisclosures?: Pick<
     ReturnType<typeof createProtectedChatDisclosures>,
@@ -437,6 +440,27 @@ export function createProtectedChats(options: {
     ownsTransient,
   } = protectedChatSessionStore(options.stateDir);
   const sdkProjection = createSdkJournalProjectionCache();
+  const chatSearch = createProtectedChatSearch(
+    options.encryption
+      ? async (profileId, assertCurrent, use) => {
+          const files = await createAuthorizedUserFiles({
+            profileId,
+            assertCurrent: () => {
+              options.assertStorageHostCurrent?.();
+              assertCurrent();
+            },
+            usersRoot: options.usersRoot,
+            encryption: options.encryption,
+            maxBytes: options.maxFileBytes,
+          });
+          try {
+            return await use(files);
+          } finally {
+            files.dispose();
+          }
+        }
+      : undefined,
+  );
   const withTrackedChatWrite = <T>(
     authority: ProtectedChatAuthority,
     entry: SessionEntry,
@@ -799,7 +823,7 @@ export function createProtectedChats(options: {
           current.protectedSdkJournal?.generation !== journal.generation ||
           current.lifecycleRevision !== journal.lifecycleRevision
         ) {
-          throw new Error("The SDK journal changed during projection.");
+          throw new SessionWorkStartChangedError("The SDK journal changed during projection.");
         }
       },
       journal.importedIdentities && new Map(journal.importedIdentities),
@@ -1458,18 +1482,50 @@ export function createProtectedChats(options: {
       if (scope(authority, expectedSessionId).sessionKey !== sessionKey) {
         throw new Error("The chat changed after session access was granted.");
       }
-      const entry = await readEntry(authority, expectedSessionId);
-      const { chat } = await readWithUsage(authority, expectedSessionId, entry);
-      if (!entry.protectedSdkJournal) {
-        return [];
-      }
-      return chat.messages.map(({ id: messageId, role, text, createdAt }) => ({
-        id: messageId,
-        role,
-        text,
-        timestamp: createdAt,
-      }));
+      const { chat, entry } = await readWithUsage(authority, expectedSessionId);
+      return entry.protectedSdkJournal
+        ? chat.messages.map(({ id, role, text, createdAt }) => ({
+            id,
+            role,
+            text,
+            timestamp: createdAt,
+          }))
+        : [];
     },
+    searchCommittedToolTranscripts(
+      authority: ProtectedChatAuthority,
+      request: Parameters<typeof chatSearch.search>[1],
+      assertSnapshotCurrent: () => void,
+    ) {
+      return chatSearch.search(
+        authority.profileId,
+        request,
+        async ({ sessionKey, sessionId }) => {
+          if (scope(authority, sessionId).sessionKey !== sessionKey) {
+            throw new SessionWorkStartChangedError("The chat changed during search.");
+          }
+          const entry = await readEntry(authority, sessionId);
+          const revision = entry.protectedSdkJournal?.generation;
+          if (entry.archivedAt !== undefined || !revision) {
+            throw new SessionWorkStartChangedError("The chat changed during search.");
+          }
+          const { chat } = await readWithUsage(authority, sessionId, entry);
+          return {
+            revision,
+            messages: chat.messages.map(({ id, role, text, createdAt }) => ({
+              id,
+              role,
+              text,
+              timestamp: createdAt,
+            })),
+          };
+        },
+        authority.assertCurrent,
+        assertSnapshotCurrent,
+      );
+    },
+    clearChatSearch: chatSearch.clear,
+    closeChatSearch: chatSearch.close,
     async readSdkJournalReceipt(
       authority: ProtectedChatAuthority,
       id: string,
@@ -3024,31 +3080,39 @@ export function createProtectedChats(options: {
           }
           await removeChatFiles();
           authority.assertCurrent();
-          for (const selected of selectedEntries) {
-            const selectedTarget = scope(authority, selected.id);
-            const result = await deleteSessionEntryLifecycle({
-              ...selectedTarget,
-              target: {
-                canonicalKey: selectedTarget.sessionKey,
-                storeKeys: [selectedTarget.sessionKey],
-              },
-              archiveTranscript: false,
-              deleteTranscriptWithoutArchive: true,
-              deleteDeliveryArtifacts: true,
-              expectedEntry: selected.entry,
-              expectedSessionId: selected.id,
-              expectedUpdatedAt: selected.entry.updatedAt,
-              commitGuard: authority.assertCurrent,
-              requireWriteSuccess: true,
-            });
-            if (result.deletedEntry) {
+          const deletedIds: string[] = [];
+          try {
+            for (const selected of selectedEntries) {
+              const selectedTarget = scope(authority, selected.id);
+              const result = await deleteSessionEntryLifecycle({
+                ...selectedTarget,
+                target: {
+                  canonicalKey: selectedTarget.sessionKey,
+                  storeKeys: [selectedTarget.sessionKey],
+                },
+                archiveTranscript: false,
+                deleteTranscriptWithoutArchive: true,
+                deleteDeliveryArtifacts: true,
+                expectedEntry: selected.entry,
+                expectedSessionId: selected.id,
+                expectedUpdatedAt: selected.entry.updatedAt,
+                commitGuard: authority.assertCurrent,
+                requireWriteSuccess: true,
+              });
+              if (!result.deletedEntry) {
+                throw conflict();
+              }
+              deletedIds.push(selected.id);
               onDeleted?.(selected.id);
               sdkProjection.clear({ profileId: authority.profileId, chatId: selected.id });
+              authority.assertCurrent();
             }
-            authority.assertCurrent();
-            if (!result.deletedEntry) {
-              throw conflict();
-            }
+          } finally {
+            await chatSearch.remove(
+              authority.profileId,
+              () => options.assertStorageHostCurrent?.(),
+              deletedIds,
+            );
           }
         },
       });

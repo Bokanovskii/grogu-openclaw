@@ -541,4 +541,66 @@ describe("sessions_search tool", () => {
     expect(searched.toSorted()).toEqual([requester, permitted]);
     expect(revalidations).toBeGreaterThan(0);
   });
+
+  it("searches the host index with committed grants from every list page", async () => {
+    const requester = "agent:main:family:member:current";
+    const match = "agent:main:family:member:past";
+    const denied = "agent:main:family:other:private";
+    const tool = createSessionsSearchTool({
+      agentSessionKey: requester,
+      config: { agents: { entries: { main: {} } } } as OpenClawConfig,
+      callGateway: async <T>(request: CallGatewayRequest): Promise<T> => {
+        expect(request.method).toBe("sessions.list");
+        const { offset, archived } = request.params as { offset: number; archived: boolean };
+        const keys = archived ? [] : offset === 0 ? [requester, denied] : [match];
+        return {
+          sessions: keys.map((key) => ({ key, sessionId: `${key}:current` })),
+          hasMore: !archived && offset === 0,
+          nextOffset: 200,
+        } as T;
+      },
+    });
+    const result = await withHostSessionAccess(
+      {
+        creatorProfileId: "member",
+        assertCurrent() {},
+        async revalidate() {},
+        async resolve({ reference }) {
+          if (reference !== denied) {
+            return {
+              sessionKey: reference,
+              sessionId: `${reference}:current`,
+              agentId: "main",
+              ...(reference === match ? { transcriptRevision: "saved" } : {}),
+            };
+          }
+          return undefined;
+        },
+        async searchTranscripts({ candidates }) {
+          expect(candidates).toEqual([
+            { sessionKey: match, sessionId: `${match}:current`, revision: "saved" },
+          ]);
+          return {
+            hits: [
+              {
+                sessionKey: match,
+                sessionId: `${match}:current`,
+                messageId: "message",
+                role: "user",
+                timestamp: 123,
+                score: 1,
+                snippet: "Flights and bookings.",
+              },
+            ],
+            incomplete: true,
+          };
+        },
+      },
+      () => tool.execute("host-index", { query: "flight book" }),
+    );
+    expect(result.details).toMatchObject({
+      results: [{ sessionId: `${match}:current`, snippet: "Flights and bookings." }],
+      warning: expect.stringContaining("results may be incomplete"),
+    });
+  });
 });

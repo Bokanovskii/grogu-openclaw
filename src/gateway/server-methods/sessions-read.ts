@@ -8,7 +8,6 @@ import {
   validateSessionsResolveParams,
   validateSessionsSearchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { getHostSessionAccess } from "../../agents/tools/scoped-session-access.js";
 import {
   resolveExistingAgentSessionStoreTargetsSync,
   resolveSessionStorePathCore,
@@ -98,7 +97,6 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
       }
       return;
     }
-    const match = getHostSessionAccess()?.transcriptSearchMatch;
     const prepareSearch = () => {
       sessionMutationAuthorization?.assertCurrent();
       const cfg = context.getRuntimeConfig();
@@ -206,7 +204,6 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
           {
             ...target,
             query,
-            ...(match ? { match } : {}),
             // Over-fetch retired multi-store searches so deduplication can still fill the caller's
             // requested page when the same transcript was copied during a store migration.
             limit: configured ? params.limit : 25,

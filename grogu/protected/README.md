@@ -2961,6 +2961,11 @@ It ignores common words and matches different word forms. It ranks chunks by
 how many query terms they match, then by BM25. `minScore` sets the minimum share
 of terms that a chunk must match. Existing chats are not backfilled.
 
+`sessions_search` matches word forms in permitted user and assistant messages.
+It ranks matches by query terms found, then by BM25. Search refreshes changed
+chats and opens matching chats for excerpts. It restores an encrypted index
+after restart. Deleting a chat removes it from the index.
+
 Ordinary chats, itineraries, automation instructions, and run details do not
 need memory notes. When a member states a durable fact that can help future
 chats, such as a home area or lasting preference, Grogu searches for an existing

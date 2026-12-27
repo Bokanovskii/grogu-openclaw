@@ -107,6 +107,7 @@ type SearchSessionCandidate = {
   key: string;
   agentId?: string;
   expectedSessionId?: string;
+  transcriptRevision?: string;
 };
 
 type SearchVisibilityRow = Parameters<
@@ -208,7 +209,12 @@ async function listVisibleSearchSessions(params: {
     ) {
       return undefined;
     }
-    return { key: row.key, agentId: grant.agentId, expectedSessionId: grant.sessionId };
+    return {
+      key: row.key,
+      agentId: grant.agentId,
+      expectedSessionId: grant.sessionId,
+      transcriptRevision: grant.transcriptRevision,
+    };
   };
   const requesterCandidate = await admitCandidate({
     key: params.effectiveRequesterKey,
@@ -269,6 +275,10 @@ async function listVisibleSearchSessions(params: {
                 ? { spawnedBy: params.effectiveRequesterKey }
                 : {}),
           };
+          const previous = candidates.get(candidateId(visibilityRow));
+          if (hostScope && previous?.expectedSessionId === row.sessionId && previous) {
+            continue;
+          }
           const candidate = await admitCandidate(visibilityRow, row.sessionId);
           if (candidate) {
             candidates.set(candidateId(candidate), candidate);
@@ -393,6 +403,7 @@ export function createSessionsSearchTool(opts?: {
             key: string;
             requesterOwned: boolean;
             expectedSessionId?: string;
+            transcriptRevision?: string;
           }
         | undefined;
       if (requestedSessionKey) {
@@ -486,6 +497,7 @@ export function createSessionsSearchTool(opts?: {
         }
         if (access.expectedSessionId) {
           sessionTarget.expectedSessionId = access.expectedSessionId;
+          sessionTarget.transcriptRevision = access.transcriptRevision;
         }
       }
       const hostScope = getHostSessionAccess();
@@ -494,6 +506,7 @@ export function createSessionsSearchTool(opts?: {
           ? [
               {
                 key: sessionTarget.key,
+                transcriptRevision: sessionTarget.transcriptRevision,
                 ...(sessionTarget.expectedSessionId
                   ? { expectedSessionId: sessionTarget.expectedSessionId }
                   : {}),
@@ -515,6 +528,38 @@ export function createSessionsSearchTool(opts?: {
         // Search excerpts are re-persisted in the caller transcript; incognito
         // sessions therefore stay absent even when the caller could otherwise see them.
         .filter((candidate) => !isIncognitoSessionKey(candidate.key));
+      if (hostScope?.searchTranscripts) {
+        const { hits, incomplete } = await hostScope.searchTranscripts({
+          query,
+          limit: limit + 1,
+          candidates: searchSessions.flatMap(({ key, expectedSessionId, transcriptRevision }) =>
+            expectedSessionId && transcriptRevision
+              ? [{ sessionKey: key, sessionId: expectedSessionId, revision: transcriptRevision }]
+              : [],
+          ),
+          withSession: ({ sessionKey, sessionId }, run) =>
+            runWithScopedSessionAccess({
+              cfg,
+              expectedSessionId: sessionId,
+              targetSessionKey: sessionKey,
+              run,
+            }),
+        });
+        await hostScope.revalidate();
+        const capped = capSearchHits(
+          hits.slice(0, limit).flatMap((hit) => sanitizeHit({ alias, hit, mainKey }) ?? []),
+        );
+        return jsonResult({
+          results: capped.items,
+          ...(incomplete
+            ? { warning: "Some chats could not be searched; results may be incomplete." }
+            : {}),
+          ...(opts?.sessionLinkBase
+            ? { sessionLinkRule: describeSessionLinkRule(opts.sessionLinkBase) }
+            : {}),
+          ...(hits.length > limit || capped.truncated ? { truncated: true } : {}),
+        });
+      }
       const visibleHits: SanitizedSearchHit[] = [];
       let indexing = false;
       let archivedTranscriptsExcluded = 0;
@@ -540,51 +585,6 @@ export function createSessionsSearchTool(opts?: {
           offset += SESSIONS_SEARCH_MAX_SESSION_KEYS
         ) {
           const chunk = candidates.slice(offset, offset + SESSIONS_SEARCH_MAX_SESSION_KEYS);
-          const hits: GatewaySearchHit[] = [];
-          const storedCandidates: SearchSessionCandidate[] = [];
-          const readHosted = hostScope?.readTranscript;
-          for (const candidate of chunk) {
-            const { key, expectedSessionId } = candidate;
-            const transcript =
-              readHosted && expectedSessionId
-                ? await runWithScopedSessionAccess({
-                    cfg,
-                    agentId,
-                    expectedSessionId,
-                    targetSessionKey: key,
-                    run: () => readHosted(key, expectedSessionId),
-                  })
-                : undefined;
-            if (!transcript || !expectedSessionId) {
-              storedCandidates.push(candidate);
-              continue;
-            }
-            const { prepareTranscriptSearchSnippet } =
-              await import("../../config/sessions/session-transcript-search.js");
-            const findSnippet = prepareTranscriptSearchSnippet(
-              query,
-              hostScope?.transcriptSearchMatch,
-            );
-            for (const { id, role, text, timestamp } of transcript.toReversed()) {
-              const snippet = findSnippet(redactToolPayloadText(text));
-              if (snippet === undefined) {
-                continue;
-              }
-              if (hits.length === SESSIONS_SEARCH_MAX_LIMIT) {
-                backendTruncated = true;
-                break;
-              }
-              hits.push({
-                sessionKey: key,
-                sessionId: expectedSessionId,
-                messageId: id,
-                role,
-                timestamp: timestamp ?? 0,
-                snippet,
-                score: 0,
-              });
-            }
-          }
           const runSearch = () =>
             gatewayCall<{
               results?: GatewaySearchHit[];
@@ -597,32 +597,27 @@ export function createSessionsSearchTool(opts?: {
                 agentId,
                 query,
                 limit: SESSIONS_SEARCH_MAX_LIMIT,
-                sessionKeys: storedCandidates.map((candidate) => candidate.key),
+                sessionKeys: chunk.map((candidate) => candidate.key),
               },
             });
-          if (storedCandidates.length > 0) {
-            const scopedCandidate = storedCandidates.length === 1 ? storedCandidates[0] : undefined;
-            const result = scopedCandidate?.expectedSessionId
-              ? await runWithScopedSessionAccess({
-                  cfg,
-                  agentId,
-                  expectedSessionId: scopedCandidate.expectedSessionId,
-                  targetSessionKey: scopedCandidate.key,
-                  run: runSearch,
-                })
-              : await runSearch();
-            indexing ||= result.indexing === true;
-            archivedTranscriptsExcluded += result.archivedTranscriptsExcluded ?? 0;
-            backendTruncated ||= result.truncated === true;
-            if (Array.isArray(result.results)) {
-              hits.push(...result.results);
-            }
-          }
-          if (hits.length === 0) {
+          const scopedCandidate = chunk.length === 1 ? chunk[0] : undefined;
+          const result = scopedCandidate?.expectedSessionId
+            ? await runWithScopedSessionAccess({
+                cfg,
+                agentId,
+                expectedSessionId: scopedCandidate.expectedSessionId,
+                targetSessionKey: scopedCandidate.key,
+                run: runSearch,
+              })
+            : await runSearch();
+          indexing ||= result.indexing === true;
+          archivedTranscriptsExcluded += result.archivedTranscriptsExcluded ?? 0;
+          backendTruncated ||= result.truncated === true;
+          if (!Array.isArray(result.results) || result.results.length === 0) {
             continue;
           }
           const matchHit = createSearchHitMatcher(agentId, chunk);
-          for (const hit of hits) {
+          for (const hit of result.results) {
             if (typeof hit.sessionKey !== "string") {
               continue;
             }

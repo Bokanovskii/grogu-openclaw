@@ -74,6 +74,9 @@ per-turn context.
 
 **Put each instruction in one place.**
 
+Put a rule at the widest level where it applies. If it only fits one task,
+keep it out of the system prompt.
+
 | Instruction                                    | Place                                                                                                             |
 | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | Identity and the few rules that fit every task | System prompt: `alcoveIdentity` and `alcoveInstructions` in [`copilot-turn.mjs`](member-runtime/copilot-turn.mjs) |

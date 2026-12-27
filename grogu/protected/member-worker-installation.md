@@ -209,6 +209,20 @@ The installer refuses an existing socket during new installation.
 
 ## Trusted live boot and cold admission
 
+Protected `/healthz` can report ready while the guest disk has recorded ext4
+errors. If otherwise unexplained runs fail, check the guest disk before
+attributing the failure to the model or tool.
+
+On the worker host, read 1 KiB at byte offset 1024 of
+`/private/var/db/ai.grogu.member-worker/state/disk.img` without writing to the
+image. This is the primary [ext4 superblock](https://www.kernel.org/doc/html/latest/filesystems/ext4/super.html),
+which holds filesystem metadata. Make sure that the little-endian 16-bit
+signature at offset `0x38` is `0xEF53` before interpreting the fields. Offsets
+are relative to the start of the superblock. The state is a little-endian
+16-bit value at `0x3A` (58 decimal). The error count is a little-endian 32-bit
+value at `0x194`. State `1` with count `0` means no recorded errors. This
+read-only check does not prove filesystem integrity or authorize repair.
+
 The fixed production kernel command line masks both `dpkg-db-backup.service`
 and `dpkg-db-backup.timer` before systemd starts. Noble's timer can start before
 cloud-final, so guest initialization alone is too late to prevent it.

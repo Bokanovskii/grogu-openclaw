@@ -1,6 +1,7 @@
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import type { TestSpecification } from "vitest/node";
 import { RepoE2eSequencer } from "../vitest/vitest.e2e.sequencer.ts";
@@ -11,6 +12,7 @@ vi.mock("../../scripts/lib/ci-test-timings.mts", () => ({
   readRepoE2eFileTimings: () => timings,
 }));
 
+const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const directories: string[] = [];
 
 afterEach(() => {
@@ -70,7 +72,7 @@ it("uses source bytes for every file when timing data is absent", async () => {
   expect(new Set(shards.flat())).toEqual(new Set([...files, added]));
 });
 
-it("keeps shared UI/Gateway partition ties deterministic without collapsing specifications", () => {
+it("keeps partition ties deterministic without collapsing specifications", () => {
   const files = testFiles([1, 1, 1]);
   const secondProject = { moduleId: files[0]!.moduleId } as TestSpecification;
   const discovered = [...files, secondProject];

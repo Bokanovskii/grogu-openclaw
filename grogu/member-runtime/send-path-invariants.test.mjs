@@ -1043,7 +1043,7 @@ async function verifyNativeToolCatalog(t, model) {
       }
       assert.equal(request, calls.length + 1);
       if (controls) {
-        assert.deepEqual(results, [{ status: "staged", writeApplied: false }]);
+        assert.deepEqual(results, [{ status: "staged" }]);
         assert.equal(notes, expectedNotes);
       }
       send({ type: "close" });

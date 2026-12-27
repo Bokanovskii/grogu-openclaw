@@ -53,7 +53,7 @@ export function createNextCheckTool(
       }
       context.assertInvocationCurrent();
       bindings.proposeNextCheck(delayMs);
-      return jsonResult({ status: "proposed", proposedDelayMs: delayMs, writeApplied: false });
+      return jsonResult({ status: "proposed", proposedDelayMs: delayMs });
     },
   };
 }

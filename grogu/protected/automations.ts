@@ -16,6 +16,7 @@ import {
 } from "../../packages/gateway-protocol/src/protected.js";
 import { MAX_DATE_TIMESTAMP_MS } from "../../packages/gateway-protocol/src/schema/cron-shared.js";
 import { computeNextRunAtMs } from "../../src/cron/schedule.js";
+import { defaultAutomationTimeZone } from "./automations-chat/contract.js";
 
 export type AutomationValidationCatalog = ProtectedAutomationCatalog & {
   schedule: { intraday?: typeof protectedAutomationIntradayLimits };
@@ -44,7 +45,7 @@ function capabilities(persistenceAvailable: boolean) {
 const cronCatalog: NonNullable<ProtectedAutomationCatalog["schedule"]["cron"]> = {
   format: "5-field",
   repeats: ["daily", "weekdays", "saturday"],
-  timeZones: ["America/Los_Angeles"],
+  timeZones: [defaultAutomationTimeZone],
   timePrecision: "minute",
   staggerMs: 0,
   daylightSaving: {

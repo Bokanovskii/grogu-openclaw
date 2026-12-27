@@ -81,23 +81,31 @@ const baseDraft = {
   model: { provider: "sparky", id: "synthetic-sparky" },
 };
 
-void test("the chat proposal names the allowed time zone without changing API validation", () => {
+void test("the chat proposal defaults an omitted cron zone without changing API validation", () => {
   const fields = automationProposalParameters([]).properties.fields.properties;
   const apiFields = ProtectedAutomationPatchRequestSchema.properties;
-  for (const field of ["instructions", "howToCheck", "schedule"] as const) {
+  for (const field of ["instructions", "howToCheck"] as const) {
     const { description, ...parameter } = fields[field];
     assert.ok(description, `Missing guidance for ${field}`);
     assert.deepEqual(parameter, apiFields[field], `Only proposal metadata can change ${field}`);
   }
-  const catalog = createProtectedAutomationCatalog({
-    agents,
-    models: [model],
-    calendarDraftValidationAvailable: true,
+  const schedule = { kind: "cron", expr: "0 8 * * *" };
+  const proposal = {
+    mode: "edit",
+    automationId: randomUUID(),
+    expectedVersion: "1",
+    fields: { schedule },
+  };
+  assert.ok(Value.Check(automationProposalParameters([]), proposal));
+  assert.deepEqual(parseAutomationProposalParameters(proposal), {
+    mode: "edit",
+    edit: {
+      automationId: proposal.automationId,
+      expectedVersion: "1",
+      patch: { schedule: { ...schedule, tz: "America/Los_Angeles" } },
+    },
   });
-  assert.ok(catalog?.schedule.cron?.timeZones.length);
-  for (const timeZone of catalog.schedule.cron.timeZones) {
-    assert.ok(fields.schedule.description.includes(timeZone));
-  }
+  assert.equal(Value.Check(ProtectedAutomationPatchRequestSchema, { schedule }), false);
 });
 
 void test("retains an explicit provider-qualified fallback and validates both account models", () => {
@@ -347,12 +355,23 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
   assert.deepEqual(proposals[0]?.draft.model, { provider: luna.provider, id: luna.id });
   assert.equal(proposals[0]?.draft.contextAccess, "member");
 
+  const noTimeZone = await propose({
+    mode: "create",
+    fields: { ...defaultDraft, schedule: { kind: "cron", expr: "0 8 * * *" } },
+  });
+  assert.equal(noTimeZone.status, "proposed");
+  assert.deepEqual(proposals.at(-1)?.draft.schedule, {
+    kind: "cron",
+    expr: "0 8 * * *",
+    tz: "America/Los_Angeles",
+  });
+
   const isolated = await propose({
     mode: "create",
     fields: { ...defaultDraft, contextAccess: "isolated" },
   });
   assert.equal(isolated.status, "proposed");
-  assert.equal(proposals[1]?.draft.contextAccess, "isolated");
+  assert.equal(proposals.at(-1)?.draft.contextAccess, "isolated");
 });
 
 void test("five-field cron validation returns schedules the protected scheduler can run", async (t) => {

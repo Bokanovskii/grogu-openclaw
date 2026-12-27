@@ -469,7 +469,7 @@ async function prepareNativeTurns(
   const reviseSetup = "Keep everything else, but change the schedule to 9 AM.";
   const editSavedSetup = "Rename the saved automation to Morning release check.";
   const bookingConfirmation = "I already booked the synthetic workshop.";
-  let savedSetup: { id: string; version: string } | undefined;
+  let savedSetup: { id: string; version: string; howToCheck: string } | undefined;
   let setupProposalJob: string | undefined;
   let setupProposalRequestId: string | undefined;
   let setupRetryCallId: "setup-create-invalid" | "setup-cron-invalid" | "setup-proposal";
@@ -1853,7 +1853,10 @@ async function prepareNativeTurns(
                           mode: "edit",
                           automationId: savedSetup.id,
                           expectedVersion: savedSetup.version,
-                          fields: { name: "Morning release check" },
+                          fields: {
+                            name: "Morning release check",
+                            howToCheck: savedSetup.howToCheck,
+                          },
                         },
                       },
                     };
@@ -4288,7 +4291,10 @@ async function prepareNativeTurns(
           schedule: { ...receipt.draft.schedule, expr: "0 9 * * *" },
         });
         const { automation } = await ok(
-          await call("recipient", "/automations", { method: "POST", body: revised }),
+          await call("recipient", "/automations", {
+            method: "POST",
+            body: { ...revised, howToCheck: "Read the official release page." },
+          }),
           201,
         );
         const saved = await ok(await call("recipient", `/automations/${automation.id}`));

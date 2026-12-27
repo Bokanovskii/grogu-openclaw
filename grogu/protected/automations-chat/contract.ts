@@ -3,6 +3,7 @@ import {
   ProtectedAutomationIdSchema,
   ProtectedAutomationModelSchema,
   ProtectedAutomationPatchRequestSchema,
+  ProtectedAutomationScheduleSchema,
   type ProtectedAutomationDraft,
   type ProtectedAutomationDraftValidation,
   type ProtectedAutomationRecord,
@@ -10,6 +11,7 @@ import {
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 
+export const defaultAutomationTimeZone = "America/Los_Angeles";
 const node = <T extends import("typebox").TProperties>(properties: T) =>
   Type.Object(properties, { additionalProperties: false });
 
@@ -78,6 +80,16 @@ const automationCreateFields = Type.Omit(ProtectedAutomationCreateRequestSchema,
   "model",
   "topicMoves",
 ]).properties;
+const [intervalSchedule, cronSchedule] = ProtectedAutomationScheduleSchema.anyOf;
+const chatSchedule = Type.Union(
+  [
+    intervalSchedule,
+    node({ ...cronSchedule.properties, tz: Type.Optional(cronSchedule.properties.tz) }),
+  ],
+  {
+    description: "Use cron for local times.",
+  },
+);
 const AutomationsChatDraftSchema = node({
   ...automationCreateFields,
   model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
@@ -102,16 +114,19 @@ const automationProposalEnvelope = {
 const proposalEnvelopeSchema = node({ ...automationProposalEnvelope, fields: Type.Unknown() });
 const createProposalSchema = node({
   mode: Type.Literal("create"),
-  fields: AutomationsChatDraftSchema,
+  fields: node({ ...AutomationsChatDraftSchema.properties, schedule: chatSchedule }),
 });
 const editProposalSchema = node({
   mode: Type.Literal("edit"),
   automationId: AutomationsChatProposalEditSchema.properties.automationId,
   expectedVersion: AutomationsChatProposalEditSchema.properties.expectedVersion,
-  fields: Type.Object(AutomationsChatProposalPatchSchema.properties, {
-    additionalProperties: false,
-    minProperties: 1,
-  }),
+  fields: Type.Object(
+    { ...AutomationsChatProposalPatchSchema.properties, schedule: Type.Optional(chatSchedule) },
+    {
+      additionalProperties: false,
+      minProperties: 1,
+    },
+  ),
 });
 
 export function automationProposalValidationParameters(value: unknown) {
@@ -136,9 +151,7 @@ function proposalParameters(model: TSchema) {
       howToCheck: Object.assign(Value.Clone(fields.howToCheck), {
         description: "Known sources and steps. Omit if unknown.",
       }),
-      schedule: Object.assign(Value.Clone(fields.schedule), {
-        description: "For cron, use America/Los_Angeles, the supported time zone.",
-      }),
+      schedule: Type.Optional(chatSchedule),
       contextAccess: automationCreateFields.contextAccess,
       model: Type.Optional(model),
       // The native worker allows 16 JSON containers. Flatten the nullable object
@@ -237,13 +250,28 @@ export function isAutomationsChatReadParameters(
 export function parseAutomationProposalParameters(value: unknown) {
   const schema = automationProposalValidationParameters(value);
   if (schema === createProposalSchema && Value.Check(createProposalSchema, value)) {
-    return { mode: value.mode, draft: value.fields };
+    const { schedule, ...fields } = value.fields;
+    return { mode: value.mode, draft: { ...fields, schedule: resolveChatSchedule(schedule) } };
   }
   if (schema === editProposalSchema && Value.Check(editProposalSchema, value)) {
-    const { mode, automationId, expectedVersion, fields: patch } = value;
+    const {
+      mode,
+      automationId,
+      expectedVersion,
+      fields: { schedule, ...fields },
+    } = value;
+    const patch = schedule ? { ...fields, schedule: resolveChatSchedule(schedule) } : fields;
     return { mode, edit: { automationId, expectedVersion, patch } };
   }
   return undefined;
+}
+
+function resolveChatSchedule(
+  schedule: Static<typeof chatSchedule>,
+): Static<typeof ProtectedAutomationScheduleSchema> {
+  return schedule.kind === "cron"
+    ? { ...schedule, tz: schedule.tz ?? defaultAutomationTimeZone }
+    : schedule;
 }
 
 export function isAutomationsChatProposalPatch(

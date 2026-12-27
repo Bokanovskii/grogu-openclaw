@@ -226,7 +226,8 @@ export function createProtectedAutomationsChatBindings(input: {
             currentVersion: current.version,
           };
         }
-        const { topicIds, ...definitionPatch } = patch;
+        const canonicalPatch = { ...patch };
+        const { topicIds, ...definitionPatch } = canonicalPatch;
         const definition = applyProtectedAutomationPatch(current, definitionPatch);
         const validation = validateProtectedAutomationDraft(
           definition,
@@ -238,6 +239,14 @@ export function createProtectedAutomationsChatBindings(input: {
         if (!validation.valid) {
           return invalidProposal(validation.errors);
         }
+        if (validation.draft.howToCheck === current.howToCheck) {
+          delete canonicalPatch.howToCheck;
+        }
+        if (!Object.keys(canonicalPatch).length) {
+          return invalidProposal([
+            { field: "patch", code: "invalid_value", message: "Include at least one change." },
+          ]);
+        }
         const topicConflicts = topicIds
           ? await input.inspectTopicSelection?.(automationId, topicIds, current.contextAccess)
           : undefined;
@@ -247,7 +256,7 @@ export function createProtectedAutomationsChatBindings(input: {
           automationId,
           expectedVersion,
           draft: validation.draft,
-          patch,
+          patch: canonicalPatch,
           ...(topicIds && { topicIds, topicConflicts }),
         });
         return {

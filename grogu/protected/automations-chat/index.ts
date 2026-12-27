@@ -20,6 +20,7 @@ import {
   NEXT_CHECK_TOOL_NAME,
   NOTIFICATION_DECISION_TOOL_NAME,
   automationProposalParameters,
+  defaultAutomationTimeZone,
   isAutomationsChatListParameters,
   isAutomationsChatReadParameters,
   parseAutomationProposalParameters,
@@ -46,8 +47,7 @@ const automationDefinitions = {
   },
   propose: {
     name: AUTOMATIONS_PROPOSE_TOOL_NAME,
-    description:
-      "Show a review card. For create or an unsaved draft revision, use mode=create with fields.name, fields.instructions, fields.whenToNotify, and fields.schedule. Choose a schedule if none was given. Omit automationId and expectedVersion. For a saved automation, read it first, then use mode=edit with its ID, version, and only the changed fields. Use a model ID for create and a model object for edit. Only edit can clear nullable fields. Only create can set context access. The member reviews and saves the proposal.",
+    description: `Show a review card. Propose as soon as the request is clear: check a source first only if the method depends on it, and leave the full search to the automation's runs. For create or an unsaved draft revision, use mode=create with fields.name, fields.instructions, fields.whenToNotify, and fields.schedule. Choose a schedule if none was given. If the member gives no time zone, omit tz to use ${defaultAutomationTimeZone} instead of asking. Omit automationId and expectedVersion. For a saved automation, read it first, then use mode=edit with its ID, version, and only the changed fields. Use a model ID for create and a model object for edit. Only edit can clear nullable fields. Only create can set context access. The member reviews and saves the proposal.`,
     parameters: AutomationsChatProposeParametersSchema,
   },
 };

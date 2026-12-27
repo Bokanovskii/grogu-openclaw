@@ -185,27 +185,20 @@ test("every model family receives one identical Alcove system prompt and host to
     for (const name of nativeBaseToolNames(model)) {
       assert.ok(names.has(name), `${model} lacks base tool ${name}.`);
     }
-    assert.ok(!names.has("automations_propose"), `${model} eagerly offered the proposal tool.`);
-    const expanded = requests[1].body.tools;
-    assert.equal(toolName(expanded.at(-1)), "automations_propose");
-    assert.deepEqual(expanded.slice(0, -1), body.tools);
     for (const request of requests.slice(1)) {
       assert.deepEqual(
         request.body.messages.filter(({ role }) => role === "system"),
         system,
         `${model} prompt drifted.`,
       );
-      assert.deepEqual(request.body.tools, expanded, `${model} lost the loaded plugin tools.`);
+      assert.deepEqual(request.body.tools, body.tools, `${model} tool catalog changed.`);
     }
     // The SDK may choose each family's builtins, but every family needs search and edit tools.
     assert.ok(names.has("grep") || names.has("rg"), `${model} lacks a search tool.`);
     assert.ok(names.has("edit") || names.has("apply_patch"), `${model} lacks an edit tool.`);
     assert.ok(!names.has("tool_search_tool"), `${model} received tool search.`);
     assert.ok(!names.has("open_alcove_browser"), `${model} received a separate browser opener.`);
-    const host = new Set([
-      ...hostTools.map(({ name }) => name).filter((name) => name !== "automations_propose"),
-      ...guestTools,
-    ]);
+    const host = new Set([...hostTools.map(({ name }) => name), ...guestTools]);
     hostCatalogs.push(
       body.tools.filter((tool) => {
         const name = toolName(tool);

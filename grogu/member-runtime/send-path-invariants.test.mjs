@@ -973,13 +973,21 @@ async function verifyNativeToolCatalog(t, model) {
             const firstPersonal = providerTools.findIndex(({ name }) => name === "sessions_search");
             assert.ok(firstPersonal > 0 && firstPersonal < firstExtra);
             commonOffer = providerTools.slice(0, firstPersonal);
-            personalOffer = providerTools.slice(0, firstExtra);
+            personalOffer = providerTools;
           }
-          const expectedPrefix = isolated ? commonOffer : personalOffer;
-          assert.equal(
-            JSON.stringify(providerTools.slice(0, firstExtra)),
-            JSON.stringify(expectedPrefix),
-          );
+          if (controls) {
+            const expectedPrefix = isolated
+              ? commonOffer
+              : personalOffer.filter(
+                  ({ name }) => !automations.AUTOMATIONS_CHAT_TOOL_NAMES.includes(name),
+                );
+            assert.deepEqual(providerTools.slice(0, firstExtra), expectedPrefix);
+            for (const name of automations.AUTOMATIONS_CHAT_TOOL_NAMES) {
+              assert.ok(!offered.has(name), `${kind} exposes the chat tool ${name}`);
+            }
+          } else if (id !== "chat") {
+            assert.deepEqual(providerTools, personalOffer);
+          }
           for (const name of ["bash", "web_fetch"]) {
             assert.ok(offered.has(name), `${kind} lacks ${name}`);
           }
@@ -989,11 +997,7 @@ async function verifyNativeToolCatalog(t, model) {
             `${kind} exposes retired script tools`,
           );
           assert.deepEqual(
-            admitted.filter(
-              (name) =>
-                !offered.has(name) &&
-                (controls || !automations.AUTOMATIONS_CHAT_TOOL_NAMES.includes(name)),
-            ),
+            admitted.filter((name) => !offered.has(name)),
             [],
             "Missing provider tools",
           );

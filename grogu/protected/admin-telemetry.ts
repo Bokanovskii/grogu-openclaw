@@ -6,18 +6,35 @@ import { telemetryCatalog } from "./telemetry-catalog.js";
 import { resolveProtectedTelemetryDatabase } from "./telemetry-store-path.js";
 
 export const adminTelemetryTool = "admin_telemetry_sql";
-type QueryReply = { failed: boolean; text: string };
+const adminTelemetryFailureCodes = [
+  "telemetry_database_unavailable",
+  "telemetry_access_revoked",
+  "telemetry_sql_not_read_only",
+  "telemetry_sql_multiple_statements",
+  "telemetry_sql_prepare_failed",
+  "telemetry_sql_execute_failed",
+  "telemetry_sql_result_too_large",
+] as const;
+export type AdminTelemetryFailureCode = (typeof adminTelemetryFailureCodes)[number];
+export type AdminTelemetryReply =
+  | { failed: false; text: string }
+  | { failed: true; text: string; code: AdminTelemetryFailureCode };
+
+export function isAdminTelemetryFailureCode(value: unknown): value is AdminTelemetryFailureCode {
+  return adminTelemetryFailureCodes.some((code) => code === value);
+}
 
 export async function readAdminTelemetry(
   stateDir: string,
   sql: string,
   signal: AbortSignal,
-): Promise<QueryReply> {
+): Promise<AdminTelemetryReply> {
   signal.throwIfAborted();
   const filename = resolveProtectedTelemetryDatabase(path.resolve(stateDir, "telemetry"), false);
   if (!filename) {
     return {
       failed: true,
+      code: "telemetry_database_unavailable",
       text: JSON.stringify({ error: "No telemetry database has been recorded yet." }),
     };
   }
@@ -27,7 +44,7 @@ export async function readAdminTelemetry(
       execArgv: [],
       stdio: ["ignore", "ignore", "ignore", "ipc"],
     });
-    let result: QueryReply | undefined;
+    let result: AdminTelemetryReply | undefined;
     let error: Error | undefined;
     // Terminating a worker thread does not interrupt a synchronous SQLite call.
     const cancel = () => child.kill("SIGKILL");
@@ -35,15 +52,20 @@ export async function readAdminTelemetry(
       if (
         !result &&
         isRecord(message) &&
-        typeof message.failed === "boolean" &&
         typeof message.text === "string" &&
         Buffer.byteLength(message.text) <= MEMBER_WORKER_TOOL_RESULT_BYTES
       ) {
-        result = { failed: message.failed, text: message.text };
-      } else {
-        error = new Error("The telemetry query process returned an invalid response.");
-        cancel();
+        if (message.failed === false) {
+          result = { failed: false, text: message.text };
+          return;
+        }
+        if (message.failed === true && isAdminTelemetryFailureCode(message.code)) {
+          result = { failed: true, text: message.text, code: message.code };
+          return;
+        }
       }
+      error = new Error("The telemetry query process returned an invalid response.");
+      cancel();
     });
     child.once("error", (cause) => {
       error = cause;

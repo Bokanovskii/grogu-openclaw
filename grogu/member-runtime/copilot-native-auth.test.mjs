@@ -2511,6 +2511,46 @@ async function captureLunaResponses(
   return lunaRequests;
 }
 
+test("native grep reports a rejected pattern in a bounded diagnostic", async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "native-grep-"));
+  const previousDirectory = process.cwd();
+  process.chdir(workspace);
+  t.after(async () => {
+    process.chdir(previousDirectory);
+    await rm(workspace, { recursive: true, force: true });
+  });
+  await writeFile(join(workspace, "fixture.txt"), "Synthetic searchable text.");
+  const model = "gpt-6-luna";
+  await captureLunaResponses(t, "The search was rejected.", [
+    { name: "grep", arguments: { pattern: "(synthetic-unclosed-group" }, force: true },
+  ]);
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  const turnId = randomUUID();
+  send({
+    type: "open",
+    sessionId: randomUUID(),
+    model,
+    github: { kind: "delegated-copilot", token: "github_pat_synthetic" },
+    sparky: null,
+  });
+  assert.equal((await receive()).type, "ready");
+  send({ type: "turn", turnId, model, prompt: "Search the fixture.", tools: [] });
+  let failure;
+  for (;;) {
+    const event = await receive();
+    assert.notEqual(event.type, "requestFailed");
+    if (event.type === "activity" && event.name === "grep" && event.status === "failed") {
+      failure = event.toolFailure;
+    }
+    if (event.type === "complete") {
+      break;
+    }
+  }
+  send({ type: "close" });
+  await worker;
+  assert.deepEqual(failure, { errorClass: "other", reason: "invalid_arguments" });
+});
+
 for (const [expectedFailure, name] of [
   [
     undefined,

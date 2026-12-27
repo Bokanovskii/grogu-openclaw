@@ -4,6 +4,8 @@ import {
   readFiniteNumberParam,
   readPositiveIntegerParam,
   readStringParam,
+  ToolAuthorizationError,
+  ToolInputError,
   type AnyAgentTool,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
@@ -78,7 +80,7 @@ export function createMemberMemoryTool(params: {
     execute: async (_callId, raw, signal) => {
       const current = resolveMemoryToolContext(options);
       if (!current) {
-        throw new Error("Member memory is disabled for this agent.");
+        throw new ToolAuthorizationError("Member memory is disabled for this agent.");
       }
       if (
         context.memoryAudience?.kind !== "member-private" ||
@@ -86,7 +88,7 @@ export function createMemberMemoryTool(params: {
         !isMemberMemoryBinding(params.binding) ||
         params.binding.audience !== context.memoryAudience
       ) {
-        throw new Error("Member memory authority is unavailable.");
+        throw new ToolAuthorizationError("Member memory authority is unavailable.");
       }
       const assertCurrent = () => {
         signal?.throwIfAborted();
@@ -96,7 +98,7 @@ export function createMemberMemoryTool(params: {
       assertCurrent();
       const args = asToolParamsRecord(raw);
       if (name !== "memory_store" && args.corpus !== undefined && args.corpus !== "memory") {
-        throw new Error("This member memory supports only the memory corpus.");
+        throw new ToolInputError("Omit corpus or set it to memory.");
       }
       const { openMemberMemory } = await import("./member-memory.js");
       const owner = await openMemberMemory(

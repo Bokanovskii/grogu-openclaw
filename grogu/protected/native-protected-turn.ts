@@ -48,7 +48,7 @@ import {
   researchCheckRefusalMessage,
   researchUpdatesParameter,
 } from "../plugins/research-topics/schema.js";
-import { adminTelemetryTool } from "./admin-telemetry.js";
+import { adminTelemetryTool, isAdminTelemetryFailureCode } from "./admin-telemetry.js";
 import { protectedApiResponseReason } from "./api-response-outcomes.js";
 import { mountedUploadLine } from "./attachments.js";
 import {
@@ -1053,10 +1053,10 @@ export async function runNativeProtectedTurn(options: {
         if (!Value.Check(parameters, args)) {
           throw new ProtectedError(400, "invalid_request", "Provide a SQL query.");
         }
-        const { failed, text } = await readAdminTelemetry(args.sql, signal);
+        const reply = await readAdminTelemetry(args.sql, signal);
         return {
-          content: [{ type: "text", text }],
-          details: { status: failed ? "error" : "ok" },
+          content: [{ type: "text", text: reply.text }],
+          details: reply.failed ? { status: "error", code: reply.code } : { status: "ok" },
         };
       },
     });
@@ -1697,6 +1697,14 @@ export async function runNativeProtectedTurn(options: {
       if ((event.name === "sessions_history" || event.name === "sessions_send") && refusal) {
         return { type: "reply", text: refusal };
       }
+      if (
+        toolName === "memory_get" &&
+        error instanceof Error &&
+        diagnostic.httpStatus === 400 &&
+        isTrustedToolInputError(error)
+      ) {
+        return { type: "reply", text: truncateUtf8Prefix(error.message, 512) };
+      }
       return {
         type: "reply",
         text: "The tool could not confirm success. Do not claim it succeeded or repeat a write. Continue with the available information or choose a different action.",
@@ -1802,17 +1810,23 @@ export async function runNativeProtectedTurn(options: {
           ? result.details.messagesReadFailure
           : undefined;
       const gmailFailure = projectGmailReadFailure(toolName, result.details);
+      const adminFailure =
+        toolName === adminTelemetryTool &&
+        isRecord(result.details) &&
+        isAdminTelemetryFailureCode(result.details.code)
+          ? result.details.code
+          : undefined;
       const connectorHostFault =
         connectorFailure &&
         isRecord(result.details) &&
         isConnectorHostFault(result.details.hostFault)
           ? result.details.hostFault
           : undefined;
-      if (connectorHostFault || gmailFailure) {
+      if (connectorHostFault || gmailFailure || adminFailure) {
         toolEvidence?.noteHostFailure(evidenceId, {
           operation: toolName,
           errorClass: "Error",
-          code: connectorHostFault ?? gmailFailure?.code,
+          code: connectorHostFault ?? gmailFailure?.code ?? adminFailure,
           ...(connectorHostFault && { exception: {} }),
         });
         if (gmailFailure?.httpStatus !== undefined) {

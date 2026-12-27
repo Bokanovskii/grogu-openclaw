@@ -192,7 +192,7 @@ import {
   type TopicRecord,
 } from "../plugins/research-topics/schema.js";
 import type { createProtectedAccessInvites } from "./access-invites.js";
-import { readAdminTelemetry } from "./admin-telemetry.js";
+import { readAdminTelemetry, type AdminTelemetryReply } from "./admin-telemetry.js";
 import {
   editProtectedAccessRequest,
   isProtectedAdmissionCurrent,
@@ -6073,8 +6073,9 @@ export function createProtectedHttp(options: {
                                 ? AbortSignal.any([signal, toolSignal])
                                 : signal;
                               const access = context.adminTelemetry;
-                              const denied = {
+                              const denied: AdminTelemetryReply = {
                                 failed: true,
+                                code: "telemetry_access_revoked",
                                 text: JSON.stringify({
                                   error: "System telemetry access was turned off.",
                                 }),

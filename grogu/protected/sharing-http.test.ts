@@ -5048,7 +5048,7 @@ void test("owner-test /me does not reconcile Research", async (t) => {
   assert.ok(admitted.has(storageProfileId), "Startup must admit the isolated storage profile.");
 });
 
-void test("owner-test Research reads and Close use the selected storage profile", async (t) => {
+void test("owner-test Research tools, reads, and Close use the selected storage profile", async (t) => {
   const factory = memberResearchFactory();
   const { app, call, id, ok } = await createSharingFixture(t, async (turn) => {
     const tool = factory.create({
@@ -5058,19 +5058,32 @@ void test("owner-test Research reads and Close use the selected storage profile"
       toolRuntimeBindings: { "research-topics": turn.researchTopics },
     });
     assert.ok(tool && !Array.isArray(tool));
+    if (turn.input.text === "test-topic") {
+      await assert.rejects(
+        tool.execute("lookup-owner-topic", { action: "lookup", id: "owner-topic" }),
+        /Unknown research topic/u,
+      );
+    }
     await tool.execute("add-topic", {
       action: "add",
       id: turn.input.text,
       title: "Synthetic Research topic",
     });
   });
-  for (const [member, topic] of [
-    ["admin", "owner-topic"],
-    ["development", "test-topic"],
+  const isolated = { "x-test-login": "owner-test", "x-grogu-profile": id("development") };
+  const ownerStorage = {
+    ...isolated,
+    "x-grogu-profile": id("admin"),
+    "x-grogu-owner-storage": "owner",
+  };
+  for (const [headers, topic] of [
+    [ownerStorage, "owner-topic"],
+    [isolated, "test-topic"],
   ] as const) {
-    const { chat } = await ok(await call(member, "/chats", { method: "POST", body: {} }));
-    const response = await call(member, `/chats/${chat.id}/turns`, {
+    const { chat } = await ok(await call("admin", "/chats", { method: "POST", headers, body: {} }));
+    const response = await call("admin", `/chats/${chat.id}/turns`, {
       method: "POST",
+      headers,
       body: { text: topic, provider: "sparky", model: "synthetic" },
     });
     assert.equal(response.status, 200);
@@ -5079,12 +5092,6 @@ void test("owner-test Research reads and Close use the selected storage profile"
   await app.startAutomations(() => {});
 
   const base = "/research/topics";
-  const isolated = { "x-test-login": "owner-test", "x-grogu-profile": id("development") };
-  const ownerStorage = {
-    ...isolated,
-    "x-grogu-profile": id("admin"),
-    "x-grogu-owner-storage": "owner",
-  };
   const list = async (headers: Record<string, string>) =>
     (await ok(await call("admin", base, { headers }))).topics.map(
       (topic: { id: string }) => topic.id,

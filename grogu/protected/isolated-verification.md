@@ -195,19 +195,16 @@ the approved Access test client and the separate grant must both be present, and
 the owner and test-client admissions must both remain active. Requests act as the
 owner, with the owner's models, model accounts, tools, connectors, and admin
 rights, but they use the test client's profile as storage. Its chats,
-Main, files, memory and automations never appear in the owner's Alcove, and
+Main, files, memory, Research topics, and automations never appear in the owner's Alcove, and
 `GET /me` returns that storage profile, so clients send it as `X-Grogu-Profile`.
-The Research topic list, detail, and Close use the selected storage profile.
-Research tools in test chats can still access the owner's real topics. Test
-chats are never linked to those topics or used as their delivery destination;
-completion, updates and Main notices from a test chat are refused.
+Research tools, topic lists, detail, and Close all use the selected storage profile.
 This is a separate sign-in: existing connector permissions or approvals
 that are tied to a particular browser session do not transfer. The grant does not
-replace those checks. Use a dedicated journey chat; topic changes affect production.
+replace those checks. Use a dedicated journey chat for tests.
 
 For unaltered production checks, the same grant can explicitly select the
 owner's own storage with `X-Grogu-Owner-Storage: owner`. The agent then reads and
-sends in the owner's real chats and Main, runs the owner's automations, and reads
+sends in the owner's real chats and Main, runs the owner's automations, and uses
 the owner's Research topics, Health, and memory under a separate owner-agent
 session. Without the header, requests keep the isolated test profile. Either
 way, the lane cannot change sign-ins or the platform model setting, and it can

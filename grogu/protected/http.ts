@@ -4857,7 +4857,6 @@ export function createProtectedHttp(options: {
     const researchOwner = researchStorage;
     const researchAuthority = {
       ...runAuthority,
-      ...(context.principal && { profileId: context.principal.id }),
       revalidate: checkRun,
       turnRunId: run.id,
       chatWrite,
@@ -4921,9 +4920,7 @@ export function createProtectedHttp(options: {
                   }
                 : { kind: "chat", sessionId: parentSessionId },
             ...(producerPass ? { producer: true as const } : {}),
-            // Test-profile chats live outside the owner's storage, so they never become
-            // owner topic links or delivery destinations.
-            ...(!producerPass && !context.principal
+            ...(!producerPass
               ? {
                   resultScope: {
                     source:
@@ -4946,7 +4943,7 @@ export function createProtectedHttp(options: {
                   },
                 }
               : {}),
-            ...(!context.automationId && !context.principal
+            ...(!context.automationId
               ? { conversation: { sessionKey: parentSessionKey, sessionId: parentSessionId } }
               : {}),
             assertCurrent: assertRun,

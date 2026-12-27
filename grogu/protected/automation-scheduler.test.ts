@@ -243,16 +243,14 @@ void test("reruns a run interrupted by a release once, for paced and unpaced sch
     assert.deepEqual(runs, [dayMs + 5_000]);
     await restarted.stop();
 
-    if (!automation.pacing) {
-      // The stored check outlives the rerun; a later restart must not repeat it.
-      const again = createProtectedAutomationScheduler(async (_, due) => {
-        runs.push(due);
-      }, time.clock);
-      again.update({ ...automation, lastScheduledAt: dayMs + 5_000 }, interrupted);
-      await time.advanceBy(0);
-      assert.deepEqual(runs, [dayMs + 5_000]);
-      assert.deepEqual(again.nextCheck("daily", "3"), { atMs: 2 * dayMs });
-      await again.stop();
-    }
+    // The stored check outlives the rerun; a later restart must not repeat it.
+    const again = createProtectedAutomationScheduler(async (_, due) => {
+      runs.push(due);
+    }, time.clock);
+    again.update({ ...automation, lastScheduledAt: dayMs + 5_000 }, interrupted);
+    await time.advanceBy(0);
+    assert.deepEqual(runs, [dayMs + 5_000]);
+    assert.equal(again.nextCheck("daily", "3")?.atMs, 2 * dayMs + (automation.pacing ? 5_000 : 0));
+    await again.stop();
   }
 });

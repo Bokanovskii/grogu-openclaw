@@ -522,6 +522,94 @@ void test("a manual run stopped by a release reruns once like a scheduled one", 
   assert.deepEqual({ ...check() }, { atMs: 22, reason: 2 });
 });
 
+void test("a fresh scheduled retry survives restart and a second failure spends the check", async (t) => {
+  const f = await fixture(t, {
+    contextAccess: "isolated",
+    pacing: { minMs: 60_000, maxMs: 360_000 },
+  });
+  const owner = authority(f.ownerId);
+  const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
+    writeProtectedAutomationLifecycle(
+      f.stateDir,
+      { ...command, profileId: f.ownerId, automationId: f.automationId },
+      owner.admission,
+    );
+  const fail = async (scheduledAtMs: number, retry: "before-work" | "minimum" = "before-work") => {
+    const runId = randomUUID();
+    assert.deepEqual(
+      await write({
+        kind: "queue",
+        runId,
+        definitionRevision: f.revision,
+        contextAccess: "isolated",
+        trigger: "scheduled",
+        scheduledAtMs,
+        now: scheduledAtMs,
+      }),
+      queuedAdmission(f.revision, "isolated"),
+    );
+    assert.equal(
+      (await write({ kind: "start", runId, chatId: randomUUID(), now: scheduledAtMs })).status,
+      "committed",
+    );
+    return write({
+      kind: "finish",
+      runId,
+      now: scheduledAtMs + 1,
+      outcome: { status: "failed", errorCode: "turn_failed", retry },
+    });
+  };
+  assert.equal((await write({ kind: "provision" })).status, "committed");
+  assert.equal((await fail(60_000)).status, "committed");
+  await closeOpenClawStateDatabaseByPathAsync(
+    resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: f.stateDir }),
+  );
+  const restored = await readProtectedAutomationLastScheduledAttempt(
+    f.stateDir,
+    f.automationId,
+    owner.admission,
+  );
+  assert.equal(restored?.run?.status, "failed");
+  assert.ok(restored?.check && restored.check.atMs > 60_000);
+  const second = await fail(restored.check.atMs);
+  assert.equal(second.status, "committed");
+  assert.equal(second.status === "committed" && second.check?.reason, "backoff");
+  const spent = await readProtectedAutomationLastScheduledAttempt(
+    f.stateDir,
+    f.automationId,
+    owner.admission,
+  );
+  assert.ok(spent?.scheduledAtMs && spent.scheduledAtMs >= restored.check.atMs);
+  assert.ok(spent.check?.reason === "backoff");
+  const pending = await fail(spent.check.atMs);
+  assert.ok(pending.status === "committed" && pending.check?.reason === "fallback");
+  const unavailable = await fail(pending.check.atMs, "minimum");
+  assert.ok(unavailable.status === "committed" && unavailable.check);
+  assert.equal(unavailable.check.atMs, pending.check.atMs + 1 + 60_000);
+  assert.equal(unavailable.check.consecutiveFailures, spent.check.consecutiveFailures);
+  const nextFailure = await fail(unavailable.check.atMs);
+  assert.ok(nextFailure.status === "committed" && nextFailure.check?.reason === "fallback");
+  const edited = await patchProtectedAutomationWithAdmission(
+    captureProtectedStateWorkerContext(f.stateDir),
+    {
+      profileId: f.ownerId,
+      automationId: f.automationId,
+      expectedRevision: f.revision,
+      definition: { ...f.definition, contextAccess: "member" },
+      now: nextFailure.check.atMs - 1,
+    },
+    { profileId: f.ownerId, assertCurrent() {}, admitStorage() {} },
+  );
+  assert.ok(edited.status === "updated");
+  assert.equal(edited.automation.updatedAt, 2, "The edit must preserve the normal schedule.");
+  const afterEdit = await readProtectedAutomationLastScheduledAttempt(
+    f.stateDir,
+    f.automationId,
+    owner.admission,
+  );
+  assert.notEqual(afterEdit?.check?.version, String(edited.automation.definitionRevision));
+});
+
 void test("a paused automation keeps a release-stopped manual run's rerun until it runs once", async (t) => {
   const f = await fixture(t);
   const owner = authority(f.ownerId);

@@ -65,8 +65,7 @@ export function createProtectedAutomationScheduler(
             { status: failedAfter === undefined ? "succeeded" : "failed" },
             failedAfter ?? 0,
           )
-      : // A retry after an interrupted run is due once; a later attempt consumes it.
-        accepted?.version === automation.version && accepted.atMs > after
+      : accepted?.version === automation.version
         ? accepted
         : undefined;
     const schedule =
@@ -92,7 +91,7 @@ export function createProtectedAutomationScheduler(
             plan(
               entry,
               Math.max(atMs, scheduler.now()),
-              next && next.atMs > atMs ? next : undefined,
+              next ?? undefined,
               completed ? undefined : (decision?.consecutiveFailures ?? 0),
             );
           }
@@ -112,7 +111,9 @@ export function createProtectedAutomationScheduler(
       previous?.timer?.cancel();
       const entry = { automation };
       jobs.set(automation.id, entry);
-      plan(entry, Math.max(automation.updatedAt, automation.lastScheduledAt ?? 0), accepted);
+      const after = Math.max(automation.updatedAt, automation.lastScheduledAt ?? 0);
+      const last = automation.pacing ? (automation.lastScheduledAt ?? -1) : after;
+      plan(entry, after, accepted && accepted.atMs > last ? accepted : undefined);
     },
     remove(id: string) {
       jobs.get(id)?.timer?.cancel();

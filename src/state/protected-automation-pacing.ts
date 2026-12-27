@@ -42,6 +42,30 @@ export function carryProtectedAutomationCheck(
     return;
   }
   const lifecycle = getNodeSqliteKysely<ProtectedAutomationLifecycleDatabase>(db);
+  const current = executeSqliteQuerySync(
+    db,
+    lifecycle
+      .selectFrom("protected_automation_run_chats")
+      .select(["pacing_next_at_ms", "pacing_reason"])
+      .where("automation_id", "=", input.automationId)
+      .where("profile_id", "=", input.profileId)
+      .where("pacing_revision", "=", input.expectedRevision),
+  ).rows[0];
+  if (current?.pacing_reason === reasonCodes.fallback && current.pacing_next_at_ms !== null) {
+    const failures = executeSqliteQuerySync(
+      db,
+      lifecycle
+        .selectFrom("protected_automation_run_lifecycle")
+        .select(["finished_at_ms", "error_code"])
+        .where("automation_id", "=", input.automationId)
+        .where("profile_id", "=", input.profileId)
+        .where("definition_revision", "=", input.expectedRevision)
+        .where("status", "=", "failed"),
+    ).rows;
+    if (failures.some((run) => isAutomationImmediateRetry(run, current.pacing_next_at_ms))) {
+      return; // An interrupted occurrence does not authorize the changed definition to run.
+    }
+  }
   executeSqliteQuerySync(
     db,
     lifecycle
@@ -105,25 +129,40 @@ export function protectedAutomationCheckColumns(
   };
 }
 
+export function isAutomationImmediateRetry(
+  run: { finished_at_ms: number | null; error_code: string | null },
+  atMs: number | null,
+) {
+  const finishedAt = run.finished_at_ms;
+  return (
+    finishedAt !== null &&
+    (finishedAt + 1 === atMs || (run.error_code === "interrupted" && finishedAt === atMs))
+  );
+}
+
 export function resolveFinishedAutomationCheck(
   definition: ProtectedAutomationDraft | undefined,
   revision: number,
   command: Extract<ProtectedAutomationLifecycleCommand, { kind: "finish" }>,
   chat?: ProtectedAutomationCheckColumns,
+  retryConsumed = false,
 ): ProtectedAutomationCheckDecision | undefined {
+  const retry = command.outcome.status === "failed" && command.outcome.retry;
+  const immediate = !retryConsumed && (retry === "before-work" || retry === "after-release");
+  // Keep the fresh retry distinct from a failed attempt on the same clock tick.
+  const soon = command.now + Number(retry === "before-work");
   if (!definition?.pacing || definition.schedule.kind !== "every") {
-    // An interrupted scheduled run reruns once; its next scheduled time is unchanged.
-    return command.outcome.status === "failed" && command.outcome.retry === "after-release"
-      ? { version: String(revision), atMs: command.now, reason: "fallback", consecutiveFailures: 0 }
+    return immediate
+      ? { version: String(revision), atMs: soon, reason: "fallback", consecutiveFailures: 0 }
       : undefined;
   }
   const version = String(revision);
   const previous = readProtectedAutomationCheck(chat);
   const consecutiveFailures = previous?.version === version ? previous.consecutiveFailures : 0;
-  if (command.outcome.status === "failed" && command.outcome.retry) {
+  if (immediate || retry === "minimum") {
     return {
       version,
-      atMs: command.now + (command.outcome.retry === "minimum" ? definition.pacing.minMs : 0),
+      atMs: retry === "minimum" ? command.now + definition.pacing.minMs : soon,
       reason: "fallback",
       consecutiveFailures,
     };

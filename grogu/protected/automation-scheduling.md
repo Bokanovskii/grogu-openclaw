@@ -62,8 +62,15 @@ fallback interval. Failures use the longer of the fallback and native retry
 backoff, within the same bounds. Restart restores the accepted time for the
 current revision. If an Alcove update interrupts scheduled Research, history
 records the interruption and Research checks for unfinished topics as soon as
-the new host restores its schedule. If the worker is unavailable, the next
-check still uses the minimum delay. Run now does not change the scheduled
+the new host restores its schedule. If the worker is unavailable, Research
+keeps checking at its minimum interval without adding to the backoff count.
+Otherwise, a scheduled run that fails before any model request or tool call
+can start fresh once after cleanup settles. This
+retry shares the release retry budget and survives a restart. If it fails,
+the normal schedule or backoff applies.
+Grogu does not retry access denials, invalid definitions, or fenced storage.
+Run now and the separate Messages arrival check do not use this retry.
+Run now does not change the scheduled
 time. A paced owner record returns
 `nextCheckReason` (`model`, `fallback`, or `backoff`) alongside an armed `nextCheckAt`.
 Run history, results, and public records do not expose pacing decisions.

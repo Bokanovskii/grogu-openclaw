@@ -41,7 +41,10 @@ import {
   commitProtectedAutomationMethodVersion,
   planProtectedAutomationRunMethod,
 } from "./protected-automation-method-versions.js";
-import { resolveFinishedAutomationCheck } from "./protected-automation-pacing.js";
+import {
+  isAutomationImmediateRetry,
+  resolveFinishedAutomationCheck,
+} from "./protected-automation-pacing.js";
 import { admitResults, protectedAutomationResultNotifies } from "./protected-automation-results.js";
 import type { ProtectedAutomationResultStorageEntry } from "./protected-automation-results.types.js";
 import {
@@ -541,6 +544,15 @@ export function prepareProtectedAutomationLifecycle(
           row.definition_revision,
           command,
           chat,
+          row.trigger === "scheduled" &&
+            chat?.pacing_next_at_ms === row.scheduled_at_ms &&
+            rows.some(
+              (previous) =>
+                previous.status === "failed" &&
+                previous.sequence < row.sequence &&
+                previous.definition_revision === row.definition_revision &&
+                isAutomationImmediateRetry(previous, row.scheduled_at_ms),
+            ),
         );
         if (check) {
           write.check = check;

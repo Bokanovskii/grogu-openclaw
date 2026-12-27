@@ -666,6 +666,7 @@ type ProtectedTurnCompletion = {
   outcome: "complete" | "failed" | "interrupted";
   errorCode: string | null;
   failureReason?: NonNullable<ProtectedTurnDiagnostics["issue"]>["reason"];
+  failedBeforeWork?: true;
   providerFailure?: ProtectedProviderFailure;
   responseId: string | null;
 };
@@ -720,6 +721,9 @@ const requestFieldError = (error: ProtectedError) => {
   const original = error instanceof ProtectedTurnAdmissionError ? error.original : error;
   return original instanceof ProtectedRequestFieldError ? original : undefined;
 };
+const isRetryableAutomationFailure = ({ status, code }: ProtectedError) =>
+  ![400, 401, 403, 404, 412, 422, 507].includes(status) &&
+  !["storage_unavailable", "automation_unavailable"].includes(code);
 function noContent() {
   return new Response(null, { status: 204, headers: commonHeaders });
 }
@@ -5634,6 +5638,7 @@ export function createProtectedHttp(options: {
             }
           };
           let workerStartFailure: ProtectedWorkerStartFailure | undefined;
+          let failedBeforeWork: true | undefined;
           let nativeWorkerFailure: NativeWorkerFailureCodes | undefined;
           let providerFailure: ProtectedTurnCompletion["providerFailure"];
           let nativeIssue: ProtectedTurnIssue | undefined;
@@ -6727,6 +6732,16 @@ export function createProtectedHttp(options: {
                       )
                     : publicError(failure)));
             errorCode = issue.code;
+            if (
+              !signal.aborted &&
+              !cleanupFailure &&
+              isRetryableAutomationFailure(issue) &&
+              !modelRequests.length &&
+              !timing.toolCalls.snapshot() &&
+              timing.turnTiming("failed", false).provider_start_host_ms === null
+            ) {
+              failedBeforeWork = true;
+            }
             const terminal = workerStageIssue
               ? {
                   phase: "worker" as const,
@@ -7175,6 +7190,9 @@ export function createProtectedHttp(options: {
             outcome,
             errorCode,
             responseId,
+            ...(outcome === "failed" &&
+              failedBeforeWork &&
+              !sourceWriteUncertain && { failedBeforeWork }),
             ...(outcome === "failed" &&
               diagnostics?.issue && { failureReason: diagnostics.issue.reason }),
             ...(outcome === "failed" && providerFailure && { providerFailure }),
@@ -9607,7 +9625,9 @@ export function createProtectedHttp(options: {
         let runChatId: string | null = null;
         let completedTurn = false;
         let failureReason: ProtectedTurnCompletion["failureReason"];
+        let failedBeforeWork: ProtectedTurnCompletion["failedBeforeWork"];
         let providerFailure: ProtectedTurnCompletion["providerFailure"];
+        let scheduledReadAdmitted = false;
         let scheduledReadFailure:
           | { code: ProtectedScheduledPersonalReadFailure; assertCurrent(): void }
           | undefined;
@@ -9790,6 +9810,7 @@ export function createProtectedHttp(options: {
           finishCreation = undefined;
           const runScheduledRead = "runScheduledRead" in start ? start.runScheduledRead : undefined;
           if (typeof runScheduledRead === "function") {
+            scheduledReadAdmitted = true;
             if (isDeepStrictEqual(automationOperator, member)) {
               const outcome = await runScheduledRead();
               if (outcome === "private-consumed") {
@@ -9824,6 +9845,7 @@ export function createProtectedHttp(options: {
               throw releaseInterruption;
             }
             failureReason = turn.failureReason;
+            failedBeforeWork = turn.failedBeforeWork;
             providerFailure = turn.providerFailure;
             throw new ProtectedError(500, turn.errorCode ?? "turn_failed", "The run failed.");
           }
@@ -10071,7 +10093,16 @@ export function createProtectedHttp(options: {
                     (failureReason ?? turnErrorIssue(issue, "worker", error).reason) ===
                       "worker_unavailable"
                   ? ("minimum" as const)
-                  : undefined
+                  : trigger === "scheduled" &&
+                      !scheduledReadAdmitted &&
+                      (failedBeforeWork ||
+                        !invokedTurn ||
+                        error instanceof ProtectedTurnAdmissionError) &&
+                      isRetryableAutomationFailure(issue) &&
+                      !automationStorageRecovery.status().admissionClosed &&
+                      !hasSqliteWorkerOutcomeUnknown(error)
+                    ? ("before-work" as const)
+                    : undefined
               : undefined;
           const command = {
             kind: "finish" as const,

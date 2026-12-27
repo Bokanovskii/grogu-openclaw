@@ -7,28 +7,22 @@ access: read
 Use `admin_telemetry_sql` to read Alcove's telemetry. It cannot change data,
 open other databases, read the runtime logs, or file reports.
 
-- `traces`: one row per chat or automation run (`trace_id`), with its current
-  `outcome`, `feature`, start and end times, and optional client `request_id`.
-- `spans`: timed intervals within a trace. Use `trace_id` to join to its run.
-- `events`: observations within a run. Look at `type`, `phase`, `reason`,
-  `http_status`, and `facts_json`. For example, `model.request` and `tool.call`
-  can show failures even if the run later completed.
+Start with `SELECT kind, name, description FROM telemetry_catalog`. Read
+`fields_json` for the relevant names before writing a query. Events can show
+failures even when their runs completed.
 
 Times are Unix milliseconds. A missing row or field is unknown, not success.
-Count runs from `traces`, not from a join that repeats each run for every
-event. To see the current schema, query `sqlite_schema`.
+Join run evidence on `trace_id`; a client `request_id` is not a run key. Count
+runs from `traces`, not from joined rows. Sum `failures.count` for occurrences.
 
-For a recent Sparky failure, start with:
+For recent HTTP or app failures, start with:
 
 ```sql
-SELECT trace_id, at_ms, reason, http_status,
-       json_extract(facts_json, '$.outcome') AS outcome
-FROM events
-WHERE type = 'model.request'
-  AND json_extract(facts_json, '$.provider') = 'sparky'
-  AND http_status >= 400
-ORDER BY at_ms DESC, event_id DESC
-LIMIT 20
+SELECT kind, reason, SUM(count) AS occurrences
+FROM failures
+WHERE at_ms >= unixepoch('now', '-1 hour') * 1000
+GROUP BY kind, reason
+ORDER BY occurrences DESC
 ```
 
 Follow the matching trace's events in time order. Results return column

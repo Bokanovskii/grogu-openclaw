@@ -10,6 +10,7 @@ import { serveOwnedWorkerTasks } from "../../src/infra/worker-task-server.js";
 import {
   protectedTelemetryRetentionMs,
   telemetryEvent,
+  telemetrySchemaVersion,
   type TelemetryWrite,
 } from "./telemetry-contract.js";
 import { resolveProtectedTelemetryDatabase } from "./telemetry-store-path.js";
@@ -138,7 +139,35 @@ function read(database: DatabaseSync, selection: TraceHealthSelection): TraceHea
         new Set(spanIds.rows.map(({ trace_id }) => trace_id)),
       ),
       undecodedEvents,
+      ...(selection.kind === "overview" && {
+        apiResponses: readApiResponses(database, selection.from, selection.to),
+      }),
     },
+  };
+}
+
+function readApiResponses(database: DatabaseSync, from: number, to: number) {
+  const oldestRecordedAt =
+    database.prepare("SELECT MIN(at_ms) AS at FROM failures").get()?.at ?? null;
+  return {
+    oldestRecordedAt,
+    dropped: false,
+    groups: database
+      .prepare(`
+      SELECT method, route, status, reason, SUM(count) AS count, MAX(latency_ms) AS maxLatencyMs
+      FROM failures WHERE kind = 'http' AND at_ms >= ? AND at_ms < ?
+      GROUP BY method, route, status, reason ORDER BY MIN(at_ms)
+    `)
+      .all(from, to),
+    clientFailures: database
+      .prepare(`
+      SELECT kind, reason, method, route, status, schema_path AS schemaPath,
+        error, build, request_id AS requestId, SUM(count) AS count, MAX(at_ms) AS lastAt
+      FROM failures WHERE kind != 'http' AND at_ms >= ? AND at_ms < ?
+      GROUP BY kind, reason, method, route, status, schema_path ORDER BY MIN(at_ms)
+    `)
+      .all(from, to)
+      .map((row) => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null))),
   };
 }
 
@@ -155,12 +184,20 @@ serveOwnedWorkerTasks<TraceHealthReply>(
               data: {
                 ...traceHealthWindow(selection, null, [], [], new Set()),
                 undecodedEvents: 0,
+                ...(selection.kind === "overview" && {
+                  apiResponses: {
+                    oldestRecordedAt: null,
+                    dropped: false,
+                    groups: [],
+                    clientFailures: [],
+                  },
+                }),
               },
             };
       }
       const opened = openNodeSqliteDatabase(filename, { readOnly: true, timeout: 1_000 });
       try {
-        if (opened.prepare("PRAGMA user_version").get()?.user_version !== 1) {
+        if (opened.prepare("PRAGMA user_version").get()?.user_version !== telemetrySchemaVersion) {
           // A first writer can create the file before it commits the schema.
           // Report that admission failure rather than a successful empty read.
           throw new Error("Protected telemetry schema is not ready");

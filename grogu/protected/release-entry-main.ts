@@ -63,7 +63,15 @@ async function main() {
     entry.stop();
     void control.close().then(() => {
       server.closeAllConnections();
-      server.close(() => process.exit(0));
+      server.close(() => {
+        void server.flushFailureHandoff().then(
+          () => process.exit(0),
+          () => {
+            console.error("[protected-telemetry] failure handoff could not be saved at shutdown");
+            process.exit(1);
+          },
+        );
+      });
     });
   });
 }

@@ -2,6 +2,7 @@ import { fork } from "node:child_process";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
+import { telemetryCatalog } from "./telemetry-catalog.js";
 import { resolveProtectedTelemetryDatabase } from "./telemetry-store-path.js";
 
 export const adminTelemetryTool = "admin_telemetry_sql";
@@ -61,12 +62,15 @@ export async function readAdminTelemetry(
     if (signal.aborted) {
       cancel();
     } else {
-      child.send({ filename, sql, maxBytes: MEMBER_WORKER_TOOL_RESULT_BYTES }, (cause) => {
-        if (cause) {
-          error = cause;
-          cancel();
-        }
-      });
+      child.send(
+        { filename, sql, maxBytes: MEMBER_WORKER_TOOL_RESULT_BYTES, catalog: telemetryCatalog },
+        (cause) => {
+          if (cause) {
+            error = cause;
+            cancel();
+          }
+        },
+      );
     }
   });
 }

@@ -27,7 +27,7 @@ import { createProtectedModelAccounts } from "./model-accounts.js";
 import type { SdkJournalSnapshotManifest } from "./sdk-journal-snapshot.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
-import { telemetryDatabaseName } from "./telemetry-contract.js";
+import { telemetryDatabaseName, telemetrySchemaVersion } from "./telemetry-contract.js";
 import { hasProtectedTelemetryDatabase } from "./telemetry-store.js";
 import type { ProtectedTurn, ProtectedTurns } from "./turns.js";
 
@@ -56,7 +56,7 @@ export async function waitForTelemetry(
     if (await hasProtectedTelemetryDatabase(stateDir)) {
       using db = new DatabaseSync(filename, { readOnly: true, timeout: 1_000 });
       if (
-        db.prepare("PRAGMA user_version").get()?.user_version === 1 &&
+        db.prepare("PRAGMA user_version").get()?.user_version === telemetrySchemaVersion &&
         db
           .prepare(
             `SELECT 1 FROM traces

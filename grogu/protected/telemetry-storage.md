@@ -23,6 +23,33 @@ can return `telemetry.traceStatus: "expired"` when its linked run predates
 the trace window. The report, authorized chat evidence, and any remaining
 legacy diagnostics still follow their own rules.
 
+`failures` records non-2xx HTTP replies and app-reported crashes, connection
+failures, and unreadable responses or streams. A server-issued `trace_id`
+links a Send refusal to its run when one exists. App `request_id` is a
+client-reported alias, not a trace identity. Routes and schema paths are
+templates; error classes and build IDs are bounded. The table contains no
+messages, request bodies, identifiers extracted from routes, or member names.
+Sum `count` for occurrences. Identical unlinked HTTP failures are coalesced
+over roughly one second and keep the latest time and largest header latency.
+App retries with the same report ID count once.
+
+Only the runtime opens a SQLite writer. The public listener asynchronously
+publishes owner-only handoff batches, including during maintenance while the
+runtime is stopped. The runtime ingests them at startup and every five seconds
+while available. It removes each handoff only after the write settles; stable
+IDs prevent double counting after an uncertain cleanup. A normal listener stop
+flushes its pending batch. A crash before an asynchronous batch is published
+can lose that in-memory batch. Handoff files are not a reporting source.
+The five-minute retention pass also removes up to 500 failure rows older than
+90 days. Schema version 2 adds the table to existing databases in place. Old
+outcome logs are not imported. Deploy the updated entry and runtime together.
+After migration, fix forward: version 1 runtimes cannot use a version 2
+telemetry database.
+
+When changing telemetry, update its contract and `telemetry_catalog` coverage
+in the same change. Describe new event types at their schema and keep SQL table
+columns discoverable. The store contract test verifies catalog coverage.
+
 When a host tool throws, the saved Activity row shows a failure even if the
 SDK accepts the text reply and the model continues. The `tool.call` event
 records the operation, host stage, and a stable failure code. Unexpected

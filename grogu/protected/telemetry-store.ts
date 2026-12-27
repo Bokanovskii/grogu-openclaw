@@ -13,7 +13,10 @@ import {
   type TelemetryWrite,
   type TelemetryWriteResult,
 } from "./telemetry-contract.js";
+import { ingestFailureHandoff } from "./telemetry-failure-handoff.js";
 import { createTelemetryFailureLog } from "./telemetry-failure-log.js";
+
+class RejectedTelemetryBatch extends Error {}
 
 export async function hasProtectedTelemetryDatabase(stateDir: string): Promise<boolean> {
   try {
@@ -60,46 +63,62 @@ export function createProtectedTelemetryWriter(stateDir: string) {
     tail = result.catch(() => undefined);
     return result;
   }
-  function write(records: TelemetryWrite) {
-    return serialize(async () => {
-      const id = randomUUID();
-      let result: TelemetryWriteResult;
+  async function commit(records: unknown) {
+    const id = randomUUID();
+    let result: TelemetryWriteResult;
+    try {
+      if (needsReplay) {
+        await replay();
+      }
+      result = await submit({ id, records });
+    } catch (error) {
+      const code = failureCode(error);
+      const reason = code === "overloaded" || code === "unavailable" ? "admission" : "write";
+      needsReplay = true;
       try {
-        if (needsReplay) {
-          await replay();
-        }
-        result = await submit({ id, records });
-      } catch (error) {
-        const code = failureCode(error);
-        const reason = code === "overloaded" || code === "unavailable" ? "admission" : "write";
-        needsReplay = true;
-        try {
-          await failureLog.append({
-            id,
-            atMs: Date.now(),
-            version,
-            reason,
-            records: prepareTelemetryWrite(records),
-          });
-        } catch (receiptError) {
-          console.error(
-            "[protected-telemetry] write and failure log both failed:",
-            code,
-            failureCode(receiptError),
-          );
-          throw new Error("Protected telemetry write and failure log both failed", {
-            cause: receiptError,
-          });
-        }
-        throw new Error("Protected telemetry write was saved for replay", { cause: error });
+        await failureLog.append({
+          id,
+          atMs: Date.now(),
+          version,
+          reason,
+          records: prepareTelemetryWrite(records),
+        });
+      } catch (receiptError) {
+        console.error(
+          "[protected-telemetry] write and failure log both failed:",
+          code,
+          failureCode(receiptError),
+        );
+        throw new Error("Protected telemetry write and failure log both failed", {
+          cause: receiptError,
+        });
       }
-      if (result === "rejected") {
-        throw new Error("Protected telemetry batch was rejected; failure receipt committed");
-      }
-    });
+      throw new Error("Protected telemetry write was saved for replay", { cause: error });
+    }
+    if (result === "rejected") {
+      throw new RejectedTelemetryBatch(
+        "Protected telemetry batch was rejected; failure receipt committed",
+      );
+    }
   }
   return {
-    write,
+    write(records: TelemetryWrite) {
+      return serialize(() => commit(records));
+    },
+    ingestFailures(assertCurrent?: () => void) {
+      return serialize(() =>
+        ingestFailureHandoff(stateDir, async (failures) => {
+          assertCurrent?.();
+          try {
+            await commit({ traces: [], spans: [], events: [], failures });
+          } catch (error) {
+            if (!(error instanceof RejectedTelemetryBatch)) {
+              throw error;
+            }
+          }
+        }),
+      );
+    },
     prune(now: number, hostStartedAtMs: number, assertCurrent?: () => void): Promise<void> {
       return serialize(async () => {
         assertCurrent?.();

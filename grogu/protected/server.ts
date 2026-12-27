@@ -5,12 +5,14 @@ import { StringDecoder } from "node:string_decoder";
 import {
   protectedApiFieldHeader,
   protectedApiReasonHeader,
+  protectedApiTraceHeader,
+  protectedApiFailure,
+  protectedAppFailure,
   protectedClientFailureHeader,
-  recordProtectedApiResponse,
-  recordProtectedClientFailure,
 } from "./api-response-outcomes.js";
 import { isFilePage } from "./file-pages.js";
 import { isLoopbackPeer, protectedLoopbackPeerHeader } from "./loopback-owner.js";
+import { createFailureHandoff } from "./telemetry-failure-handoff.js";
 
 export type OnProtectedResponseSettled = (release: () => void) => void;
 
@@ -85,26 +87,32 @@ export function createProtectedServer(
   filesOrigin?: string,
 ) {
   const filesHost = filesOrigin && new URL(filesOrigin).host;
+  const handoff =
+    stateDir && streamProbeHop !== "runtime-proxy" ? createFailureHandoff(stateDir) : undefined;
   // Large attachment uploads can spend minutes on a mobile uplink; headers keep the short deadline.
-  return createServer({ requestTimeout: 300_000, headersTimeout: 10_000 }, (incoming, outgoing) => {
+  const limits = { requestTimeout: 300_000, headersTimeout: 10_000 };
+  const server = createServer(limits, (incoming, outgoing) => {
     const started = performance.now();
     const ingress = incoming.headers[protectedStreamProbeHeader] === "1" ? started : undefined;
-    const record = (status: number, reason?: string, field?: string) => {
+    const record = (status: number, reason?: string, field?: string, traceId?: string) => {
       // The public entry owns forwarded failures, including refusals produced by the entry itself.
-      if (stateDir && streamProbeHop !== "runtime-proxy" && (status < 200 || status >= 300)) {
+      if (handoff && (status < 200 || status >= 300)) {
         const pathname = URL.parse(`${origin}${incoming.url}`)?.pathname;
         if (!pathname) {
           return;
         }
-        recordProtectedApiResponse(
-          stateDir,
+        const failure = protectedApiFailure(
           pathname,
           incoming.method,
           status,
           reason,
           performance.now() - started,
           field,
+          traceId,
         );
+        if (failure) {
+          handoff.enqueue(failure);
+        }
       }
     };
     const lifetime = new AbortController();
@@ -160,14 +168,21 @@ export function createProtectedServer(
         const requestId = responseHeaders[protectedStreamProbeHeader];
         const reason = responseHeaders[protectedApiReasonHeader];
         const field = responseHeaders[protectedApiFieldHeader];
+        const traceId = responseHeaders[protectedApiTraceHeader];
         const clientFailure = responseHeaders[protectedClientFailureHeader];
         if (streamProbeHop !== "runtime-proxy") {
           delete responseHeaders[protectedStreamProbeHeader];
           delete responseHeaders[protectedApiReasonHeader];
           delete responseHeaders[protectedApiFieldHeader];
+          delete responseHeaders[protectedApiTraceHeader];
           delete responseHeaders[protectedClientFailureHeader];
-          if (stateDir && clientFailure) {
-            recordProtectedClientFailure(stateDir, clientFailure);
+          if (handoff && clientFailure) {
+            const failure = protectedAppFailure(clientFailure);
+            if (failure) {
+              handoff.enqueue(failure);
+            } else {
+              console.error("[protected-telemetry] invalid client failure metadata");
+            }
           }
         }
         if (
@@ -190,7 +205,7 @@ export function createProtectedServer(
           });
         }
         outgoing.writeHead(response.status, responseHeaders);
-        record(response.status, reason, field);
+        record(response.status, reason, field, traceId);
         if (!response.body) {
           outgoing.end();
           return;
@@ -228,5 +243,8 @@ export function createProtectedServer(
           release();
         }
       });
+  });
+  return Object.assign(server, {
+    flushFailureHandoff: () => handoff?.flush() ?? Promise.resolve(),
   });
 }

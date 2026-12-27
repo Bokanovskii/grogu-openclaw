@@ -11,11 +11,14 @@ import {
 import { runSqliteImmediateTransactionSync } from "../../src/infra/sqlite-transaction.js";
 import { prepareSqliteDatabaseDirectory } from "../../src/infra/sqlite-wal-filesystem.js";
 import { serveOwnedWorkerTasks } from "../../src/infra/worker-task-server.js";
+import type { ProtectedFailure } from "./api-response-outcomes.js";
+import type { WriteDiagnostic } from "./telemetry-catalog.js";
 import {
   preparedTelemetryWrite,
   prepareTelemetryWrite,
   telemetryDatabaseName,
   telemetryRejection,
+  telemetrySchemaVersion,
   telemetryWorkerCommand,
   type TelemetryRejection,
   type TelemetryWorkerWrite,
@@ -24,21 +27,18 @@ import {
 } from "./telemetry-contract.js";
 import { resolveProtectedTelemetryDatabase } from "./telemetry-store-path.js";
 
-type WriteDiagnostic =
-  | {
-      type: "telemetry.record_rejected";
-      reason: "invalid_contract" | "missing_parent" | "constraint_failed";
-    }
-  | {
-      type: "telemetry.write_failed";
-      reason: "invalid_batch_contract";
-    }
-  | { type: "telemetry.write_committed"; reason: null }
-  | { type: "telemetry.write_recovered"; reason: "admission" | "write" };
-
 type TelemetryDatabase = {
   traces: TelemetryWrite["traces"][number];
   spans: TelemetryWrite["spans"][number];
+  failures: {
+    [
+      K in
+        | keyof Extract<ProtectedFailure, { kind: "http" }>
+        | keyof Exclude<ProtectedFailure, { kind: "http" }>
+    ]:
+      | (ProtectedFailure extends infer R ? (R extends Record<K, unknown> ? R[K] : never) : never)
+      | null;
+  };
   events:
     | (Omit<TelemetryWrite["events"][number], "facts"> & { facts_json: string })
     | (WriteDiagnostic & {
@@ -76,13 +76,14 @@ function openTelemetryDatabase(directory: string, create = true): DatabaseSync {
     }
     runSqliteImmediateTransactionSync(db, () => {
       const version = db.prepare("PRAGMA user_version").get()?.user_version;
-      if (version === 1) {
+      if (version === telemetrySchemaVersion) {
         return;
       }
-      if (version !== 0) {
+      if (version !== 0 && version !== 1) {
         throw new Error("Unsupported protected telemetry schema version");
       }
-      db.exec(`
+      if (version === 0) {
+        db.exec(`
         CREATE TABLE traces (
           trace_id TEXT PRIMARY KEY NOT NULL,
           request_id TEXT,
@@ -134,7 +135,28 @@ function openTelemetryDatabase(directory: string, create = true): DatabaseSync {
         CREATE INDEX events_timeline ON events(trace_id, at_ms, event_id);
         CREATE INDEX events_span_timeline ON events(trace_id, span_id, at_ms);
         CREATE INDEX events_type_recent ON events(type, at_ms);
-        PRAGMA user_version=1;
+        `);
+      }
+      db.exec(`
+        CREATE TABLE failures (
+          failure_id TEXT PRIMARY KEY NOT NULL,
+          at_ms INTEGER NOT NULL,
+          trace_id TEXT,
+          kind TEXT NOT NULL,
+          reason TEXT NOT NULL,
+          route TEXT,
+          method TEXT,
+          status INTEGER,
+          field TEXT,
+          latency_ms INTEGER,
+          error TEXT,
+          schema_path TEXT,
+          request_id TEXT,
+          build TEXT,
+          count INTEGER NOT NULL
+        ) STRICT;
+        CREATE INDEX failures_recent ON failures(at_ms);
+        PRAGMA user_version=${telemetrySchemaVersion};
       `);
     });
     return db;
@@ -255,7 +277,13 @@ function writeBatch(database: DatabaseSync, input: TelemetryWorkerWrite): Teleme
     records.rejections.some(({ record }) => record === "batch") &&
     !records.traces.length &&
     !records.spans.length &&
-    !records.events.length;
+    !records.events.length &&
+    !records.failures.length;
+  const failureOnly =
+    !records.traces.length &&
+    !records.spans.length &&
+    !records.events.length &&
+    records.failures.length > 0;
   runSqliteImmediateTransactionSync(database, () => {
     const reject = (
       details: TelemetryRejection,
@@ -394,6 +422,19 @@ function writeBatch(database: DatabaseSync, input: TelemetryWorkerWrite): Teleme
     for (const details of records.rejections) {
       reject(details, "invalid_contract");
     }
+    for (const failure of records.failures) {
+      executeSqliteQuerySync(
+        database,
+        queries
+          .insertInto("failures")
+          .values(failure)
+          .onConflict((conflict) => conflict.column("failure_id").doNothing()),
+      );
+    }
+    // The stable failure IDs are their own replay receipts; do not create run traces for them.
+    if (failureOnly) {
+      return;
+    }
     recordWriteDiagnostic(
       database,
       rejected
@@ -451,6 +492,21 @@ serveOwnedWorkerTasks<TelemetryWriteResult>(
             .select("trace_id")
             .where("started_at_ms", "<", command.pruneBeforeMs)
             .orderBy("started_at_ms")
+            .limit(retentionBatchSize),
+        ),
+    );
+    executeSqliteQuerySync(
+      db,
+      queries
+        .deleteFrom("failures")
+        .where(
+          "failure_id",
+          "in",
+          queries
+            .selectFrom("failures")
+            .select("failure_id")
+            .where("at_ms", "<", command.pruneBeforeMs)
+            .orderBy("at_ms")
             .limit(retentionBatchSize),
         ),
     );

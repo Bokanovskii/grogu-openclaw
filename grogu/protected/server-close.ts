@@ -10,6 +10,9 @@ export async function closeProtectedServer(
     server.close((error) => (error ? reject(error) : resolve()));
   });
   await Promise.all([listenerClosed, draining]);
+  await server.flushFailureHandoff().catch(() => {
+    console.warn("[protected-telemetry] failure handoff could not be saved at shutdown");
+  });
   const { closePreparedModelRuntimeSnapshots } =
     await import("../../src/agents/prepared-model-runtime.lifecycle.js");
   const { closeSessionTranscriptReconcileWorkerPool } =

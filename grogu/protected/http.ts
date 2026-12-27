@@ -216,9 +216,9 @@ import {
   encodeProtectedClientFailure,
   protectedApiFieldHeader,
   protectedApiReasonHeader,
+  protectedApiTraceHeader,
   protectedApiResponseReason,
   protectedClientFailureHeader,
-  readProtectedApiResponses,
 } from "./api-response-outcomes.js";
 import {
   listProtectedChatFileCandidates,
@@ -7283,6 +7283,7 @@ export function createProtectedHttp(options: {
       ...(firstJournalAdmission && { firstAdmission: firstJournalAdmission.promise }),
     };
   };
+  const requestFailureTraces = new WeakMap<Request, string>();
   const startProtectedTurn = async (
     context: Omit<Parameters<typeof prepareProtectedTurn>[0], "replySource" | "runId">,
   ) => {
@@ -7342,6 +7343,9 @@ export function createProtectedHttp(options: {
             httpStatus: diagnostics.issue.httpStatus ?? issue.status,
           },
         });
+        if (context.automationRunId === undefined) {
+          requestFailureTraces.set(context.request, runId);
+        }
         if (hasAdmissionDiagnostics) {
           throw new ProtectedTurnAdmissionError(issue, diagnostics);
         }
@@ -10672,21 +10676,9 @@ export function createProtectedHttp(options: {
         if (selection.kind !== "overview") {
           return result.data;
         }
-        const apiResponses = await readProtectedApiResponses(
-          options.stateDir,
-          selection.from,
-          selection.to,
-        ).catch((error: unknown) => {
-          process.stderr.write(
-            `Protected API outcome log could not be read (${publicError(error).code}).\n`,
-          );
-          return { unavailable: true };
-        });
-        await checkAccess();
         return {
           ...result.data,
           sparkyHealth: sparkyHealth.status(),
-          apiResponses,
         };
       };
       // Health is closed, typed telemetry. The log field redactor would mask contract
@@ -13726,7 +13718,7 @@ export function createProtectedHttp(options: {
         });
       }
       if (pathname === "/client-errors" && method === "POST") {
-        // Alcove reports failures it could not show the server any other way; the recording hop writes the outcome log.
+        // The recording hop submits app failures to the telemetry writer.
         const rejection = encodeProtectedClientFailure(await body(request, false, 4096));
         if (!rejection) {
           return invalid();
@@ -17537,7 +17529,7 @@ export function createProtectedHttp(options: {
       ) {
         return json({ error: issue.code }, issue.status);
       }
-      return json(
+      const response = json(
         {
           error: {
             code: issue.code,
@@ -17551,6 +17543,11 @@ export function createProtectedHttp(options: {
         issue.status,
         requestFieldError(issue)?.field,
       );
+      const failureTrace = requestFailureTraces.get(request);
+      if (failureTrace) {
+        response.headers.set(protectedApiTraceHeader, failureTrace);
+      }
+      return response;
     } finally {
       if (!gmailSearchStarted) {
         gmailSearchDiagnostic?.finish("refused");
@@ -17846,6 +17843,11 @@ export function createProtectedHttp(options: {
         );
       }
       await admitStorage.initializeMeasurement();
+    },
+    async ingestRequestFailures() {
+      assertStorageHostCurrent?.();
+      protectedTelemetry ??= createProtectedTelemetryWriter(options.stateDir);
+      await protectedTelemetry.ingestFailures(assertStorageHostCurrent);
     },
     async expireRetainedEvidence(now: number) {
       const pruneTelemetry = async () => {

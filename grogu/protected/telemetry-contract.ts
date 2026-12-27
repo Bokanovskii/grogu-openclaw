@@ -20,7 +20,7 @@ import {
   isConnectorReadStage,
   type ConnectorReadStage,
 } from "../../src/state/protected-tool-telemetry.js";
-import { protectedApiResponseReason } from "./api-response-outcomes.js";
+import { protectedApiResponseReason, protectedFailure } from "./api-response-outcomes.js";
 import { automationValidationCodes } from "./automations.js";
 import {
   isMessagesWindowFailureCode,
@@ -317,7 +317,7 @@ const browserFailure = ProtectedBrowserFailureEvidenceSchema.properties;
 export const telemetryEvent = z.discriminatedUnion("type", [
   z.strictObject({
     ...eventIdentity,
-    type: z.literal("worker.warm_retired"),
+    type: z.literal("worker.warm_retired").describe("A warm worker was retired."),
     schema_version: z.literal(1),
     phase: z.null(),
     reason: z.literal("workspace_missing"),
@@ -326,7 +326,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     ...eventIdentity,
-    type: z.literal("turn.timing"),
+    type: z.literal("turn.timing").describe("Host timing offsets for one observed turn ending."),
     schema_version: z.literal(1),
     phase: z.null(),
     reason: z.null(),
@@ -335,23 +335,33 @@ export const telemetryEvent = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     ...eventIdentity,
-    type: z.literal("turn.diagnostics"),
+    type: z.literal("turn.diagnostics").describe("Additional bounded failure evidence for a turn."),
     schema_version: z.literal(1),
     phase: issuePhase.nullable(),
     reason: issueReason.nullable(),
     http_status: z.int().min(100).max(599).nullable(),
     facts: turnDiagnosticFacts,
   }),
-  z.strictObject({ ...failureEvent, type: z.literal("model.failed"), phase: issuePhase }),
-  z.strictObject({ ...turnFailureEvent, type: z.literal("send.failed"), phase: issuePhase }),
+  z.strictObject({
+    ...failureEvent,
+    type: z.literal("model.failed").describe("A model failed during a run."),
+    phase: issuePhase,
+  }),
   z.strictObject({
     ...turnFailureEvent,
-    type: z.literal("automation.turn_failed"),
+    type: z.literal("send.failed").describe("A submitted chat turn failed."),
+    phase: issuePhase,
+  }),
+  z.strictObject({
+    ...turnFailureEvent,
+    type: z.literal("automation.turn_failed").describe("An automation or Research turn failed."),
     phase: issuePhase,
   }),
   z.strictObject({
     ...eventIdentity,
-    type: z.literal("automation.lifecycle"),
+    type: z
+      .literal("automation.lifecycle")
+      .describe("An automation or Research run changed state."),
     schema_version: z.literal(1),
     phase: z.null(),
     reason: automationLifecycleReason.nullable(),
@@ -360,7 +370,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     ...eventIdentity,
-    type: z.literal("automation.delivery"),
+    type: z.literal("automation.delivery").describe("An automation delivery stage or failure."),
     schema_version: z.literal(1),
     phase: z.null(),
     reason: automationDeliveryReason.or(z.literal("reason_unavailable")).nullable(),
@@ -369,7 +379,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     ...eventIdentity,
-    type: z.literal("sdk.compaction"),
+    type: z.literal("sdk.compaction").describe("One observed SDK compaction and its outcome."),
     schema_version: z.literal(1),
     phase: z.null(),
     reason: z.null(),
@@ -387,7 +397,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     ...eventIdentity,
-    type: z.literal("model.attempt"),
+    type: z.literal("model.attempt").describe("A model choice, attempt, or skipped fallback."),
     schema_version: z.literal(1),
     phase: issuePhase.nullable(),
     reason: issueReason.or(z.enum(["cached_outage", "fallback_not_started"])).nullable(),
@@ -405,7 +415,11 @@ export const telemetryEvent = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     ...eventIdentity,
-    type: z.literal("model.request"),
+    type: z
+      .literal("model.request")
+      .describe(
+        "A host or guest model request observation; select an observation source before counting requests.",
+      ),
     schema_version: z.literal(1),
     phase: issuePhase.nullable(),
     reason: issueReason.nullable(),
@@ -442,7 +456,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     ...eventIdentity,
-    type: z.literal("tool.call"),
+    type: z.literal("tool.call").describe("Host-observed tool operation, outcome, and metadata."),
     schema_version: z.literal(1),
     phase: z.null(),
     reason: id.nullable(),
@@ -513,7 +527,9 @@ export const telemetryEvent = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     ...eventIdentity,
-    type: z.literal("tool.capture_incomplete"),
+    type: z
+      .literal("tool.capture_incomplete")
+      .describe("The worker reported a gap in tool-call evidence."),
     schema_version: z.literal(1),
     phase: z.null(),
     reason: z.literal("upstream_truncation"),
@@ -532,7 +548,7 @@ export type ModelRequestEvent = Extract<z.infer<typeof telemetryEvent>, { type: 
 const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
 const fieldName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,47}$/u);
 const rejection = z.strictObject({
-  record: z.enum(["batch", "trace", "span", "event"]),
+  record: z.enum(["batch", "trace", "span", "event", "failure"]),
   traceId: identifier.optional(),
   recordId: identifier.optional(),
   parentId: identifier.optional(),
@@ -549,14 +565,16 @@ export const preparedTelemetryWrite = z.strictObject({
   traces: z.array(telemetryTrace),
   spans: z.array(telemetrySpan),
   events: z.array(telemetryEvent),
+  failures: z.array(protectedFailure).default([]),
   rejections: z.array(rejection),
 });
-export type TelemetryWrite = Omit<z.infer<typeof preparedTelemetryWrite>, "rejections">;
+export type TelemetryWrite = Omit<z.input<typeof preparedTelemetryWrite>, "rejections">;
 
 const rowFields = {
   trace: "trace_id",
   span: "span_id",
   event: "event_id",
+  failure: "failure_id",
 } as const;
 const objectShape = z.looseObject({});
 const list = z.array(z.unknown());
@@ -605,6 +623,9 @@ export function prepareTelemetryWrite(input: unknown): z.infer<typeof preparedTe
   ): T[] {
     const records = list.safeParse(envelope.data?.[key]);
     if (!records.success) {
+      if (key === "failures" && !Object.hasOwn(envelope.data ?? {}, key)) {
+        return [];
+      }
       rejections.push(telemetryRejection("batch", input, [{ code: "invalid_type", path: [key] }]));
       return [];
     }
@@ -620,7 +641,7 @@ export function prepareTelemetryWrite(input: unknown): z.infer<typeof preparedTe
     return valid;
   }
   const unknownKeys = Object.keys(envelope.data ?? {}).filter(
-    (key) => key !== "traces" && key !== "spans" && key !== "events",
+    (key) => key !== "traces" && key !== "spans" && key !== "events" && key !== "failures",
   );
   if (unknownKeys.length) {
     rejections.push(
@@ -637,6 +658,7 @@ export function prepareTelemetryWrite(input: unknown): z.infer<typeof preparedTe
     traces: collect("traces", "trace", telemetryTrace),
     spans: collect("spans", "span", telemetrySpan),
     events: collect("events", "event", telemetryEvent),
+    failures: collect("failures", "failure", protectedFailure),
     rejections,
   };
 }
@@ -654,6 +676,7 @@ export const telemetryWorkerWrite = z.strictObject({
 export type TelemetryWorkerWrite = z.infer<typeof telemetryWorkerWrite>;
 
 export const telemetryDatabaseName = "telemetry.sqlite";
+export const telemetrySchemaVersion = 2;
 export const protectedTelemetryRetentionMs = 90 * 86_400_000;
 export const telemetryWorkerCommand = z.union([
   telemetryWorkerWrite,

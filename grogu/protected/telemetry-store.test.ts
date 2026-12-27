@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { protectedApiFailure } from "./api-response-outcomes.js";
+import { telemetryCatalog } from "./telemetry-catalog.js";
 import type { TelemetryWrite } from "./telemetry-contract.js";
 import { createProtectedTelemetryWriter } from "./telemetry-store.js";
 
@@ -150,13 +152,12 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
       WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite_%'
       ORDER BY s.name, p.cid
     `);
+    const physicalColumns = tableContract.all();
     assert.deepEqual(
-      tableContract
-        .all()
-        .map(
-          ({ name, column, type, required, key }) =>
-            `${name}.${column} ${type}${required ? "!" : ""}${key ? `:${key}` : ""}`,
-        ),
+      physicalColumns.map(
+        ({ name, column, type, required, key }) =>
+          `${name}.${column} ${type}${required ? "!" : ""}${key ? `:${key}` : ""}`,
+      ),
       [
         "events.event_id TEXT!:1",
         "events.trace_id TEXT!",
@@ -170,6 +171,21 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
         "events.reason TEXT",
         "events.http_status INTEGER",
         "events.facts_json TEXT!",
+        "failures.failure_id TEXT!:1",
+        "failures.at_ms INTEGER!",
+        "failures.trace_id TEXT",
+        "failures.kind TEXT!",
+        "failures.reason TEXT!",
+        "failures.route TEXT",
+        "failures.method TEXT",
+        "failures.status INTEGER",
+        "failures.field TEXT",
+        "failures.latency_ms INTEGER",
+        "failures.error TEXT",
+        "failures.schema_path TEXT",
+        "failures.request_id TEXT",
+        "failures.build TEXT",
+        "failures.count INTEGER!",
         "spans.trace_id TEXT!:1",
         "spans.span_id TEXT!:2",
         "spans.parent_span_id TEXT",
@@ -189,6 +205,19 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
         "traces.outcome TEXT!",
       ],
     );
+    const catalogColumns = telemetryCatalog.flatMap(([kind, name, , fields]) =>
+      kind === "table" && name !== "telemetry_catalog"
+        ? [...fields].map((field) => `${name}.${field}`)
+        : [],
+    );
+    assert.deepEqual(
+      catalogColumns.toSorted(),
+      physicalColumns.map(({ name, column }) => `${name}.${column}`).toSorted(),
+      "Update telemetry-catalog.ts to cover every SQLite table and field",
+    );
+    for (const [kind, name, description] of telemetryCatalog) {
+      assert.ok(description, `Describe the telemetry ${kind} ${name} in its contract`);
+    }
     const observed = reader
       .prepare(`
         SELECT t.feature, s.provider, e.http_status, json_extract(e.facts_json, '$.duration_ms') duration
@@ -701,6 +730,14 @@ test("prunes old traces and their evidence in bounded batches from a cold writer
     await writer.prune(now, 0);
     await assert.rejects(() => stat(filename), { code: "ENOENT" });
     assert.equal(await readFile(failureLog, "utf8"), `${pending}\n`);
+    const failure = protectedApiFailure(
+      "/api/protected/v1/chats",
+      "GET",
+      503,
+      "service_maintenance",
+      2,
+    );
+    assert.ok(failure);
     await writer.write({
       traces: [
         trace,
@@ -746,6 +783,10 @@ test("prunes old traces and their evidence in bounded batches from a cold writer
           facts: { duration_ms: 1 },
         },
       ],
+      failures: [
+        { ...failure, at_ms: cutoff - 1 },
+        { ...failure, failure_id: randomUUID(), at_ms: cutoff },
+      ],
     });
     await writer.close();
     await assert.rejects(() => stat(failureLog), { code: "ENOENT" });
@@ -764,6 +805,13 @@ test("prunes old traces and their evidence in bounded batches from a cold writer
       assert.equal(old.get(cutoff)?.count, 501);
       await writer.prune(now, 0);
       assert.equal(old.get(cutoff)?.count, 1);
+      assert.deepEqual(
+        reader
+          .prepare("SELECT at_ms FROM failures")
+          .all()
+          .map(({ at_ms }) => at_ms),
+        [cutoff],
+      );
       assert.equal(
         reader.prepare("SELECT 1 FROM traces WHERE trace_id = 'oldest'").get(),
         undefined,
@@ -831,12 +879,21 @@ test("replays writes that could not reach SQLite and does not duplicate them aft
     ended_at_ms: 20,
     outcome: "failed",
   };
+  const failure = protectedApiFailure(
+    "/api/protected/v1/chats",
+    "GET",
+    503,
+    "service_maintenance",
+    2,
+  );
+  assert.ok(failure);
   db.exec("BEGIN IMMEDIATE");
   try {
     await assert.rejects(
       first.write({
         ...batch("sqlite-busy"),
         spans: [span, { ...span, span_id: "bad-replay", started_at_ms: -1 }],
+        failures: [failure],
       }),
       /saved for replay/,
     );
@@ -865,6 +922,11 @@ test("replays writes that could not reach SQLite and does not duplicate them aft
   });
   await first.close();
   await assert.rejects(stat(log), { code: "ENOENT" });
+  assert.equal(
+    db.prepare("SELECT SUM(count) AS n FROM failures WHERE failure_id = ?").get(failure.failure_id)
+      ?.n,
+    1,
+  );
   assert.equal(
     db.prepare("SELECT reason FROM events WHERE event_id = 'dependent-event'").get()?.reason,
     "overloaded",

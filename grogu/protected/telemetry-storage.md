@@ -33,6 +33,16 @@ Sum `count` for occurrences. Identical unlinked HTTP failures are coalesced
 over roughly one second and keep the latest time and largest header latency.
 App retries with the same report ID count once.
 
+`kind = 'host'` records runtime and entry startup failures, observed tunnel
+readiness drops, and worker kernel panics. The entry samples the local tunnel
+readiness endpoint during its existing maintenance check; an interruption
+between samples is not observable. The host cleanup job forwards the worker's
+latest durable panic receipt and its bounded reason as the service user.
+A stable receipt ID prevents double counting; a second panic before the next
+sample can replace the previous receipt. VM exits without a kernel panic are
+not covered. No raw logs, guest boot IDs, or exception text are copied.
+Find the reason codes in `telemetry_catalog`.
+
 Only the runtime opens a SQLite writer. The public listener asynchronously
 publishes owner-only handoff batches, including during maintenance while the
 runtime is stopped. The runtime ingests them at startup and every five seconds

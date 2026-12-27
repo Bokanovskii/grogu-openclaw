@@ -25,6 +25,7 @@ import { protectedListenerReadyHeader } from "./maintenance.js";
 import {
   createProtectedEntryDisclosures,
   createProtectedReleaseEntry,
+  createProtectedTunnelObserver,
   inspectProtectedReleaseCustody,
 } from "./release-entry.js";
 import {
@@ -32,6 +33,27 @@ import {
   protectedStreamProbeHeader,
   type OnProtectedResponseSettled,
 } from "./server.js";
+
+void test("tunnel readiness records one failure per observed drop", async () => {
+  const failures: string[] = [];
+  let up: boolean | undefined = false;
+  const observe = createProtectedTunnelObserver(
+    async () => {
+      if (up === undefined) {
+        throw new TypeError("Synthetic connection refusal");
+      }
+      return new Response(null, { status: up ? 200 : 503 });
+    },
+    async (reason) => {
+      failures.push(reason);
+    },
+  );
+  for (const state of [false, true, false, false, true, undefined, undefined]) {
+    up = state;
+    await observe();
+  }
+  assert.deepEqual(failures, ["tunnel_not_ready", "tunnel_probe_unreachable"]);
+});
 
 async function listen(t: TestContext, server: Server, port = 0) {
   await new Promise<void>((resolve, reject) => {

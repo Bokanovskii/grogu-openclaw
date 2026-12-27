@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -1491,7 +1492,8 @@ def driver(operator, mode):
         receipt = json.loads(state.read_text()) if state.exists() else {}
         receipt = {"sent": receipt.get("sent", []), **{
             key: receipt[key] for key in ("workerSent", "warningSince", "pruned", "prunedAt",
-                                          "protectedPruned", "protectedActivation") if key in receipt}}
+                                          "protectedPruned", "protectedActivation",
+                                          "workerPanicReceipt") if key in receipt}}
         early_failures = []
         if mode == "apply":
             record_host_alerts(receipt, shutil.disk_usage(Path(user.pw_dir)).free,
@@ -1524,6 +1526,11 @@ def driver(operator, mode):
         record["freedBytes"] = record["freeAfter"] - record["freeBefore"]
         if mode != "release" or "deferred" not in record:
             record_host_alerts(receipt, record["freeAfter"], record["failures"])
+            if mode == "apply":
+                try:
+                    collect_worker_panic(receipt)
+                except (subprocess.SubprocessError, OSError, ValueError, KeyError):
+                    print("Worker panic telemetry handoff failed.", file=sys.stderr, flush=True)
             try:
                 if not worker_alerts(receipt):
                     record["failures"].append(entry("worker storage alert", "push dispatch failed"))
@@ -1637,6 +1644,37 @@ def host_alerts(receipt, free, *, critical_only=False):
         save({**receipt, "warningSince": pending})
         receipt["warningSince"] = pending
     return alert(receipt, sent, due)
+
+
+def collect_worker_panic(receipt):
+    disk = HOST_DB / LIVE_MEDIA[0] / "state" / "disk.img"
+    try:
+        current_paired_disk()
+    except FileNotFoundError:
+        return
+    attrs = subprocess.check_output(["/usr/bin/xattr", "-s", str(disk)], timeout=5).splitlines()
+    name = WORKER_ATTR_PREFIX + "last-panic"
+    if name.encode("ascii") not in attrs:
+        return
+    raw = bytes.fromhex(subprocess.check_output(
+        ["/usr/bin/xattr", "-spx", name, str(disk)], timeout=5).decode("ascii"))
+    match = re.fullmatch(rb"v1:[0-9a-fA-F-]{36}:([1-9][0-9]{0,12}):([a-z0-9-]{1,32})", raw)
+    if not match:
+        raise ValueError("Invalid worker panic receipt.")
+    seconds = int(match[1])
+    now = int(time.time())
+    if seconds > now or seconds < now - 90 * 86_400:
+        return
+    identity = str(uuid.uuid5(uuid.NAMESPACE_OID, raw.decode("ascii")))
+    if receipt.get("workerPanicReceipt") == identity:
+        return
+    service = pwd.getpwnam("groguProtected")
+    as_user(service, ["/Library/PrivilegedHelperTools/ai.grogu.protected-maintain",
+                      "run", "record-worker-panic", identity, str(seconds * 1000),
+                      match[2].decode("ascii")], timeout=20)
+    next_receipt = {**receipt, "workerPanicReceipt": identity}
+    save(next_receipt)
+    receipt.update(next_receipt)
 
 
 def worker_alerts(receipt):

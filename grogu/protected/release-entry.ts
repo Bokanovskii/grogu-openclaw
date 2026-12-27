@@ -26,6 +26,42 @@ import {
 } from "./maintenance.js";
 import type { OnProtectedResponseSettled } from "./server.js";
 
+export function createProtectedTunnelObserver(
+  probe: typeof fetch,
+  record: (reason: "tunnel_not_ready" | "tunnel_probe_unreachable") => Promise<void>,
+) {
+  let ready = false;
+  let checking = false;
+  return async () => {
+    if (checking) {
+      return;
+    }
+    checking = true;
+    try {
+      let failure: "tunnel_not_ready" | "tunnel_probe_unreachable" | undefined;
+      try {
+        const response = await probe("http://127.0.0.1:19790/ready", {
+          redirect: "error",
+          signal: AbortSignal.timeout(2_000),
+        });
+        if (!response.ok) {
+          failure = "tunnel_not_ready";
+        }
+        await response.body?.cancel();
+      } catch {
+        failure = "tunnel_probe_unreachable";
+      }
+      const dropped = ready && failure;
+      ready = failure === undefined;
+      if (dropped) {
+        await record(dropped);
+      }
+    } finally {
+      checking = false;
+    }
+  };
+}
+
 type PublicDisclosureRequest = {
   runtimeRequest?: string;
   releases: (() => void)[];

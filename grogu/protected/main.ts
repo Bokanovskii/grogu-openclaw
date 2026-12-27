@@ -821,9 +821,9 @@ async function startProtectedRuntimeWithEntries({
       })
       .finally(() => clearTimeout(deadline));
   };
-  server.on("error", () => {
+  server.once("error", () => {
     process.stderr.write("Protected listener failed.\n");
-    stop(1);
+    void recordRuntimeFailure(stateDir, "runtime_listener_failed").then(() => stop(1));
   });
   process.once("SIGTERM", () => stop(0));
   void schedulerStartup.then(
@@ -861,6 +861,7 @@ async function startProtectedRuntimeWithEntries({
       if (!runtimeLifetime.signal.aborted) {
         process.stderr.write(`${describeStartupFailure(error)}\n`);
         scriptAcceptance.beginClose();
+        const recordFailure = recordRuntimeFailure(stateDir, "runtime_scheduler_failed");
         try {
           const result = await app.drainUserRequests();
           if (!result.drained) {
@@ -871,6 +872,7 @@ async function startProtectedRuntimeWithEntries({
         } catch {
           process.stderr.write("Protected startup failure could not drain accepted work.\n");
         } finally {
+          await recordFailure;
           stop(1);
         }
       }
@@ -888,7 +890,7 @@ async function startProtectedRuntimeWithEntries({
   );
 }
 
-function failProtectedStartup(error: unknown): never {
+async function failProtectedStartup(error: unknown): Promise<never> {
   const storageFailure =
     error instanceof Error &&
     /Protected storage key|Protected storage encryption|is encrypted but its key is unavailable|could not be opened with the configured storage key|invalid encryption key check/iu.test(
@@ -906,8 +908,31 @@ function failProtectedStartup(error: unknown): never {
     detail = "Startup failure details could not be formatted.";
   }
   process.stderr.write(`${detail}\n`);
+  await recordRuntimeFailure(
+    process.env.OPENCLAW_STATE_DIR,
+    storageFailure ? "runtime_storage_unavailable" : "runtime_start_failed",
+  );
   // A failed startup can already own database workers. Keep the lease until process death.
   process.exit(1);
+}
+
+async function recordRuntimeFailure(
+  stateDir: string | undefined,
+  reason:
+    | "runtime_start_failed"
+    | "runtime_storage_unavailable"
+    | "runtime_listener_failed"
+    | "runtime_scheduler_failed",
+) {
+  if (!stateDir || !path.isAbsolute(stateDir) || process.getuid?.() === 0) {
+    return;
+  }
+  try {
+    const { publishHostFailure } = await import("./telemetry-failure-handoff.js");
+    await publishHostFailure(stateDir, reason);
+  } catch {
+    process.stderr.write("Protected runtime failure telemetry could not be saved.\n");
+  }
 }
 
 if (import.meta.main) {

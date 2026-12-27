@@ -1,4 +1,4 @@
-import { protectedFailure } from "./api-response-outcomes.js";
+import { hostFailureReasons, protectedFailure } from "./api-response-outcomes.js";
 import { preparedTelemetryWrite, telemetryEvent } from "./telemetry-contract.js";
 
 export type WriteDiagnostic =
@@ -51,7 +51,7 @@ export const telemetryCatalog = [
   [
     "table",
     "failures",
-    "HTTP and app failures, including downtime. Sum count, not rows; trace_id is optional and request_id is a client alias.",
+    `HTTP, app, and host failures. Host reasons: ${hostFailureReasons.options.join(", ")}. Sum count, not rows; trace_id is optional and request_id is a client alias.`,
     [...new Set(protectedFailure.options.flatMap(({ shape }) => Object.keys(shape)))],
   ],
   [

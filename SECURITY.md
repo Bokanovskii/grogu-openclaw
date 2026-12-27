@@ -1,8 +1,11 @@
 # Security reports
 
-Do not post an unpatched vulnerability, credentials, or member data in a public
-issue or pull request. This repository does not have a documented private
-reporting channel.
+Do not post an unpatched vulnerability, credentials, or member data in public
+issues or pull requests. This repository does not list a private reporting
+channel. Contact a maintainer privately before sharing a report.
+
+Include the affected revision, the impact, and steps to reproduce the problem
+with synthetic data.
 
 For an issue in upstream OpenClaw, use
 [OpenClaw's security policy](https://github.com/openclaw/openclaw/security/policy).

@@ -8,17 +8,17 @@
       "agent": 25
     }
   },
-  "description": "Multi-channel AI gateway with extensible messaging integrations",
+  "description": "Self-hosted Alcove backend for chat, automations, and Research",
   "keywords": [],
-  "homepage": "https://github.com/openclaw/openclaw#readme",
+  "homepage": "https://github.com/Bokanovskii/grogu-openclaw#readme",
   "bugs": {
-    "url": "https://github.com/openclaw/openclaw/issues"
+    "url": "https://github.com/Bokanovskii/grogu-openclaw/issues"
   },
   "license": "MIT",
   "author": "OpenClaw Foundation (https://openclaw.org)",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/openclaw/openclaw.git"
+    "url": "git+https://github.com/Bokanovskii/grogu-openclaw.git"
   },
   "bin": {
     "openclaw": "openclaw.mjs",

@@ -50,5 +50,5 @@ Most other folders come from OpenClaw.
 
 ## Credits and license
 
-Alcove began as a fork of [OpenClaw](https://github.com/openclaw/openclaw) and still uses parts of it.
+The Alcove backend began as a fork of [OpenClaw](https://github.com/openclaw/openclaw) and still uses parts of it.
 The code is available under the [MIT License](LICENSE). See also the [third-party notices](THIRD_PARTY_NOTICES.md).

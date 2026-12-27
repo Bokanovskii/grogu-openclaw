@@ -935,7 +935,7 @@ function mcpToolReportedReason(text) {
     ["unavailable", /\b(?:temporarily unavailable|service unavailable|try again later)\b/iu],
     [
       "invalid_arguments",
-      /^(?:invalid|unsupported) \w+|^unknown (?:field|parameter|argument|option|value)\b|\b(?:is|are) required\b|\bmust (?:be|use|include)\b|\bnot a valid\b/iu,
+      /^(?:invalid|unsupported) \w+|^unknown (?:field|parameter|argument|option|value)\b|^(?:start date cannot be after end date|end date cannot be in the past)\.|\b(?:is|are) required\b|\bmust (?:be|use|include)\b|\bnot a valid\b/iu,
     ],
   ];
   return rules.find(([, pattern]) => pattern.test(head))?.[0] ?? "tool_reported_error";

@@ -3719,8 +3719,16 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
           "mcp-tool-refused",
           {
             error: {
+              message: "MCP server 'fixture-mcp': Synthetic private connector context.",
+            },
+          },
+        ],
+        [
+          "mcp-tool-date-order",
+          {
+            error: {
               message:
-                "MCP server 'fixture-mcp': End date cannot be in the past. Synthetic private connector context.",
+                "MCP server 'seats-aero': Start date cannot be after end date. Please use YYYY-MM-DD.",
             },
           },
         ],
@@ -3961,6 +3969,11 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
     ["mcp-rate-limited", { errorClass: "other", reason: "http_error" }, 429],
     ["mcp-timeout", { errorClass: "TimeoutError", reason: "timeout" }, undefined],
     ["mcp-tool-refused", { errorClass: "other", reason: "tool_reported_error" }, undefined],
+    [
+      "mcp-tool-date-order",
+      { argumentIssue: { kind: "empty_object" }, errorClass: "other", reason: "invalid_arguments" },
+      undefined,
+    ],
     [
       "mcp-tool-invalid",
       { argumentIssue: { kind: "empty_object" }, errorClass: "other", reason: "invalid_arguments" },

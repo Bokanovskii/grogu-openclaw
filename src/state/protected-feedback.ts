@@ -335,7 +335,21 @@ export function readRetainedProtectedTurnEvidence(db: DatabaseSync, runId: strin
 const nonNegativeInteger = (value: number | null) =>
   value === null || (Number.isSafeInteger(value) && value >= 0);
 
+export class ProtectedTurnTelemetryRejected extends Error {
+  constructor(readonly reason: "diagnostics_run_mismatch" | "invalid_contract") {
+    super(`Protected turn telemetry rejected: ${reason}`);
+  }
+}
+
 function assertTelemetry(input: ProtectedTurnTelemetryInput) {
+  if (input.diagnostics !== undefined) {
+    if (!isProtectedTurnDiagnostics(input.diagnostics)) {
+      throw new ProtectedTurnTelemetryRejected("invalid_contract");
+    }
+    if (input.diagnostics.runId !== input.id) {
+      throw new ProtectedTurnTelemetryRejected("diagnostics_run_mismatch");
+    }
+  }
   if (
     !uuidPattern.test(input.id) ||
     (input.requestId !== undefined && !uuidPattern.test(input.requestId)) ||
@@ -353,8 +367,6 @@ function assertTelemetry(input: ProtectedTurnTelemetryInput) {
     !Number.isSafeInteger(input.storageOverheadBytes) ||
     input.storageOverheadBytes < 0 ||
     Buffer.byteLength(input.errorDiagnostic ?? "", "utf8") > 1024 ||
-    (input.diagnostics !== undefined &&
-      (!isProtectedTurnDiagnostics(input.diagnostics) || input.diagnostics.runId !== input.id)) ||
     input.requests.some(
       (request) =>
         !uuidPattern.test(request.requestId) ||
@@ -377,7 +389,7 @@ function assertTelemetry(input: ProtectedTurnTelemetryInput) {
         file.origin !== "produced",
     )
   ) {
-    throw new Error("Protected turn telemetry is invalid.");
+    throw new ProtectedTurnTelemetryRejected("invalid_contract");
   }
 }
 

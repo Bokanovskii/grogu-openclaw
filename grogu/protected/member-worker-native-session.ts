@@ -173,7 +173,12 @@ export function isRevokedNativeWarmAuthority(error: unknown): boolean {
 }
 type RequestFailure = Pick<
   Extract<NativeSessionEvent, { type: "requestFailed" }>,
-  "reason" | "status" | "diagnostic" | "timeoutMs" | "sparkyExchangeInFlight"
+  | "reason"
+  | "status"
+  | "diagnostic"
+  | "timeoutMs"
+  | "sparkyExchangeInFlight"
+  | "sparkyContinuationBlocked"
 > &
   ({ sparkyOutage?: never } | { sparkyOutage: true; reason: "overloaded" | "server_error" });
 type NativeImages = readonly { mimeType: string; bytes: Uint8Array }[];
@@ -1686,14 +1691,20 @@ export async function openMemberWorkerNativeSession(options: {
               await closeSeatsOutput();
               const emptySparkyResponse = opening.sparky != null && event.reason === "no_response";
               throw new NativeWorkerRequestFailure(
-                (!continuing && event.reason === "stream_disconnected" && sparkyOutage) || {
-                  reason: event.reason,
-                  status: event.status,
-                  ...(event.timeoutMs !== undefined && { timeoutMs: event.timeoutMs }),
-                  ...(event.sparkyExchangeInFlight !== undefined && {
-                    sparkyExchangeInFlight: event.sparkyExchangeInFlight,
+                {
+                  ...((!continuing && event.reason === "stream_disconnected" && sparkyOutage) || {
+                    reason: event.reason,
+                    status: event.status,
+                    ...(event.timeoutMs !== undefined && { timeoutMs: event.timeoutMs }),
+                    ...(event.sparkyExchangeInFlight !== undefined && {
+                      sparkyExchangeInFlight: event.sparkyExchangeInFlight,
+                    }),
+                    ...(event.diagnostic && { diagnostic: event.diagnostic }),
                   }),
-                  ...(event.diagnostic && { diagnostic: event.diagnostic }),
+                  ...(opening.sparky &&
+                    event.sparkyContinuationBlocked && {
+                      sparkyContinuationBlocked: event.sparkyContinuationBlocked,
+                    }),
                 },
                 !firstMessagePending &&
                   !input.turn.resumeFirstMessage &&

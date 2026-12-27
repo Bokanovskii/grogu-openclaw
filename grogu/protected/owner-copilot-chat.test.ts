@@ -1378,6 +1378,7 @@ async function prepareNativeTurns(
                       reason: "sdk_error",
                       status: 502,
                       replaySafe: false,
+                      sparkyContinuationBlocked: "recovery_failed",
                       diagnostic: {
                         name: "Error",
                         code: "ERR_INVALID_STATE",
@@ -4601,6 +4602,7 @@ async function prepareNativeTurns(
       },
     );
     assert.equal(settledToolResults, 1);
+    const failedSdkContinuationRequestId = randomUUID();
     for (const kind of ["sdk", "journal"] as const) {
       failSettledContinuation = kind;
       const previousToolResults: number = settledToolResults;
@@ -4610,7 +4612,7 @@ async function prepareNativeTurns(
           provider: model.provider,
           model: model.id,
           text: settledSparkyPrompt,
-          requestId: randomUUID(),
+          requestId: kind === "sdk" ? failedSdkContinuationRequestId : randomUUID(),
         },
       });
       const failedStream = await failedContinuation.text();
@@ -5698,6 +5700,18 @@ async function prepareNativeTurns(
     using telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
       readOnly: true,
     });
+    const continuationBlock = telemetry
+      .prepare(`
+        SELECT json_extract(facts_json, '$.model') AS model,
+               json_extract(facts_json, '$.sparky_continuation_blocked') AS gate
+        FROM traces JOIN events USING (trace_id)
+        WHERE traces.request_id = ? AND events.type = 'model.request' AND gate IS NOT NULL
+      `)
+      .all(failedSdkContinuationRequestId);
+    assert.deepEqual(
+      continuationBlock.map(({ model: recordedModel, gate }) => ({ model: recordedModel, gate })),
+      [{ model: copilotModel, gate: "recovery_failed" }],
+    );
     const readToolEvents = telemetry.prepare(`
       SELECT events.*, json_extract(facts_json, '$.tool') AS tool,
              json_extract(facts_json, '$.status') AS status

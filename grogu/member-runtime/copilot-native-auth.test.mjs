@@ -2139,6 +2139,7 @@ test("native Sparky keeps the provider exchange bound when the SDK fails before 
   assert.equal(failure.reason, "overloaded");
   assert.equal(failure.status, 503);
   assert.equal(failure.replaySafe, true);
+  assert.equal(failure.sparkyContinuationBlocked, "journal_unavailable");
   send({ type: "close" });
   await worker;
 });
@@ -3172,7 +3173,14 @@ async function checkSparkyLunaContinuation(
   } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), "native-luna-continuation-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const previousDirectory = process.cwd();
+  t.after(async () => {
+    process.chdir(previousDirectory);
+    await rm(directory, { recursive: true, force: true });
+  });
+  const workspace = join(directory, "work");
+  await mkdir(workspace);
+  process.chdir(workspace);
   const sessionId = randomUUID();
   const turnId = randomUUID();
   const prompt = "Use the synthetic fixture.";
@@ -3415,7 +3423,16 @@ async function checkSparkyLunaContinuation(
       final = event;
       break;
     } else {
-      assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
+      assert.notEqual(
+        event.type,
+        "requestFailed",
+        JSON.stringify({
+          reason: event.reason,
+          status: event.status,
+          continuationBlocked: event.sparkyContinuationBlocked,
+          diagnostic: event.diagnostic,
+        }),
+      );
       if (continued && event.type === "activity" && event.name === "research_topics") {
         recoveredToolEvidence ||= event.status === "done";
       }

@@ -2592,6 +2592,9 @@ export async function runNativeCopilotSocket(
                 ...(failure?.sparkyExchangeInFlight !== undefined && {
                   sparkyExchangeInFlight: failure.sparkyExchangeInFlight,
                 }),
+                ...(failure?.sparkyContinuationBlocked && {
+                  sparkyContinuationBlocked: failure.sparkyContinuationBlocked,
+                }),
                 ...(failure?.reason === "no_response" &&
                 failure.journalContinuation === "settled-tools"
                   ? { toolWorkSettled: true }

@@ -516,6 +516,17 @@ const nativeProviderDiagnostic = Type.Object(
   },
   { additionalProperties: false },
 );
+export const sparkyContinuationBlockSchema = Type.Enum([
+  "failure_ineligible",
+  "tool_interrupted",
+  "answer_visible",
+  "journal_not_recoverable",
+  "journal_unavailable",
+  "recovery_unavailable",
+  "sdk_busy",
+  "host_declined",
+  "recovery_failed",
+]);
 const nativeEvent = Type.Union([
   Type.Object(
     {
@@ -904,6 +915,7 @@ const nativeEvent = Type.Union([
       ...nativeProviderFailure,
       replaySafe: Type.Boolean(),
       toolWorkSettled: Type.Optional(Type.Literal(true)),
+      sparkyContinuationBlocked: Type.Optional(sparkyContinuationBlockSchema),
       sdkToolExposure: Type.Optional(nativeToolExposure),
       browserPreparationFailure: Type.Optional(ProtectedBrowserPreparationFailureSchema),
       sdkTurnOrder: Type.Optional(nativeSdkTurnOrders),

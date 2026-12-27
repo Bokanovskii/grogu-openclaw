@@ -1181,7 +1181,11 @@ export async function runNativeProtectedTurn(options: {
       model: target.model,
       skipReason,
     });
-  const record = (outcome: string, issue?: ReturnType<typeof providerTurnIssue>) => {
+  const record = (
+    outcome: string,
+    issue?: ReturnType<typeof providerTurnIssue>,
+    continuationBlocked?: NativeWorkerRequestFailure["failure"]["sparkyContinuationBlocked"],
+  ) => {
     if (recorded) {
       return;
     }
@@ -1222,6 +1226,7 @@ export async function runNativeProtectedTurn(options: {
         attempt_id: attemptId,
         observation: "attempt_summary",
         ...(selection.provider === "sparky" && { wire_link: "unavailable" }),
+        ...(continuationBlocked && { sparky_continuation_blocked: continuationBlocked }),
       },
     );
   };
@@ -1262,6 +1267,7 @@ export async function runNativeProtectedTurn(options: {
         ? "provider_unavailable"
         : failureReason,
       issue,
+      failure.sparkyContinuationBlocked,
     );
     return issue;
   };
@@ -2910,14 +2916,9 @@ export async function runNativeProtectedTurn(options: {
     turn.markTiming("providerRequestStartMs");
     let fallback = turn.input.fallback;
     let fallbackIssue: ReturnType<typeof recordFailure> | undefined;
-    const resolveFallback = async (
-      failure: NativeWorkerRequestFailure["failure"],
-      continueFromJournal?: boolean,
-    ) => {
+    const resolveFallback = async (failure: NativeWorkerRequestFailure["failure"]) => {
       fallbackIssue = recordFailure(failure);
-      return (
-        fallback ?? (await turn.prepareNativeFallback?.(turn.signal, failure, continueFromJournal))
-      );
+      return fallback ?? (await turn.prepareNativeFallback?.(turn.signal, failure));
     };
     const acceptFallback = (target: NonNullable<typeof fallback>) => {
       if (!fallback) {
@@ -2959,22 +2960,25 @@ export async function runNativeProtectedTurn(options: {
               if (selection.provider !== "sparky") {
                 return;
               }
-              const target = await resolveFallback(failure, true);
-              if (!target) {
+              const target =
+                fallback ??
+                (await turn.prepareNativeFallback?.(turn.signal, failure, true).catch((error) => {
+                  recordFailure({ ...failure, sparkyContinuationBlocked: "recovery_failed" });
+                  throw error;
+                }));
+              const github =
+                target?.provider === "github-copilot" &&
+                (target.model === "gpt-6-luna" || failure.sparkyOutage)
+                  ? nativeSessionCredential(target.credential?.accessToken)
+                  : undefined;
+              if (!target || !github) {
+                recordFailure({ ...failure, sparkyContinuationBlocked: "host_declined" });
+                if (target) {
+                  noteSkipped(target, "continuation", "fallback_not_started");
+                }
                 return;
               }
-              if (
-                target.provider !== "github-copilot" ||
-                (target.model !== "gpt-6-luna" && !failure.sparkyOutage)
-              ) {
-                noteSkipped(target, "continuation", "fallback_not_started");
-                return;
-              }
-              const github = nativeSessionCredential(target.credential?.accessToken);
-              if (!github) {
-                noteSkipped(target, "continuation", "fallback_not_started");
-                return;
-              }
+              fallbackIssue = recordFailure(failure);
               if (target.accountGrantId) {
                 turn.checkDelegatedModel?.(
                   target.accountGrantId,

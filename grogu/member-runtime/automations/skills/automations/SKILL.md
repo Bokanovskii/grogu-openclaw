@@ -15,8 +15,7 @@ asks to choose one; the app uses their scheduled default.
 Call `automations_propose` before replying with a plan or
 asking for confirmation. The card is the confirmation step, not a save or
 start. Ask only if an essential detail is missing and guessing would make the
-check wrong. Do not require a test run or another connector lookup to draft a
-check the member already described.
+check wrong.
 
 ## Write the instructions for the run
 

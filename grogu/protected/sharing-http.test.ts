@@ -757,6 +757,183 @@ void test("the owner test grant can read the shared model catalog but not change
   }
 });
 
+async function assertOwnerTestPrivateData(
+  t: TestContext,
+  { call, ok, id, usersRoot, encryption }: Awaited<ReturnType<typeof createSharingFixture>>,
+  ownerStorage: Record<string, string>,
+  isolated: Record<string, string>,
+  chatId: string,
+) {
+  const started = performance.now();
+  type Init = NonNullable<Parameters<typeof call>[2]>;
+  const request = (selected: boolean, route: string, init: Init = {}) =>
+    call("admin", route, {
+      ...init,
+      headers: { ...(selected ? ownerStorage : isolated), ...init.headers },
+    });
+  const owner = (route: string, init?: Init) => request(true, route, init);
+  const post = (body: object): Init => ({ method: "POST", body });
+  const remove = (version: string): Init => ({
+    method: "DELETE",
+    headers: { "if-match": version },
+  });
+  const read = async (selected: boolean, route: string, status = 200, init?: Init) => {
+    const response = await request(selected, route, init);
+    const body = await response.text();
+    assert.equal(response.status, status, `${init?.method ?? "GET"} ${route}: ${body}`);
+    return body;
+  };
+  const chatRoute = `/chats/${chatId}`;
+  const fileText = "Synthetic private file.";
+  const method = "Review the synthetic owner source.";
+  const noteText = "Synthetic private memory.";
+  const seedAutomation = async () => {
+    const { defaultAgentId: agentId } = await ok(await owner("/automations/catalog"));
+    const { automation } = await ok(
+      await owner(
+        "/automations",
+        post({
+          name: "Synthetic private automation",
+          instructions: "Read the synthetic source.",
+          whenToNotify: "Never.",
+          howToCheck: method,
+          agentId,
+          model: { provider: "sparky", id: "synthetic" },
+          contextAccess: "isolated",
+          schedule: { kind: "every", everyMs: 3_600_000 },
+        }),
+      ),
+      201,
+    );
+    const route = `/automations/${automation.id}`;
+    const edited = await ok(
+      await owner(route, {
+        method: "PATCH",
+        headers: { "if-match": automation.version },
+        body: { howToCheck: "Use the revised synthetic method." },
+      }),
+    );
+    const historyRoute = `${route}/how-to-check/history`;
+    const history = await read(true, historyRoute);
+    const original = JSON.parse(history).versions.find(
+      ({ howToCheck }: { howToCheck: string }) => howToCheck === method,
+    );
+    assert.ok(original);
+    return {
+      detail: historyRoute,
+      evidence: method,
+      list: "/automations",
+      itemId: automation.id,
+      write: `${route}/how-to-check/restore`,
+      change: {
+        ...post({ revision: original.revision }),
+        headers: { "if-match": edited.automation.version },
+      },
+      before: history,
+    };
+  };
+  const seedMemory = async () => {
+    const owned = await createAuthorizedUserFiles({
+      profileId: id("admin"),
+      usersRoot,
+      encryption,
+      maxBytes: 4096,
+      assertCurrent() {},
+    });
+    try {
+      await owned.write("member-memory/memory/owner.md", noteText);
+    } finally {
+      owned.dispose();
+    }
+    const { notes } = await ok(await owner("/memory"));
+    assert.equal(notes.length, 1);
+    const route = `/memory/${notes[0].id}`;
+    const note = await read(true, route);
+    return {
+      detail: route,
+      evidence: noteText,
+      list: "/memory",
+      itemId: notes[0].id,
+      before: note,
+    };
+  };
+  const [chat, { artifact }, automation, memory] = await Promise.all([
+    read(true, chatRoute),
+    owner(
+      `${chatRoute}/files`,
+      post({
+        action: "create",
+        filename: "owner.txt",
+        encoding: "utf8",
+        content: fileText,
+        attachToChat: false,
+      }),
+    ).then((response) => ok(response)),
+    seedAutomation(),
+    seedMemory(),
+  ]);
+  const artifactRoute = `/artifacts/${artifact.id}`;
+  const probes = [
+    {
+      detail: chatRoute,
+      evidence: chatId,
+      list: "/chats",
+      itemId: chatId,
+      write: chatRoute,
+      change: remove(JSON.parse(chat).chat.version),
+      before: chat,
+    },
+    {
+      detail: `${artifactRoute}/download`,
+      evidence: fileText,
+      list: "/artifacts",
+      itemId: artifact.id,
+      write: artifactRoute,
+      change: remove(artifact.version),
+    },
+    automation,
+    memory,
+  ];
+  const snapshots = await Promise.all(
+    probes.map(async ({ detail, evidence, before: original }) => {
+      const snapshot = original ?? (await read(true, detail));
+      assert.ok(snapshot.includes(evidence), `Owner ${detail} must return its seeded data.`);
+      return snapshot;
+    }),
+  );
+  await Promise.all(
+    probes.map(async ({ detail, evidence, list, itemId }) => {
+      const [foreign, foreignList] = await Promise.all([
+        read(false, detail, 404),
+        read(false, list),
+      ]);
+      assert.ok(!foreign.includes(evidence), `Denied ${detail} leaked data.`);
+      if (list === "/memory") {
+        assert.deepEqual(JSON.parse(foreignList).notes, []);
+      }
+      assert.ok(!foreignList.includes(`"${itemId}"`), `Foreign ${list} leaked ${itemId}.`);
+    }),
+  );
+  await Promise.all(
+    probes.map(async (probe) => {
+      if ("write" in probe) {
+        const refusal = await read(false, probe.write, 404, probe.change);
+        assert.ok(!refusal.includes(probe.evidence), `Denied ${probe.write} leaked data.`);
+      }
+    }),
+  );
+  await Promise.all(
+    probes.map(async ({ detail }, index) => {
+      assert.equal(
+        await read(true, detail),
+        snapshots[index],
+        `Foreign requests changed ${detail}.`,
+      );
+    }),
+  );
+  t.diagnostic(`Private matrix: ${Math.round(performance.now() - started)} ms incremental`);
+}
+
 void test("Main opens empty without reading legacy history", async (t) => {
   const { call, ok, chats, id, useCanonicalTurns } = await createSharingFixture(t);
   const { chatId } = await ok(await call("admin", "/conversations/main", {}));
@@ -5050,37 +5227,47 @@ void test("owner-test /me does not reconcile Research", async (t) => {
 
 void test("owner-test Research tools, reads, and Close use the selected storage profile", async (t) => {
   const factory = memberResearchFactory();
-  const { app, call, id, ok } = await createSharingFixture(t, async (turn) => {
-    const tool = factory.create({
-      sessionKey: turn.target.sessionKey,
-      sessionId: turn.id,
-      assertInvocationCurrent: turn.assertCurrent,
-      toolRuntimeBindings: { "research-topics": turn.researchTopics },
-    });
-    assert.ok(tool && !Array.isArray(tool));
-    if (turn.input.text === "test-topic") {
-      await assert.rejects(
-        tool.execute("lookup-owner-topic", { action: "lookup", id: "owner-topic" }),
-        /Unknown research topic/u,
-      );
-    }
-    await tool.execute("add-topic", {
-      action: "add",
-      id: turn.input.text,
-      title: "Synthetic Research topic",
-    });
-  });
+  const fixture = await createSharingFixture(
+    t,
+    async (turn) => {
+      const tool = factory.create({
+        sessionKey: turn.target.sessionKey,
+        sessionId: turn.id,
+        assertInvocationCurrent: turn.assertCurrent,
+        toolRuntimeBindings: { "research-topics": turn.researchTopics },
+      });
+      assert.ok(tool && !Array.isArray(tool));
+      if (turn.input.text === "test-topic") {
+        await assert.rejects(
+          tool.execute("lookup-owner-topic", { action: "lookup", id: "owner-topic" }),
+          /Unknown research topic/u,
+        );
+      }
+      await tool.execute("add-topic", {
+        action: "add",
+        id: turn.input.text,
+        title: "Synthetic Research topic",
+      });
+    },
+    undefined,
+    { withMemoryReview: true },
+  );
+  const { app, call, id, ok } = fixture;
   const isolated = { "x-test-login": "owner-test", "x-grogu-profile": id("development") };
   const ownerStorage = {
     ...isolated,
     "x-grogu-profile": id("admin"),
     "x-grogu-owner-storage": "owner",
   };
+  let ownerChatId: string | undefined;
   for (const [headers, topic] of [
     [ownerStorage, "owner-topic"],
     [isolated, "test-topic"],
   ] as const) {
     const { chat } = await ok(await call("admin", "/chats", { method: "POST", headers, body: {} }));
+    if (headers === ownerStorage) {
+      ownerChatId = chat.id;
+    }
     const response = await call("admin", `/chats/${chat.id}/turns`, {
       method: "POST",
       headers,
@@ -5123,6 +5310,8 @@ void test("owner-test Research tools, reads, and Close use the selected storage 
   await ok(await detail("test-topic", isolated), 404);
   assert.deepEqual(await list(isolated), []);
   assert.deepEqual(await list(ownerStorage), ["owner-topic"]);
+  assert.ok(ownerChatId);
+  await assertOwnerTestPrivateData(t, fixture, ownerStorage, isolated, ownerChatId);
 });
 
 void test("scheduled Personal Connections keeps its notification decision and stages only a useful alert", async (t) => {

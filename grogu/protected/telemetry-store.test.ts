@@ -15,19 +15,18 @@ test("groups protected warm and automation action failures by redacted routes", 
   const base = "/api/protected/v1";
   for (const [requestPath, method, route] of [
     ["/chat-warm", "POST", "/chat-warm"],
-    ...[
-      ["publication", "PUT"],
-      ["follow", "DELETE"],
-      ["notifications", "PUT"],
-      ["how-to-check/history", "GET"],
-      ["how-to-check/restore", "POST"],
-    ].map(([action, verb]) => [
-      `/automations/private-id/${action}`,
-      verb,
-      `/automations/:automation/${action}`,
-    ]),
+    ...Object.entries({
+      publication: "PUT",
+      follow: "DELETE",
+      notifications: "PUT",
+      "how-to-check/history": "GET",
+      "how-to-check/restore": "POST",
+    }).map(
+      ([action, verb]) =>
+        [`/automations/private-id/${action}`, verb, `/automations/:automation/${action}`] as const,
+    ),
     ["/automations/private-id/notifications/extra", "PUT", "/:unmatched"],
-  ]) {
+  ] as const) {
     const failure = protectedApiFailure(
       `${base}${requestPath}`,
       method,
@@ -35,7 +34,7 @@ test("groups protected warm and automation action failures by redacted routes", 
       "operation_failed",
       2,
     );
-    assert.equal(failure?.route, `${base}${route}`, requestPath);
+    assert.equal(failure && "route" in failure && failure.route, `${base}${route}`, requestPath);
   }
 });
 

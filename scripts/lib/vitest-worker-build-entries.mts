@@ -94,7 +94,6 @@ import { tuiPtyRuntimeEntrypoints } from "../../src/tui/tui-pty-runtime-test-sup
 import { clackPrompterProcessEntrypoint } from "../../src/wizard/clack-prompter-process-runtime.test-support.ts";
 import { nativeWorkerTestEntrypoint } from "../../src/worker/native-worker-entrypoints.test-support.ts";
 import { workerBackgroundExecEntrypoints } from "../../src/worker/worker-runtime-background-exec-entrypoints.test-support.ts";
-import { qaOtelSmokeEntrypoint } from "../../test/e2e/qa-lab/runtime/qa-otel-smoke-entrypoint.test-support.ts";
 import { channelIngressGatewayRestartEntrypoint } from "../../test/fixtures/channel-ingress-gateway-restart-entrypoint.ts";
 import { toolingNativeRuntimeEntrypoints } from "../../test/scripts/tooling-native-runtime.test-support.ts";
 import { toolingProbeRuntimeEntrypoints } from "../../test/scripts/tooling-probe-runtime.test-support.mts";
@@ -277,7 +276,6 @@ export const vitestWorkerBuildEntries = {
     ...Object.values(sqliteMaintenanceEntrypoints),
     ...Object.values(processProbeEntrypoints),
     vectorKnnParentEntrypoint,
-    qaOtelSmokeEntrypoint,
     ...Object.values(nativeBoundaryTestEntrypoints),
     ...Object.values(sessionNativeProcessEntrypoints),
     ...Object.values(mediaNativeProcessEntrypoints),

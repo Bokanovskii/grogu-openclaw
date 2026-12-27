@@ -3,7 +3,6 @@
 # Existing suppressions carry a TODO at the file site.
 extensions/acpx/src/codex-auth-bridge.ts
 extensions/acpx/src/runtime.ts
-extensions/active-memory/index.test.ts
 extensions/amazon-bedrock/index.test.ts
 extensions/amazon-bedrock/stream.runtime.ts
 extensions/anthropic/index.test.ts
@@ -43,7 +42,6 @@ extensions/codex/src/conversation-binding.test.ts
 extensions/codex/src/migration/provider.test.ts
 extensions/codex/src/migration/session-binding-sidecars.ts
 extensions/codex/src/supervision-tools.ts
-extensions/comfy/workflow-runtime.ts
 extensions/copilot/harness.test.ts
 extensions/copilot/harness.ts
 extensions/copilot/src/attempt.test.ts
@@ -58,7 +56,6 @@ extensions/discord/src/monitor/native-command.model-picker.test.ts
 extensions/discord/src/monitor/native-command.plugin-dispatch.test.ts
 extensions/discord/src/outbound-adapter.test.ts
 extensions/discord/src/send.sends-basic-channel-messages.test.ts
-extensions/fal/image-generation-provider.ts
 extensions/feishu/src/bot.test.ts
 extensions/feishu/src/bot.ts
 extensions/feishu/src/channel.test.ts
@@ -85,8 +82,6 @@ extensions/imessage/src/monitor/monitor-provider.ts
 extensions/imessage/src/send.test.ts
 extensions/imessage/src/send.ts
 extensions/line/src/bot-handlers.test.ts
-extensions/lmstudio/src/setup.test.ts
-extensions/lmstudio/src/setup.ts
 extensions/matrix/src/cli.test.ts
 extensions/matrix/src/matrix/monitor/events.test.ts
 extensions/matrix/src/matrix/monitor/handler.test.ts
@@ -104,16 +99,7 @@ extensions/memory-core/src/memory/manager-embedding-ops.ts
 extensions/memory-core/src/rem-evidence.ts
 extensions/memory-core/src/short-term-promotion.test.ts
 extensions/memory-lancedb/index.test.ts
-extensions/memory-wiki/src/chatgpt-import.ts
-extensions/memory-wiki/src/cli.ts
-extensions/memory-wiki/src/compile.ts
-extensions/memory-wiki/src/query.test.ts
-extensions/memory-wiki/src/query.ts
-extensions/microsoft-foundry/index.test.ts
-extensions/migrate-hermes/config.test.ts
-extensions/migrate-hermes/secrets.test.ts
 extensions/msteams/src/channel.ts
-extensions/mxc/test/mxc-backend.test.ts
 extensions/ollama/index.test.ts
 extensions/ollama/index.ts
 extensions/ollama/src/stream-runtime.test.ts
@@ -121,8 +107,6 @@ extensions/ollama/src/stream.runtime.ts
 extensions/openai/image-generation-provider.ts
 extensions/openai/openai-provider.test.ts
 extensions/openai/openai-provider.ts
-extensions/openshell/src/backend.ts
-extensions/openshell/src/openshell-core.test.ts
 extensions/policy/src/doctor/register.base.test-utils.ts
 extensions/policy/src/doctor/register.gateway-data-and-approvals.test-utils.ts
 extensions/policy/src/doctor/register.ingress-and-secrets.test-utils.ts

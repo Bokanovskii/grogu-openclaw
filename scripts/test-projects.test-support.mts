@@ -816,10 +816,6 @@ const SOURCE_TEST_TARGETS = new Map([
     HAPPY_PATH_PROMPT_SNAPSHOT_HELPER_TEST_TARGETS,
   ],
   [
-    "test/e2e/qa-lab/runtime/qa-otel-smoke-runtime.ts",
-    ["test/e2e/qa-lab/runtime/qa-otel-smoke.e2e.test.ts"],
-  ],
-  [
     "test/e2e/qa-lab/runtime/heartbeat-active-hours-runtime.ts",
     ["test/e2e/qa-lab/runtime/heartbeat-active-hours-runtime.test.ts"],
   ],

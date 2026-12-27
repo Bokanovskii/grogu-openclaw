@@ -47,7 +47,7 @@ const fixture = 'describe.skip("not code", () => {})';
   );
   writeRepoFile(
     repoRoot,
-    "test/e2e/qa-lab/runtime/qa-otel-smoke-runtime.ts",
+    "test/e2e/fixtures/worker-runtime.ts",
     `
 reader.skip(wire);
 `,

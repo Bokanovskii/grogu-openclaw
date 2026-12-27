@@ -748,7 +748,6 @@ const TEST_HELPER_NORMALIZE_TEXT_TARGETS = [
   "src/tui/components/chat-log.test.ts",
 ];
 const HAPPY_PATH_PROMPT_SNAPSHOT_HELPER_TEST_TARGETS = ["test/scripts/prompt-snapshots.test.ts"];
-const APPCAST_TEST_TARGETS = ["test/appcast.test.ts", "test/scripts/make-appcast.test.ts"];
 const CODEX_VERSION_CONTRACT_TEST_TARGETS = [
   "extensions/codex/src/manifest.test.ts",
   "extensions/openai/openai-provider.test.ts",
@@ -3676,10 +3675,7 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
       changedScope,
     ],
   ],
-  [
-    /^scripts\/sparkle-build\.ts$/u,
-    ["test/appcast.test.ts", releaseCheck, "package-mac-app", "package-mac-dist"],
-  ],
+  [/^scripts\/sparkle-build\.ts$/u, [releaseCheck, "package-mac-app", "package-mac-dist"]],
   [
     /^test\/vitest\/vitest\.contracts-paths\.mjs$/u,
     [
@@ -4220,10 +4216,6 @@ function resolvePackageFixtureTargets(changedPath: string, cwd: string) {
   return fs.existsSync(path.join(cwd, owner)) ? [owner] : null;
 }
 
-function resolveAppcastTargets(changedPath: string) {
-  return /^appcast(?:-(?:arm64|x86_64))?\.xml$/u.test(changedPath) ? APPCAST_TEST_TARGETS : null;
-}
-
 function resolveKovaSchemaTestTargets(changedPath: string) {
   // The workflow fixture reads schema bytes, so imports cannot express this dependency.
   return changedPath === "src/config/zod-schema.agent-defaults.ts" ||
@@ -4247,7 +4239,6 @@ function resolvePreciseChangedTestTargets(
       ? [changedPath, DOCS_CONFIG_EXAMPLES_TEST_TARGET]
       : null) ??
     resolveToolingTestTargets(changedPath, cwd, options) ??
-    resolveAppcastTargets(changedPath) ??
     resolvePromptSnapshotFixtureTargets(changedPath) ??
     resolvePackageFixtureTargets(changedPath, cwd);
   if (mappedTargets) {

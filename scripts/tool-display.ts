@@ -9,10 +9,7 @@ type ToolDisplayConfig = typeof TOOL_DISPLAY_CONFIG;
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, "..");
-const outputPath = path.join(
-  repoRoot,
-  "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json",
-);
+const outputPath = path.join(repoRoot, "ui/src/lib/chat/tool-display.json");
 const toolSources = [
   path.join(repoRoot, "src/agents/apply-patch.ts"),
   path.join(repoRoot, "src/agents/bash-tools.exec-run.ts"),

@@ -9,7 +9,6 @@ import { listBundledPluginPackArtifacts } from "../scripts/lib/bundled-plugin-bu
 import { resolveNpmJsonEntries } from "../scripts/lib/npm-json-output.mts";
 import { createWorkspaceBootstrapSmokeEnv } from "../scripts/lib/workspace-bootstrap-smoke.mts";
 import {
-  collectAppcastSparkleVersionErrors,
   collectForbiddenPackContentPaths,
   collectSkillShellScriptExecutableErrors,
   createPackedBundledPluginActivationSmokeEnv,
@@ -22,11 +21,6 @@ import {
 import { COMPLETION_SKIP_PLUGIN_COMMANDS_ENV } from "../src/cli/completion-runtime.ts";
 import { resolveNpmJsonEntries as resolveRuntimeNpmJsonEntries } from "../src/infra/npm-registry-spec.js";
 
-function makeItem(shortVersion: string, sparkleVersion: string, channel?: string): string {
-  const channelElement = channel ? `<sparkle:channel>${channel}</sparkle:channel>` : "";
-  return `<item><title>${shortVersion}</title><sparkle:shortVersionString>${shortVersion}</sparkle:shortVersionString><sparkle:version>${sparkleVersion}</sparkle:version>${channelElement}</item>`;
-}
-
 function makePackResult(filename: string, unpackedSize: number) {
   return { filename, unpackedSize };
 }
@@ -35,16 +29,6 @@ const requiredBundledPluginPackPaths = listBundledPluginPackArtifacts();
 
 // Prepare the public SDK graph through the test runner before the consumer test deadline.
 await import("openclaw/plugin-sdk/channel-outbound");
-
-describe("collectAppcastSparkleVersionErrors", () => {
-  it("requires lane-floor builds on and after lane-floor cutover", () => {
-    const xml = `<rss><channel>${makeItem("2026.3.1", "202603010")}</channel></rss>`;
-
-    expect(collectAppcastSparkleVersionErrors(xml)).toEqual([
-      "appcast item '2026.3.1' has sparkle:version 202603010 below lane floor 2026030190.",
-    ]);
-  });
-});
 
 describe("packed CLI smoke", () => {
   it("keeps generated dynamic imports opaque to tsx's source lexer", () => {

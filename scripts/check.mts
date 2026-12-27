@@ -34,8 +34,6 @@ export const PREFLIGHT_CHECKS: CheckCommand[] = [
   { name: "media download helper guard", args: ["check:media-download-helpers"] },
   { name: "runtime sidecar loader guard", args: ["check:runtime-sidecar-loaders"] },
   { name: "tool display", args: ["tool-display:check"] },
-  { name: "host env policy", args: ["check:host-env-policy:swift"] },
-  { name: "browser inspect script", args: ["check:browser-inspect-script:swift"] },
   { name: "native conversation privacy defaults", args: ["native-catalogs:check"] },
   { name: "opengrep rule metadata", args: ["check:opengrep-rule-metadata"] },
   { name: "duplicate scan target coverage", args: ["dup:check:coverage"] },

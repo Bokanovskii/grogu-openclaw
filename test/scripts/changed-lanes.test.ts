@@ -158,9 +158,6 @@ function createRootTestLintFixture() {
     "test/tsconfig/tsconfig.test.json",
     "test/tsconfig/tsconfig.test.root.json",
     "test/vitest/vitest.test-shards.d.mts",
-    "src/gateway/server-methods-list.ts",
-    "src/gateway/events.ts",
-    "scripts/protocol-event-coverage.allowlist.json",
   ]) {
     writeRepoFile(dir, file, readFileSync(path.join(repoRoot, file), "utf8"));
   }
@@ -202,13 +199,8 @@ function createRootTestLintFixture() {
       writeRepoFile(dir, `node_modules/.bin/${bin}.cmd`, `@node "%~dp0${bin}" %*\r\n`);
     }
   }
-  // All-lane plans run the real coverage guard against unchanged mobile inputs.
-  symlinkSync(path.join(repoRoot, "apps"), path.join(dir, "apps"), "junction");
-  for (const script of [
-    "run-oxlint.mjs",
-    "report-test-temp-creations.mjs",
-    "check-protocol-event-coverage.mjs",
-  ]) {
+  mkdirSync(path.join(dir, "scripts"), { recursive: true });
+  for (const script of ["run-oxlint.mjs", "report-test-temp-creations.mjs"]) {
     symlinkSync(path.join(repoRoot, "scripts", script), path.join(dir, "scripts", script));
   }
   // Stub unrelated package gates at the executable boundary: real pnpm could
@@ -1214,8 +1206,6 @@ describe("scripts/changed-lanes", () => {
     expectLanes(result.lanes, { docs: true, releaseMetadata: true });
     const commands = plan.commands.map((command) => command.args[0]);
     expect(commands).not.toContain("tsgo:all");
-    expect(commands).not.toContain("ios:version:check");
-    expect(commands).toContain("android:version:check");
     expect(
       plan.commands.find((command) => command.args[0] === "release-metadata:check")?.args,
     ).toEqual(["release-metadata:check", "--staged"]);
@@ -1330,37 +1320,6 @@ describe("scripts/changed-lanes", () => {
     expect(findTypecheckInertPaths({ paths, base: "missing-ref", cwd: dir })).toEqual([]);
   });
 
-  it.each([true])("preserves mixed native lint with SwiftLint=%s", (swiftlintAvailable) => {
-    for (const { paths, androidLint, macosCi } of [
-      { paths: ["apps/ios/Sources/RootTabs.swift"], androidLint: false, macosCi: false },
-      {
-        paths: [
-          "apps/android/app/src/main/AndroidManifest.xml",
-          "apps/ios/Sources/RootTabs.swift",
-          "apps/shared/OpenClawKit/Sources/OpenClawKit/Client.swift",
-        ],
-        androidLint: true,
-        macosCi: true,
-      },
-    ]) {
-      const plan = createChangedCheckPlan(detectChangedLanes(paths), {
-        env: { CI: "1", PATH: "/usr/bin" },
-        platform: "linux",
-        swiftlintAvailable,
-      });
-      const commands = new Set(plan.commands.map((command) => command.args[0]));
-
-      expect(commands.has("android:lint")).toBe(androidLint);
-      expect(commands.has("lint:apps")).toBe(swiftlintAvailable);
-      expect(commands.has("test:macos:ci")).toBe(macosCi);
-      expect(
-        plan.commands.some(
-          (command) => command.name === "lint apps (swiftlint unavailable on this host)",
-        ),
-      ).toBe(!swiftlintAvailable);
-    }
-  });
-
   it.each<[string, Partial<ReturnType<typeof createEmptyChangedLanes>>, string[]]>([
     ["ui/src/e2e/chat-flow.test-support.ts", { coreTests: true }, ["tsgo:core:test"]],
     [
@@ -1413,14 +1372,6 @@ describe("scripts/changed-lanes", () => {
       [["runtime-sidecars:check"], ["test:serial", "src/plugins/bundled-plugin-metadata.test.ts"]],
     ],
     [["src/state/openclaw-agent-schema.sql"], [["sqlite:sessions-schema:check"]]],
-    [
-      ["scripts/swift-build-cache-metadata.py"],
-      [["test:serial", "test/scripts/swift-build-cache-metadata.test.ts"], ["test:macos:ci"]],
-    ],
-    [
-      ["appcast-arm64.xml"],
-      [["test:serial", "test/appcast.test.ts", "test/scripts/make-appcast.test.ts"]],
-    ],
   ])("selects owner checks for %j", (paths, expected) => {
     const commands = createChangedCheckPlan(detectChangedLanes(paths)).commands.map(
       ({ args }) => args,
@@ -1428,15 +1379,6 @@ describe("scripts/changed-lanes", () => {
     for (const args of expected) {
       expect(commands).toContainEqual(args);
     }
-  });
-
-  it("excludes generated mobile build inputs from protocol coverage", () => {
-    const plan = createChangedCheckPlan(
-      detectChangedLanes(["apps/shared/OpenClawKit/Sources/.build/Generated.swift"]),
-    );
-    expect(plan.commands.map(({ args }) => args[0])).not.toContain(
-      "scripts/check-protocol-event-coverage.mjs",
-    );
   });
 
   it("adds the warning-only temp creation report for changed test paths", () => {

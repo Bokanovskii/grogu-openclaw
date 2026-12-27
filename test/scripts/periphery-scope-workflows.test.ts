@@ -187,18 +187,6 @@ describe("Periphery scope workflows", () => {
     },
   );
 
-  it("selects shared scans from native protocol generator inputs", async () => {
-    for (const file of [
-      "packages/gateway-protocol/src/schema/protocol-schemas.ts",
-      "scripts/protocol-gen-swift.ts",
-      "scripts/native-protocol-inputs.json",
-    ]) {
-      await expect(
-        runScope(".github/workflows/shared-openclawkit-periphery.yml", { files: [file] }),
-      ).resolves.toBe("true");
-    }
-  });
-
   it("ignores scoped files added only by base-branch drift", async () => {
     const repoRoot = makeTempRepoRoot(tempDirs, "openclaw-periphery-scope-");
     git(repoRoot, ["init", "--initial-branch=main"]);

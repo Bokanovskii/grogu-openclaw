@@ -10,7 +10,6 @@ import {
 } from "./lib/ci-native-generated-scope.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { resolveMergeHeadDiffBase } from "./lib/merge-head-diff-base.mjs";
-import nativeProtocolInputs from "./native-protocol-inputs.json" with { type: "json" };
 
 /** @typedef {{ runNode: boolean; runMacos: boolean; runMacosNode: boolean; runIosBuild: boolean; runAndroid: boolean; runWindows: boolean; runSkillsPython: boolean; runChangedSmoke: boolean; runControlUiI18n: boolean; runUiTests: boolean }} ChangedScope */
 /** @typedef {{ runFastOnly: boolean; runPluginContracts: boolean; runCiRouting: boolean }} NodeFastScope */
@@ -207,16 +206,6 @@ function isAppleSharedBuildInput(path) {
   );
 }
 
-/** @param {string} path Canonical repository-relative build input. */
-function isNativeProtocolInput(path) {
-  return (
-    nativeProtocolInputs.files.includes(path) ||
-    (/\.(?:ts|mts|mjs|json)$/.test(path) &&
-      !/\.(?:test|spec)\./.test(path) &&
-      nativeProtocolInputs.directories.some((directory) => path.startsWith(`${directory}/`)))
-  );
-}
-
 /**
  * @param {string[]} changedPaths
  * @returns {ChangedScope}
@@ -263,7 +252,6 @@ export function detectChangedScope(changedPaths) {
     }
 
     const isAppleBuildInput = isAppleSharedBuildInput(path);
-    const hasNativeProtocolInput = isNativeProtocolInput(path);
 
     if (facts.surface === "docs") {
       continue;
@@ -289,18 +277,12 @@ export function detectChangedScope(changedPaths) {
         isMacosToolingPath(path) ||
         WORKER_DEPLOY_ARTIFACT_SCOPE_RE.test(path) ||
         APPLE_SHARED_CONTRACT_FIXTURE_RE.test(path) ||
-        isAppleBuildInput ||
-        hasNativeProtocolInput)
+        isAppleBuildInput)
     ) {
       runMacos = true;
     }
 
-    if (
-      IOS_BUILD_RE.test(path) ||
-      path === "scripts/ci-xcodebuild.py" ||
-      isAppleBuildInput ||
-      hasNativeProtocolInput
-    ) {
+    if (IOS_BUILD_RE.test(path) || path === "scripts/ci-xcodebuild.py" || isAppleBuildInput) {
       runIosBuild = true;
     }
 
@@ -308,8 +290,7 @@ export function detectChangedScope(changedPaths) {
       !NATIVE_PROTOCOL_GEN_RE.test(path) &&
       (ANDROID_NATIVE_RE.test(path) ||
         ANDROID_TALK_CONTRACT_FIXTURE_RE.test(path) ||
-        MERMAID_ASSET_INPUT_RE.test(path) ||
-        hasNativeProtocolInput)
+        MERMAID_ASSET_INPUT_RE.test(path))
     ) {
       runAndroid = true;
     }
@@ -430,9 +411,7 @@ function shouldRunAndroidScreenshots(changedPaths) {
       /^(?:\.github\/workflows\/(?:ci|android-store-release)\.yml|scripts\/ci-(?:changed-scope|build-manifest)\.mjs|pnpm-lock\.yaml)$/.test(
         path,
       ) ||
-      path === "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json" ||
-      MERMAID_ASSET_INPUT_RE.test(path) ||
-      isNativeProtocolInput(path)
+      MERMAID_ASSET_INPUT_RE.test(path)
     );
   });
 }

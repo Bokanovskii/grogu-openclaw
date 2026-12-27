@@ -63,10 +63,7 @@ const cases: ScopeCase[] = [
     },
   })),
   {
-    paths: [
-      "ui/src/styles/chat.css",
-      "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json",
-    ],
+    paths: ["ui/src/styles/chat.css", "ui/src/lib/chat/tool-display.json"],
     expected: { checkTasks: ["guards"] },
   },
   { paths: ["docs/providers/new-provider.md"], expected: { fastTasks: [] } },

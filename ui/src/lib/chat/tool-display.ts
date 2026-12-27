@@ -1,6 +1,5 @@
 import { isHttpUrl } from "@openclaw/net-policy/url-protocol";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import SHARED_TOOL_DISPLAY_JSON from "../../../../apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json" with { type: "json" };
 import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
 import {
   defaultTitle,
@@ -11,6 +10,7 @@ import {
 import type { ToolDetailMode } from "../../../../src/agents/tool-display-exec.js";
 import type { ControlUiEmbedSandboxMode } from "../../../../src/gateway/control-ui-bootstrap-contract.js";
 import { resolveToolDisplayIcon } from "./tool-display-icon.ts";
+import SHARED_TOOL_DISPLAY_JSON from "./tool-display.json" with { type: "json" };
 
 const A2UI_PATH = "/__openclaw__/a2ui";
 const CANVAS_HOST_PATH = "/__openclaw__/canvas";

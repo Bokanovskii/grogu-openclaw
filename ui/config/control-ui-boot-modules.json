@@ -1,7 +1,6 @@
 {
  "shared": [
   "__vite-browser-external",
-  "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json",
   "node_modules/@awesome.me/webawesome/dist/chunks/chunk.2LXKNNNE.js",
   "node_modules/@awesome.me/webawesome/dist/chunks/chunk.3H27LNYN.js",
   "node_modules/@awesome.me/webawesome/dist/chunks/chunk.3H2FQERJ.js",
@@ -1567,6 +1566,7 @@
   "ui/src/lib/chat/tool-call-view.ts",
   "ui/src/lib/chat/tool-cards.ts",
   "ui/src/lib/chat/tool-display-icon.ts",
+  "ui/src/lib/chat/tool-display.json",
   "ui/src/lib/clipboard.ts",
   "ui/src/lib/config-form-utils.ts",
   "ui/src/lib/config/applied-refresh.ts",

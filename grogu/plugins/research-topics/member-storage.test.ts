@@ -634,12 +634,29 @@ describe("encrypted MEMBER research owner", () => {
       newInformation: true,
     };
     await expect(
-      research.execute("stale-due-check", {
-        ...check,
-        observation: "No fare change.",
-        newInformation: false,
+      research.execute("mixed-due-check", {
+        action: "record_check",
+        operationId: "mixed-due-check",
+        updates: [
+          {
+            id: check.id,
+            expectedRevision: check.expectedRevision,
+            observation: "No fare change.",
+          },
+          { id: "chat-topic", expectedRevision: 1, observation: "No gear changes." },
+        ],
       }),
-    ).rejects.toMatchObject({ code: "research-check:assignedChecker" });
+    ).resolves.toMatchObject({
+      details: {
+        topics: [
+          { id: check.id, skipped: "assigned_checker" },
+          { id: "chat-topic", status: "active" },
+        ],
+      },
+    });
+    await expect(
+      research.execute("verify-due-check", { action: "lookup", id: "chat-topic" }),
+    ).resolves.toMatchObject({ details: { lastCheckedAtMs: expect.any(Number) } });
     await expect(
       research.execute("new-fare-evidence", {
         ...check,

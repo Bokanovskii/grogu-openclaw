@@ -914,6 +914,15 @@ class Ledger {
             return { ...r.get(topic.id), replayed: true as const };
           }
           r.active(topic);
+          const assignedChecker =
+            topic.checkerId !== null && evidence.enabledCheckerIds?.includes(topic.checkerId);
+          if (
+            assignedChecker &&
+            !check.newInformation &&
+            (topic.expiresAtMs === null || topic.expiresAtMs > now)
+          ) {
+            return { ...r.get(topic.id), skipped: "assigned_checker" as const };
+          }
           r.expectRevision(topic, check.expectedRevision);
           if (check.newInformation && !check.observation) {
             throw new ResearchCheckRefusal("observation");
@@ -927,11 +936,6 @@ class Ledger {
               lastCheckOperationId: request.operationId,
               lastCheckFingerprint: signature,
             });
-          }
-          const assignedChecker =
-            topic.checkerId !== null && evidence.enabledCheckerIds?.includes(topic.checkerId);
-          if (assignedChecker && !check.newInformation) {
-            throw new ResearchCheckRefusal("assignedChecker");
           }
           const checkProgress = assignedChecker
             ? {}
@@ -977,7 +981,13 @@ class Ledger {
               return topic;
             }
             const { id, revision, status } = topic;
-            return { id, revision, status, ...("replayed" in topic && { replayed: true }) };
+            return {
+              id,
+              revision,
+              status,
+              ...("replayed" in topic && { replayed: true }),
+              ...("skipped" in topic && { skipped: topic.skipped }),
+            };
           } catch (error) {
             if (!flatCheck && error instanceof ResearchCheckRefusal) {
               throw Object.assign(

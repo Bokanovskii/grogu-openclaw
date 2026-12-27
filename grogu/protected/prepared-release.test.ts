@@ -21,6 +21,7 @@ import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { build } from "esbuild";
 import { c as createArchive, x as extractArchive } from "tar";
+import { readAdminTelemetry } from "./admin-telemetry.js";
 import {
   callProtectedDeploymentControl,
   createProtectedDeploymentControl,
@@ -31,6 +32,7 @@ import {
   publishProtectedClient,
 } from "./prepared-release.js";
 import { createProtectedReleaseEntry } from "./release-entry.js";
+import { createProtectedTelemetryWriter } from "./telemetry-store.js";
 
 async function fixture(t: TestContext) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "pr-"));
@@ -82,6 +84,28 @@ void test("the standalone entry archive can complete the release ready check", a
     });
   }
   assert.deepEqual(actions, ["ready"]);
+  await assert.rejects(
+    promisify(execFile)(
+      process.execPath,
+      [path.join(entry, "entry.mjs"), path.join(config, "missing.json"), path.join(home, "client")],
+      { cwd: entry, env: { HOME: home }, timeout: 10_000 },
+    ),
+    { code: 1 },
+  );
+  const stateDir = path.join(home, "state");
+  const writer = createProtectedTelemetryWriter(stateDir);
+  try {
+    await writer.ingestFailures();
+  } finally {
+    await writer.close();
+  }
+  const failure = await readAdminTelemetry(
+    stateDir,
+    "SELECT kind, reason, count FROM failures",
+    AbortSignal.timeout(10_000),
+  );
+  assert.equal(failure.failed, false, failure.text);
+  assert.deepEqual(JSON.parse(failure.text).rows, [["host", "entry_start_failed", 1]]);
 });
 
 void test("activation reports only valid, role-bound check body timing pairs", async (t) => {

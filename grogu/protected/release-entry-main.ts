@@ -1,19 +1,37 @@
 import path from "node:path";
 import { root } from "../../src/infra/fs-safe.js";
+import type { ProtectedHostFailureReason } from "./api-response-outcomes.js";
 import { createProtectedDeploymentControl } from "./deployment-control.js";
 import { parseDeploySettings, readSettingsJson } from "./deployment-settings.js";
 import {
   createProtectedEntryDisclosures,
   createProtectedReleaseEntry,
+  createProtectedTunnelObserver,
   inspectProtectedReleaseCustody,
 } from "./release-entry.js";
 import { createProtectedServer } from "./server.js";
 import { createProtectedStaticClient } from "./static-client.js";
+import { publishHostFailure } from "./telemetry-failure-handoff.js";
+
+const configPath = process.argv[2];
+const stateDir =
+  configPath && path.isAbsolute(configPath)
+    ? path.resolve(path.dirname(configPath), "../state")
+    : undefined;
+
+async function recordHostFailure(reason: ProtectedHostFailureReason) {
+  if (stateDir) {
+    try {
+      await publishHostFailure(stateDir, reason);
+    } catch {
+      process.stderr.write("Protected release entry failure telemetry could not be saved.\n");
+    }
+  }
+}
 
 async function main() {
-  const configPath = process.argv[2];
   const clientPath = process.argv[3];
-  if (!configPath || !clientPath || !path.isAbsolute(configPath) || !path.isAbsolute(clientPath)) {
+  if (!configPath || !stateDir || !clientPath || !path.isAbsolute(clientPath)) {
     throw new Error("Select absolute release configuration and client paths.");
   }
   const { origin, filesOrigin, port } = parseDeploySettings(await readSettingsJson(configPath));
@@ -34,7 +52,6 @@ async function main() {
       ),
   });
   const client = await createProtectedStaticClient(await root(clientPath, { symlinks: "reject" }));
-  const stateDir = path.resolve(path.dirname(configPath), "../state");
   const server = createProtectedServer(origin, entry.fetch, client, "entry", stateDir, filesOrigin);
   const control = await createProtectedDeploymentControl(
     path.join(configDirectory, "entry-control.sock"),
@@ -45,11 +62,17 @@ async function main() {
   );
   server.on("error", () => {
     process.stderr.write("Protected release entry failed. Inspect its logs.\n");
-    process.exit(1);
+    void recordHostFailure("entry_listener_failed").then(() => process.exit(1));
   });
   let maintenanceTimer: NodeJS.Timeout | undefined;
   let stopping = false;
+  const checkTunnel = createProtectedTunnelObserver(fetch, async (reason) => {
+    if (!stopping) {
+      await recordHostFailure(reason);
+    }
+  });
   const reconcile = async () => {
+    void checkTunnel();
     await entry.reconcileMaintenance(performance.now());
     if (!stopping) {
       maintenanceTimer = setTimeout(() => void reconcile(), 10_000);
@@ -76,9 +99,10 @@ async function main() {
   });
 }
 
-void main().catch(() => {
+void main().catch(async () => {
   process.stderr.write(
     "Protected release entry startup failed. Inspect its configuration and client artifacts.\n",
   );
+  await recordHostFailure("entry_start_failed");
   process.exit(1);
 });

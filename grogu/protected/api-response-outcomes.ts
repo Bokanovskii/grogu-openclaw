@@ -531,6 +531,23 @@ const failureIdentity = {
   trace_id: z.string().regex(idPattern).nullable(),
   count: z.int().positive(),
 };
+export const hostFailureReasons = z.enum([
+  "entry_start_failed",
+  "entry_listener_failed",
+  "runtime_start_failed",
+  "runtime_storage_unavailable",
+  "runtime_listener_failed",
+  "runtime_scheduler_failed",
+  "tunnel_not_ready",
+  "tunnel_probe_unreachable",
+  "worker_panic_out-of-memory",
+  "worker_panic_init-exit",
+  "worker_panic_fatal-exception",
+  "worker_panic_root-mount",
+  "worker_panic_hung-task",
+  "worker_panic_lockup",
+  "worker_panic_unclassified",
+]);
 export const protectedFailure = z.discriminatedUnion("kind", [
   z.strictObject({
     ...failureIdentity,
@@ -568,8 +585,15 @@ export const protectedFailure = z.discriminatedUnion("kind", [
           ? status === null && error !== null
           : status !== null),
     ),
+  z.strictObject({
+    ...failureIdentity,
+    kind: z.literal("host"),
+    trace_id: z.null(),
+    reason: hostFailureReasons,
+  }),
 ]);
 export type ProtectedFailure = z.infer<typeof protectedFailure>;
+export type ProtectedHostFailureReason = z.infer<typeof hostFailureReasons>;
 
 export function protectedApiFailure(
   pathname: string,
@@ -623,5 +647,5 @@ export function protectedAppFailure(encoded: string): ProtectedFailure | undefin
     build: value.build,
     count: value.count,
   });
-  return parsed.data?.kind === "http" ? undefined : parsed.data;
+  return parsed.data?.kind === "http" || parsed.data?.kind === "host" ? undefined : parsed.data;
 }

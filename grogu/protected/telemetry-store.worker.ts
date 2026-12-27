@@ -27,15 +27,13 @@ import {
 } from "./telemetry-contract.js";
 import { resolveProtectedTelemetryDatabase } from "./telemetry-store-path.js";
 
+type FailureFields<T> = T extends ProtectedFailure ? keyof T : never;
+
 type TelemetryDatabase = {
   traces: TelemetryWrite["traces"][number];
   spans: TelemetryWrite["spans"][number];
   failures: {
-    [
-      K in
-        | keyof Extract<ProtectedFailure, { kind: "http" }>
-        | keyof Exclude<ProtectedFailure, { kind: "http" }>
-    ]:
+    [K in FailureFields<ProtectedFailure>]:
       | (ProtectedFailure extends infer R ? (R extends Record<K, unknown> ? R[K] : never) : never)
       | null;
   };

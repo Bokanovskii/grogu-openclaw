@@ -6,7 +6,7 @@ import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
 import { safeParseJson } from "@openclaw/normalization-core";
 import { requireDirectorySync, syncDirectory } from "../../src/infra/directory-durability.js";
 import { isMissingPathError } from "../../src/infra/errors.js";
-import type { ProtectedFailure } from "./api-response-outcomes.js";
+import type { ProtectedFailure, ProtectedHostFailureReason } from "./api-response-outcomes.js";
 
 const directoryName = (stateDir: string) => path.join(stateDir, "telemetry", "incoming-failures");
 const batchName = /^\d{13}-[a-f0-9-]{36}\.json$/u;
@@ -100,6 +100,24 @@ export function createFailureHandoff(stateDir: string) {
     schedule();
   }
   return { enqueue, flush };
+}
+
+export async function publishHostFailure(
+  stateDir: string,
+  reason: ProtectedHostFailureReason,
+  atMs = Date.now(),
+  receiptId: string = randomUUID(),
+) {
+  const handoff = createFailureHandoff(stateDir);
+  handoff.enqueue({
+    failure_id: receiptId,
+    at_ms: atMs,
+    trace_id: null,
+    kind: "host",
+    reason,
+    count: 1,
+  });
+  await handoff.flush();
 }
 
 export async function ingestFailureHandoff(

@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { protectedApiFailure } from "./api-response-outcomes.js";
 import { telemetryCatalog } from "./telemetry-catalog.js";
 import type { TelemetryWrite } from "./telemetry-contract.js";
+import { publishHostFailure } from "./telemetry-failure-handoff.js";
 import { createProtectedTelemetryWriter } from "./telemetry-store.js";
 
 test("commits linked evidence despite invalid siblings and gives each rejected row a receipt", async (t) => {
@@ -738,6 +739,9 @@ test("prunes old traces and their evidence in bounded batches from a cold writer
       2,
     );
     assert.ok(failure);
+    const panicId = randomUUID();
+    await publishHostFailure(stateDir, "worker_panic_root-mount", cutoff, panicId);
+    await publishHostFailure(stateDir, "worker_panic_root-mount", cutoff, panicId);
     await writer.write({
       traces: [
         trace,
@@ -788,6 +792,7 @@ test("prunes old traces and their evidence in bounded batches from a cold writer
         { ...failure, failure_id: randomUUID(), at_ms: cutoff },
       ],
     });
+    await writer.ingestFailures();
     await writer.close();
     await assert.rejects(() => stat(failureLog), { code: "ENOENT" });
     await mkdir(failureLog, { mode: 0o700 });
@@ -807,10 +812,13 @@ test("prunes old traces and their evidence in bounded batches from a cold writer
       assert.equal(old.get(cutoff)?.count, 1);
       assert.deepEqual(
         reader
-          .prepare("SELECT at_ms FROM failures")
+          .prepare("SELECT kind, reason, at_ms, count FROM failures ORDER BY kind")
           .all()
-          .map(({ at_ms }) => at_ms),
-        [cutoff],
+          .map(({ kind, reason, at_ms, count }) => [kind, reason, at_ms, count]),
+        [
+          ["host", "worker_panic_root-mount", cutoff, 1],
+          ["http", "service_maintenance", cutoff, 1],
+        ],
       );
       assert.equal(
         reader.prepare("SELECT 1 FROM traces WHERE trace_id = 'oldest'").get(),

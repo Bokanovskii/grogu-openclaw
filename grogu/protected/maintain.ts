@@ -143,6 +143,25 @@ async function main() {
     );
     return;
   }
+  if (action === "record-worker-panic") {
+    const { hostFailureReasons } = await import("./api-response-outcomes.js");
+    const atMs = Number(rest[0]);
+    const reason = hostFailureReasons.safeParse(`worker_panic_${rest[1]}`);
+    if (
+      !arg ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(arg) ||
+      rest.length !== 2 ||
+      !reason.success ||
+      !Number.isSafeInteger(atMs) ||
+      atMs <= 0 ||
+      atMs > Date.now()
+    ) {
+      throw new Error("Worker panic receipt is invalid.");
+    }
+    const { publishHostFailure } = await import("./telemetry-failure-handoff.js");
+    await publishHostFailure(stateDir, reason.data, atMs, arg);
+    return;
+  }
   resolveProtectedStorageKeyFile();
   const configDir = path.dirname(configPath);
   const runtimePath = path.join(configDir, "protected.json");

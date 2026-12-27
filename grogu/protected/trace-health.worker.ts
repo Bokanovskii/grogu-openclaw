@@ -148,7 +148,8 @@ function read(database: DatabaseSync, selection: TraceHealthSelection): TraceHea
 
 function readApiResponses(database: DatabaseSync, from: number, to: number) {
   const oldestRecordedAt =
-    database.prepare("SELECT MIN(at_ms) AS at FROM failures").get()?.at ?? null;
+    database.prepare("SELECT MIN(at_ms) AS at FROM failures WHERE kind != 'host'").get()?.at ??
+    null;
   return {
     oldestRecordedAt,
     dropped: false,
@@ -163,7 +164,8 @@ function readApiResponses(database: DatabaseSync, from: number, to: number) {
       .prepare(`
       SELECT kind, reason, method, route, status, schema_path AS schemaPath,
         error, build, request_id AS requestId, SUM(count) AS count, MAX(at_ms) AS lastAt
-      FROM failures WHERE kind != 'http' AND at_ms >= ? AND at_ms < ?
+      FROM failures WHERE kind IN ('crash', 'connection', 'response', 'stream')
+        AND at_ms >= ? AND at_ms < ?
       GROUP BY kind, reason, method, route, status, schema_path ORDER BY MIN(at_ms)
     `)
       .all(from, to)

@@ -1314,6 +1314,26 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertEqual(result["reason"], "maintenance-exit")
         self.assertIsNone(result["httpStatus"])
 
+    def test_panic_receipt_is_forwarded_once_without_guest_identity(self):
+        panic = b"v1:d565fcf2-1dcd-40bd-90e7-bbbcab12cd51:1798360000:root-mount"
+        receipt = {}
+        attr = (cleanup.WORKER_ATTR_PREFIX + "last-panic").encode("ascii")
+        with patch.object(cleanup, "current_paired_disk"), patch.object(
+            cleanup.time, "time", return_value=1798360010
+        ), patch.object(cleanup.pwd, "getpwnam"), patch.object(
+            cleanup.subprocess, "check_output",
+            side_effect=[attr, panic.hex().encode("ascii")] * 2
+        ), patch.object(cleanup, "as_user") as dispatch, patch.object(cleanup, "save"):
+            cleanup.collect_worker_panic(receipt)
+            cleanup.collect_worker_panic(receipt)
+        dispatch.assert_called_once()
+        args = dispatch.call_args.args[1]
+        self.assertEqual(args[2], "record-worker-panic")
+        self.assertEqual(args[3], receipt["workerPanicReceipt"])
+        self.assertNotIn(panic.decode("ascii").split(":")[1], args[3])
+        self.assertEqual(args[4], "1798360000000")
+        self.assertEqual(args[5], "root-mount")
+
     def test_worker_alerts_escalate_once_and_only_rearm_on_recovery(self):
         receipt = {"swept": "", "sent": [30]}
         sample = b"warning"

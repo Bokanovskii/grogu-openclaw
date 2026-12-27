@@ -497,7 +497,7 @@
   },
   {
     "name": "browser_navigate",
-    "description": "Navigate to a URL",
+    "description": "Navigate to a URL. Reuses the current tab; read each page before navigating to the next.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",

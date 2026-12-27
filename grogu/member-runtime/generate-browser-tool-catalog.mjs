@@ -41,9 +41,11 @@ try {
   });
   transport.onmessage({ jsonrpc: "2.0", method: "notifications/initialized" });
   const { tools } = await request("tools/list");
-  if (!tools.some(({ name }) => name === "browser_navigate")) {
-    throw new Error("The pinned Playwright package did not list browser_navigate.");
+  const navigate = tools.find(({ name }) => name === "browser_navigate");
+  if (typeof navigate?.description !== "string") {
+    throw new Error("The pinned Playwright package did not describe browser_navigate.");
   }
+  navigate.description += ". Reuses the current tab; read each page before navigating to the next.";
   const catalog = `${JSON.stringify(
     tools.toSorted((left, right) => left.name.localeCompare(right.name, "en")),
     null,

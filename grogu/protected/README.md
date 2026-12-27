@@ -5129,7 +5129,8 @@ Retirement must fence any pending launch and confirm that the helper, provider
 child, listener, and live grant are gone before the result is released. The
 runtime holds one launch slot across both connectors until retirement succeeds.
 If retirement is uncertain, it blocks both connectors for the life of that
-runtime. The host must retain its own fence across protected runtime restarts.
+runtime. The root control keeps its own fence across runtime restarts until
+it can prove the previous grant and reader are gone.
 Use one fixed private admission directory for both connectors and keep the used
 markers. A later read needs its own approval and grant.
 
@@ -5222,6 +5223,7 @@ This path uses no read manifest, read RPC, grant, or settlement database.
 An uncertain result leaves root-owned state in
 `/private/var/db/ai.grogu.seaglass-dry`. Do not retry or remove the fence until
 the release owner confirms that the exact dry process and service retired.
+Normal reader recovery does not clear this dry fence.
 Dry acceptance does not qualify normal admission or macOS Messages permissions.
 
 Build the dry companion only on its intended host with `--signing local`. Pass
@@ -5303,10 +5305,14 @@ listens on `127.0.0.1:18792` with the existing mutual TLS roles. A root-only
 lock and SQLite settlement ledger cover both connectors and survive protected
 runtime restart. The command records the run before publication and a launch
 intent before calling launchd. It accepts at most one new grant per second.
-Retirement can fence a delayed admit before it starts. An uncertain launch or
-stop leaves the slot fenced; retrying, restarting the runtime, or a free port by
-itself does not clear it. At the replay ledger's size limit, new runs fail
-closed rather than evicting old approvals.
+Retirement can fence a delayed admit before it starts. Under the root control
+lock, an uncertain slot can return to idle only when the manifest matches a
+recorded run and its grant expired. Any active marker needs a matching used
+marker. Launchd must have no job, no reader process can remain, and the RPC port
+must be free. Root control removes the stale active marker and manifest, but
+keeps used markers and replay rows. If any check fails, leave the slot fenced
+and contact the release owner. At the replay ledger's size limit, new runs
+fail closed rather than evicting old approvals.
 Scheduled bindings use an additive exact-binding table in that ledger. The
 existing run and generation fences and active slot are shared; existing
 foreground records are not rewritten or treated as scheduled receipts. An

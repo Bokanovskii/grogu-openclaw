@@ -4,6 +4,7 @@
 from contextlib import closing, contextmanager
 import ctypes
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,8 @@ TARGET = f"{DOMAIN}/{LABEL}"
 LAUNCHER = f"/Library/PrivilegedHelperTools/{LABEL}"
 CALENDAR_APP = "/Library/PrivilegedHelperTools/Grogu Calendar Reader.app"
 CALENDAR_BINARY = f"{CALENDAR_APP}/Contents/MacOS/ai.grogu.calendar-reader"
+SEAGLASS_BINARY = "/Library/PrivilegedHelperTools/ai.grogu.seaglass-reader/payload/bin/ai.grogu.seaglass-reader"
+SERVICE_UID = 501
 CALENDAR_STATUS_LABEL = "ai.grogu.calendar-status"
 CALENDAR_STATUS_ROOT = Path(f"/private/var/db/{CALENDAR_STATUS_LABEL}")
 CALENDAR_STATUS_TARGET = f"{DOMAIN}/{CALENDAR_STATUS_LABEL}"
@@ -166,7 +169,7 @@ class MacReader:
             return False
         admission = self.directory / "admission"
         info = admission.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 501 or stat.S_IMODE(info.st_mode) != 0o700:
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != SERVICE_UID or stat.S_IMODE(info.st_mode) != 0o700:
             return False
         try:
             (admission / "active").lstat()
@@ -174,6 +177,9 @@ class MacReader:
             pass
         else:
             return False
+        return self.port_free()
+
+    def port_free(self):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
@@ -181,6 +187,58 @@ class MacReader:
             except OSError:
                 return False
         return True
+
+    def processes_absent(self):
+        result = subprocess.run(
+            ("/bin/ps", "-axww", "-o", "command="), timeout=5, check=False,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            cwd="/", env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
+        )
+        # The launcher execs Node; the calendar and Seaglass providers are separate children.
+        readers = (
+            LAUNCHER, "/grogu/protected/personal-mcp-service-main.ts", CALENDAR_BINARY, SEAGLASS_BINARY,
+        )
+        return result.returncode == 0 and not result.stderr and bool(result.stdout.strip()) and not any(
+            re.search(re.escape(os.fsencode(command)) + rb"(?=\s|$)", result.stdout)
+            for command in readers
+        )
+
+    def clear_stale(self, binding):
+        if not self.absent() or not self.processes_absent() or not self.port_free():
+            return False
+        fd = os.open(self.directory / "admission", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            if info.st_uid != SERVICE_UID or stat.S_IMODE(info.st_mode) != 0o700:
+                return False
+            digest = hashlib.sha256(json.dumps(
+                [binding[key] for key in ("profileId", "connectionId", "generation")],
+                separators=(",", ":"),
+            ).encode()).hexdigest()
+
+            def marker(name):
+                return os.stat(name, dir_fd=fd, follow_symlinks=False)
+
+            try:
+                active = marker("active")
+            except FileNotFoundError:
+                active = None
+            if active is not None:
+                try:
+                    used = marker(f"used-{digest}")
+                except FileNotFoundError:
+                    return False
+                if not all(
+                    stat.S_ISREG(entry.st_mode) and entry.st_uid == SERVICE_UID
+                    and stat.S_IMODE(entry.st_mode) == 0o600 and entry.st_nlink == 1 and entry.st_size == 0
+                    for entry in (active, used)
+                ):
+                    return False
+                os.unlink("active", dir_fd=fd)
+            os.fsync(fd)
+            return True
+        finally:
+            os.close(fd)
 
     def launch(self):
         plist = self.directory / "launch.plist"
@@ -366,6 +424,35 @@ def reserve_run(db, binding, encoded):
     return True
 
 
+def recover_uncertain(db, directory, manifest, bound, reader, now):
+    if bound is None:
+        return False
+    binding = json.loads(bound)
+    if not db.execute(
+        "SELECT 1 FROM used WHERE run=? AND generation=?", (binding["runId"], binding["generation"])
+    ).fetchone():
+        return False
+    try:
+        published = decode(trusted_file(manifest, 0o644), 64 * 1024)
+    except FileNotFoundError:
+        return False
+    if (
+        published["binding"] != {
+            key: binding[key] for key in ("profileId", "connectionId", "generation", "runId")
+        }
+        or published["admissionDir"] != str(directory / "admission")
+        or type(published["expiresAtMs"]) is not int
+        or not 0 < published["expiresAtMs"] <= now()
+        or not reader.clear_stale(binding)
+    ):
+        return False
+    manifest.unlink()
+    sync_dir(directory)
+    db.execute("UPDATE slot SET binding=NULL, phase='idle' WHERE id=1")
+    db.commit()
+    return True
+
+
 def observe(directory, manifest, binding, registration, reader, now):
     unavailable = {"status": "unavailable"}
     if not registration or not registration["enabled"] or not reader.current_login():
@@ -373,11 +460,16 @@ def observe(directory, manifest, binding, registration, reader, now):
     ledger = directory / "settlement.sqlite"
     if not ledger.exists():
         return unavailable if manifest.exists() else {"status": "connected"}
-    with closing(sqlite3.connect(f"{ledger.as_uri()}?mode=ro", uri=True)) as db:
+    with closing(sqlite3.connect(f"{ledger.as_uri()}?mode=rw", uri=True)) as db:
         row = db.execute("SELECT binding, phase FROM slot WHERE id=1").fetchone()
-    if row is None:
-        return unavailable
-    bound, phase = row
+        if row is None:
+            return unavailable
+        bound, phase = row
+        if phase == "uncertain":
+            db.execute("PRAGMA synchronous=FULL")
+            return {"status": "connected"} if recover_uncertain(
+                db, directory, manifest, bound, reader, now,
+            ) else unavailable
     if phase == "idle" and not manifest.exists():
         return {"status": "connected"}
     if phase == "settle" and bound is not None:
@@ -421,6 +513,10 @@ def control(data, directory, caller, reader, now=lambda: int(time.time() * 1000)
                 "SELECT binding, phase, next_admit FROM slot WHERE id=1"
             ).fetchone()
             encoded = json.dumps(binding, sort_keys=True, separators=(",", ":"))
+            if phase == "uncertain" and recover_uncertain(db, directory, manifest, bound, reader, now):
+                if action == "retire" and encoded == bound:
+                    return {"status": "retired", "binding": binding}
+                bound, phase = None, "idle"
             if action == "retire":
                 if encoded != bound:
                     # Retirement can arrive before admit, or after a prior successful retirement.

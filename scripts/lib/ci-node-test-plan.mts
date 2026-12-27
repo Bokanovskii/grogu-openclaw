@@ -290,7 +290,7 @@ export const SOURCE_CHANNEL_TEST_POLICY = {
   },
 } as const;
 
-const EXCLUDED_PROJECT_CONFIGS = new Set([SOURCE_CHANNEL_TEST_POLICY.config]);
+const EXCLUDED_PROJECT_CONFIGS = new Set<string>([SOURCE_CHANNEL_TEST_POLICY.config]);
 // Startup-core transforms the broad gateway graph before its assertions run.
 // Keep enough CPU here to avoid spending minutes in Vitest imports on 4 vCPU.
 const GATEWAY_STARTUP_CORE_RUNNER = DEFAULT_NODE_TEST_RUNNER;

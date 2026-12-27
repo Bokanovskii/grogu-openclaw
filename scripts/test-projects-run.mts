@@ -94,10 +94,12 @@ async function runPnpmSpecCommand(
   spec: VitestRunSpec,
   pnpmArgs: string[],
   workerRun?: VitestWorkerRun,
+  homeMode?: Parameters<typeof spawnWatchedVitestProcess>[0]["homeMode"],
 ) {
   let noOutputTimedOut = false;
   const { completion, getForwardedSignal } = spawnWatchedVitestProcess({
     workerRun,
+    homeMode,
     pnpmArgs,
     env: spec.env,
     onNoOutputTimeout: () => {

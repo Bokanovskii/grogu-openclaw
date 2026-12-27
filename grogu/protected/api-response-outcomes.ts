@@ -550,6 +550,12 @@ export const hostFailureReasons = z.enum([
   "worker_panic_hung-task",
   "worker_panic_lockup",
   "worker_panic_unclassified",
+  "worker_storage_image-open-io",
+  "worker_storage_image-unlink-io",
+  "worker_storage_block-io",
+  "worker_storage_buffer-io",
+  "worker_storage_ext4-error",
+  "worker_storage_journal-abort",
 ]);
 export const protectedFailure = z.discriminatedUnion("kind", [
   z.strictObject({

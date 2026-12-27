@@ -764,6 +764,9 @@ test("prunes old traces and their evidence in bounded batches from a cold writer
     const panicId = randomUUID();
     await publishHostFailure(stateDir, "worker_panic_root-mount", cutoff, panicId);
     await publishHostFailure(stateDir, "worker_panic_root-mount", cutoff, panicId);
+    const storageFaultId = randomUUID();
+    await publishHostFailure(stateDir, "worker_storage_ext4-error", cutoff, storageFaultId);
+    await publishHostFailure(stateDir, "worker_storage_ext4-error", cutoff, storageFaultId);
     await writer.write({
       traces: [
         trace,
@@ -834,11 +837,12 @@ test("prunes old traces and their evidence in bounded batches from a cold writer
       assert.equal(old.get(cutoff)?.count, 1);
       assert.deepEqual(
         reader
-          .prepare("SELECT kind, reason, at_ms, count FROM failures ORDER BY kind")
+          .prepare("SELECT kind, reason, at_ms, count FROM failures ORDER BY kind, reason")
           .all()
           .map(({ kind, reason, at_ms, count }) => [kind, reason, at_ms, count]),
         [
           ["host", "worker_panic_root-mount", cutoff, 1],
+          ["host", "worker_storage_ext4-error", cutoff, 1],
           ["http", "service_maintenance", cutoff, 1],
         ],
       );

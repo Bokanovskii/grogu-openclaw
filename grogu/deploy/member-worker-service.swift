@@ -243,12 +243,26 @@ struct WorkerDiskBoot {
   static func recordPanic(
     _ disk: Int32, bootId: String, reason: GuestPanicReason, unixSeconds: Int64
   ) throws {
-    try require(UUID(uuidString: bootId) != nil && unixSeconds > 0, "Invalid guest panic receipt.")
-    let receipt = "v1:\(bootId):\(unixSeconds):\(reason.rawValue)"
+    try recordFault(disk, attribute: panicMarker, bootId: bootId, reason: reason.rawValue,
+                    unixSeconds: unixSeconds)
+  }
+
+  static func recordStorageFault(
+    _ disk: Int32, bootId: String, reason: GuestStorageFault, unixSeconds: Int64
+  ) throws {
+    try recordFault(disk, attribute: "com.grogu.member-worker.last-storage-\(reason.rawValue)",
+                    bootId: bootId, reason: reason.rawValue, unixSeconds: unixSeconds)
+  }
+
+  private static func recordFault(
+    _ disk: Int32, attribute: String, bootId: String, reason: String, unixSeconds: Int64
+  ) throws {
+    try require(UUID(uuidString: bootId) != nil && unixSeconds > 0, "Invalid guest fault receipt.")
+    let receipt = "v1:\(bootId):\(unixSeconds):\(reason)"
     let result = Array(receipt.utf8).withUnsafeBytes {
-      fsetxattr(disk, panicMarker, $0.baseAddress, $0.count, 0, 0)
+      fsetxattr(disk, attribute, $0.baseAddress, $0.count, 0, 0)
     }
-    try require(result == 0 && fsync(disk) == 0, "Cannot persist the guest panic receipt.")
+    try require(result == 0 && fsync(disk) == 0, "Cannot persist the guest fault receipt.")
   }
 
   static func filesystemBlocked(_ disk: Int32) throws -> Bool {
@@ -1939,6 +1953,18 @@ final class WorkerService: VMOwner {
       }, onUnrecoverableGuest: { reason in
         DispatchQueue.main.async { recoverUnrecoverableGuest(reason) }
       }) {
+        if let receiptDisk, report.hasPrefix(GuestStorageFault.diagnosticPrefix),
+          let fault = GuestStorageFault(rawValue: String(
+            report.dropFirst(GuestStorageFault.diagnosticPrefix.count)))
+        {
+          do {
+            try WorkerDiskBoot.recordStorageFault(
+              receiptDisk, bootId: bootId, reason: fault,
+              unixSeconds: Int64(Date().timeIntervalSince1970))
+          } catch {
+            workerLog.error("Could not persist the bounded guest storage fault receipt.")
+          }
+        }
         if report.hasPrefix("GROGU_") {
           workerLog.notice("Guest diagnostic: \(report, privacy: .public)")
         } else {

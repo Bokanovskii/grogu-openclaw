@@ -1324,8 +1324,8 @@ class HostStorageCleanup(unittest.TestCase):
             cleanup.subprocess, "check_output",
             side_effect=[attr, panic.hex().encode("ascii")] * 2
         ), patch.object(cleanup, "as_user") as dispatch, patch.object(cleanup, "save"):
-            cleanup.collect_worker_panic(receipt)
-            cleanup.collect_worker_panic(receipt)
+            cleanup.collect_worker_faults(receipt)
+            cleanup.collect_worker_faults(receipt)
         dispatch.assert_called_once()
         args = dispatch.call_args.args[1]
         self.assertEqual(args[2], "record-worker-panic")
@@ -1333,6 +1333,28 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertNotIn(panic.decode("ascii").split(":")[1], args[3])
         self.assertEqual(args[4], "1798360000000")
         self.assertEqual(args[5], "root-mount")
+
+    def test_storage_receipts_forward_each_bounded_kind_once_after_stop(self):
+        boot = "d565fcf2-1dcd-40bd-90e7-bbbcab12cd51"
+        categories = ("image-unlink-io", "ext4-error")
+        attrs = b"\n".join((cleanup.WORKER_ATTR_PREFIX + "last-storage-" + kind).encode()
+                           for kind in categories)
+        reads = [attrs, *(f"v1:{boot}:1798360000:{kind}".encode().hex().encode()
+                          for kind in categories)]
+        receipt = {}
+        with patch.object(cleanup, "current_paired_disk"), patch.object(
+            cleanup.time, "time", return_value=1798360010
+        ), patch.object(cleanup.pwd, "getpwnam"), patch.object(
+            cleanup.subprocess, "check_output", side_effect=reads * 2
+        ), patch.object(cleanup, "as_user") as dispatch, patch.object(cleanup, "save"):
+            cleanup.collect_worker_faults(receipt)
+            cleanup.collect_worker_faults(receipt)
+        commands = [call.args[1][2:] for call in dispatch.call_args_list]
+        self.assertEqual(commands, [
+            ["record-worker-storage-fault", receipt["workerStorageReceipts"][kind],
+             "1798360000000", kind] for kind in categories
+        ])
+        self.assertNotIn(boot, repr(commands))
 
     def test_worker_alerts_escalate_once_and_only_rearm_on_recovery(self):
         receipt = {"swept": "", "sent": [30]}

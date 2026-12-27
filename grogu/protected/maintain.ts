@@ -143,10 +143,11 @@ async function main() {
     );
     return;
   }
-  if (action === "record-worker-panic") {
+  if (action === "record-worker-panic" || action === "record-worker-storage-fault") {
     const { hostFailureReasons } = await import("./api-response-outcomes.js");
     const atMs = Number(rest[0]);
-    const reason = hostFailureReasons.safeParse(`worker_panic_${rest[1]}`);
+    const prefix = action === "record-worker-panic" ? "worker_panic_" : "worker_storage_";
+    const reason = hostFailureReasons.safeParse(`${prefix}${rest[1]}`);
     if (
       !arg ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(arg) ||
@@ -156,7 +157,7 @@ async function main() {
       atMs <= 0 ||
       atMs > Date.now()
     ) {
-      throw new Error("Worker panic receipt is invalid.");
+      throw new Error("Worker fault receipt is invalid.");
     }
     const { publishHostFailure } = await import("./telemetry-failure-handoff.js");
     await publishHostFailure(stateDir, reason.data, atMs, arg);

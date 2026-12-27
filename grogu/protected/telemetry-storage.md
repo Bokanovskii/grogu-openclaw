@@ -40,13 +40,16 @@ largest header latency.
 App retries with the same report ID count once.
 
 `kind = 'host'` records runtime and entry startup failures, observed tunnel
-readiness drops, and worker kernel panics. The entry samples the local tunnel
+readiness drops, worker kernel panics, and bounded guest storage faults. The entry samples the local tunnel
 readiness endpoint during its existing maintenance check; an interruption
 between samples is not observable. The host cleanup job forwards the worker's
 latest durable panic receipt and its bounded reason as the service user.
 A stable receipt ID prevents double counting; a second panic before the next
-sample can replace the previous receipt. VM exits without a kernel panic are
-not covered. No raw logs, guest boot IDs, or exception text are copied.
+sample can replace the previous receipt. For storage faults, the cleanup job
+forwards the latest receipt of each kind from the current worker disk.
+The worker saves at most one receipt per kind per boot. A new boot can replace
+a receipt before the cleanup job reads it. Other VM exits are not covered.
+No raw logs, guest boot IDs, paths, sectors, or exception text are copied.
 Find the reason codes in `telemetry_catalog`.
 
 Only the runtime opens a SQLite writer. The public listener asynchronously

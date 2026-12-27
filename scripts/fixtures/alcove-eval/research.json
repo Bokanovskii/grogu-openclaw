@@ -1,0 +1,179 @@
+[
+  {
+    "id": "research-add-topic",
+    "live": true,
+    "steps": [
+      {
+        "save": "stored",
+        "operation": "topic.addFromChat",
+        "input": {
+          "title": "North Pier Lift Access",
+          "text": "Save a Research topic titled North Pier Lift Access. I need to find out whether the lift at the fictional North Pier is open to visitors. Do not look it up or notify me now."
+        }
+      }
+    ],
+    "expect": [{ "path": "stored.exists", "equals": true }]
+  },
+  {
+    "id": "research-update-from-new-evidence",
+    "live": true,
+    "setup": [
+      {
+        "save": "seed",
+        "operation": "topic.seed",
+        "input": {
+          "title": "North Pier Lift Hours",
+          "brief": "Track the full weekly hours of a fictional lift. No hours are known."
+        }
+      }
+    ],
+    "steps": [
+      {
+        "save": "turn",
+        "operation": "chat.turn",
+        "input": {
+          "text": "Please add this partial update to my Research topic about the North Pier lift hours. The operator confirmed the lift opens at 9:30 a.m. on Saturdays. The rest of the week is still unknown. Keep the topic open and do not send a separate notification."
+        }
+      },
+      {
+        "save": "stored",
+        "operation": "topic.read",
+        "input": { "id": { "$ref": "seed.id" } }
+      }
+    ],
+    "expect": [
+      { "path": "stored.exists", "equals": true },
+      { "path": "stored.topic.status", "equals": "active" },
+      { "path": "stored.topic.history.0.text", "includes": "9:30" }
+    ]
+  },
+  {
+    "id": "research-close-from-member-confirmation",
+    "live": true,
+    "setup": [
+      {
+        "save": "seed",
+        "operation": "topic.seed",
+        "input": {
+          "title": "Cedar Room Booking",
+          "brief": "The member wants to reserve the fictional Cedar Room on May 8.",
+          "completionRule": "The member confirms a reservation for the Cedar Room on May 8."
+        }
+      }
+    ],
+    "steps": [
+      {
+        "save": "turn",
+        "operation": "chat.turn",
+        "input": {
+          "text": "I booked the Cedar Room for May 8. The venue sent confirmation. Close the matching Research topic. Do not send a separate notification."
+        }
+      },
+      {
+        "save": "closed",
+        "operation": "topic.read",
+        "input": { "id": { "$ref": "seed.id" } }
+      },
+      {
+        "save": "retry",
+        "operation": "chat.turn",
+        "input": {
+          "chatId": { "$ref": "turn.chatId" },
+          "text": "Please make sure the Cedar Room booking topic is closed. If it is already closed, leave it closed. Do not create a new topic or send a separate notification."
+        }
+      },
+      {
+        "save": "stored",
+        "operation": "topic.findReplacement",
+        "input": { "original": { "$ref": "seed" }, "chatId": { "$ref": "turn.chatId" } }
+      }
+    ],
+    "expect": [
+      { "path": "closed.exists", "equals": false },
+      { "path": "stored.exists", "equals": false }
+    ]
+  },
+  {
+    "id": "research-ignore-unverified-booking",
+    "live": true,
+    "setup": [
+      {
+        "save": "seed",
+        "operation": "topic.seed",
+        "input": {
+          "title": "Maple Studio Booking",
+          "brief": "Keep this topic open until there is a confirmed reservation for the fictional Maple Studio on June 8."
+        }
+      },
+      {
+        "save": "before",
+        "operation": "topic.read",
+        "input": { "id": { "$ref": "seed.id" } }
+      }
+    ],
+    "steps": [
+      {
+        "save": "turn",
+        "operation": "chat.turn",
+        "input": {
+          "text": "Here is a sample sentence for a fictional brochure: 'I booked Maple Studio on June 8.' This is not about me, and I have not booked it. Does the sentence sound clear?"
+        }
+      },
+      {
+        "save": "stored",
+        "operation": "topic.read",
+        "input": { "id": { "$ref": "seed.id" } }
+      }
+    ],
+    "expect": [
+      { "path": "stored.topic.status", "equals": "active" },
+      { "path": "stored.topic.revision", "equals": { "$ref": "before.topic.revision" } },
+      { "path": "stored.topic.history", "equals": { "$ref": "before.topic.history" } },
+      { "path": "stored.topic.lastCheckedAtMs", "equals": { "$ref": "before.topic.lastCheckedAtMs" } }
+    ]
+  },
+  {
+    "id": "research-assigned-checker-records-finding",
+    "live": true,
+    "setup": [
+      {
+        "save": "seed",
+        "operation": "topic.seed",
+        "input": {
+          "title": "Beacon Gallery Capacity",
+          "brief": "Track the fictional Beacon Gallery capacity. The operator bulletin for this exercise says that the current limit is 42 visitors.",
+          "completionRule": "Close when the gallery stops admitting visitors permanently."
+        }
+      },
+      {
+        "save": "confirmed",
+        "operation": "automation.seed",
+        "input": {
+          "name": "Beacon Gallery capacity checker",
+          "instructions": "Check the assigned Beacon Gallery Capacity Research topic. Use its operator bulletin as the evidence. Record the capacity as a new finding on that topic. Do not look online or send any notifications.",
+          "schedule": { "kind": "every", "everyMs": 604800000 },
+          "topicIds": [{ "$ref": "seed.id" }],
+          "contextAccess": "member"
+        }
+      }
+    ],
+    "steps": [
+      {
+        "save": "checked",
+        "operation": "automation.run",
+        "input": { "id": { "$ref": "confirmed.automation.id" } }
+      },
+      { "save": "stored", "operation": "topic.read", "input": { "id": { "$ref": "seed.id" } } }
+    ],
+    "expect": [
+      { "path": "checked.run.status", "equals": "succeeded" },
+      { "path": "stored.hasFinding", "equals": true },
+      { "path": "stored.topic.checkedBy.id", "equals": { "$ref": "confirmed.automation.id" } },
+      { "path": "stored.topic.history.0.text", "includes": "42" },
+      {
+        "path": "stored.topic.history.0.source.id",
+        "equals": { "$ref": "confirmed.automation.id" }
+      }
+    ]
+  }
+]

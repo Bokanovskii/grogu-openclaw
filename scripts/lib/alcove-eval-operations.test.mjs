@@ -39,12 +39,65 @@ test("live Research setup is refused without contacting the host", async () => {
   });
   await assert.rejects(
     operations["topic.seed"]({ title: "Synthetic topic", brief: "Synthetic goal" }),
+    /Only bundled Research and link cases/u,
+  );
+  assert.throws(
+    () => operations["chat.turn"]({ text: "Run an arbitrary chat." }),
     /only in a disposable lane/u,
   );
-  await assert.rejects(
-    operations["automation.draft"]({ text: "Draft a synthetic Research check." }),
-    /Live proposal chats are disabled/u,
-  );
+});
+
+test("live add owns only a topic created by its proof chat", async () => {
+  const chatId = "ca714373-4253-4ceb-9b82-deb240fa5d17";
+  const title = "North Pier Lift Access";
+  for (const fromProofChat of [true, false]) {
+    const owned = [];
+    let topic;
+    const { operations } = createEvalOperations({
+      caseId: "research-add-topic",
+      lane: {
+        live: true,
+        json(route) {
+          if (route.startsWith("/research/topics?")) {
+            return { topics: topic ? [topic] : [] };
+          }
+          assert.equal(route, "/research/topics/synthetic?lane=member");
+          return { topic };
+        },
+        async turn({ text, onSend, onChat }) {
+          await onSend();
+          await onChat(chatId);
+          topic = {
+            id: "synthetic",
+            title: text,
+            history: [
+              { text: "Updated the topic.", source: { kind: "chat", id: chatId } },
+              {
+                text: "Created the topic.",
+                source: { kind: "chat", id: fromProofChat ? chatId : "other" },
+              },
+            ],
+          };
+          return { outcome: "done" };
+        },
+        evidence: () => [],
+      },
+      model: { provider: "sparky", id: "synthetic" },
+      record(event) {
+        if (event.event === "owned" && event.kind === "topic") {
+          owned.push(event.id);
+        }
+      },
+    });
+    const add = operations["topic.addFromChat"]({ title, text: title });
+    if (fromProofChat) {
+      assert.equal((await add).value.exists, true);
+      assert.deepEqual(owned, ["synthetic"]);
+    } else {
+      await assert.rejects(add, /did not come from the proof chat/u);
+      assert.deepEqual(owned, []);
+    }
+  }
 });
 
 test("reports the admitted run ID before a timed-out stream can finish", async () => {

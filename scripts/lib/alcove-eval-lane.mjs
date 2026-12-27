@@ -6,6 +6,7 @@ import { alcoveProofFetch, readAlcoveOwnerProofHeaders } from "./alcove-proof-tr
 const origin = "https://chat.bokanovski.com";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const revision = /^[0-9a-f]{40}$/u;
+const selectedProfileResearchFix = "017629624925e21aad06bbf66c46c3b170b6368d";
 const prefix = "/api/protected/v1";
 const telemetry = `
 SELECT e.type, json_object(
@@ -91,6 +92,9 @@ export async function openLiveLane(config) {
       redirect: "manual",
       signal: time,
       body: body === undefined ? undefined : JSON.stringify(body),
+    }).catch((error) => {
+      time.throwIfAborted();
+      throw error;
     });
     return requireResponse(response, route, method, allowMissing);
   }
@@ -98,6 +102,19 @@ export async function openLiveLane(config) {
   async function json(route, init) {
     const response = await request(route, init);
     return response === undefined || response.status === 204 ? undefined : await response.json();
+  }
+
+  async function readReceipt(route, init) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await json(route, init);
+      } catch (error) {
+        if (error.status !== 409 || attempt === 9) {
+          throw error;
+        }
+        await sleep(500);
+      }
+    }
   }
 
   const me = await json("/me");
@@ -111,6 +128,26 @@ export async function openLiveLane(config) {
   );
   headers.set("X-Grogu-Owner-Test-Token", grant);
   headers.set("X-Grogu-Profile", me.user.id);
+  let chatRevisionVerified = false;
+
+  function verifyChatRevision() {
+    if (!chatRevisionVerified) {
+      try {
+        execFileSync(
+          "git",
+          ["merge-base", "--is-ancestor", selectedProfileResearchFix, config.commit],
+          {
+            stdio: "ignore",
+          },
+        );
+      } catch {
+        throw new Error(
+          "Live chats require a locally verified host revision with the selected-profile Research fix.",
+        );
+      }
+      chatRevisionVerified = true;
+    }
+  }
 
   return {
     live: true,
@@ -118,15 +155,20 @@ export async function openLiveLane(config) {
     verify,
     admitTrial(spec) {
       assert(Date.now() + 360_000 < cutoff, "The authorized live window is ending.");
-      assert(
-        [...(spec.setup ?? []), ...spec.steps].every(
-          ({ operation }) => operation !== "automation.draft",
-        ),
-        "Live proposal chats are disabled until the installed server isolates Research writes.",
-      );
+      if (
+        [...(spec.setup ?? []), ...spec.steps].some(({ operation }) =>
+          ["automation.draft", "chat.turn", "topic.addFromChat", "topic.seed"].includes(operation),
+        )
+      ) {
+        verifyChatRevision();
+      }
     },
     json,
-    async turn({ chatId, requestId, text, setup, selection, onChat }) {
+    admitAutomationRun() {
+      assert(Date.now() + 540_000 < cutoff, "Not enough time remains to settle an automation run.");
+    },
+    async turn({ chatId, requestId, text, setup, selection, onSend, onChat }) {
+      verifyChatRevision();
       const route = chatId ? `/chats/${chatId}/turns` : "/first-turns";
       if (!chatId) {
         const { provider, model } = selection;
@@ -138,6 +180,8 @@ export async function openLiveLane(config) {
       let activeChatId = chatId;
       let activeRunId;
       try {
+        assert(Date.now() + 360_000 < cutoff, "Not enough time remains to settle a chat turn.");
+        await onSend();
         const response = await request(route, {
           method: "POST",
           body: { ...selection, text, setup, requestId },
@@ -155,28 +199,38 @@ export async function openLiveLane(config) {
           throw error;
         }
         if (!activeChatId) {
-          activeChatId = (await json(`/first-turns/${requestId}`, { allowMissing: true }))?.chat.id;
+          activeChatId = (await readReceipt(`/first-turns/${requestId}`, { allowMissing: true }))
+            ?.chat.id;
           if (activeChatId) {
             assert(uuid.test(activeChatId), "Invalid recovered chat ID.");
             await onChat(activeChatId);
           }
         }
-        if (activeChatId && !activeRunId) {
-          const receipt = await json(`/chats/${activeChatId}/turns/${requestId}`);
+        if (!activeChatId) {
+          throw error;
+        }
+        const receiptPath = `/chats/${activeChatId}/turns/${requestId}`;
+        if (!activeRunId) {
+          const receipt = await readReceipt(receiptPath);
           activeRunId = receipt.state === "running" ? receipt.runId : undefined;
         }
-        if (activeChatId && activeRunId) {
+        if (activeRunId) {
           assert(uuid.test(activeChatId) && uuid.test(activeRunId), "Invalid Stop target.");
           const stop = await json(`/chats/${activeChatId}/runs/${activeRunId}/stop`, {
             method: "POST",
+            allowMissing: true,
             cleanup: true,
           });
-          assert.equal(stop.stopped, true, "Stop was not accepted.");
-          throw new Error("Live chat timed out. App Stop accepted; reconcile the receipt.", {
-            cause: error,
-          });
+          assert(!stop || stop.stopped === true, "Stop was not accepted.");
         }
-        throw error;
+        for (let attempt = 0; attempt < 10; attempt++) {
+          const receipt = await readReceipt(receiptPath);
+          if (receipt.state === "saved" || receipt.state === "not-admitted") {
+            return { outcome: "error", reply: "", failure: "live chat timed out" };
+          }
+          await sleep(500);
+        }
+        throw new Error("Live chat timed out and its receipt did not settle.", { cause: error });
       }
     },
     async evidence(requestId) {
@@ -200,7 +254,10 @@ export async function requireResponse(response, route, method, allowMissing = fa
   }
   if (!response.ok) {
     await response.body?.cancel();
-    throw new Error(`${method} ${route.split("?")[0]} returned HTTP ${response.status}.`);
+    throw Object.assign(
+      new Error(`${method} ${route.split("?")[0]} returned HTTP ${response.status}.`),
+      { status: response.status },
+    );
   }
   return response;
 }

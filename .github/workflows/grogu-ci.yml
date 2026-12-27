@@ -42,6 +42,8 @@ jobs:
           pnpm install --frozen-lockfile
           # Optional dependencies carry the native Copilot SDK runtime the prompt-parity guard runs.
           npm ci --prefix grogu/member-runtime --ignore-scripts
+      - name: Check Grogu documentation links and navigation
+        run: node scripts/check-grogu-docs.mjs
       - name: Send-path invariants and hermetic tool guards
         run: |
           node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \

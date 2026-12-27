@@ -22,6 +22,9 @@ Find the operating guide or API contract for the task at hand.
 - [Release recovery](release-recovery.md): Resume an already promoted backend after a failed release.
 - [Release and production verification](release-verification.md): Find offline release gates, candidate proofs, and production smoke.
 - [Isolated HTTP verification](isolated-verification.md): Run protected HTTP checks with synthetic identities, loopback networking, and task-owned state.
+- [Candidate upload proof](../deploy/candidate-upload-proof.md): Prove uploads on an isolated candidate.
+- [Alcove parity matrix](parity-matrix.md): Read recorded release and recovery evidence.
+- [Personal Gateway shutdown readiness](shutdown-readiness-checklist.md): Review what must work before retiring the personal Gateway.
 
 ## Chats
 

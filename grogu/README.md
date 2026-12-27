@@ -10,6 +10,9 @@ For coding agents, start with the [Alcove and Grogu workflow](agent-workflow.md)
 It maps repository owners, shared protocol updates, isolated checks, and host
 debugging without replacing this maintenance runbook.
 
+For component work, see [Grogu compaction](plugins/grogu-compaction/README.md)
+and [Grogu UI assets](ui-assets/README.md).
+
 ## What lives where
 
 | Kind                                  | Location                                         | Tracked |

@@ -107,6 +107,11 @@ each. Include a case that must not trigger the new behavior. Run
 
 ## Use isolated checks
 
+When removing files, run `node scripts/check-alcove-repo-paths.mjs`. The
+offline guard checks literal source paths in root package commands, workflows,
+and retained path catalogs. Check computed imports and packaged assets at
+their owning build or installed entry point; the path guard cannot see them.
+
 Choose checks for the files and behavior in the current PR. Use the
 [protected isolated fixtures](protected/isolated-verification.md#isolated-verification) for
 backend HTTP and administration boundaries. Follow their launcher and network

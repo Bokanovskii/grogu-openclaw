@@ -232,7 +232,6 @@ const portableScripts = [
   "scripts/e2e/cron-cli-docker.sh",
   "scripts/e2e/cron-mcp-cleanup-docker.sh",
   "scripts/e2e/docker-package-install.sh",
-  "scripts/e2e/docker-selected-plugins.sh",
   "scripts/e2e/doctor-install-switch-docker.sh",
   "scripts/e2e/gateway-concurrency-docker.sh",
   "scripts/e2e/gateway-network-docker.sh",

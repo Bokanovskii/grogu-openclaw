@@ -502,9 +502,6 @@ export function resolveChangedNodeTestTargets(
             (file) =>
               listRunnableVitestConfigTargets().includes(file) && isCanonicalNodeTestConfig(file),
           )),
-      ...(paths.some((file) => listRunnableVitestConfigTargets().includes(file))
-        ? ["test/vitest-projects-config.test.ts"]
-        : []),
       ...resolvePolicyTestTargets(paths),
     ]),
   ];

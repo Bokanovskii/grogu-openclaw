@@ -367,7 +367,6 @@ const STRIPE_FILE_SECONDS_HINTS = new Map<string, number>([
   ["test/scripts/plugin-gateway-gauntlet.test.ts", 5],
   ["test/scripts/plugin-sdk-surface-report.test.ts", 6],
   ["test/scripts/pr-operation-lock.test.ts", 27],
-  ["test/scripts/test-projects.test.ts", 20],
   ["test/scripts/vitest-worker-artifacts.test.ts", 188],
   ["test/scripts/vitest-worker-artifacts.transforms.test.ts", 76],
 ]);

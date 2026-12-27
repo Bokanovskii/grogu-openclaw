@@ -199,21 +199,6 @@ const bundledPluginInstallUninstallLanes = Array.from(
 );
 
 export const mainLanes: DockerE2eLane[] = [
-  lane("container-image-upgrade", {
-    command: "OPENCLAW_SKIP_DOCKER_BUILD=0 pnpm test:docker:container-image-upgrade",
-    e2eImageKind: false,
-    resources: ["docker", "service"],
-    timeoutMs: 30 * 60 * 1000,
-    weight: 4,
-  }),
-  lane("docker-selected-plugins", {
-    command: "OPENCLAW_SKIP_DOCKER_BUILD=0 pnpm test:docker:selected-plugins",
-    e2eImageKind: false,
-    estimateSeconds: 600,
-    resources: ["docker"],
-    timeoutMs: 30 * 60 * 1000,
-    weight: 4,
-  }),
   serviceLane("compose-setup", {
     stateScenario: "empty",
     timeoutMs: 20 * 60 * 1000,
@@ -237,13 +222,6 @@ export const mainLanes: DockerE2eLane[] = [
     providers: ["claude-cli", "google-gemini-cli"],
     timeoutMs: LIVE_PROFILE_TIMEOUT_MS,
     weight: 4,
-  }),
-  liveLane("live-anthropic-cache", {
-    command: liveDockerScriptCommand("e2e/anthropic-cache-live-docker.sh"),
-    e2eImageKind: "functional",
-    provider: "claude",
-    timeoutMs: 15 * 60 * 1000,
-    weight: 2,
   }),
   liveLane("live-gateway", {
     command: liveDockerScriptCommand(
@@ -401,18 +379,6 @@ export const mainLanes: DockerE2eLane[] = [
     upgradeSurvivorScenario: "base",
     weight: 3,
   }),
-  // Explicit Docker/release regression; the per-PR cell still runs only one real update.
-  lane("published-driver-lifecycle", {
-    command: "pnpm test:docker:published-driver-lifecycle",
-    e2eImageKind: "bare",
-    resources: ["service"],
-    estimateSeconds: 15,
-    timeoutMs: 10 * 60 * 1000,
-  }),
-  npmLane(
-    "published-driver-update", // Outlives the script's 1125 s envelope; hosted after #162858: p50 521 s, max 659 s.
-    { resources: ["service"], stateScenario: "empty", timeoutMs: 20 * 60 * 1000 },
-  ),
   npmLane("dreaming-cron-doctor", {
     command: dreamingCronDoctorCommand,
     stateScenario: "upgrade-survivor",
@@ -708,7 +674,6 @@ const primaryReleasePathChunks: Record<string, DockerE2eLane[]> = {
       "gateway-network",
       "config-reload",
       "session-runtime-context",
-      "live-anthropic-cache",
       "plugin-binding-command-escape",
       "agent-bundle-mcp-tools",
       "mcp-channels",

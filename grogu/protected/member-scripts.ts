@@ -2237,11 +2237,17 @@ export function createProtectedScriptBroker(options: {
       const started = lease.startedAt;
       const setupNotes: WarmSetupNote[] = [];
       const openingMarks = new Set<string>();
-      const startupFailure = (error: unknown) =>
-        nativeWorkerStartFailure(
+      const startupFailure = (error: unknown) => {
+        const diagnostic = nativeWorkerStartFailure(
           error,
           workerStartupOperation((mark) => openingMarks.has(mark)),
         );
+        // A spare waiting for readiness is a warm miss, not a failed startup.
+        return diagnostic?.errorClass === "worker_refusal" &&
+          diagnostic.refusalReason === "not-ready"
+          ? undefined
+          : diagnostic;
+      };
       const { prepareChatWorkspace: prepareWarmChatWorkspace, ...warmInvocation } = invocation;
       const openSpare = (prepareJournal?: PrepareNativeJournal) => {
         openingMarks.clear();

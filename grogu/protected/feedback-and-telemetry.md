@@ -241,6 +241,8 @@ Owned chat reads include a
 previous issue while it runs. A healthy turn clears the field to `null` before
 the stream sends `done`. Stopping a turn does not replace the last outcome.
 Match details by `runId`, not by message or list position.
+If detailed turn telemetry fails validation, Usage still counts the turn.
+The host logs the bounded rejection reason instead of the rejected values.
 If storage cannot accept a diagnostic, the host logs the run ID, phase,
 reason, and observed timing or HTTP status after confirming member authority. It sends
 the owner a rate-limited notification without chat or member details.

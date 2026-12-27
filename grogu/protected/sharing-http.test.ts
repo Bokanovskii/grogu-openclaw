@@ -1625,7 +1625,7 @@ void test("a settled scheduled personal read failure is visible only in its owne
 
 void test("unwritable turn diagnostics emit safe host facts and send no push", async (t) => {
   const secret = "Synthetic private failure details";
-  const { call, ok } = await createSharingFixture(t, async () => {
+  const { call, ok, stateDir, id } = await createSharingFixture(t, async () => {
     throw new ProtectedError(504, "provider_timeout", secret);
   });
   // The phone cannot show anything useful for this host fact, so it stays in the host log only.
@@ -1651,7 +1651,10 @@ void test("unwritable turn diagnostics emit safe host facts and send no push", a
   const stderr = process.stderr.write;
   t.mock.method(process.stderr, "write", (...args: Parameters<typeof stderr>) => {
     const line = String(args[0]);
-    if (line.startsWith('{"event":"protected-turn-diagnostic-unstored"')) {
+    if (
+      line.startsWith('{"event":"protected-turn-diagnostic-unstored"') ||
+      line.startsWith("Protected turn telemetry rejected:")
+    ) {
       logs.push(line);
     }
     return Reflect.apply(stderr, process.stderr, args);
@@ -1705,14 +1708,20 @@ void test("unwritable turn diagnostics emit safe host facts and send no push", a
   assert.equal(start.requestId, requestId);
   assert.notEqual(start.runId, requestId);
   assert.match(stream, /"reason":"timeout"/u);
-  const [log] = logs;
+  const [rejection, log] = logs;
+  assert.equal(rejection, "Protected turn telemetry rejected: diagnostics_run_mismatch.\n");
   assert.ok(log);
-  assert.equal(logs.length, 1);
+  assert.equal(logs.length, 2);
   assert.match(log, new RegExp(`"runId":"${start.runId}".*"reason":"timeout"`, "u"));
   assert.ok(!log.includes(secret) && !log.includes(chat.id));
   assert.deepEqual(await ok(await call("owner", `/chats/${chat.id}/turn-diagnostics`)), {
     diagnostics: [],
   });
+  const usage = await listProtectedUsage(stateDir, id("owner"), Date.now());
+  assert.equal(
+    usage.reduce((total, day) => total + day.errors, 0),
+    1,
+  );
 });
 
 void test("automation prompts use the run timezone for the start timestamp", async (t) => {

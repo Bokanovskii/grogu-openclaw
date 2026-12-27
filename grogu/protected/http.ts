@@ -7062,21 +7062,28 @@ export function createProtectedHttp(options: {
               }
             }
             try {
-              const storedEntries = await recordProtectedUsage(options.stateDir, {
-                runId: run.id,
-                profileId: profile.id,
-                model: `${input.provider}/${input.model}`,
-                messages: messageCount,
-                tokens,
-                failed,
-                now: telemetry.createdAt,
-                ...(delegatedUsage.length ? { delegated: delegatedUsage } : {}),
-                ...(recordTelemetry ? { telemetry } : {}),
-              });
+              const { entries: storedEntries, telemetryRejection } = await recordProtectedUsage(
+                options.stateDir,
+                {
+                  runId: run.id,
+                  profileId: profile.id,
+                  model: `${input.provider}/${input.model}`,
+                  messages: messageCount,
+                  tokens,
+                  failed,
+                  now: telemetry.createdAt,
+                  ...(delegatedUsage.length ? { delegated: delegatedUsage } : {}),
+                  ...(recordTelemetry ? { telemetry } : {}),
+                },
+              );
               telemetryReservation?.settle({
                 created: storedEntries.length > 0,
                 entries: storedEntries,
               });
+              if (telemetryRejection) {
+                telemetryMayBeMissing = true;
+                process.stderr.write(`Protected turn telemetry rejected: ${telemetryRejection}.\n`);
+              }
             } catch (error) {
               telemetryMayBeMissing = true;
               if (telemetryReservation) {

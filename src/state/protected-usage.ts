@@ -14,6 +14,7 @@ import {
 import {
   ensureProtectedFeedbackSchema,
   insertProtectedTurnTelemetry,
+  ProtectedTurnTelemetryRejected,
   type ProtectedStoredDataEntry,
   type ProtectedTurnTelemetryInput,
 } from "./protected-feedback.js";
@@ -67,7 +68,10 @@ export function recordProtectedUsage(
     telemetry?: ProtectedTurnTelemetryInput;
     delegated?: readonly ProtectedDelegatedModelUsage[];
   },
-): ProtectedStoredDataEntry[] {
+): {
+  entries: ProtectedStoredDataEntry[];
+  telemetryRejection?: ProtectedTurnTelemetryRejected["reason"];
+} {
   if (
     !input.runId ||
     !input.profileId ||
@@ -100,7 +104,7 @@ export function recordProtectedUsage(
           .onConflict((conflict) => conflict.column("run_id").doNothing()),
       );
       if (Number(inserted.numAffectedRows ?? 0) === 0) {
-        return [];
+        return { entries: [] };
       }
       if (input.delegated?.length && isActiveMember(db, input.profileId)) {
         for (const usage of input.delegated) {
@@ -135,7 +139,16 @@ export function recordProtectedUsage(
           .values(row)
           .onConflict((conflict) => conflict.columns(["profile_id", "day"]).doUpdateSet(row)),
       );
-      return input.telemetry ? insertProtectedTurnTelemetry(db, input.telemetry) : [];
+      try {
+        return {
+          entries: input.telemetry ? insertProtectedTurnTelemetry(db, input.telemetry) : [],
+        };
+      } catch (error) {
+        if (!(error instanceof ProtectedTurnTelemetryRejected)) {
+          throw error;
+        }
+        return { entries: [], telemetryRejection: error.reason };
+      }
     },
     { path: database.path },
     { operationLabel: "protected.usage.record" },

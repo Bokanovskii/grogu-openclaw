@@ -209,11 +209,7 @@ void test("offline automation maintenance preserves member ownership, retries, r
     }),
     /five valid cron fields/u,
   );
-  const createdReply = cli(JSON.stringify(create));
-  assert.equal(createdReply.status, 0, createdReply.stderr);
-  const created: Awaited<ReturnType<typeof maintainProtectedAutomations>> = JSON.parse(
-    createdReply.stdout,
-  );
+  const created = await command(create);
   assert.ok("automation" in created && created.automation);
   assert.equal(created.automation.id, automationId);
   assert.equal(created.automation.enabled, false);
@@ -248,11 +244,7 @@ void test("offline automation maintenance preserves member ownership, retries, r
     patch: { enabled: true },
   };
   await assert.rejects(command({ ...patch, patch: { contextAccess: "member" } }), /Supply one/u);
-  const enabledReply = cli(JSON.stringify(patch));
-  assert.equal(enabledReply.status, 0, enabledReply.stderr);
-  const enabled: Awaited<ReturnType<typeof maintainProtectedAutomations>> = JSON.parse(
-    enabledReply.stdout,
-  );
+  const enabled = await command(patch);
   assert.ok("automation" in enabled && enabled.automation);
   assert.equal(enabled.automation.enabled, true);
   assert.equal(enabled.automation.version, "2");
@@ -302,9 +294,9 @@ void test("offline automation maintenance preserves member ownership, retries, r
       retainUncertainCommit: recovery.retainUncertainCommit,
     };
     const reference = { profileId: member.profileId, automationId };
-    const chatId = randomUUID();
     for (let index = 1; index <= 6; index++) {
       const runId = randomUUID();
+      const chatId = randomUUID();
       runIds.push(runId);
       assert.equal(
         (

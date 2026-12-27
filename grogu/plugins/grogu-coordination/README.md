@@ -88,7 +88,7 @@ chat's model: `openclaw_agent_consult`, `session-companion`, `sessions.recover`,
 `session_goal_resume`, `exec_approval_followup`, and `stalled-turn-recovery`.
 
 Core owns some models, and this plugin does not change them: scheduled jobs
-(set on the job and checked by the native policy check), memory flushes, and
+(set on the job), memory flushes, and
 heartbeats when a heartbeat model is configured. Plugin subagent runs carry no
 input source, so the plugin that starts them must pass the model itself.
 

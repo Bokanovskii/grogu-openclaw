@@ -254,7 +254,6 @@ jobs:
         if: matrix.shard == 'tests'
         run: >-
           pnpm test test/scripts/grogu-upstream.test.ts test/scripts/grogu-upstream-pr.test.ts
-          test/scripts/grogu-bootstrap.test.ts test/scripts/grogu-policy.test.ts
           test/scripts/grogu-research-topics.test.ts
           test/scripts/grogu-research-delivery.test.ts test/scripts/grogu-test-shard.test.ts
           test/grogu-coordination.test.ts

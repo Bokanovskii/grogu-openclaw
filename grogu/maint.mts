@@ -1,10 +1,5 @@
 #!/usr/bin/env node
 import { Command } from "commander";
-import {
-  bootstrapGroguRuntimeConfig,
-  reconcileManagedJobs,
-  reconcileWorkerTriggers,
-} from "./bootstrap.js";
 import { stageGroguCompactionConfig } from "./compaction-config.js";
 import {
   createPrivateArtifactDirectory,
@@ -14,7 +9,6 @@ import {
   stageNativeRestore,
 } from "./operator.js";
 import { bootstrapGroguPlugins } from "./plugins.js";
-import { checkLivePolicy } from "./policy.js";
 import { buildRelease, verifyRelease } from "./release.js";
 import { withGroguStorageLock } from "./storage-artifacts.js";
 import { bootstrapGroguStorage, cleanupGroguStorage } from "./storage.js";
@@ -68,26 +62,6 @@ program
   });
 
 program
-  .command("bootstrap")
-  .description("Reconcile native jobs, storage policy, and Grogu runtime defaults")
-  .option(
-    "--apply",
-    "Apply native policy and runtime configuration; the Gateway may restart",
-    false,
-  )
-  .action(async (options: { apply: boolean }) => {
-    const selected = profile();
-    const jobs = await reconcileManagedJobs(selected, options.apply);
-    const storage = await bootstrapGroguStorage(selected, options.apply);
-    // Apply restart-requiring configuration after the remaining bootstrap calls.
-    const runtimeConfig = await bootstrapGroguRuntimeConfig(selected, options.apply);
-    console.log(JSON.stringify({ jobs, storage, runtimeConfig }));
-    if (storage.backups.deferred.length > 0) {
-      process.exitCode = 1;
-    }
-  });
-
-program
   .command("storage-bootstrap")
   .description("Disable scheduled backups and install model-free cleanup every five minutes")
   .option("--apply", "Apply the small-disk storage policy", false)
@@ -130,16 +104,6 @@ program
   });
 
 program
-  .command("workers-bootstrap")
-  .description(
-    "Preview deterministic private-source trigger installation; no model request or live write by default",
-  )
-  .option("--apply", "Apply revision-checked trigger changes after review", false)
-  .action(async (options: { apply: boolean }) => {
-    console.log(JSON.stringify(await reconcileWorkerTriggers(profile(), options.apply)));
-  });
-
-program
   .command("upstream-check")
   .description(
     "Read the designated stable upstream release; never mutate production or invoke a model",
@@ -162,17 +126,6 @@ program
     );
     await callNative(selected, "health", {}, directory);
     console.log(JSON.stringify({ serviceReadCheck: "passed", privateReceipts: directory }));
-  });
-
-program
-  .command("policy-check")
-  .description("Read native config and jobs; fail if automatic routing or channel queueing drifted")
-  .action(async () => {
-    const result = await checkLivePolicy(profile());
-    console.log(JSON.stringify(result));
-    if (!result.passed) {
-      process.exitCode = 1;
-    }
   });
 
 program

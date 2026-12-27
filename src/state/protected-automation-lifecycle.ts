@@ -546,19 +546,9 @@ export function prepareProtectedAutomationLifecycle(
           command,
           chat,
           row.trigger === "scheduled" &&
-            pending?.version === String(row.definition_revision) &&
-            pending.atMs === row.scheduled_at_ms &&
-            (pending.immediateRetry === true ||
-              // Older hosts stored release retries as ordinary fallback checks.
-              (pending.reason === "fallback" &&
-                rows.some(
-                  (previous) =>
-                    previous.status === "failed" &&
-                    previous.error_code === "interrupted" &&
-                    previous.sequence < row.sequence &&
-                    previous.definition_revision === row.definition_revision &&
-                    previous.finished_at_ms === row.scheduled_at_ms,
-                ))),
+            pending?.immediateRetry === true &&
+            pending.version === String(row.definition_revision) &&
+            pending.atMs === row.scheduled_at_ms,
         );
         if (check) {
           write.check = check;

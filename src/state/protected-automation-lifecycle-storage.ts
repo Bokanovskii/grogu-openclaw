@@ -75,7 +75,7 @@ export function hasPendingManualReleaseRetry(
     latest.trigger === "manual" &&
     latest.status === "failed" &&
     latest.error_code === "interrupted" &&
-    check.reason === "fallback" &&
+    check.immediateRetry === true &&
     check.version === String(latest.definition_revision) &&
     check.atMs === latest.finished_at_ms &&
     check.atMs > (chat?.last_scheduled_at_ms ?? 0),

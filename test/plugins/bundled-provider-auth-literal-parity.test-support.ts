@@ -19,11 +19,8 @@ const SENTINEL_API_KEY = "parity-sentinel-api-key";
 // so provider-entry and provider-api-key-auth owner tests already prove the
 // same literal projection. Runtime probes remain for custom/explicit auth.
 const MANIFEST_DERIVED_PLUGIN_IDS = new Set([
-  "baseten",
   "byteplus",
-  "cerebras",
   "clawrouter",
-  "cohere",
   "deepseek",
   "featherless",
   "fireworks",
@@ -32,7 +29,6 @@ const MANIFEST_DERIVED_PLUGIN_IDS = new Set([
   "huggingface",
   "kilocode",
   "kimi",
-  "longcat",
   "meta",
   "mistral",
   "novita",
@@ -53,7 +49,7 @@ const MANIFEST_DERIVED_PLUGIN_IDS = new Set([
 const OWNER_TESTED_PLUGIN_IDS = new Set(["github-copilot"]);
 // These factories share credential literals across regions; the null-key probe
 // returns before regional configuration. Distinct literal tuples still get probes.
-const SHARED_LITERAL_FACTORIES = new Set(["minimax", "stepfun", "xiaomi", "zai"]);
+const SHARED_LITERAL_FACTORIES = new Set(["minimax", "xiaomi", "zai"]);
 
 type ParityCase = {
   pluginId: string;

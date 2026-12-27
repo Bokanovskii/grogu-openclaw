@@ -25,8 +25,7 @@ and [Grogu coordination](plugins/grogu-coordination/README.md).
 | Secrets                             | native OpenClaw secret refs only                | never   |
 | State, sessions, temporary receipts | OpenClaw state dir and the private recovery dir | never   |
 
-Only `grogu-ci.yml` runs. Some tests still read archived OpenClaw workflow
-definitions under `.github/upstream-workflows/`.
+Only `grogu-ci.yml` runs. The repository does not carry the upstream workflow definitions.
 Focused pull requests need `pnpm check:changed` and targeted tests for the
 touched contract. Use full `pnpm check` for broad changes: dependencies, the
 toolchain, shared config or tooling, or changes in several areas. Run one

@@ -69,10 +69,6 @@ export const pluginRegistrationContractCases = {
     imageGenerationProviderIds: ["google"],
     videoGenerationProviderIds: ["google"],
   },
-  gradium: {
-    pluginId: "gradium",
-    speechProviderIds: ["gradium"],
-  },
   groq: {
     pluginId: "groq",
     mediaUnderstandingProviderIds: ["groq"],
@@ -193,10 +189,6 @@ export const pluginRegistrationContractCases = {
   runway: {
     pluginId: "runway",
     videoGenerationProviderIds: ["runway"],
-  },
-  senseaudio: {
-    pluginId: "senseaudio",
-    mediaUnderstandingProviderIds: ["senseaudio"],
   },
   tavily: {
     pluginId: "tavily",

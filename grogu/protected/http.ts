@@ -666,6 +666,7 @@ type ProtectedTurnCompletion = {
   outcome: "complete" | "failed" | "interrupted";
   errorCode: string | null;
   failureReason?: NonNullable<ProtectedTurnDiagnostics["issue"]>["reason"];
+  failedBeforeWork?: true;
   providerFailure?: ProtectedProviderFailure;
   responseId: string | null;
 };
@@ -720,6 +721,9 @@ const requestFieldError = (error: ProtectedError) => {
   const original = error instanceof ProtectedTurnAdmissionError ? error.original : error;
   return original instanceof ProtectedRequestFieldError ? original : undefined;
 };
+const isRetryableAutomationFailure = ({ status, code }: ProtectedError) =>
+  ![400, 401, 403, 404, 412, 422, 507].includes(status) &&
+  !["storage_unavailable", "automation_unavailable"].includes(code);
 function noContent() {
   return new Response(null, { status: 204, headers: commonHeaders });
 }
@@ -3942,7 +3946,13 @@ export function createProtectedHttp(options: {
     operation,
     refusalReason,
     errorClass,
-  }: ProtectedWorkerStartFailure) => ({ operation, refusalReason, errorClass });
+    ...detail
+  }: ProtectedWorkerStartFailure) => ({
+    operation,
+    refusalReason,
+    errorClass,
+    ...("controlPhase" in detail && { controlPhase: detail.controlPhase }),
+  });
   const recordTurnTrace = ({
     traceId,
     automationRun,
@@ -5628,12 +5638,14 @@ export function createProtectedHttp(options: {
             }
           };
           let workerStartFailure: ProtectedWorkerStartFailure | undefined;
+          let failedBeforeWork: true | undefined;
           let nativeWorkerFailure: NativeWorkerFailureCodes | undefined;
           let providerFailure: ProtectedTurnCompletion["providerFailure"];
           let nativeIssue: ProtectedTurnIssue | undefined;
           let nativeModelSelected = false;
           let nativeSdkFailure: RetainedSdkFailure | undefined;
           let cleanupFailure: ReturnType<typeof workerCleanupFailure>;
+          let workspaceOpenDiagnostic: string | undefined;
           const sdkIdentityFailures: ProtectedSdkIdentityFailure[] = [];
           let degradedIssue: ProtectedTurnIssue | undefined;
           let browserPreparationFailure: ProtectedTurnDiagnostics["browserPreparationFailure"];
@@ -6648,7 +6660,10 @@ export function createProtectedHttp(options: {
             } catch (capacityError) {
               failure = capacityError;
             }
-            workerStartFailure = signal.aborted ? undefined : nativeWorkerStartFailure(failure);
+            workerStartFailure = signal.aborted
+              ? undefined
+              : nativeWorkerStartFailure(error, { step: timing.workerStartOperation() });
+            const workerStageIssue = signal.aborted ? undefined : nativeWorkerStartFailure(failure);
             cleanupFailure = signal.aborted ? undefined : workerCleanupFailure(error);
             const primary =
               failure instanceof MemberWorkerRetirementError ? failure.primary : failure;
@@ -6660,18 +6675,22 @@ export function createProtectedHttp(options: {
             const filesystemOutage =
               (primary instanceof MemberWorkerFailure &&
                 primary.reason === "filesystem-unavailable") ||
-              workerStartFailure?.refusalReason === "filesystem-unavailable";
+              workerStageIssue?.refusalReason === "filesystem-unavailable";
             const filesystemMessage =
               "Chat is temporarily unavailable because its worker disk needs maintenance. Your saved chats and files are still available.";
-            const workspaceDiskIO =
-              workerStartFailure?.operation === "workspace.open" &&
-              workerStartFailure.refusalReason === "workspace-open-failed" &&
-              workerStartFailure.workspaceOpenDiagnostic.endsWith(":errno-5");
+            workspaceOpenDiagnostic =
+              workerStageIssue?.operation === "workspace.open" &&
+              workerStageIssue.refusalReason === "workspace-open-failed" &&
+              "workspaceOpenDiagnostic" in workerStageIssue &&
+              typeof workerStageIssue.workspaceOpenDiagnostic === "string"
+                ? workerStageIssue.workspaceOpenDiagnostic
+                : undefined;
+            const workspaceDiskIO = workspaceOpenDiagnostic?.endsWith(":errno-5");
             const workspaceStartMessage = filesystemOutage
               ? filesystemMessage
               : workspaceDiskIO
                 ? "Grogu could not open the workspace because of a disk error. The worker is restarting. Try again in a minute."
-                : workerStartFailure?.operation === "native.exchange"
+                : workerStageIssue?.operation === "native.exchange"
                   ? "Grogu's workspace opened, but its chat worker did not become ready. Try again."
                   : "Grogu could not start its workspace for your reply. Try again.";
             const workerIssue = filesystemOutage
@@ -6691,7 +6710,7 @@ export function createProtectedHttp(options: {
                   : undefined;
             const issue = signal.aborted
               ? new ProtectedError(409, "interrupted", "The turn was interrupted.")
-              : workerStartFailure
+              : workerStageIssue
                 ? new ProtectedError(
                     503,
                     filesystemOutage ? "script_unavailable" : "script_worker_failed",
@@ -6707,15 +6726,25 @@ export function createProtectedHttp(options: {
                       )
                     : publicError(failure)));
             errorCode = issue.code;
-            const terminal = workerStartFailure
+            if (
+              !signal.aborted &&
+              !cleanupFailure &&
+              isRetryableAutomationFailure(issue) &&
+              !modelRequests.length &&
+              !timing.toolCalls.snapshot() &&
+              timing.turnTiming("failed", false).provider_start_host_ms === null
+            ) {
+              failedBeforeWork = true;
+            }
+            const terminal = workerStageIssue
               ? {
                   phase: "worker" as const,
                   reason:
-                    workerStartFailure.refusalReason === "capacity" ||
-                    workerStartFailure.refusalReason === "not-ready" ||
+                    workerStageIssue.refusalReason === "capacity" ||
+                    workerStageIssue.refusalReason === "not-ready" ||
                     filesystemOutage
                       ? ("worker_unavailable" as const)
-                      : workerStartFailure.errorClass === "worker_refusal"
+                      : workerStageIssue.errorClass === "worker_refusal"
                         ? ("worker_error" as const)
                         : ("worker_died" as const),
                   summary: workspaceStartMessage,
@@ -6850,11 +6879,6 @@ export function createProtectedHttp(options: {
                 );
               }
             }
-            const workspaceOpenDiagnostic =
-              workerStartFailure?.operation === "workspace.open" &&
-              workerStartFailure.refusalReason === "workspace-open-failed"
-                ? workerStartFailure.workspaceOpenDiagnostic
-                : undefined;
             if (outcome === "failed" && diagnostics?.issue?.phase === "worker") {
               workerHealth?.recordTurn(
                 workspaceOpenDiagnostic?.endsWith(":errno-5") ? "worker-disk-io" : "worker-failed",
@@ -7018,12 +7042,14 @@ export function createProtectedHttp(options: {
               chatId: id,
               responseId,
               errorCode,
-              errorDiagnostic: workerStartFailure
-                ? serializeProtectedWorkerStartFailure(workerStartFailure)
-                : (errorDiagnostic ??
-                  (gmailProof.search || gmailProof.readThreadRef
-                    ? `gmail-proof:${JSON.stringify(gmailProof)}`
-                    : undefined)),
+              errorDiagnostic:
+                workerStartFailure &&
+                (workerStartFailure.errorClass !== "unclassified" || !errorDiagnostic)
+                  ? serializeProtectedWorkerStartFailure(workerStartFailure)
+                  : (errorDiagnostic ??
+                    (gmailProof.search || gmailProof.readThreadRef
+                      ? `gmail-proof:${JSON.stringify(gmailProof)}`
+                      : undefined)),
               diagnostics,
               toolCalls: timing.toolCalls.snapshot(),
               reasoningSummaryChars,
@@ -7158,6 +7184,9 @@ export function createProtectedHttp(options: {
             outcome,
             errorCode,
             responseId,
+            ...(outcome === "failed" &&
+              failedBeforeWork &&
+              !sourceWriteUncertain && { failedBeforeWork }),
             ...(outcome === "failed" &&
               diagnostics?.issue && { failureReason: diagnostics.issue.reason }),
             ...(outcome === "failed" && providerFailure && { providerFailure }),
@@ -9590,7 +9619,9 @@ export function createProtectedHttp(options: {
         let runChatId: string | null = null;
         let completedTurn = false;
         let failureReason: ProtectedTurnCompletion["failureReason"];
+        let failedBeforeWork: ProtectedTurnCompletion["failedBeforeWork"];
         let providerFailure: ProtectedTurnCompletion["providerFailure"];
+        let scheduledReadAdmitted = false;
         let scheduledReadFailure:
           | { code: ProtectedScheduledPersonalReadFailure; assertCurrent(): void }
           | undefined;
@@ -9773,6 +9804,7 @@ export function createProtectedHttp(options: {
           finishCreation = undefined;
           const runScheduledRead = "runScheduledRead" in start ? start.runScheduledRead : undefined;
           if (typeof runScheduledRead === "function") {
+            scheduledReadAdmitted = true;
             if (isDeepStrictEqual(automationOperator, member)) {
               const outcome = await runScheduledRead();
               if (outcome === "private-consumed") {
@@ -9807,6 +9839,7 @@ export function createProtectedHttp(options: {
               throw releaseInterruption;
             }
             failureReason = turn.failureReason;
+            failedBeforeWork = turn.failedBeforeWork;
             providerFailure = turn.providerFailure;
             throw new ProtectedError(500, turn.errorCode ?? "turn_failed", "The run failed.");
           }
@@ -10054,7 +10087,16 @@ export function createProtectedHttp(options: {
                     (failureReason ?? turnErrorIssue(issue, "worker", error).reason) ===
                       "worker_unavailable"
                   ? ("minimum" as const)
-                  : undefined
+                  : trigger === "scheduled" &&
+                      !scheduledReadAdmitted &&
+                      (failedBeforeWork ||
+                        !invokedTurn ||
+                        error instanceof ProtectedTurnAdmissionError) &&
+                      isRetryableAutomationFailure(issue) &&
+                      !automationStorageRecovery.status().admissionClosed &&
+                      !hasSqliteWorkerOutcomeUnknown(error)
+                    ? ("before-work" as const)
+                    : undefined
               : undefined;
           const command = {
             kind: "finish" as const,

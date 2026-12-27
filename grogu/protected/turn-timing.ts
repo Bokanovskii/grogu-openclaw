@@ -26,6 +26,7 @@ import { isMessagesWindowFailureCode } from "./main-connector-tools/contract.js"
 import {
   maxNativeSparkyRequestToolLists,
   nativeSdkTurnOrderLimit,
+  workerStartupOperation,
   type NativeGithubSearchTimeout,
   type NativeSdkTiming,
   type NativeSdkTurnOrder,
@@ -757,6 +758,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       },
     },
     elapsedMs: () => entryOffset(performance.now()),
+    workerStartOperation: () => workerStartupOperation((mark) => marks[mark] !== undefined),
     mark: (phase: Phase, modelOutputAttempt?: number) => {
       const now = performance.now();
       if (phase !== "firstProviderOutputMs" || modelOutputAttempt !== undefined) {

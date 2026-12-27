@@ -32,6 +32,9 @@ import { createProtectedMemberMemory } from "./member-memory.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import {
   MemberWorkerConnectionLost,
+  MemberWorkerControlTimeout,
+  MemberWorkerFailure,
+  MemberWorkerTransportFailure,
   type MemberWorkerRequest,
   type NativeSessionEvent,
   type NativeSessionFrame,
@@ -480,6 +483,8 @@ async function prepareNativeTurns(
   let scheduledMessagesRead = false;
   let scheduledResearchTurn: string | undefined;
   let sawIsolatedTurn = false;
+  let failIsolatedAfterSend = false;
+  let disconnectBeforeWorkspaceDispatch = false;
   let activeResearchPass = false;
   let firstBatchTopic: { id: string; revision: number } | undefined;
   let secondBatchExpiry: number | undefined;
@@ -678,6 +683,9 @@ async function prepareNativeTurns(
     control: {
       async exchange(request, assertCurrent, signal, onDispatch) {
         assertCurrent();
+        if (request.op === "workspace.open" && disconnectBeforeWorkspaceDispatch) {
+          throw new MemberWorkerConnectionLost("Synthetic workspace disconnect.");
+        }
         onDispatch?.();
         const base = {
           version: request.version,
@@ -2121,6 +2129,9 @@ async function prepareNativeTurns(
                 );
                 if (memberTurn || isolatedTurn) {
                   sawIsolatedTurn ||= isolatedTurn;
+                  if (isolatedTurn && failIsolatedAfterSend) {
+                    throw new MemberWorkerConnectionLost("Synthetic failure after model dispatch.");
+                  }
                   return {
                     ...base,
                     admitted: true,
@@ -3371,6 +3382,91 @@ async function prepareNativeTurns(
       } finally {
         failure = undefined;
         workspaceOpenAttempts = undefined;
+      }
+      for (const [error, refusalReason, errorClass, code, message, controlPhase] of [
+        [
+          new MemberWorkerTransportFailure(
+            "workspace.open",
+            "endpoint-socket-custody",
+            "Synthetic private transport detail.",
+          ),
+          "endpoint-socket-custody",
+          "transport_refusal",
+          "script_transport_unavailable",
+          "Synthetic private transport detail.",
+          undefined,
+        ],
+        [
+          new MemberWorkerConnectionLost("Synthetic disconnect."),
+          "connection-lost",
+          "control_disconnected",
+          "script_worker_failed",
+          "Grogu's chat worker disconnected before your reply finished. Try again.",
+          undefined,
+        ],
+        [
+          new MemberWorkerControlTimeout("connect"),
+          "control-timeout",
+          "control_timeout",
+          "operation_failed",
+          "The operation failed. Retry deliberately.",
+          "connect",
+        ],
+        [
+          new MemberWorkerFailure("not-ready", "workspace.open"),
+          "not-ready",
+          "worker_refusal",
+          "script_unavailable",
+          "Grogu's chat worker is not ready yet. Try again.",
+          undefined,
+        ],
+        [
+          new Error("Synthetic unclassified failure."),
+          "unknown",
+          "unclassified",
+          "operation_failed",
+          "The operation failed. Retry deliberately.",
+          undefined,
+        ],
+      ] as const) {
+        workspaceOpenError = error;
+        const startupRequestId = randomUUID();
+        try {
+          const response = await call("admin", `/chats/${chat.id}/turns`, {
+            method: "POST",
+            headers,
+            body: {
+              provider: "github-copilot",
+              model: copilotModel,
+              account: "server",
+              text: "Synthetic workspace startup failure.",
+              requestId: startupRequestId,
+            },
+          });
+          const lastLine = (await response.text()).trim().split("\n").at(-1);
+          assert.ok(lastLine);
+          const terminal = JSON.parse(lastLine);
+          assert.equal(terminal.type, "error");
+          assert.equal(terminal.code, code);
+          assert.equal(terminal.message, message);
+          const health = await ok(
+            await call("admin", `/admin/health?requestId=${startupRequestId}`),
+          );
+          const diagnostic = health.events.find(
+            (event: { type: string }) => event.type === "turn.diagnostics",
+          );
+          assert.deepEqual(diagnostic?.facts.worker_start, {
+            operation: "workspace.open",
+            refusalReason,
+            errorClass,
+            ...(controlPhase && { controlPhase }),
+          });
+          assert.ok(
+            !health.events.some((event: { type: string }) => event.type === "model.request"),
+          );
+        } finally {
+          workspaceOpenError = undefined;
+        }
       }
       return;
     }
@@ -4992,6 +5088,39 @@ async function prepareNativeTurns(
     assert.equal(sawIsolatedTurn, true);
     assert.equal(claimedJobs.size, beforeAutomationClaims, "Scheduled runs never claim a spare.");
     assert.deepEqual(parityLanes, new Set(["owner", "guest", "isolated"]));
+    const nextIsolated = () => {
+      const job = scheduled.get(`protected-automation:${isolated.id}`);
+      assert.ok(job && "atMs" in job);
+      return job;
+    };
+    const lastIsolated = async () =>
+      (await ok(await call("admin", `/automations/${isolated.id}/run-history`, {}))).runs[0];
+    for (const retrySucceeds of [true, false]) {
+      const occurrence = nextIsolated();
+      disconnectBeforeWorkspaceDispatch = true;
+      await occurrence.run();
+      const failed = await lastIsolated();
+      assert.equal(failed.errorCode, "turn_failed");
+      const retry = nextIsolated();
+      assert.equal(retry.atMs, failed.finishedAtMs + 1);
+      if (retrySucceeds) {
+        disconnectBeforeWorkspaceDispatch = false;
+      }
+      await retry.run();
+      disconnectBeforeWorkspaceDispatch = false;
+      assert.equal((await lastIsolated()).status, retrySucceeds ? "succeeded" : "failed");
+      assert.ok(nextIsolated().atMs - retry.atMs >= 60_000, "Do not queue a third attempt.");
+    }
+    const dispatched = nextIsolated();
+    failIsolatedAfterSend = true;
+    await dispatched.run();
+    failIsolatedAfterSend = false;
+    assert.equal((await lastIsolated()).status, "failed");
+    assert.ok(
+      nextIsolated().atMs - dispatched.atMs >= 3_600_000,
+      "Do not retry after model dispatch.",
+    );
+    failure = undefined;
     const cutoffRun = scheduled.get(`protected-automation:${automation.id}`);
     assert.ok(cutoffRun && "atMs" in cutoffRun);
     const toolsBeforeCutoff = settledToolResults;
@@ -5207,6 +5336,25 @@ async function prepareNativeTurns(
       afterToolDiagnostics[0]?.attempts[0]?.issue?.summary,
       "Sparky stayed unavailable for one minute.",
     );
+    const failedAfterTool = scheduled.get(`protected-automation:${automation.id}`);
+    assert.ok(failedAfterTool && "atMs" in failedAfterTool);
+    const toolsBeforeFailure = settledToolResults;
+    simulateAutomationOutage = "after-tool";
+    settledSparkyFailure = 502;
+    failSettledContinuation = "sdk";
+    await failedAfterTool.run();
+    simulateAutomationOutage = undefined;
+    settledSparkyFailure = undefined;
+    failSettledContinuation = undefined;
+    failure = undefined;
+    const { runs: failedAfterToolRuns } = await ok(
+      await call("admin", `/automations/${automation.id}/run-history`, {}),
+    );
+    assert.equal(failedAfterToolRuns[0]?.status, "failed");
+    assert.equal(settledToolResults, toolsBeforeFailure + 1);
+    const nextAfterTool = scheduled.get(`protected-automation:${automation.id}`);
+    assert.ok(nextAfterTool && "atMs" in nextAfterTool);
+    assert.ok(nextAfterTool.atMs - failedAfterTool.atMs >= 3_600_000);
     const { chat: researchSide } = await ok(
       await call("admin", `/chats/${chat.id}/side`, {
         method: "POST",
@@ -5284,7 +5432,18 @@ async function prepareNativeTurns(
     await patchResearch(pausedVersion, true);
     const researchRun = scheduled.get(`protected-automation:${researchId}`);
     assert.ok(researchRun && "atMs" in researchRun);
+    workspaceOpenError = new MemberWorkerFailure("not-ready", "workspace.open");
     await researchRun.run();
+    workspaceOpenError = undefined;
+    failure = undefined;
+    const { runs: unavailableResearch } = await ok(
+      await call("admin", `/automations/${researchId}/run-history`, {}),
+    );
+    assert.equal(unavailableResearch[0]?.status, "failed");
+    const researchRetry = scheduled.get(`protected-automation:${researchId}`);
+    assert.ok(researchRetry && "atMs" in researchRetry);
+    assert.equal(researchRetry.atMs, unavailableResearch[0].finishedAtMs + 60_000);
+    await researchRetry.run();
     assert.ifError(failure);
     if (!sawManagedResearchTurn) {
       const { runs } = await ok(await call("admin", `/automations/${researchId}/run-history`, {}));

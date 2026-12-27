@@ -19,6 +19,7 @@ export type ProtectedAutomationCheckDecision = {
   atMs: number;
   reason: NonNullable<ProtectedAutomationRecord["nextCheckReason"]>;
   consecutiveFailures: number;
+  immediateRetry?: true;
 };
 
 export type ProtectedAutomationCheckColumns = {
@@ -28,7 +29,7 @@ export type ProtectedAutomationCheckColumns = {
   pacing_failures: number | null;
 };
 
-const reasonCodes = { model: 1, fallback: 2, backoff: 3 } as const;
+const reasonCodes = { model: 1, fallback: 2, backoff: 3, immediateRetry: 4 } as const;
 
 export function carryProtectedAutomationCheck(
   db: DatabaseSync,
@@ -49,7 +50,9 @@ export function carryProtectedAutomationCheck(
       .set({ pacing_revision: nextRevision })
       .where("automation_id", "=", input.automationId)
       .where("profile_id", "=", input.profileId)
-      .where("pacing_revision", "=", input.expectedRevision),
+      .where("pacing_revision", "=", input.expectedRevision)
+      // A pending retry belongs to the old definition, unlike an ordinary check.
+      .where("pacing_reason", "!=", reasonCodes.immediateRetry),
   );
 }
 
@@ -73,7 +76,7 @@ export function readProtectedAutomationCheck(
       ? "model"
       : code === reasonCodes.backoff
         ? "backoff"
-        : code === reasonCodes.fallback
+        : code === reasonCodes.fallback || code === reasonCodes.immediateRetry
           ? "fallback"
           : undefined;
   if (
@@ -91,7 +94,13 @@ export function readProtectedAutomationCheck(
   ) {
     throw new Error("Stored protected automation pacing cursor is invalid.");
   }
-  return { version: String(revision), atMs: time, reason, consecutiveFailures: failures };
+  return {
+    version: String(revision),
+    atMs: time,
+    reason,
+    consecutiveFailures: failures,
+    ...(code === reasonCodes.immediateRetry && { immediateRetry: true }),
+  };
 }
 
 export function protectedAutomationCheckColumns(
@@ -100,7 +109,7 @@ export function protectedAutomationCheckColumns(
   return {
     pacing_revision: Number(check.version),
     pacing_next_at_ms: check.atMs,
-    pacing_reason: reasonCodes[check.reason],
+    pacing_reason: check.immediateRetry ? reasonCodes.immediateRetry : reasonCodes[check.reason],
     pacing_failures: check.consecutiveFailures,
   };
 }
@@ -110,22 +119,33 @@ export function resolveFinishedAutomationCheck(
   revision: number,
   command: Extract<ProtectedAutomationLifecycleCommand, { kind: "finish" }>,
   chat?: ProtectedAutomationCheckColumns,
+  retryConsumed = false,
 ): ProtectedAutomationCheckDecision | undefined {
+  const retry = command.outcome.status === "failed" && command.outcome.retry;
+  const immediate = !retryConsumed && (retry === "before-work" || retry === "after-release");
+  // Keep the fresh retry distinct from a failed attempt on the same clock tick.
+  const soon = command.now + Number(retry === "before-work");
   if (!definition?.pacing || definition.schedule.kind !== "every") {
-    // An interrupted scheduled run reruns once; its next scheduled time is unchanged.
-    return command.outcome.status === "failed" && command.outcome.retry === "after-release"
-      ? { version: String(revision), atMs: command.now, reason: "fallback", consecutiveFailures: 0 }
+    return immediate
+      ? {
+          version: String(revision),
+          atMs: soon,
+          reason: "fallback",
+          consecutiveFailures: 0,
+          immediateRetry: true,
+        }
       : undefined;
   }
   const version = String(revision);
   const previous = readProtectedAutomationCheck(chat);
   const consecutiveFailures = previous?.version === version ? previous.consecutiveFailures : 0;
-  if (command.outcome.status === "failed" && command.outcome.retry) {
+  if (immediate || retry === "minimum") {
     return {
       version,
-      atMs: command.now + (command.outcome.retry === "minimum" ? definition.pacing.minMs : 0),
+      atMs: retry === "minimum" ? command.now + definition.pacing.minMs : soon,
       reason: "fallback",
       consecutiveFailures,
+      ...(immediate && { immediateRetry: true }),
     };
   }
   return resolveProtectedAutomationCheck(

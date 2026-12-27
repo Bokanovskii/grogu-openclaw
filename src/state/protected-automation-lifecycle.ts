@@ -41,7 +41,10 @@ import {
   commitProtectedAutomationMethodVersion,
   planProtectedAutomationRunMethod,
 } from "./protected-automation-method-versions.js";
-import { resolveFinishedAutomationCheck } from "./protected-automation-pacing.js";
+import {
+  readProtectedAutomationCheck,
+  resolveFinishedAutomationCheck,
+} from "./protected-automation-pacing.js";
 import { admitResults, protectedAutomationResultNotifies } from "./protected-automation-results.js";
 import type { ProtectedAutomationResultStorageEntry } from "./protected-automation-results.types.js";
 import {
@@ -536,11 +539,26 @@ export function prepareProtectedAutomationLifecycle(
             outcome.errorCode,
           ))
       ) {
+        const pending = readProtectedAutomationCheck(chat);
         const check = resolveFinishedAutomationCheck(
           automation.definition,
           row.definition_revision,
           command,
           chat,
+          row.trigger === "scheduled" &&
+            pending?.version === String(row.definition_revision) &&
+            pending.atMs === row.scheduled_at_ms &&
+            (pending.immediateRetry === true ||
+              // Older hosts stored release retries as ordinary fallback checks.
+              (pending.reason === "fallback" &&
+                rows.some(
+                  (previous) =>
+                    previous.status === "failed" &&
+                    previous.error_code === "interrupted" &&
+                    previous.sequence < row.sequence &&
+                    previous.definition_revision === row.definition_revision &&
+                    previous.finished_at_ms === row.scheduled_at_ms,
+                ))),
         );
         if (check) {
           write.check = check;

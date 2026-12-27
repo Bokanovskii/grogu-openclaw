@@ -188,9 +188,29 @@ export const ProtectedWorkerAdmissionTerminationSchema = node({
   signal: Type.Optional(Type.Integer({ minimum: 1, maximum: 127 })),
   stderr: Type.Optional(Type.Union([Type.Literal("runtime-failed"), Type.Literal("unclassified")])),
 });
-const startupOperation = Type.Union([
+export const WorkerStartupOperationSchema = Type.Union([
+  Type.Literal("control.reserve"),
+  Type.Literal("readiness"),
+  Type.Literal("readiness.native"),
+  Type.Literal("readiness.nativeJournal"),
+  Type.Literal("workspace.open"),
   Type.Literal("native.start"),
   Type.Literal("native.exchange"),
+]);
+export type WorkerStartupOperation = Static<typeof WorkerStartupOperationSchema>;
+export const WorkerStartupControlPhaseSchema = Type.Union([
+  Type.Literal("connect"),
+  Type.Literal("write"),
+  Type.Literal("reply"),
+  Type.Literal("admission"),
+]);
+export const WorkerStartupTransportReasonSchema = Type.Union([
+  Type.Literal("service-identity"),
+  Type.Literal("endpoint-directory-custody"),
+  Type.Literal("endpoint-socket-custody"),
+  Type.Literal("endpoint-custody-timeout"),
+  Type.Literal("endpoint-changed"),
+  Type.Literal("request-size"),
 ]);
 // Report-reader evidence, separate from the member-facing issue schema.
 export const protectedWorkerStartFailureSchema = Type.Union([
@@ -223,25 +243,30 @@ export const protectedWorkerStartFailureSchema = Type.Union([
     ...ProtectedWorkerAdmissionTerminationSchema.properties,
   }),
   node({
-    operation: startupOperation,
+    operation: WorkerStartupOperationSchema,
     refusalReason: ProtectedWorkerRefusalSchema,
     errorClass: Type.Literal("worker_refusal"),
   }),
   node({
-    operation: startupOperation,
+    operation: WorkerStartupOperationSchema,
     refusalReason: Type.Literal("connection-lost"),
     errorClass: Type.Literal("control_disconnected"),
   }),
   node({
-    operation: Type.Literal("native.exchange"),
+    operation: WorkerStartupOperationSchema,
     refusalReason: Type.Literal("control-timeout"),
     errorClass: Type.Literal("control_timeout"),
-    controlPhase: Type.Union([
-      Type.Literal("connect"),
-      Type.Literal("write"),
-      Type.Literal("reply"),
-      Type.Literal("admission"),
-    ]),
+    controlPhase: WorkerStartupControlPhaseSchema,
+  }),
+  node({
+    operation: WorkerStartupOperationSchema,
+    refusalReason: WorkerStartupTransportReasonSchema,
+    errorClass: Type.Literal("transport_refusal"),
+  }),
+  node({
+    operation: WorkerStartupOperationSchema,
+    refusalReason: Type.Literal("unknown"),
+    errorClass: Type.Literal("unclassified"),
   }),
 ]);
 export type ProtectedWorkerStartFailure = Static<typeof protectedWorkerStartFailureSchema>;

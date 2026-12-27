@@ -7,6 +7,9 @@ import {
   ProtectedToolFailureEvidenceSchema,
   ProtectedTurnIssueSchema,
   ProtectedToolValidationRuleSchema,
+  WorkerStartupControlPhaseSchema,
+  WorkerStartupOperationSchema,
+  WorkerStartupTransportReasonSchema,
   WorkspaceOpenDiagnosticSchema,
   protectedWorkerStartFailureSchema,
   type ProtectedSdkIdentityFailure,
@@ -174,15 +177,21 @@ export type TurnTimingFacts = z.infer<typeof turnTimingFacts>;
 
 const workerStartCodes = Type.Union(
   protectedWorkerStartFailureSchema.anyOf.map((variant) =>
-    Type.Pick(variant, ["operation", "refusalReason", "errorClass"], {
-      additionalProperties: false,
-    }),
+    Type.Object(
+      {
+        ...Type.Pick(variant, ["operation", "refusalReason", "errorClass"]).properties,
+        controlPhase: Type.Optional(WorkerStartupControlPhaseSchema),
+      },
+      { additionalProperties: false },
+    ),
   ),
 );
 type WorkerStartCodes = Pick<
   ProtectedWorkerStartFailure,
   "operation" | "refusalReason" | "errorClass"
->;
+> & {
+  controlPhase?: Static<typeof WorkerStartupControlPhaseSchema>;
+};
 const sdkIdentityCodes = Type.Union(
   ProtectedSdkIdentityFailureSchema.anyOf.map((variant) =>
     Type.Pick(variant, ["kind", "bodyCode", "httpStatus"], { additionalProperties: false }),
@@ -336,7 +345,11 @@ export const telemetryEvent = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     ...eventIdentity,
-    type: z.literal("turn.diagnostics").describe("Additional bounded failure evidence for a turn."),
+    type: z
+      .literal("turn.diagnostics")
+      .describe(
+        `Additional bounded failure evidence for a turn. worker_start and warm_worker_start name the startup stage by operation (${WorkerStartupOperationSchema.anyOf.map((op) => op.const).join(", ")}) and refusalReason (unknown when unclassified). Transport refusals include ${WorkerStartupTransportReasonSchema.anyOf.map((reason) => reason.const).join(", ")}. Control timeouts include controlPhase (${WorkerStartupControlPhaseSchema.anyOf.map((phase) => phase.const).join(", ")}).`,
+      ),
     schema_version: z.literal(1),
     phase: issuePhase.nullable(),
     reason: issueReason.nullable(),

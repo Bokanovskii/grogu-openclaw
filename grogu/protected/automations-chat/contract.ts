@@ -125,10 +125,20 @@ export function automationProposalValidationParameters(value: unknown) {
 }
 
 function proposalParameters(model: TSchema) {
+  const fields = AutomationsChatProposalPatchSchema.properties;
   return node({
     ...automationProposalEnvelope,
     fields: node({
-      ...AutomationsChatProposalPatchSchema.properties,
+      ...fields,
+      instructions: Object.assign(Value.Clone(fields.instructions), {
+        description: "What to watch and report, not lookup steps.",
+      }),
+      howToCheck: Object.assign(Value.Clone(fields.howToCheck), {
+        description: "Known sources and steps. Omit if unknown.",
+      }),
+      schedule: Object.assign(Value.Clone(fields.schedule), {
+        description: "For cron, use America/Los_Angeles, the supported time zone.",
+      }),
       contextAccess: automationCreateFields.contextAccess,
       model: Type.Optional(model),
       // The native worker allows 16 JSON containers. Flatten the nullable object

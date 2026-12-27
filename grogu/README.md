@@ -160,7 +160,7 @@ delivery and lifecycle owners no longer reference them. These policies do not
 delete durable research topics or sources.
 
 For old protected `web_fetch` spill files, use the
-[protected cleanup procedure](protected/legacy-imports.md#remove-legacy-web_fetch-spill-files).
+[protected cleanup procedure](protected/legacy-fetch-cleanup.md#remove-legacy-web_fetch-spill-files).
 
 Grogu must not retain backups. Updates and standalone Doctor runs with an
 admitted `GROGU_PROFILE_FILE` skip optional full-state copies for manual recovery.

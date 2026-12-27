@@ -27,7 +27,6 @@ Run a continuous, current-`main` OpenClaw product campaign. Treat a reviewer fin
    - `$openclaw-repair-sweep` for bug acceptance and duplicate handling.
    - `$openclaw-testing` for actual test and CI selection.
    - `$openclaw-qa-testing` for QA Lab, scenario catalogs, and real provider lanes.
-   - `$control-ui-e2e` for browser and Control UI proof.
    - `$crabbox` for remote, Docker, packaged, cross-platform, and live proof.
    - `$autoreview` for fresh independent review before publishing or landing.
    - `$openclaw-pr-maintainer` for authorized maintainer-side GitHub actions.

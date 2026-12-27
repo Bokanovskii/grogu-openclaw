@@ -41,9 +41,8 @@ For specialized proof, load only the selected route:
   the recorded candidate or Tooling SHA.
 - Plugin release matrix: [`$release-openclaw-plugin-testing`](../release-openclaw-plugin-testing/SKILL.md).
 - New or changed Docker lanes: [`$openclaw-docker-e2e-authoring`](../openclaw-docker-e2e-authoring/SKILL.md).
-- Channel/UI behavior: the relevant channel proof skill or
-  [`$control-ui-e2e`](../control-ui-e2e/SKILL.md); mock-Gateway boundary proof is
-  valid when it covers the changed path. State concrete live-proof gaps.
+- Channel behavior: use the relevant channel proof skill. Mock-Gateway proof
+  is valid when it covers the changed boundary. State concrete live-proof gaps.
 
 ## Source And State Boundaries
 

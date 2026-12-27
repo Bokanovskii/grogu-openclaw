@@ -57,7 +57,7 @@ new directory taxonomy.
   package verification, and publishing helpers.
 - `docker-*`, `test-docker-*`, and `test-live-*-docker.sh`: Docker E2E planning,
   rerun, timing, and live/package lane helpers.
-- `gh-read*`, `label-*`, `sync-labels.ts`, and PR helpers: GitHub read,
+- `gh-read*`, `label-*`, and PR helpers: GitHub read,
   labeling, and maintainer workflow support.
 - `generate-*`, `write-*`, `copy-*`, and `sync-*`: generated docs, metadata,
   package surfaces, and build artifact support.

@@ -272,6 +272,7 @@ class Ledger {
     checkerId,
     linkedOnly,
     includeInactive,
+    dueAtMs,
   }: LedgerOperations["memberCheckTopics"]["input"]) {
     const r = this.records;
     let topics = r.query
@@ -288,7 +289,23 @@ class Ledger {
           .rows
       : executeSqliteQuerySync(
           r.db,
-          topics.select("brief").where("checkerId", "=", checkerId).orderBy("id"),
+          (dueAtMs === undefined
+            ? topics
+            : topics
+                .select("nextDueAtMs")
+                .select((eb) => eb("id", "in", r.eligible(dueAtMs).select("id")).as("due"))
+                .orderBy((eb) =>
+                  eb
+                    .case()
+                    .when("expiresAtMs", "<=", dueAtMs)
+                    .then(eb.ref("expiresAtMs"))
+                    .else(eb.fn.coalesce("nextDueAtMs", "waitingSinceMs"))
+                    .end(),
+                )
+          )
+            .select("brief")
+            .where("checkerId", "=", checkerId)
+            .orderBy("id"),
         ).rows;
   }
 

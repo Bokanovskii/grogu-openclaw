@@ -728,8 +728,11 @@ export type LedgerDatabase = {
 };
 export type LedgerOperations = {
   memberCheckTopics: {
-    input: { checkerId?: string; linkedOnly?: true; includeInactive?: true };
-    output: Pick<Topic, "id" | "title" | "brief" | "revision" | "checkerId" | "createdAtMs">[];
+    input: { checkerId?: string; linkedOnly?: true; includeInactive?: true; dueAtMs?: number };
+    output: (Pick<Topic, "id" | "title" | "brief" | "revision" | "checkerId" | "createdAtMs"> & {
+      due?: boolean;
+      nextDueAtMs?: number | null;
+    })[];
   };
   hostSetCheckTopics: {
     input: {
@@ -1276,7 +1279,7 @@ const memberResultDescription =
   "Read the topic and stage permitted posts before complete. Pass only id and reason; the host uses the read revision and saves the reason in History. ";
 
 export const memberToolDescription =
-  "Find and maintain Research topics. You can update a matching topic with new facts. Do not guess or write if nothing changed. " +
+  "Find and maintain Research topics. Update a matching topic only with new facts. Do not guess. " +
   memberEditingDescription +
   "Look up goals before adding. Merge only duplicates: read both, pass sourceId to remove, and one updates item for the topic to keep. Its changes must include title and a brief preserving older facts. " +
   "Use link_session only for the current chat. Scheduled runs cannot add links. " +

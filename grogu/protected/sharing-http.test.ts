@@ -4071,15 +4071,42 @@ void test("scheduled check prompt identifies linked topics whose briefs do not f
   assert.equal(large.overflow, true);
   assert.ok(large.text.length < 21_000);
   assert.match(large.text, /research_topics list/u);
+
+  const due = Array.from({ length: 132 }, (_, index) => ({
+    id: `due-${index}`,
+    title: "x".repeat(240),
+    revision: 1,
+    brief,
+    due: true,
+  }));
+  const first = checkedTopicPrompt(due, (text) => text, 0);
+  assert.ok(first.overflow);
+  assert.ok(first.text.length < 21_000);
+  const second = checkedTopicPrompt(
+    due.map((topic, index) => ({ ...topic, due: index >= first.revisions.length })),
+    (text) => text,
+    1,
+  );
+  assert.equal(second.overflow, false);
+  assert.deepEqual(
+    [...first.revisions, ...second.revisions].map(([id]) => id),
+    due.map(({ id }) => id),
+  );
 });
 
 void test("scheduled topic ownership survives a failed check and returns to Research on pause or delete", async (t) => {
   const factory = memberResearchFactory();
   const topicId = "synthetic-check-topic";
+  const olderId = "z-synthetic-oldest-topic";
+  const futureId = "synthetic-future-topic";
+  const seededAt = Date.now();
+  const futureDue = seededAt + 12 * 86_400_000;
   const brief = "Verify whether the synthetic depot is ready.";
   let checkedPrompt: string | undefined;
   let recordedDue: string[] | undefined;
   let recordCheck = false;
+  let checkerStep: "fail" | "report" | "record" = "fail";
+  let checkedAgainAt: number | undefined;
   const {
     app,
     call,
@@ -4104,9 +4131,51 @@ void test("scheduled topic ownership survives a failed check and returns to Rese
           brief,
           completionRule: "The depot is ready.",
         });
+        await tool.execute("add-future-topic", {
+          action: "add",
+          id: futureId,
+          title: "Synthetic future check",
+          completionRule: "The date is confirmed.",
+          workState: "monitoring",
+          monitoringReason: "Check when the new date is due.",
+          nextDueAtMs: futureDue,
+        });
+        await tool.execute("add-older-topic", {
+          action: "add",
+          id: olderId,
+          title: "Synthetic oldest check",
+          completionRule: "Its permit is issued.",
+          workState: "monitoring",
+          monitoringReason: "Check whether the permit is issued.",
+          nextDueAtMs: seededAt - 60_000,
+        });
       } else if (turn.input.text.startsWith("Automation: Synthetic checker")) {
         checkedPrompt = turn.input.text;
-        throw new ProtectedError(502, "synthetic_check_failure", "Synthetic check failed.");
+        if (checkerStep === "fail") {
+          throw new ProtectedError(502, "synthetic_check_failure", "Synthetic check failed.");
+        }
+        if (checkerStep === "record") {
+          checkedAgainAt = Date.now() + 2 * 86_400_000;
+          await tool.execute("finish-assigned-checks", {
+            action: "record_check",
+            operationId: "finish-assigned-checks",
+            updates: [
+              {
+                id: olderId,
+                expectedRevision: 1,
+                observation: "No permit was issued.",
+                nextDueAtMs: checkedAgainAt + 86_400_000,
+              },
+              {
+                id: topicId,
+                expectedRevision: 1,
+                observation: "The depot published its opening date.",
+                newInformation: true,
+                nextDueAtMs: checkedAgainAt,
+              },
+            ],
+          });
+        }
       } else if (turn.input.text.startsWith("Automation: Research")) {
         const result = await tool.execute("due-topics", { action: "due" });
         assert.ok(isRecord(result.details) && Array.isArray(result.details.topics));
@@ -4118,6 +4187,7 @@ void test("scheduled topic ownership survives a failed check and returns to Rese
           assert.ok(isRecord(dueTopic) && typeof dueTopic.revision === "number");
           const check = await tool.execute("record-depot-check", {
             action: "record_check",
+            operationId: "record-depot-check",
             id: topicId,
             expectedRevision: dueTopic.revision,
             observation: "The depot is not ready.",
@@ -4132,12 +4202,17 @@ void test("scheduled topic ownership survives a failed check and returns to Rese
   const key = `protected-automation:${managedResearchId(profileId("owner"))}`;
   const schedule = GatewayScheduler.prototype.schedule;
   let scheduled: Parameters<GatewayScheduler["schedule"]>[0] | undefined;
+  const checker = new Map<string, Parameters<GatewayScheduler["schedule"]>[0] | undefined>();
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
   t.mock.method(
     GatewayScheduler.prototype,
     "schedule",
     function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (checker.has(input.id)) {
+        checker.set(input.id, input);
+        return { cancel() {}, async stop() {} };
+      }
       if (input.id !== key) {
         return schedule.call(this, input);
       }
@@ -4154,6 +4229,7 @@ void test("scheduled topic ownership survives a failed check and returns to Rese
     whenToNotify: "Never notify",
     model: { provider: "sparky", id: "synthetic" },
     schedule: { kind: "every", everyMs: 86_400_000 },
+    pacing: { minMs: 60_000, maxMs: 86_400_000 },
     topicIds: [topicId],
   };
   const setter = ResearchLedger.prototype.setCheckTopics;
@@ -4174,15 +4250,23 @@ void test("scheduled topic ownership survives a failed check and returns to Rese
   assert.equal(create.topicLinkError.code, "storage_full");
   assert.deepEqual(create.automation.topics, []);
   const checkerId = create.automation.id;
+  const checkerKey = `protected-automation:${checkerId}`;
+  checker.set(checkerKey, undefined);
   const route = `/automations/${checkerId}`;
   const patch = async (body: object, version: string) =>
     invoked(route, { method: "PATCH", body, headers: { "if-match": version } });
   interrupt = false;
-  const linked = await ok(await patch({ topicIds: [topicId] }, create.automation.version));
-  assert.deepEqual(linked.automation.topics, [{ id: topicId, title: "Synthetic depot check" }]);
+  const linked = await ok(
+    await patch({ topicIds: [topicId, futureId, olderId] }, create.automation.version),
+  );
+  assert.deepEqual(linked.automation.topics, [
+    { id: topicId, title: "Synthetic depot check" },
+    { id: futureId, title: "Synthetic future check" },
+    { id: olderId, title: "Synthetic oldest check" },
+  ]);
   const enabled = await ok(await patch({ enabled: true }, linked.automation.version));
-  const detail = async () =>
-    (await ok(await invoked(`/research/topics/${topicId}?lane=member`))).topic;
+  const detail = async (id = topicId) =>
+    (await ok(await invoked(`/research/topics/${id}?lane=member`))).topic;
   assert.equal((await detail()).checkedBy.id, checkerId);
   const conflict = await invoked("/automations", {
     method: "POST",
@@ -4210,6 +4294,52 @@ void test("scheduled topic ownership survives a failed check and returns to Rese
   const first = await run(checkerId);
   await waitForTelemetry(stateDir, first.runId);
   assert.match(checkedPrompt ?? "", /Verify whether the synthetic depot is ready/u);
+  assert.ok(checkedPrompt?.includes(futureId), "Run now should show all assigned topics.");
+  const runScheduledChecker = async () => {
+    const wake = checker.get(checkerKey);
+    assert.ok(wake && "atMs" in wake);
+    now = Math.max(now, wake.atMs);
+    await wake.run();
+  };
+  const depotBefore = await detail();
+  const olderBefore = await detail(olderId);
+  await runScheduledChecker();
+  assert.match(checkedPrompt ?? "", /Verify whether the synthetic depot is ready/u);
+  const pacedPrompt = checkedPrompt ?? "";
+  assert.ok(pacedPrompt.includes(olderId));
+  assert.ok(pacedPrompt.indexOf(olderId) < pacedPrompt.indexOf(topicId));
+  assert.ok(!pacedPrompt.includes(futureId), "A paced run should omit future topic details.");
+  assert.ok(pacedPrompt.includes(new Date(futureDue).toISOString()));
+  assert.equal((await detail()).lastCheckedAtMs, depotBefore.lastCheckedAtMs);
+  assert.equal((await detail(olderId)).nextDueAtMs, olderBefore.nextDueAtMs);
+
+  checkerStep = "report";
+  await runScheduledChecker();
+  assert.equal(
+    (await detail()).lastCheckedAtMs,
+    depotBefore.lastCheckedAtMs,
+    "A reply is not a check.",
+  );
+  assert.equal((await detail(olderId)).nextDueAtMs, olderBefore.nextDueAtMs);
+
+  checkerStep = "record";
+  await runScheduledChecker();
+  assert.ok(checkedAgainAt);
+  const noChange = await detail(olderId);
+  assert.equal(noChange.serviceCount, olderBefore.serviceCount + 1);
+  assert.equal(noChange.nextDueAtMs, checkedAgainAt + 86_400_000);
+  assert.equal(noChange.lastCheckedAtMs, now);
+  const finding = await detail();
+  assert.equal(finding.serviceCount, depotBefore.serviceCount + 1);
+  assert.equal(finding.nextDueAtMs, checkedAgainAt);
+  assert.equal(finding.lastCheckedAtMs, now);
+  checkerStep = "report";
+  await runScheduledChecker();
+  assert.ok(!checkedPrompt?.includes(topicId));
+  assert.ok(!checkedPrompt?.includes(olderId));
+  assert.equal((await detail()).nextDueAtMs, checkedAgainAt);
+  assert.equal((await detail(olderId)).nextDueAtMs, checkedAgainAt + 86_400_000);
+  now = checkedAgainAt;
   assert.equal((await detail()).checkedBy.enabled, true);
   const dueIds = async () => {
     recordedDue = undefined;

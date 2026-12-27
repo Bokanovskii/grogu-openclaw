@@ -69,6 +69,9 @@ same pull request and remove the old rule.
   A topic has one routine checker: its enabled scheduled check, or Research
   when it has none. Chats and automations can still add evidence, merge, and
   close topics. Research can close topics past their deadlines.
+  A paced run starts with its oldest due topics and records checks it completes,
+  even without a finding. The next due time is a hint, not a deadline. Fixed
+  and manual runs can see all assigned topics.
 - A post covers one topic.
 
 ## Files and pages

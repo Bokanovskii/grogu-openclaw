@@ -98,18 +98,16 @@ progress marker. `GET /automations` lists both with `managed: true`.
 Members may pause either one and change its model, thinking, context size, or
 quiet hours. They may also run Personal Connections now. Other definition changes,
 deletion, and publication return 409 `research_managed`.
-Before admitting a scheduled Research run, the host checks the existing fair due
-queue in each lane. Empty queues call no model and create no run or result.
-For paced Research, the host saves the next check so a restart does not repeat
-the empty check. The host also records the skip in its log.
-Research uses [model-chosen checks](automation-scheduling.md#scheduling-and-lifecycle-controls) with
-`pacing: { minMs: 60000, maxMs: 1200000 }`. Each scheduled pass can propose its
-next check with `next_check`. Without a proposal, and after an empty queue, the
-next check uses the 20-minute fallback interval. The fallback must fit between
-the limits, so it cannot remain 30 minutes. Reconciliation moves an existing
-Research definition to this host-owned cadence with one versioned definition
-patch. The patch keeps the member's pause and model settings. While a Research
-run is active, the update waits for the next reconciliation.
+The host checks the existing fair due queue every minute. An empty queue calls
+no model, creates no run or result, and writes no schedule or skip log. A run
+that records a check or closes a topic checks the queue again after one minute.
+A successful run with no saved progress waits 20 minutes; failures retain their
+existing backoff. Research does not get `next_check`; it chooses when each topic
+needs another look. Other paced automations can still use
+[model-chosen checks](automation-scheduling.md#scheduling-and-lifecycle-controls).
+Reconciliation applies the cadence to existing Research definitions without
+changing the member's pause or model settings. If a run is active, the update
+waits for the next reconciliation.
 Pause and resume use the existing `PATCH /automations/:id` with `{enabled}` and
 `If-Match: version`, including while a Research run is active; that run finishes
 and keeps its version. The client then rereads `/research`. Reconciliation preserves

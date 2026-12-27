@@ -95,7 +95,7 @@ export type ResearchMemberBinding = {
   observedRevisions?: ReadonlyMap<string, number>;
   ledger: ResearchLedger;
   checkRunId?: string;
-  onTopicUpdated?: () => void;
+  onTopicUpdated?: (checkedOrClosed: boolean) => void;
   producer?: true;
   conversation?: NonNullable<LedgerOperations["request"]["input"]["caller"]>;
   observationSource?: LedgerOperations["request"]["input"]["observationSource"];

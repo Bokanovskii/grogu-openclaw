@@ -178,6 +178,30 @@ void test("bounds proposed delays and backs off failed checks without losing the
   assert.equal(failures, 5);
 });
 
+void test("a restored Research failure backs off, then an empty check returns to one minute", async () => {
+  const minute = 60_000;
+  const time = createGatewaySchedulerClock();
+  const automation = {
+    id: "research",
+    version: "1",
+    schedule: { kind: "every", everyMs: minute },
+    pacing: { minMs: minute, maxMs: 20 * minute },
+    updatedAt: 0,
+  } satisfies ProtectedScheduledAutomation;
+  const runs: number[] = [];
+  const scheduler = createProtectedAutomationScheduler(async (_, atMs) => {
+    runs.push(atMs);
+  }, time.clock);
+  const failure = resolveProtectedAutomationCheck(automation, 0, { status: "failed" }, 2);
+  scheduler.update(automation, failure);
+  await time.advanceTo(5 * minute - 1);
+  assert.deepEqual(runs, []);
+  await time.advanceTo(5 * minute);
+  assert.deepEqual(runs, [5 * minute]);
+  assert.deepEqual(scheduler.nextCheck("research", "1"), { atMs: 6 * minute, reason: "fallback" });
+  await scheduler.stop();
+});
+
 void test("reruns a run interrupted by a release once, for paced and unpaced schedules", async () => {
   const dayMs = 86_400_000;
   const time = createGatewaySchedulerClock(dayMs + 5_000);

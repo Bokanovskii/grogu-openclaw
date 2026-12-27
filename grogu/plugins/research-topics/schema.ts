@@ -860,6 +860,7 @@ export type LedgerOperations = {
       /** The producer automation whose add/update/merge marks the topic as its own. */
       automationId?: string;
       enabledCheckerIds?: readonly string[];
+      includeDueCount?: true;
       overflowCheckerId?: string;
       mainSession?: Pick<SessionRef, "sessionKey" | "sessionId">;
       verifiedReceipt?: CompletionReceipt;

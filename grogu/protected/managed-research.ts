@@ -53,7 +53,6 @@ export const managedResearchInstructions = [
   "Get each selected topic and read its saved fetch steps and observations. Reuse earlier evidence and advance one useful question per topic. Do not query unrelated automation definitions.",
   "For a booking, registration, or purchase, search the member's Gmail before the web and verify the confirmation against the topic's subject, event, and dates.",
   "Record every check, even when nothing changed or a source failed. Keep deadlines tied to when each topic stops being useful. Do not send routine checks to Main. For a useful finding or completed goal, call notification_decision with notify:true before posting to Main.",
-  "Use next_check to request a one-minute delay while useful ready work remains. Otherwise choose the earliest useful recheck within the supported one-to-twenty-minute range. Respect source retry timing; do not poll a topic that is waiting for the member.",
   "Post each useful topic separately, with its ID in topicIds and a stable operationId for each permitted destination.",
   "A staged post is pending source commit, not a delivery receipt. The host delivers after this turn commits.",
   "When evidence satisfies the goal, stage any permitted posts first, then call complete to close the topic. Posts deliver independently.",
@@ -61,9 +60,9 @@ export const managedResearchInstructions = [
 ].join("\n");
 
 export type ManagedResearchCadence = Pick<ProtectedAutomationDraft, "schedule" | "pacing">;
-/** Research chooses its next check within personal Grogu's 1-20 minute range; the fallback must fit the bounds. */
+/** The host checks for due topics each minute and backs off failed runs. */
 export const managedResearchCadence = {
-  schedule: { kind: "every", everyMs: 1_200_000 },
+  schedule: { kind: "every", everyMs: 60_000 },
   pacing: { minMs: 60_000, maxMs: 1_200_000 },
 } satisfies ManagedResearchCadence;
 

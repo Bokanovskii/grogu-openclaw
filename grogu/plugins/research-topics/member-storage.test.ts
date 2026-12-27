@@ -2217,6 +2217,17 @@ describe("encrypted MEMBER research owner", () => {
       ],
     });
     await expect(run({ action: "due", category: "rou" })).resolves.toMatchObject({ topics: [] });
+    await expect(
+      ledger.run(
+        (scope) =>
+          scope.execute({
+            type: "request",
+            input: { request: { action: "due", limit: 1 }, now, includeDueCount: true },
+          }),
+        assertCurrent,
+        false,
+      ),
+    ).resolves.toMatchObject({ topics: [{ id: "round-first" }], dueCount: 2 });
     const check = {
       action: "record_check",
       id: "round-first",

@@ -41,11 +41,7 @@ import {
   commitProtectedAutomationMethodVersion,
   planProtectedAutomationRunMethod,
 } from "./protected-automation-method-versions.js";
-import {
-  readProtectedAutomationCheck,
-  resolveFinishedAutomationCheck,
-  resolveProtectedAutomationCheck,
-} from "./protected-automation-pacing.js";
+import { resolveFinishedAutomationCheck } from "./protected-automation-pacing.js";
 import { admitResults, protectedAutomationResultNotifies } from "./protected-automation-results.js";
 import type { ProtectedAutomationResultStorageEntry } from "./protected-automation-results.types.js";
 import {
@@ -126,17 +122,7 @@ export function prepareProtectedAutomationLifecycle(
   if (!Number.isSafeInteger(entryOverheadBytes) || entryOverheadBytes < 0) {
     throw new Error("Protected automation entry overhead is invalid.");
   }
-  if (command.kind === "skip-empty-check") {
-    timestamp(command.now);
-    timestamp(command.scheduledAtMs);
-    if (command.now < command.scheduledAtMs) {
-      throw new Error("Protected automation cannot skip a check before it is due.");
-    }
-  } else if (
-    command.kind !== "delete" &&
-    command.kind !== "remove" &&
-    command.kind !== "provision"
-  ) {
+  if (command.kind !== "delete" && command.kind !== "remove" && command.kind !== "provision") {
     boundedId(command.runId);
     timestamp(command.now);
   }
@@ -272,36 +258,6 @@ export function prepareProtectedAutomationLifecycle(
       write.replacement = { previous, current: [current] };
     }
     write.retired.push(...charged);
-  } else if (command.kind === "skip-empty-check") {
-    if (chat?.reserved_run_bytes !== capacityBytes) {
-      return { status: "not-provisioned" };
-    }
-    if (
-      automation.definitionRevision !== command.definitionRevision ||
-      automation.definition?.schedule.kind !== "every" ||
-      !automation.definition.pacing
-    ) {
-      return { status: "definition-changed" };
-    }
-    if (!automation.enabled) {
-      return { status: "disabled" };
-    }
-    const version = String(automation.definitionRevision);
-    const previous = readProtectedAutomationCheck(chat);
-    write.check =
-      previous?.version === version && previous.atMs > command.scheduledAtMs
-        ? previous
-        : resolveProtectedAutomationCheck(
-            {
-              version,
-              schedule: automation.definition.schedule,
-              pacing: automation.definition.pacing,
-            },
-            command.now,
-            { status: "succeeded" },
-            0,
-          );
-    return { status: "prepared", write };
   } else if (command.kind === "queue" || command.kind === "refuse") {
     if (chat?.reserved_run_bytes !== capacityBytes) {
       return { status: "not-provisioned" };

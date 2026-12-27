@@ -4098,6 +4098,7 @@ export function createProtectedHttp(options: {
     assignedTopicRevisions?: ProtectedTurn["assignedTopicRevisions"];
     automationTrigger?: ProtectedTurn["automationTrigger"];
     automationState?: AutomationStateBinding;
+    onResearchProgress?: () => void;
     proposeNextCheck?: (delayMs: number) => void;
     decideNotification?: (notify: boolean) => void;
     pendingAutomationReply?: NonNullable<ProtectedTurn["pendingAutomationReply"]>;
@@ -4921,8 +4922,11 @@ export function createProtectedHttp(options: {
               }),
             ...(context.assignedTopicOverflow && { overflowCheckerId: context.automationId }),
             ...(context.automationRunId && {
-              onTopicUpdated: () => {
+              onTopicUpdated: (checkedOrClosed) => {
                 updatedResearchTopic = true;
+                if (checkedOrClosed) {
+                  context.onResearchProgress?.();
+                }
               },
             }),
             observationSource:
@@ -7736,7 +7740,10 @@ export function createProtectedHttp(options: {
               : []),
           ]
         : []),
-      ...(trigger === "scheduled" && definition.pacing && definition.schedule.kind === "every"
+      ...(!managed &&
+      trigger === "scheduled" &&
+      definition.pacing &&
+      definition.schedule.kind === "every"
         ? [
             `Choose when to check again with next_check. The member allows delays from ${definition.pacing.minMs} to ${definition.pacing.maxMs} ms after completion. Without a proposal, the next check is in ${definition.schedule.everyMs} ms.`,
           ]
@@ -7801,7 +7808,7 @@ export function createProtectedHttp(options: {
       method: "POST",
       signal: releaseAutomations.signal,
     });
-    let proposedDelayMs: number | undefined;
+    let proposedDelayMs = managed && trigger === "scheduled" ? definition.pacing?.maxMs : undefined;
     let notify: boolean | undefined;
     let mainPostAdmitted = false;
     let mainPostStaged = false;
@@ -7917,7 +7924,13 @@ export function createProtectedHttp(options: {
         };
       },
       ...(completable ? { completeAutomation } : {}),
-      ...(trigger === "scheduled" && definition.pacing
+      ...(managed &&
+        trigger === "scheduled" && {
+          onResearchProgress: () => {
+            proposedDelayMs = undefined;
+          },
+        }),
+      ...(!managed && trigger === "scheduled" && definition.pacing
         ? {
             proposeNextCheck: (delayMs: number) => {
               proposedDelayMs = delayMs;
@@ -9364,6 +9377,7 @@ export function createProtectedHttp(options: {
     let publication: ReturnType<typeof createAutomationPublicationAuthority>;
     let queuedAtMs: number;
     let admission: { definitionRevision: number; contextAccess: "member" | "isolated" };
+    let dueTopics = 0;
     try {
       assertAdmission();
       memberAuthority = automationAuthority(member);
@@ -9421,43 +9435,12 @@ export function createProtectedHttp(options: {
         if (!researchStorage) {
           throw new ProtectedError(503, "research_unavailable", "Research storage is unavailable.");
         }
-        const hasDueTopics = await researchStorage.hasDueMemberTopics(
+        dueTopics = await researchStorage.countDueMemberTopics(
           { ...memberAuthority.authority, revalidate: memberAuthority.revalidate },
           () => enabledTopicCheckers(memberAuthority.authority),
         );
-        if (!hasDueTopics) {
-          const definition = automation.definition;
-          let nextCheck: ProtectedAutomationCheckDecision | undefined;
-          if (definition.pacing && definition.schedule.kind === "every") {
-            const { lifecycle } = createAutomationPublicationAuthority(memberAuthority);
-            const skipped = await writeProtectedAutomationLifecycle(
-              options.stateDir,
-              {
-                kind: "skip-empty-check",
-                profileId: member.profileId,
-                automationId: automation.id,
-                definitionRevision: automation.definitionRevision,
-                scheduledAtMs,
-                now: Math.max(scheduledAtMs, Date.now()),
-              },
-              {
-                ...lifecycle,
-                assertCurrent: () => {
-                  assertAdmission();
-                  lifecycle.assertCurrent();
-                },
-              },
-            ).finally(reconcileUncertainAutomationStorage);
-            if (skipped.status !== "committed" || !skipped.check) {
-              throw new Error(
-                `Protected Research empty check could not advance (${skipped.status}).`,
-              );
-            }
-            nextCheck = skipped.check;
-          }
-          process.stderr.write("Protected Research skipped an empty eligible queue.\n");
-          record("skipped", "no_due_topics");
-          return { runId: null, completion: Promise.resolve(nextCheck) };
+        if (!dueTopics) {
+          return { runId: null, completion: Promise.resolve(undefined) };
         }
       }
       // Checked after authority, orphan recovery and inbox retry so a skip never strands a result.
@@ -9761,6 +9744,11 @@ export function createProtectedHttp(options: {
             }
           }
           record("running", null, startedAtMs);
+          if (dueTopics > 0) {
+            process.stderr.write(
+              `${JSON.stringify({ event: "research-due-at-start", runId, due: dueTopics })}\n`,
+            );
+          }
           finishCreation();
           finishCreation = undefined;
           const runScheduledRead = "runScheduledRead" in start ? start.runScheduledRead : undefined;

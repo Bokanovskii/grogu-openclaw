@@ -58,9 +58,8 @@ until the tool confirms all required outcomes and permits permanent removal.
 ## Continue at a useful pace
 
 Keep the current question and next step in the topic before ending a pass.
-Propose `next_check` in `1m` while useful ready work remains. When every topic
-awaits a source or owner decision, use the earliest useful delay within the
-native 1-to-20-minute bounds. Native error backoff still applies.
+Save when each topic needs another check. The host looks for eligible topics
+each minute and backs off when a run fails.
 
 Use saved evidence for a useful comparison while a source waits. Save only a
 new conclusion or sharper question. A quiet run is a valid outcome. Continuous

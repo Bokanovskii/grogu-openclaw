@@ -696,6 +696,17 @@ class Ledger {
           db,
           due
             .select(summaryColumns)
+            .$if(evidence.includeDueCount === true, (selection) =>
+              selection.select((eb) =>
+                eb.fn
+                  .count<number>("id")
+                  .filterWhere((count) =>
+                    count.or([count("expiresAtMs", "is", null), count("expiresAtMs", ">", now)]),
+                  )
+                  .over()
+                  .as("dueCount"),
+              ),
+            )
             .orderBy((eb) => eb.case().when("expiresAtMs", "<=", now).then(0).else(1).end())
             .orderBy("serviceCount")
             .orderBy((eb) =>
@@ -712,6 +723,9 @@ class Ledger {
             .orderBy("id")
             .limit(request.limit ?? 10),
         ).rows;
+        if (evidence.includeDueCount) {
+          return { topics, dueCount: topics[0]?.dueCount ?? 0 };
+        }
         return researchReadResult(
           request,
           topics.map((topic) =>

@@ -20,6 +20,7 @@ import { sleepWithAbort } from "../../packages/retry/src/index.js";
 import { isTrustedToolInputError } from "../../src/agents/tool-input-error.js";
 import type { AnyAgentTool } from "../../src/agents/tools/common.js";
 import { derivePromptTokens, makeZeroUsageSnapshot } from "../../src/agents/usage.js";
+import { isAbortError } from "../../src/infra/abort-signal.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { computeUsageTokenTotals } from "../../src/infra/session-cost-usage-pricing.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
@@ -56,7 +57,7 @@ import {
   renderConversationPostContext,
   resultPostRefusals,
 } from "./automation-notification-text.js";
-import { automationReplyFinalization } from "./automation-run-tools.js";
+import { AutomationHostToolsFailed, automationReplyFinalization } from "./automation-run-tools.js";
 import {
   AUTOMATIONS_PROPOSE_TOOL_NAME,
   automationProposalValidationParameters,
@@ -70,6 +71,7 @@ import { ProtectedError, publicError } from "./errors.js";
 import { alcoveFileDefinition, alcoveFileFailureCode } from "./files/contract.js";
 import {
   connectorTopicSelectionProblem,
+  isConnectorHostFault,
   isMessagesWindowFailureCode,
   messagesWindowFailureFields,
 } from "./main-connector-tools/contract.js";
@@ -451,7 +453,7 @@ function describeNativeSendError(error: unknown, hostTool = false) {
             (error instanceof MemberWorkerControlTimeout ||
               (error instanceof DOMException && error.name === "TimeoutError"))
           ? "TimeoutError"
-          : hostTool && error instanceof DOMException && error.name === "AbortError"
+          : hostTool && isAbortError(error)
             ? "AbortError"
             : error instanceof TypeError
               ? "TypeError"
@@ -1654,6 +1656,7 @@ export async function runNativeProtectedTurn(options: {
         operation,
         errorClass,
         ...(postRefusal || researchRefusal ? {} : { code }),
+        exception: { httpStatus: diagnostic.httpStatus },
         ...(failureReason === "unknown" && sourceFrame && { sourceFrame }),
       });
       turn.nativeErrorDiagnostic?.(
@@ -1793,13 +1796,20 @@ export async function runNativeProtectedTurn(options: {
           ? result.details.messagesReadFailure
           : undefined;
       const gmailFailure = projectGmailReadFailure(toolName, result.details);
-      if (gmailFailure) {
+      const connectorHostFault =
+        connectorFailure &&
+        isRecord(result.details) &&
+        isConnectorHostFault(result.details.hostFault)
+          ? result.details.hostFault
+          : undefined;
+      if (connectorHostFault || gmailFailure) {
         toolEvidence?.noteHostFailure(evidenceId, {
           operation: toolName,
           errorClass: "Error",
-          code: gmailFailure.code,
+          code: connectorHostFault ?? gmailFailure?.code,
+          ...(connectorHostFault && { exception: {} }),
         });
-        if (gmailFailure.httpStatus !== undefined) {
+        if (gmailFailure?.httpStatus !== undefined) {
           toolEvidence?.note(evidenceId, { httpStatus: gmailFailure.httpStatus });
         }
       }
@@ -2722,6 +2732,12 @@ export async function runNativeProtectedTurn(options: {
       input.images = undefined;
     }
     input.commitJournal = async (sealed, answer, continuation) => {
+      const toolFailure =
+        turn.automationTrigger && turn.toolCalls?.automationHostToolFailureSummary();
+      if (toolFailure) {
+        await turn.revalidate();
+        throw new AutomationHostToolsFailed(toolFailure);
+      }
       turn.markStep("journalCommitStarted");
       const answering = continuation ? selection : selected;
       await publishSources(projectReplySources(answer, missingPages));

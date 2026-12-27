@@ -4,10 +4,12 @@ import { test, type TestContext } from "node:test";
 import { waitForDiagnosticEventsDrained } from "../../src/infra/diagnostic-events.js";
 import { trackWorkerRequest } from "../../src/infra/worker-request-diagnostics.js";
 import { protectedToolCallLimit } from "../../src/state/protected-tool-telemetry.js";
+import { AutomationHostToolsFailed } from "./automation-run-tools.js";
 import { messagesWindowProblem } from "./main-connector-tools/contract.js";
 import { processLoadNotes } from "./process-load.js";
 import { telemetryEvent } from "./telemetry-contract.js";
 import { projectHostToolResult } from "./tool-outcomes.js";
+import { turnErrorIssue } from "./turn-diagnostics.js";
 import { createProtectedTurnTiming, type ModelRequestFacts } from "./turn-timing.js";
 
 function finishedRecord(
@@ -23,6 +25,91 @@ function finishedRecord(
   timing.finish("complete");
   return JSON.parse(String(lines[0])) as Record<string, unknown>;
 }
+
+test("an automation fails only when every host invocation has a confirmed Alcove fault", () => {
+  type Calls = ReturnType<typeof createProtectedTurnTiming>["toolCalls"];
+  const exception = { errorClass: "Error", reason: "unknown", code: "unexpected_error" } as const;
+  const summarize = (calls: (tools: Calls) => void) => {
+    const { toolCalls } = createProtectedTurnTiming(performance.now());
+    toolCalls.retainForTrace();
+    calls(toolCalls);
+    return toolCalls.automationHostToolFailureSummary();
+  };
+  function record(
+    tools: Calls,
+    id: string,
+    fault?: {
+      errorClass: Parameters<Calls["noteHostFailure"]>[1]["errorClass"];
+      reason: NonNullable<Parameters<Calls["finish"]>[1]["toolFailure"]>["reason"];
+      code: string;
+      httpStatus?: number;
+    },
+  ) {
+    tools.start(id, "search_messages");
+    tools.noteHostInvocation(id, {});
+    if (fault) {
+      tools.noteHostFailure(id, {
+        operation: "search_messages",
+        errorClass: fault.errorClass,
+        code: fault.code,
+        exception: { httpStatus: fault.httpStatus },
+      });
+      tools.note(id, {
+        failure: "tool_error",
+        toolFailure: { stage: "host", errorClass: fault.errorClass, reason: fault.reason },
+      });
+    }
+    // The SDK receives a normal text reply even when the host reports a failure.
+    tools.finish(id, { status: "done" });
+  }
+  const onlyFaults = summarize((tools) => {
+    record(tools, "one", exception);
+    record(tools, "two", exception);
+  });
+  assert.ok(onlyFaults);
+  const failure = new AutomationHostToolsFailed(onlyFaults);
+  assert.equal(failure.code, "turn_failed");
+  assert.deepEqual(turnErrorIssue(failure, "stream"), {
+    phase: "tool",
+    reason: "tool_error",
+    summary: "All tool calls failed inside Alcove.",
+  });
+  assert.equal(
+    summarize((tools) =>
+      record(tools, "closed", {
+        ...exception,
+        reason: "interrupted",
+        code: "async_work_scope_closed",
+      }),
+    ),
+    "All tool calls failed because Alcove closed the run's tool access.",
+  );
+  assert.equal(
+    summarize((tools) => {
+      record(tools, "fault", exception);
+      record(tools, "empty");
+      tools.noteResultOutcome("empty", "empty");
+    }),
+    undefined,
+  );
+  for (const refusal of [
+    { errorClass: "ToolInputError", reason: "invalid_arguments", code: "tool_input_rejected" },
+    { ...exception, httpStatus: 409 },
+    { ...exception, code: "sqlite_outcome_unknown" },
+    { ...exception, code: "artifact_write_unconfirmed" },
+    { ...exception, reason: "interrupted", code: "tool_interrupted" },
+  ] as const) {
+    assert.equal(
+      summarize((tools) => record(tools, "refusal", refusal)),
+      undefined,
+      refusal.code,
+    );
+  }
+  assert.equal(
+    summarize(() => {}),
+    undefined,
+  );
+});
 
 const request = (facts: Partial<ModelRequestFacts>): ModelRequestFacts => ({
   wallDurationMs: null,

@@ -117,6 +117,13 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
           messagesReadFailure: "invalid-arguments",
         };
       }
+      if (name === "search_messages" && "query" in args && args.query === "fixture-host-fault") {
+        return {
+          status: "unavailable",
+          message: "The Messages read failed unexpectedly. Try again.",
+          hostFault: "async_work_scope_closed",
+        };
+      }
       if (name === "search_messages" && "query" in args && args.query === "door code") {
         return {
           status: "ok",
@@ -256,6 +263,15 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   });
   const noMatches = await messages.execute("fixture-no-matches", { query: "no match" });
   assert.equal(projectHostToolResult(messages.name, noMatches.details), "empty");
+  const hostFault = await messages.execute("fixture-host-fault", { query: "fixture-host-fault" });
+  assert.partialDeepStrictEqual(hostFault.details, { hostFault: "async_work_scope_closed" });
+  const hostFaultContent = hostFault.content[0];
+  assert.ok(hostFaultContent?.type === "text");
+  assert.deepEqual(JSON.parse(hostFaultContent.text), {
+    status: "unavailable",
+    message:
+      "The Messages read failed unexpectedly. Try again. Report the unavailable connection, not zero or no matches.",
+  });
   const manifest = loadPluginManifest(packageRoot);
   assert.ok(manifest.ok);
   assert.deepEqual(

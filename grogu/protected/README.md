@@ -7126,6 +7126,12 @@ rules to fill gaps in this matrix.
 
 ### Candidate proof lane
 
+When proving an automation, inspect its tool outcomes and the facts it
+reported. A successful run status does not show that it read useful data.
+To prove a learning change, use an automation with no hand-tuned instructions
+for the task. Run it twice. Make sure that the second run uses the method
+saved by the first.
+
 Keep native qualification separate from the real-account check. Use the
 supervised disposable worker drivers for the candidate. They abort their own
 child if the serving worker's `/healthz` fails. They never operate the installed

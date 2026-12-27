@@ -49,6 +49,9 @@ Chat turns, including setup, offer automation list, read, and proposal tools
 on the first model request. They cannot save, pause, resume, or run an
 automation. Scheduled runs use their separate run-only tools.
 
+If a chat proposal omits the time zone for a calendar schedule, the tool uses
+`America/Los_Angeles`. The review card shows the resolved schedule.
+
 Ordinary and side-chat turns expose
 the member-private `research_topics` tool. Isolated automation
 turns receive no private Research binding, except for

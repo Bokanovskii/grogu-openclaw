@@ -474,6 +474,7 @@ export async function createSharingFixture(
     stateDir?: string;
     maxChatsPerUser?: number;
     maxFileBytes?: number | null;
+    withMemoryReview?: boolean;
     assertStorageHostCurrent?: () => void;
     proxyDisclosures?: Parameters<typeof createProtectedHttp>[0]["proxyDisclosures"];
     probeGuestReadiness?: Parameters<typeof createProtectedHttp>[0]["probeGuestReadiness"];
@@ -503,6 +504,9 @@ export async function createSharingFixture(
   await migrateProtectedSubjects(stateDir, { issuer, subjects: [...allowed] });
   const encryption = createStorageValueEncryption(randomBytes(32));
   const usersRoot = await root(usersDir);
+  const memoryReview = options.withMemoryReview
+    ? (await import("./memory-review.js")).createProtectedMemoryReview()
+    : undefined;
   const storageLimits = { globalBytes: 50_000_000, userBytes: 10_000_000, freeFloorBytes: 1 };
   let canonicalResearchRun: ProtectedTurns["run"] | undefined;
   const httpOptions: Parameters<typeof createProtectedHttp>[0] = {
@@ -522,6 +526,7 @@ export async function createSharingFixture(
     stateDir,
     usersRoot,
     encryption,
+    memoryReview,
     verifyIdentity: async (request) => {
       const subject = request.headers.get("x-test-subject") ?? "";
       if (!allowed.has(subject)) {

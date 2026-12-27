@@ -67,6 +67,7 @@ import {
   removeProtectedAdmission,
 } from "./admission-store.js";
 import {
+  readProtectedApiResponses,
   recordProtectedApiResponse,
   recordProtectedClientFailure,
 } from "./api-response-outcomes.js";
@@ -149,7 +150,7 @@ import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
 const test = shardTests(nodeTest, parseTestShard(process.env.GROGU_TEST_SHARD));
 
 void test("saved file pages follow current chat access and open safe native ranges", async (t) => {
-  const { app, call, ok, errorCode, chats, id } = await createSharingFixture(t);
+  const { app, call, ok, errorCode, chats, id, stateDir } = await createSharingFixture(t);
   const { chat } = await ok(
     await call("owner", "/chats", {
       method: "POST",
@@ -161,12 +162,11 @@ void test("saved file pages follow current chat access and open safe native rang
     member: keyof typeof subjects,
     pathname: string,
     headers: Record<string, string> = {},
-    body?: URLSearchParams,
+    init?: RequestInit,
   ) =>
     app.fetch(
       new Request(`https://alcove.example${pathname}`, {
-        method: body ? "POST" : "GET",
-        body,
+        ...init,
         headers: { "x-test-subject": subjects[member], ...headers },
       }),
     );
@@ -210,18 +210,21 @@ void test("saved file pages follow current chat access and open safe native rang
   const listing = await open("owner", folder);
   assert.equal(listing.status, 200);
   assert.ok((await listing.text()).includes(`href="${page}">demo.html</a>`));
-  for (const [pathname, type] of [
-    [page, "text/html"],
-    [`/files/${svg.id}`, "image/svg+xml"],
+  const navigation = {
+    origin: "https://access.example",
+    "sec-fetch-site": "cross-site",
+    "sec-fetch-mode": "navigate",
+    "sec-fetch-dest": "document",
+  };
+  for (const [pathname, type, origin] of [
+    [page, "text/html", navigation.origin],
+    [`/files/${svg.id}`, "image/svg+xml", "null"],
   ] as const) {
-    const response = await open("owner", pathname, {
-      origin: "null",
-      "sec-fetch-site": "cross-site",
-      "sec-fetch-mode": "navigate",
-      "sec-fetch-dest": "document",
-    });
+    const response = await open("owner", pathname, { ...navigation, origin });
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("content-type"), type);
+    assert.equal(response.headers.get("cross-origin-resource-policy"), "same-origin");
+    assert.equal(response.headers.has("access-control-allow-origin"), false);
     const csp = response.headers.get("content-security-policy") ?? "";
     assert.equal(
       csp,
@@ -230,13 +233,52 @@ void test("saved file pages follow current chat access and open safe native rang
     assert.doesNotMatch(csp, /allow-same-origin/u);
     await response.arrayBuffer();
   }
+  const head = await open("owner", page, navigation, { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.equal(head.body, null);
+  const post = await open("owner", page, navigation, { method: "POST" });
+  assert.equal(post.status, 405);
+  assert.equal(post.headers.get("allow"), "GET, HEAD");
+  await post.body?.cancel();
   const range = await open("owner", `/files/${clip.id}`, { range: "bytes=2-5" });
   assert.equal(range.status, 206);
   assert.equal(range.headers.get("content-type"), "video/mp4");
   assert.equal(range.headers.get("content-range"), "bytes 2-5/10");
   assert.equal(range.headers.get("content-security-policy"), "frame-ancestors 'none'");
   assert.equal(await range.text(), "2345");
-  assert.equal((await open("outsider", page)).status, 404);
+  await mkdir(path.join(stateDir, "logs"));
+  const server = createProtectedServer(
+    "https://alcove.example",
+    app.fetch,
+    undefined,
+    "direct",
+    stateDir,
+  );
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const denied = await fetch(`http://127.0.0.1:${address.port}${page}`, {
+    headers: { ...navigation, "x-test-subject": subjects.outsider },
+  });
+  assert.equal(denied.status, 404);
+  assert.match(denied.headers.get("content-type") ?? "", /^text\/html/u);
+  assert.match(await denied.text(), /<h1>Not found\.<\/h1>/u);
+  await fileLogTransport.flush();
+  const { groups } = await readProtectedApiResponses(stateDir, 0, Date.now());
+  assert.ok(
+    groups.some(
+      ({ route, reason, status }) =>
+        route === "/files/:file" && reason === "not_found" && status === 404,
+    ),
+  );
   for (const oldPath of [`${folder}demo.html`, `${folder}~${html.id}`, `${folder}%2Fdemo.html`]) {
     assert.equal((await open("owner", oldPath)).status, 404);
   }
@@ -293,7 +335,7 @@ void test("saved file pages follow current chat access and open safe native rang
       "owner",
       "/api/protected/v1/chats",
       { ...opaque, "sec-fetch-mode": "navigate" },
-      new URLSearchParams({ title: "Refused" }),
+      { method: "POST", body: new URLSearchParams({ title: "Refused" }) },
     ),
   ]) {
     assert.equal(response.status, 403);

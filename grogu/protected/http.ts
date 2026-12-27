@@ -10245,10 +10245,10 @@ export function createProtectedHttp(options: {
       const pathname = path.startsWith(`${base}/`) ? path.slice(base.length) : "";
       const method = request.method;
       if (filePage && method !== "GET" && method !== "HEAD") {
-        return new Response(null, {
-          status: 405,
-          headers: { ...commonHeaders, allow: "GET, HEAD" },
-        });
+        const response = filePageListing("Open this file with a link.", [], false, 405);
+        response.headers.set("allow", "GET, HEAD");
+        response.headers.set(protectedApiReasonHeader, "method_not_allowed");
+        return response;
       }
       if (
         (pathname === "/widget-sandbox" || pathname === "/widget-measurement") &&
@@ -10271,22 +10271,16 @@ export function createProtectedHttp(options: {
       }
       const origin = request.headers.get("origin");
       const fetchSite = request.headers.get("sec-fetch-site");
-      const fileNavigation =
-        filePage &&
-        method === "GET" &&
-        request.headers.get("sec-fetch-mode") === "navigate" &&
-        request.headers.get("sec-fetch-dest") === "document" &&
-        (origin === null || origin === "null" || origin === options.filesOrigin);
       const gmailCallback = path === PROTECTED_OWNER_GMAIL_CALLBACK_PATH && method === "GET";
       const seatsAeroCallback = path === protectedSeatsAeroCallbackPath && method === "GET";
+      // File pages are read-only. Identity and file access are checked below.
       if (
-        !fileNavigation &&
+        !filePage &&
         ((origin !== null && origin !== options.origin) ||
-          (method !== "GET" && !(filePage && method === "HEAD") && origin !== options.origin) ||
+          (method !== "GET" && origin !== options.origin) ||
           (!gmailCallback &&
             !seatsAeroCallback &&
-            (fetchSite === "cross-site" ||
-              (fetchSite === "same-site" && origin === null && !filePage))))
+            (fetchSite === "cross-site" || (fetchSite === "same-site" && origin === null))))
       ) {
         throw new ProtectedError(
           403,
@@ -17505,6 +17499,19 @@ export function createProtectedHttp(options: {
       return notFound();
     } catch (error) {
       const issue = publicError(error);
+      if (filePage) {
+        const response = filePageListing(
+          issue.message,
+          [],
+          request.method === "HEAD",
+          issue.status,
+        );
+        const reason = protectedApiResponseReason(issue.code);
+        if (reason) {
+          response.headers.set(protectedApiReasonHeader, reason);
+        }
+        return response;
+      }
       logChatWarmFailure(issue.code, issue.status);
       finishReport(issue.code, issue.status);
       if (request.headers.get("content-type")?.startsWith("multipart/form-data")) {

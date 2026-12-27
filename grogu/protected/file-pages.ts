@@ -1,6 +1,7 @@
 import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import { resolveByteResponse } from "../../src/gateway/http-byte-range.js";
 import { escapeHtml } from "../../src/shared/html-escape.js";
+import { protectedApiReasonHeader } from "./api-response-outcomes.js";
 
 export const isFilePage = (path: string) => path.startsWith("/files/");
 
@@ -54,7 +55,7 @@ export function filePageDownload(
     ...(plan.kind === "partial"
       ? { "content-range": `bytes ${plan.range.start}-${plan.range.end}/${file.size}` }
       : plan.kind === "unsatisfiable"
-        ? { "content-range": `bytes */${file.size}` }
+        ? { "content-range": `bytes */${file.size}`, [protectedApiReasonHeader]: "invalid_range" }
         : {}),
   };
   const body =
@@ -68,6 +69,7 @@ export function filePageListing(
   title: string,
   links: readonly { href: string; label: string }[],
   head: boolean,
+  status = 200,
 ) {
   const heading = escapeHtml(title);
   return new Response(
@@ -79,6 +81,7 @@ export function filePageListing(
           )
           .join("")}</ul></html>`,
     {
+      status,
       headers: {
         ...filePageHeaders,
         "content-type": "text/html; charset=utf-8",

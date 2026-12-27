@@ -86,6 +86,34 @@ test("native session replies ignore unknown events without discarding compaction
   );
 });
 
+test("native workspace file refusals carry only a known reason", () => {
+  const request = {
+    version: MEMBER_WORKER_VERSION,
+    op: "native.exchange",
+    requestId: "00000000-0000-4000-8000-000000000003",
+    workspaceId: "00000000-0000-4000-8000-000000000004",
+    jobId: "00000000-0000-4000-8000-000000000005",
+    frame: null,
+  } as const;
+  const { frame: _, ...binding } = request;
+  const refusal = {
+    type: "workspaceFileChunk",
+    turnId: request.jobId,
+    callId: "publish-1",
+    offset: 0,
+    refusal: true,
+  };
+  const parse = (frame: object) =>
+    parseNativeSessionExchange(request, { ...binding, admitted: true, frame }, request.jobId).frame;
+  assert.deepEqual(parse(refusal), refusal);
+  const known = { ...refusal, reason: "file_changed" };
+  assert.deepEqual(parse(known), known);
+  assert.throws(() => parse({ ...refusal, reason: "/work/private-name" }), {
+    reason: "invalid-native-reply",
+    operation: "native.exchange",
+  });
+});
+
 test("journal reads authenticate the response envelope and require exact canonical chunks", () => {
   const chunk = MEMBER_WORKER_CHUNK_BYTES;
   const request = {

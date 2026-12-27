@@ -262,6 +262,26 @@ async function onGeneratedImages(directory, result, publish, signal) {
   };
 }
 
+class WorkspacePublicationRefusal extends Error {
+  constructor(reason) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+function workspacePublicationRefusal(error) {
+  if (error instanceof WorkspacePublicationRefusal) {
+    return error.reason;
+  }
+  if (error?.code === "ENOENT") {
+    return "file_missing";
+  }
+  if (error?.code === "ELOOP" || error?.code === "ENOTDIR") {
+    return "file_linked_or_not_regular";
+  }
+  return "file_unavailable";
+}
+
 async function openWorkspacePublication(directory, path) {
   const parts = typeof path === "string" && path.length <= 1024 ? path.split("/") : [];
   if (
@@ -269,7 +289,7 @@ async function openWorkspacePublication(directory, path) {
     !parts.length ||
     parts.some((part) => !part || part === "." || part === ".." || part.includes("\0"))
   ) {
-    throw new Error("Invalid workspace file path.");
+    throw new WorkspacePublicationRefusal("invalid_path");
   }
   // The worker mounts cwd separately. Pin each directory rather than resolving a path
   // that a concurrent shell command could replace with a symlink before open.
@@ -287,10 +307,11 @@ async function openWorkspacePublication(directory, path) {
     );
     try {
       const initial = await file.stat({ bigint: true });
-      if (!initial.isFile() || initial.nlink !== 1n || initial.size > maxWorkspaceFileBytes) {
-        throw new Error(
-          "Workspace publication requires a regular, single-link file of at most 8 MiB.",
-        );
+      if (!initial.isFile() || initial.nlink !== 1n) {
+        throw new WorkspacePublicationRefusal("file_linked_or_not_regular");
+      }
+      if (initial.size > maxWorkspaceFileBytes) {
+        throw new WorkspacePublicationRefusal("file_too_large");
       }
       const totalBytes = Number(initial.size);
       return {
@@ -306,7 +327,7 @@ async function openWorkspacePublication(directory, path) {
             current.ctimeNs !== initial.ctimeNs ||
             current.nlink !== 1n
           ) {
-            throw new Error("The workspace file changed during publication.");
+            throw new WorkspacePublicationRefusal("file_changed");
           }
           return { totalBytes, data: bytes.toString("base64") };
         },
@@ -1907,6 +1928,7 @@ export async function runNativeCopilotSocket(
           callId: frame.callId,
           offset: frame.offset,
           refusal: true,
+          reason: "call_abandoned",
         });
         continue;
       }
@@ -1941,9 +1963,9 @@ export async function runNativeCopilotSocket(
           if (publication.offset === payload.totalBytes) {
             await closePublication();
           }
-        } catch {
+        } catch (error) {
           await closePublication();
-          payload = { refusal: true };
+          payload = { refusal: true, reason: workspacePublicationRefusal(error) };
         }
         writeFrame(socket, { ...receipt, ...payload });
         continue;

@@ -764,7 +764,21 @@ const nativeEvent = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object(
-    { ...nativeWorkspaceFileChunk, refusal: Type.Literal(true) },
+    {
+      ...nativeWorkspaceFileChunk,
+      refusal: Type.Literal(true),
+      reason: Type.Optional(
+        Type.Union([
+          Type.Literal("call_abandoned"),
+          Type.Literal("invalid_path"),
+          Type.Literal("file_missing"),
+          Type.Literal("file_linked_or_not_regular"),
+          Type.Literal("file_too_large"),
+          Type.Literal("file_changed"),
+          Type.Literal("file_unavailable"),
+        ]),
+      ),
+    },
     { additionalProperties: false },
   ),
   Type.Object(

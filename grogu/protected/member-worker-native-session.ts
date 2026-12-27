@@ -1279,7 +1279,7 @@ export async function openMemberWorkerNativeSession(options: {
                 throw new ProtectedError(
                   422,
                   "workspace_file_unreadable",
-                  "Use an unchanged regular file of at most 8 MiB at a relative path within this workspace. Links are not accepted.",
+                  `${frame.reason ? `${frame.reason}: ` : ""}Use an unchanged regular file of at most 8 MiB at a relative path within this workspace. Links are not accepted.`,
                 );
               }
               const { totalBytes } = frame;

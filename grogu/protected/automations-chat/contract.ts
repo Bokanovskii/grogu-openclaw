@@ -115,7 +115,11 @@ const automationProposalEnvelope = {
 const proposalEnvelopeSchema = node({ ...automationProposalEnvelope, fields: Type.Unknown() });
 const createProposalSchema = node({
   mode: Type.Literal("create"),
-  fields: node({ ...AutomationsChatDraftSchema.properties, schedule: Type.Optional(chatSchedule) }),
+  fields: node({
+    ...AutomationsChatDraftSchema.properties,
+    schedule: Type.Optional(chatSchedule),
+    whenToNotify: Type.Optional(automationCreateFields.whenToNotify),
+  }),
 });
 const editProposalSchema = node({
   mode: Type.Literal("edit"),
@@ -254,11 +258,13 @@ export function isAutomationsChatReadParameters(
 export function parseAutomationProposalParameters(value: unknown) {
   const schema = automationProposalValidationParameters(value);
   if (schema === createProposalSchema && Value.Check(createProposalSchema, value)) {
-    const { schedule, ...fields } = value.fields;
+    const { schedule, whenToNotify, ...fields } = value.fields;
     return {
       mode: value.mode,
       draft: {
         ...fields,
+        whenToNotify:
+          whenToNotify ?? "Only notify when there is a new, useful result. Stay quiet otherwise.",
         schedule: schedule
           ? resolveChatSchedule(schedule)
           : { kind: "every" as const, everyMs: 86_400_000 },

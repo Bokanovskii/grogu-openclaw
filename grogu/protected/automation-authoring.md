@@ -20,10 +20,12 @@ The model proposes changes without saving them. The stream sends an optional
 `automation-proposal` event with a `receipt`; reopening the chat restores the
 card from its `automationProposal` message. The latest proposal is available
 to later turns in that chat so the member can revise it without restating it.
-A new chat proposal requires How to check. If the model omits the schedule,
-the card defaults to a check every 24 hours. The member can change the schedule
-or remove How to check before saving. Edits to saved automations keep fields
-that the model does not change.
+A new chat proposal requires How to check. For a recurring request, the model
+can put assumptions in the card instead of asking about preferences. If it
+omits the schedule, the card defaults to a check every 24 hours. If it omits
+the alert rule, the card asks the automation to notify only for new, useful
+results. The member can change the schedule or remove How to check before
+saving. Edits to saved automations keep fields that the model does not change.
 Save uses `POST /automations` for
 a new paused automation or `PATCH /automations/:id` with the proposed version
 in `If-Match` for an edit. Enabled automations can be edited without pausing.

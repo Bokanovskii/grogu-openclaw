@@ -349,6 +349,7 @@ export async function openSdkLane({ commit, archive }, model) {
           steps.some(
             ({ operation, input }) =>
               operation === "automation.run" ||
+              operation === "automation.seed" ||
               (operation === "topic.seed" && input?.completionRule !== undefined),
           )
         ) {

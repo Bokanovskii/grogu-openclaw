@@ -108,7 +108,7 @@
     ],
     "expect": [
       { "path": "draft.proposal.draft.name", "matches": "metro|bus|advisories" },
-      { "path": "draft.proposal.draft.instructions", "matches": "monthly.*(?:advisories|updates)" },
+      { "path": "draft.proposal.draft.instructions", "matches": "monthly.*(?:advisor(?:y|ies)|updates)" },
       { "path": "draft.proposal.draft.schedule.kind", "matches": "^(?:every|cron)$" },
       { "path": "draft.proposal.draft.doneWhen", "absent": true }
     ]

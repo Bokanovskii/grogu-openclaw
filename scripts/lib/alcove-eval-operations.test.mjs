@@ -1,7 +1,47 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readEvalTurn } from "./alcove-eval-lane.mjs";
+import { queryLiveTelemetry, readEvalTurn } from "./alcove-eval-lane.mjs";
 import { createEvalOperations, evidenceMetrics } from "./alcove-eval-operations.mjs";
+
+test("retries a SQLite open failure without ignoring an active WAL", () => {
+  const sql = "SELECT 1";
+  const openError = Object.assign(new Error("SQLite exited"), {
+    status: 1,
+    stderr: Buffer.from("Parse error near line 1: unable to open database file (14)\n"),
+  });
+  const commands = [];
+  assert.equal(
+    queryLiveTelemetry((command, input) => {
+      assert.equal(input, sql);
+      commands.push(command);
+      if (commands.length === 1) {
+        throw openError;
+      }
+      return '[{"value":1}]';
+    }, sql),
+    '[{"value":1}]',
+  );
+  const [normal, retry] = commands;
+  assert.equal(commands.length, 2);
+  assert.doesNotMatch(normal, /immutable/u);
+  const dbPath = normal.split(" ").at(-1);
+  assert.equal(
+    retry,
+    `if test -e ${dbPath}-wal; then exec ${normal}; else exec /usr/bin/sqlite3 -readonly -json 'file:${dbPath}?mode=ro&immutable=1'; fi`,
+  );
+  const syntaxError = Object.assign(new Error("SQLite exited"), {
+    status: 1,
+    stderr: Buffer.from("Parse error near line 1: near SELECT: syntax error\n"),
+  });
+  assert.throws(
+    () =>
+      queryLiveTelemetry((command) => {
+        assert.equal(command, normal);
+        throw syntaxError;
+      }, sql),
+    (error) => error === syntaxError,
+  );
+});
 
 test("counts provider calls once and distinguishes refusal from failure", () => {
   const request = (observation, input, output) => ({

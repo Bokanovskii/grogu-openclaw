@@ -8,6 +8,8 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const revision = /^[0-9a-f]{40}$/u;
 const selectedProfileResearchFix = "017629624925e21aad06bbf66c46c3b170b6368d";
 const prefix = "/api/protected/v1";
+const telemetryDb = "/Users/groguProtected/state/telemetry/telemetry.sqlite";
+const sqliteRead = "/usr/bin/sqlite3 -readonly -json";
 const telemetry = `
 SELECT e.type, json_object(
   'tool', json_extract(e.facts_json, '$.tool'),
@@ -30,10 +32,26 @@ function ssh(command, input) {
     {
       encoding: "utf8",
       timeout: 15_000,
-      stdio: ["pipe", "pipe", "ignore"],
+      stdio: ["pipe", "pipe", "pipe"],
       input,
     },
   ).trim();
+}
+
+export function queryLiveTelemetry(run, sql) {
+  const read = `${sqliteRead} ${telemetryDb}`;
+  try {
+    return run(read, sql);
+  } catch (error) {
+    if (error.status !== 1 || !/\bunable to open database file \(14\)$/mu.test(error.stderr)) {
+      throw error;
+    }
+  }
+  // An idle WAL database can have no sidecars for SQLite to open read-only.
+  return run(
+    `if test -e ${telemetryDb}-wal; then exec ${read}; else exec ${sqliteRead} 'file:${telemetryDb}?mode=ro&immutable=1'; fi`,
+    sql,
+  );
 }
 
 export function assertSupportedModel(kind, provider) {
@@ -63,10 +81,7 @@ export async function openLiveLane(config) {
   const readMetrics = (requestId) => {
     assert(uuid.test(requestId));
     const sql = telemetry.replaceAll("?1", `'${requestId}'`);
-    const rows = ssh(
-      "/usr/bin/sqlite3 -readonly -json /Users/groguProtected/state/telemetry/telemetry.sqlite",
-      sql,
-    );
+    const rows = queryLiveTelemetry(ssh, sql);
     return rows ? JSON.parse(rows) : [];
   };
   await verify();

@@ -24,6 +24,9 @@ of terms that a chunk must match. Existing chats are not backfilled.
 It ranks matches by query terms found, then by BM25. Search refreshes changed
 chats and opens matching chats for excerpts. It restores an encrypted index
 after restart. Deleting a chat removes it from the index.
+The next search repairs stale postings from the committed journal. Native tool
+telemetry records stale counts, phase durations, and fixed index-write failure
+codes. It does not record query text or excerpts.
 
 Ordinary chats, itineraries, automation instructions, and run details do not
 need memory notes. When a member states a durable fact that can help future

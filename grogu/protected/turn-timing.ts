@@ -40,6 +40,7 @@ import {
   type SparkyRequestOutcomes,
 } from "./reply-repeat-evidence.js";
 import type {
+  ChatSearchFacts,
   MessagesReadFacts,
   MessagesReadPhase,
   TelemetryWrite,
@@ -302,6 +303,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     earlierIdenticalCalls?: number;
     argumentFailure?: ToolArgumentFacts;
     messagesRead?: MessagesReadFacts;
+    chatSearch?: ChatSearchFacts;
     messagesReadPhases?: Partial<
       Record<Exclude<MessagesReadPhase, "messages_sudo_status_ms">, number>
     > & {
@@ -406,6 +408,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         duration_ms: evidence.durationMs,
         earlier_identical_calls: call.earlierIdenticalCalls ?? null,
         ...call.messagesReadPhases,
+        ...(call.chatSearch && { chat_search: call.chatSearch }),
         input_bytes: evidence.inputBytes ?? null,
         output_bytes: evidence.outputBytes ?? null,
         full_output_bytes: evidence.fullOutputBytes ?? null,
@@ -614,6 +617,13 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         const call = calls.get(id);
         if (call) {
           call.messagesRead = { ...call.messagesRead, ...facts };
+          call.written = false;
+        }
+      },
+      noteChatSearch(id: string, facts: ChatSearchFacts) {
+        const call = calls.get(id);
+        if (call) {
+          call.chatSearch = facts;
           call.written = false;
         }
       },

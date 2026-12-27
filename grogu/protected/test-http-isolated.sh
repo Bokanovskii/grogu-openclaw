@@ -83,7 +83,7 @@ for artifact in \
 done
 if [[ ${#missing[@]} -gt 0 ]]; then
   printf 'Missing protected HTTP test build artifact: %s\n' "${missing[@]}" >&2
-  echo "Run pnpm build:plugin-sdk:strict-smoke before this fixture." >&2
+  echo "Run node --import ./scripts/tsx.mjs scripts/build-all.mts alcoveHost before this fixture." >&2
   exit 1
 fi
 

@@ -71,6 +71,7 @@ const tsdownStdio = () => ["ignore", "pipe", "pipe"] satisfies ["ignore", "pipe"
 const TERMINATION_GRACE_MS = 250;
 const POST_FORCE_KILL_WAIT_MS = 250;
 const ROOT_TSDOWN_OUTPUT_ROOTS = ["dist", "dist-runtime"];
+export const ALCOVE_HOST_TSDOWN_CONFIG = "grogu/protected/tsdown.config.ts";
 const PRESERVED_TSDOWN_OUTPUT_FILES = ["dist/cli-startup-metadata.json"];
 const PRESERVE_CLI_STARTUP_METADATA_ENV = "OPENCLAW_PRESERVE_CLI_STARTUP_METADATA";
 const GENERATED_SOURCE_DECLARATION_PATHSPEC = ":(glob)extensions/**/*.d.ts";
@@ -219,7 +220,7 @@ function assertTsdownCleanOutputRoots(params: OutputRootParams = {}) {
   return rootPaths;
 }
 
-export function cleanTsdownOutputRoots(params: OutputRootParams = {}) {
+export function cleanTsdownOutputRoots(params: OutputRootParams & { replaceAll?: boolean } = {}) {
   const pathImpl = params.pathImpl ?? path;
   const cwd = pathImpl.resolve(params.cwd ?? process.cwd());
   const fsImpl = params.fs ?? fs;
@@ -228,6 +229,12 @@ export function cleanTsdownOutputRoots(params: OutputRootParams = {}) {
   // Validate the complete mutation set before traversing protected children or
   // cleaning any earlier root; otherwise a later symlink can leave a partial build.
   const rootPaths = assertTsdownCleanOutputRoots({ cwd, fs: fsImpl, pathImpl, roots });
+  if (params.replaceAll) {
+    for (const rootPath of rootPaths) {
+      fsImpl.rmSync(rootPath, { force: true, recursive: true });
+    }
+    return;
+  }
   const protectedDeclarationPaths =
     env[RUN_NODE_SKIP_DTS_BUILD_ENV] === "1"
       ? listExistingGeneratedDeclarationOutputPaths(cwd, fsImpl, roots)
@@ -1071,7 +1078,11 @@ export function prepareTsdownBuildExecution(
       assertTsdownCleanOutputRoots({ roots });
       pruneUntrackedGeneratedSourceDeclarations();
       pruneStaleRuntimeSymlinks();
-      cleanTsdownOutputRoots({ roots });
+      // A release archive must not inherit UI, app bundles, or declarations from an old build.
+      const config = readForwardedOption(forwardedArgs, ["--config", "-c"]);
+      const replaceAll =
+        config !== undefined && path.resolve(config) === path.resolve(ALCOVE_HOST_TSDOWN_CONFIG);
+      cleanTsdownOutputRoots({ roots, replaceAll });
     });
   cleanup(args);
   return plan;

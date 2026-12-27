@@ -1392,36 +1392,40 @@ describe("resolveTsdownBuildInvocation", () => {
     }
   });
 
-  it("validates every clean root before traversing protected children or mutating output", () =>
-    fixture.run(async () => {
-      const root = createTempDir("tsdown-clean-roots-");
-      const first = writeFixtureFile(root, "dist/keep.js", "keep");
-      const target = path.join(root, "gateway-runtime");
-      const file = writeFixtureFile(target, "chunk-abc123.js", "generated");
-      const metadata = writeFixtureFile(target, "cli-startup-metadata.json", "metadata");
-      const link = path.join(root, "dist-runtime");
-      fs.symlinkSync(target, link, "dir");
-      const reads = vi.spyOn(fs, "readdirSync");
-      try {
-        expect(() =>
-          cleanTsdownOutputRoots({
-            cwd: root,
-            roots: ["dist", "dist-runtime"],
-            env: {
-              OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1",
-              OPENCLAW_PRESERVE_CLI_STARTUP_METADATA: "1",
-            },
-          }),
-        ).toThrow(/symbolic link/u);
-        expect(reads).not.toHaveBeenCalled();
-      } finally {
-        reads.mockRestore();
-      }
-      expect(fs.readlinkSync(link)).toBe(target);
-      expect(fs.readFileSync(first, "utf8")).toBe("keep");
-      expect(fs.readFileSync(file, "utf8")).toBe("generated");
-      expect(fs.readFileSync(metadata, "utf8")).toBe("metadata");
-    }));
+  it.each([false, true])(
+    "validates every clean root before mutation (replaceAll: %s)",
+    (replaceAll) =>
+      fixture.run(async () => {
+        const root = createTempDir("tsdown-clean-roots-");
+        const first = writeFixtureFile(root, "dist/keep.js", "keep");
+        const target = path.join(root, "gateway-runtime");
+        const file = writeFixtureFile(target, "chunk-abc123.js", "generated");
+        const metadata = writeFixtureFile(target, "cli-startup-metadata.json", "metadata");
+        const link = path.join(root, "dist-runtime");
+        fs.symlinkSync(target, link, "dir");
+        const reads = vi.spyOn(fs, "readdirSync");
+        try {
+          expect(() =>
+            cleanTsdownOutputRoots({
+              cwd: root,
+              roots: ["dist", "dist-runtime"],
+              replaceAll,
+              env: {
+                OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1",
+                OPENCLAW_PRESERVE_CLI_STARTUP_METADATA: "1",
+              },
+            }),
+          ).toThrow(/symbolic link/u);
+          expect(reads).not.toHaveBeenCalled();
+        } finally {
+          reads.mockRestore();
+        }
+        expect(fs.readlinkSync(link)).toBe(target);
+        expect(fs.readFileSync(first, "utf8")).toBe("keep");
+        expect(fs.readFileSync(file, "utf8")).toBe("generated");
+        expect(fs.readFileSync(metadata, "utf8")).toBe("metadata");
+      }),
+  );
 
   it("refuses an output root behind an intermediate symlink", () =>
     fixture.run(async () => {

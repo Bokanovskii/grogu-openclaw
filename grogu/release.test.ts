@@ -7,12 +7,11 @@ import { promisify } from "node:util";
 import { useAutoCleanupTempDirTracker } from "../test/helpers/temp-dir.js";
 import type { OperatorProfile } from "./operator.js";
 import { buildRelease } from "./release.js";
-import { cleanupGroguArtifacts, withGroguStorageLock } from "./storage-artifacts.js";
 
 const execute = promisify(execFile);
 const temp = useAutoCleanupTempDirTracker(afterEach);
 
-void test("failed builds retain diagnostics without blocking artifact cleanup", async () => {
+void test("failed release builds retain diagnostics", async () => {
   const root = temp.make("grogu-release-");
   const stateDir = path.join(root, "state");
   const source = path.join(root, "source");
@@ -28,7 +27,6 @@ void test("failed builds retain diagnostics without blocking artifact cleanup", 
     gatewayUrl: "ws://127.0.0.1:18789",
   };
   await mkdir(stateDir, { mode: 0o700 });
-  await writeFile(profile.profileFile, "{}", { mode: 0o600 });
   await execute("git", ["init", "--quiet", source]);
   const gitCommit = [
     "-C",
@@ -81,9 +79,4 @@ void test("failed builds retain diagnostics without blocking artifact cleanup", 
   const failed = path.join(profile.releasesDir, name);
   const output = JSON.parse(await readFile(path.join(failed, "release-build-output.json"), "utf8"));
   assert.equal(output.stdout, diagnostics);
-  const cleaned = await withGroguStorageLock(profile, (assertCurrent) =>
-    cleanupGroguArtifacts(profile, { apply: true, assertCurrent }),
-  );
-  assert.deepEqual(cleaned.removed, [failed]);
-  assert.deepEqual(await readdir(profile.releasesDir), []);
 });

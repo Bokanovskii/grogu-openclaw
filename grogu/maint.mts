@@ -11,7 +11,6 @@ import {
 import { bootstrapGroguPlugins } from "./plugins.js";
 import { buildRelease, verifyRelease } from "./release.js";
 import { withGroguStorageLock } from "./storage-artifacts.js";
-import { bootstrapGroguStorage, cleanupGroguStorage } from "./storage.js";
 import { checkUpstream } from "./upstream.js";
 
 const program = new Command()
@@ -62,35 +61,6 @@ program
   });
 
 program
-  .command("storage-bootstrap")
-  .description("Disable scheduled backups and install model-free cleanup every five minutes")
-  .option("--apply", "Apply the small-disk storage policy", false)
-  .action(async (options: { apply: boolean }) => {
-    const result = await bootstrapGroguStorage(profile(), options.apply);
-    console.log(JSON.stringify(result));
-    if (result.backups.deferred.length > 0) {
-      process.exitCode = 1;
-    }
-  });
-
-program
-  .command("storage-cleanup")
-  .description("Retire completed temporary artifacts; preserve active or unknown recovery")
-  .option("--apply", "Permanently remove eligible temporary artifacts", false)
-  .action(async (options: { apply: boolean }) => {
-    const result = await cleanupGroguStorage(profile(), options.apply);
-    console.log(JSON.stringify(result));
-    if (result.diskSpace.lowSpace) {
-      console.error(
-        `Grogu storage volume has ${result.diskSpace.afterBytes} bytes available after cleanup. Free space is below 20 GB.`,
-      );
-    }
-    if (result.backups.deferred.length > 0 || result.updateCaptures.warnings.length > 0) {
-      process.exitCode = 1;
-    }
-  });
-
-program
   .command("plugins-bootstrap")
   .description("Preview or install the pinned Grogu plugin packages")
   .option("--apply", "Install missing packages and repair approved installations", false)
@@ -132,9 +102,7 @@ program
   .command("backup")
   .description("Retired: Grogu does not create local full backups")
   .action(() => {
-    throw new Error(
-      "Grogu local full backups are disabled. Update recovery copies are temporary; use storage-cleanup to inspect them.",
-    );
+    throw new Error("Grogu local full backups are disabled.");
   });
 
 program

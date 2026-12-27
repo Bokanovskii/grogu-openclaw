@@ -32,7 +32,9 @@ an explicitly requested empty chat.
 Keep the draft, its attachments, and its request ID until the server confirms
 the first message. If the connection drops, read `GET /first-turns/:requestId`
 with the same profile and capability. HTTP 200 returns the normal chat
-response. HTTP 409 `busy` means that creation is in progress. Read again.
+response even while another chat is being created. If the request is still
+being admitted, HTTP 409 returns `delivery_pending`. HTTP 409 `busy` means
+another creation can still block admission. Read again for either result.
 After HTTP 404, retry the same draft with the same request ID. If a repeat
 send returns `turn_already_admitted`, read the chat instead of sending again.
 A later model error does not remove the chat or the accepted message.

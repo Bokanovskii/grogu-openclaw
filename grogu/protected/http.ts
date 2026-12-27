@@ -1566,12 +1566,12 @@ export function createProtectedHttp(options: {
   const deniedProfiles = new Set<string>();
   const retiringProfiles = new Set<string>();
   const retiringAdmissions = new Set<string>();
-  const creating = new Map<string, PromiseWithResolvers<void>>();
+  const creating = new Map<string, PromiseWithResolvers<void> & { requestId?: string }>();
   // Only one first-turn upload can hold parsed files while waiting for chat creation.
   const firstTurnUploads = createPermitPool(1);
-  const beginChatCreation = (profileId: string) => {
+  const beginChatCreation = (profileId: string, requestId?: string) => {
     const settled = Promise.withResolvers<void>();
-    creating.set(profileId, settled);
+    creating.set(profileId, { ...settled, requestId });
     return () => {
       creating.delete(profileId);
       settled.resolve();
@@ -15880,7 +15880,7 @@ export function createProtectedHttp(options: {
           assertCurrent();
           currentCreation = creating.get(profile.id);
         }
-        const finishCreation = beginChatCreation(profile.id);
+        const finishCreation = beginChatCreation(profile.id, firstInput?.requestId);
         let storage;
         let reservedChatId: string | undefined;
         let firstWorkspace: ReturnType<typeof holdFirstWorkspace> | undefined;
@@ -16462,14 +16462,26 @@ export function createProtectedHttp(options: {
       let chatPath = pathname;
       if (recoveryRequest) {
         requireProfile();
-        if (creating.has(profile.id)) {
+        // A missed read can race the creation that was active when the lookup started.
+        const before = creating.get(profile.id);
+        try {
+          chatPath = `/chats/${await chats.findFirstTurnChat(authority, recoveryRequest)}`;
+        } catch (error) {
+          if (!(error instanceof ProtectedError) || error.status !== 404) {
+            throw error;
+          }
+          const current = creating.get(profile.id);
+          if (!before && !current) {
+            throw error;
+          }
           throw new ProtectedError(
             409,
-            "busy",
+            before?.requestId === recoveryRequest || current?.requestId === recoveryRequest
+              ? "delivery_pending"
+              : "busy",
             "Admission is in progress. Read the first turn again.",
           );
         }
-        chatPath = `/chats/${await chats.findFirstTurnChat(authority, recoveryRequest)}`;
       }
       const match = /^\/chats\/([^/]+)(?:\/(.*))?$/u.exec(chatPath);
       if (!match?.[1]) {

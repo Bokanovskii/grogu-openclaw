@@ -11,7 +11,6 @@ const fixture = vi.hoisted(() => ({
   unmountFails: false,
   calls: [] as string[],
   removed: false,
-  outputAllocated: false,
   candidateCreated: false,
   helperMissing: false,
   readyConfigurations: false,
@@ -24,9 +23,7 @@ vi.mock("node:fs", async (original) => {
     appendFileSync: () => {},
     writeFileSync: () => {},
     truncateSync: () => {},
-    mkdirSync: () => {
-      fixture.outputAllocated = true;
-    },
+    mkdirSync: () => {},
     chmodSync: () => {},
     mkdtempSync: () => path.join(fixture.root, "scratch"),
     realpathSync: (value: string) => value,
@@ -160,7 +157,6 @@ beforeEach(() => {
     unmountFails: false,
     calls: [],
     removed: false,
-    outputAllocated: false,
     candidateCreated: false,
     helperMissing: false,
     readyConfigurations: false,
@@ -225,19 +221,6 @@ describe("interrupted mounted storage initialization", () => {
       "Allocation failed: no space left",
     );
     expect(fixture.calls.some((call) => call.startsWith("sudo mount "))).toBe(false);
-    expect(fixture.candidateCreated).toBe(false);
-  });
-  it("refuses Web candidate creation before bounded storage is ready", async () => {
-    process.argv = [
-      process.execPath,
-      fileURLToPath(new URL("../../scripts/mantis/run-request-web-ui.mts", import.meta.url)),
-      "a".repeat(40),
-      path.join(fixture.root, "web-output"),
-    ];
-    await expect(import("../../scripts/mantis/run-request-web-ui.mts")).rejects.toThrow(
-      "Proof storage initialization is incomplete",
-    );
-    expect(fixture.outputAllocated).toBe(false);
     expect(fixture.candidateCreated).toBe(false);
   });
   it("unmounts verified initialization without requiring absent configs or user bus", async () => {

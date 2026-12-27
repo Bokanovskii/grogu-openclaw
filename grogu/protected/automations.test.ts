@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { Value } from "typebox/value";
 import type { ProtectedAutomationProposal } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import {
+  ProtectedAutomationCreateRequestSchema,
   isWithinProtectedAutomationQuietHours,
   ProtectedAutomationCatalogSchema,
   ProtectedAutomationPatchRequestSchema,
@@ -80,6 +81,45 @@ const baseDraft = {
   agentId: "grogu",
   model: { provider: "sparky", id: "synthetic-sparky" },
 };
+
+void test("a new chat proposal requires a method and defaults an omitted schedule", () => {
+  const schedule = { kind: "every", everyMs: 604_800_000 };
+  const fields = {
+    name: baseDraft.name,
+    instructions: baseDraft.instructions,
+    whenToNotify: baseDraft.whenToNotify,
+  };
+  const create = { mode: "create", fields };
+  for (const howToCheck of [undefined, null, "   "]) {
+    assert.equal(
+      parseAutomationProposalParameters({
+        ...create,
+        fields: {
+          ...fields,
+          schedule,
+          ...(howToCheck !== undefined && { howToCheck }),
+        },
+      }),
+      undefined,
+    );
+  }
+  const howToCheck = "Compare the latest tag on the project's release page with the last alert.";
+  assert.deepEqual(
+    parseAutomationProposalParameters({ ...create, fields: { ...fields, howToCheck } }),
+    {
+      mode: "create",
+      draft: { ...fields, howToCheck, schedule: { kind: "every", everyMs: 86_400_000 } },
+    },
+  );
+  assert.deepEqual(
+    parseAutomationProposalParameters({
+      ...create,
+      fields: { ...fields, schedule, howToCheck },
+    }),
+    { mode: "create", draft: { ...fields, schedule, howToCheck } },
+  );
+  assert.ok(Value.Check(ProtectedAutomationCreateRequestSchema, { ...baseDraft, schedule }));
+});
 
 void test("the chat proposal defaults an omitted cron zone without changing API validation", () => {
   const fields = automationProposalParameters([]).properties.fields.properties;
@@ -285,7 +325,8 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
     mode: "create",
     fields: {
       name: "Museum hours",
-      instructions: "Check the Seattle Art Museum's official opening hours.",
+      instructions: "Watch for changes to the Seattle Art Museum's opening hours.",
+      howToCheck: "Compare hours on the museum's official visitor page with the previous check.",
       whenToNotify: "Notify only when the hours change.",
       model: "claude-haiku-5.5",
       thinking: "medium",

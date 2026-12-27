@@ -47,7 +47,7 @@ const automationDefinitions = {
   },
   propose: {
     name: AUTOMATIONS_PROPOSE_TOOL_NAME,
-    description: `Show a review card. Propose as soon as the request is clear: check a source first only if the method depends on it, and leave the full search to the automation's runs. For create or an unsaved draft revision, use mode=create with fields.name, fields.instructions, fields.whenToNotify, and fields.schedule. Choose a schedule if none was given. If the member gives no time zone, omit tz to use ${defaultAutomationTimeZone} instead of asking. Omit automationId and expectedVersion. For a saved automation, read it first, then use mode=edit with its ID, version, and only the changed fields. Use a model ID for create and a model object for edit. Only edit can clear nullable fields. Only create can set context access. The member reviews and saves the proposal.`,
+    description: `Show a review card for a recurring check as soon as its goal is clear. Use saved context for personal scope. Ask one question with a default only if no useful draft is possible. Leave the full search to the run. For create or unsaved revisions, give name, instructions, howToCheck, and whenToNotify. Set a schedule if needed; omission means every 24 hours. For cron, omit an unknown tz to use ${defaultAutomationTimeZone}. For saved edits, read first and send the ID, version, and changed fields only. Use a model ID for create and a model object for edit. Only edit can clear nullable fields. Only create can set context access. The member reviews and saves.`,
     parameters: AutomationsChatProposeParametersSchema,
   },
 };
@@ -129,7 +129,7 @@ function createChatTools(
             : invoke(() => bindings.proposePatch(proposal.edit));
         }
         return textResult(
-          "Use create with the required fields, or edit with the saved automation ID, version, and changes.",
+          "For create, provide name, instructions, howToCheck, and whenToNotify. For edit, provide the saved automation ID, version, and changes.",
           {
             status: "invalid",
             reason: "proposal_input",

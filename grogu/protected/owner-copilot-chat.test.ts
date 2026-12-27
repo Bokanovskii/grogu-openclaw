@@ -458,6 +458,7 @@ async function prepareNativeTurns(
   const setupDraft = {
     name: "Synthetic project releases",
     instructions: "Check the public project release page.",
+    howToCheck: "Compare the latest version on the public release page with the last check.",
     whenToNotify: "Only when a new version is published.",
     agentId: "grogu",
     model: model.id,
@@ -2227,7 +2228,7 @@ async function prepareNativeTurns(
                     code: "invalid_arguments",
                     message: edit
                       ? "fields.model: use a model object for edit."
-                      : "fields.instructions: this field is required when mode is create.",
+                      : "fields.howToCheck: this field is required when mode is create.",
                   });
                   setupRetryCallId = edit ? "setup-create-invalid" : "setup-cron-invalid";
                 }
@@ -2267,6 +2268,7 @@ async function prepareNativeTurns(
                             ? setupDraft
                             : {
                                 name: setupDraft.name,
+                                instructions: setupDraft.instructions,
                                 whenToNotify: setupDraft.whenToNotify,
                                 schedule: setupDraft.schedule,
                               },
@@ -5727,7 +5729,7 @@ async function prepareNativeTurns(
       invalidProposalEvents.map(({ facts_json }) => JSON.parse(String(facts_json))),
       [
         { action: "edit", argument_code: "type", argument_location: "fields.model" },
-        { action: "create", argument_code: "required", argument_location: "fields.instructions" },
+        { action: "create", argument_code: "required", argument_location: "fields.howToCheck" },
         {
           action: "create",
           outcome: "refused",

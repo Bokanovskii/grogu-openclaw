@@ -92,6 +92,7 @@ const chatSchedule = Type.Union(
 );
 const AutomationsChatDraftSchema = node({
   ...automationCreateFields,
+  ...Type.Required(Type.Pick(ProtectedAutomationCreateRequestSchema, ["howToCheck"])).properties,
   model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
 });
 export const AutomationsChatProposalPatchSchema = Type.Omit(
@@ -114,7 +115,7 @@ const automationProposalEnvelope = {
 const proposalEnvelopeSchema = node({ ...automationProposalEnvelope, fields: Type.Unknown() });
 const createProposalSchema = node({
   mode: Type.Literal("create"),
-  fields: node({ ...AutomationsChatDraftSchema.properties, schedule: chatSchedule }),
+  fields: node({ ...AutomationsChatDraftSchema.properties, schedule: Type.Optional(chatSchedule) }),
 });
 const editProposalSchema = node({
   mode: Type.Literal("edit"),
@@ -149,7 +150,10 @@ function proposalParameters(model: TSchema) {
         description: "What to watch and report, not lookup steps.",
       }),
       howToCheck: Object.assign(Value.Clone(fields.howToCheck), {
-        description: "Known sources and steps. Omit if unknown.",
+        description: "Required for create. Give sources or steps to find and verify them.",
+      }),
+      whenToNotify: Object.assign(Value.Clone(fields.whenToNotify), {
+        description: "Honor the requested alert rule. For change watches, stay quiet if unchanged.",
       }),
       schedule: Type.Optional(chatSchedule),
       contextAccess: automationCreateFields.contextAccess,
@@ -251,7 +255,15 @@ export function parseAutomationProposalParameters(value: unknown) {
   const schema = automationProposalValidationParameters(value);
   if (schema === createProposalSchema && Value.Check(createProposalSchema, value)) {
     const { schedule, ...fields } = value.fields;
-    return { mode: value.mode, draft: { ...fields, schedule: resolveChatSchedule(schedule) } };
+    return {
+      mode: value.mode,
+      draft: {
+        ...fields,
+        schedule: schedule
+          ? resolveChatSchedule(schedule)
+          : { kind: "every" as const, everyMs: 86_400_000 },
+      },
+    };
   }
   if (schema === editProposalSchema && Value.Check(editProposalSchema, value)) {
     const {

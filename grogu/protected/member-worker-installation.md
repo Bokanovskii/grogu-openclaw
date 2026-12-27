@@ -953,6 +953,11 @@ Bootstrap still reserves the whole disk. Guest filesystem discards later return 
 blocks to the host volume, so the worker and installer require the exact 8 GiB size and
 enough free volume space, above a 1 GiB floor, to back every unallocated byte. They do
 not require a permanently full allocation.
+The writable disk must use host-cached reads. Discards leave holes in the disk file, and on
+macOS 27.2.1 an uncached read of a hole can zero nearby guest memory when the host is short
+of memory, which then damages the guest filesystem. See
+[UTM #4840](https://github.com/utmapp/UTM/issues/4840). Keep full synchronization, so a guest
+flush still reaches the drive.
 The worker must not acquire supplemental group permissions.
 launchd's `initgroups` still adds every local account to the computed macOS groups
 `everyone` (12), `localaccounts` (61), `_lpoperator` (100), and File Sharing

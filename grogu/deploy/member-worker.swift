@@ -148,6 +148,8 @@ func validateIsolation(
   try require(
     root?.isReadOnly == false && seed?.isReadOnly == true,
     "The prototype requires a private writable root and read-only boot seed.")
+  // Uncached reads of a disk hole can zero nearby guest memory under host memory pressure.
+  try require(root?.cachingMode == .cached, "The writable root requires host-cached reads.")
   if control {
     let media = configuration.storageDevices[2].attachment as? VZDiskImageStorageDeviceAttachment
     try require(media?.isReadOnly == true, "Trusted inputs require read-only block media.")
@@ -212,7 +214,7 @@ func makeConfiguration(
   configuration.storageDevices = [
     VZVirtioBlockDeviceConfiguration(
       attachment: try VZDiskImageStorageDeviceAttachment(
-        url: disk, readOnly: false, cachingMode: .uncached, synchronizationMode: .full)),
+        url: disk, readOnly: false, cachingMode: .cached, synchronizationMode: .full)),
     VZVirtioBlockDeviceConfiguration(
       attachment: try VZDiskImageStorageDeviceAttachment(
         url: stage.appendingPathComponent("seed.iso"), readOnly: true)),

@@ -550,6 +550,13 @@ if CommandLine.arguments.last == "workspace-open-eof" {
 let configuration = try makeConfiguration(
   stage: stage, disk: stage.appendingPathComponent("root.img"), console: console)
 try validateIsolation(configuration)
+let cachedRoot = configuration.storageDevices[0]
+configuration.storageDevices[0] = VZVirtioBlockDeviceConfiguration(
+  attachment: try VZDiskImageStorageDeviceAttachment(
+    url: stage.appendingPathComponent("root.img"), readOnly: false,
+    cachingMode: .uncached, synchronizationMode: .full))
+expectRefusal { try validateIsolation(configuration) }
+configuration.storageDevices[0] = cachedRoot
 configuration.storageDevices.append(
   VZVirtioBlockDeviceConfiguration(
     attachment: try VZDiskImageStorageDeviceAttachment(

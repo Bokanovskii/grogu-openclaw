@@ -358,13 +358,13 @@ test("shell exits change telemetry outcome without rewriting SDK completion stat
       .qualificationSpans("send")
       .toolEvents.flatMap((event) =>
         event.type === "tool.call"
-          ? [[event.facts.status, event.facts.outcome, event.facts.exit_code]]
+          ? [[event.facts.status, event.facts.outcome, event.facts.exit_code, event.reason]]
           : [],
       ),
     [
-      ["done", "ok", 0],
-      ["done", "failed", 7],
-      ["done", "unknown", undefined],
+      ["done", "ok", 0, null],
+      ["done", "failed", 7, "shell_nonzero_exit"],
+      ["done", "unknown", undefined, null],
     ],
   );
 });

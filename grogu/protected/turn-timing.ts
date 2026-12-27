@@ -344,7 +344,10 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     call.reportedEnd = ended;
     const evidence = toolEvidence(call, ended);
     const browser = evidence.browserFailure;
-    const reason = evidence.toolFailure?.reason ?? evidence.failure ?? null;
+    const reason =
+      evidence.toolFailure?.reason ??
+      evidence.failure ??
+      (call.shellExitCode !== undefined && call.shellExitCode !== 0 ? "shell_nonzero_exit" : null);
     const outcome: ToolOutcome =
       call.shellExitCode !== undefined
         ? call.shellExitCode === 0

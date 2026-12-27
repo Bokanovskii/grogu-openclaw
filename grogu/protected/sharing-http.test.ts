@@ -74,6 +74,7 @@ import {
 import {
   listProtectedMainPosts,
   publishProtectedMainPost,
+  readProtectedAutomationLastScheduledAttempt,
   writeProtectedAutomationLifecycle,
   type ProtectedAutomationLifecycleAuthority,
 } from "./automation-lifecycle-store.js";
@@ -2738,14 +2739,14 @@ void test("protected Research pages encrypted member lanes with quota and retire
       workState: "waiting",
       completionRule: `Close when automation ${randomUUID()} completes or is deleted.`,
     });
-    await research.hasDueMemberTopics(authority);
+    await research.countDueMemberTopics(authority);
     const ended = await ledger.readTopicDetail("settled-automation-goal", authority.assertCurrent);
     assert.equal(ended?.status, "expired");
     assert.equal(
       ended?.completionReason,
       "Closed because the linked automation completed or was deleted.",
     );
-    await research.hasDueMemberTopics(authority);
+    await research.countDueMemberTopics(authority);
     assert.equal(
       (await ledger.readTopicDetail("settled-automation-goal", authority.assertCurrent))?.revision,
       ended?.revision,
@@ -4064,6 +4065,7 @@ void test("scheduled topic ownership survives a failed check and returns to Rese
   const brief = "Verify whether the synthetic depot is ready.";
   let checkedPrompt: string | undefined;
   let recordedDue: string[] | undefined;
+  let recordCheck = false;
   const {
     app,
     call,
@@ -4095,6 +4097,19 @@ void test("scheduled topic ownership survives a failed check and returns to Rese
         const result = await tool.execute("due-topics", { action: "due" });
         assert.ok(isRecord(result.details) && Array.isArray(result.details.topics));
         recordedDue = result.details.topics.map(({ id }: { id: string }) => id);
+        if (recordCheck) {
+          const dueTopic = result.details.topics.find(
+            (topic: { id: string }) => topic.id === topicId,
+          );
+          assert.ok(isRecord(dueTopic) && typeof dueTopic.revision === "number");
+          const check = await tool.execute("record-depot-check", {
+            action: "record_check",
+            id: topicId,
+            expectedRevision: dueTopic.revision,
+            observation: "The depot is not ready.",
+          });
+          assert.ok(isRecord(check.details) && check.details.id === topicId);
+        }
       }
     },
     undefined,
@@ -4103,6 +4118,8 @@ void test("scheduled topic ownership survives a failed check and returns to Rese
   const key = `protected-automation:${managedResearchId(profileId("owner"))}`;
   const schedule = GatewayScheduler.prototype.schedule;
   let scheduled: Parameters<GatewayScheduler["schedule"]>[0] | undefined;
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
   t.mock.method(
     GatewayScheduler.prototype,
     "schedule",
@@ -4183,13 +4200,19 @@ void test("scheduled topic ownership survives a failed check and returns to Rese
   const dueIds = async () => {
     recordedDue = undefined;
     assert.ok(scheduled && "atMs" in scheduled, "Research should have a scheduled occurrence.");
+    now = Math.max(now, scheduled.atMs);
     await scheduled.run();
     return recordedDue;
+  };
+  const nextDelay = () => {
+    assert.ok(scheduled && "atMs" in scheduled);
+    return scheduled.atMs - now;
   };
   assert.equal(await dueIds(), undefined, "Research should skip when its only topic is linked.");
   const paused = await ok(await patch({ enabled: false }, enabled.automation.version));
   assert.equal((await detail()).checkedBy.enabled, false);
   assert.deepEqual(await dueIds(), [topicId]);
+  assert.equal(nextDelay(), 1_200_000, "Reading due topics alone should back off.");
   const resumed = await ok(await patch({ enabled: true }, paused.automation.version));
   interrupt = true;
   assert.equal(
@@ -4202,7 +4225,9 @@ void test("scheduled topic ownership survives a failed check and returns to Rese
     204,
   );
   assert.equal((await detail()).checkedBy, null);
+  recordCheck = true;
   assert.deepEqual(await dueIds(), [topicId]);
+  assert.equal(nextDelay(), 60_000, "A recorded check should restore the normal cadence.");
 });
 
 void test("chat Research posts settle after failure, Stop and release restart", async (t) => {
@@ -5639,16 +5664,15 @@ void test("scheduled Personal Connections keeps its notification decision and st
   );
 });
 
-void test("Research restores the next check after a scheduled check finds no due topics", async (t) => {
+void test("Research checks again in one minute without persisting empty checks", async (t) => {
   const { app, call, id, ok, restart, stateDir } = await createSharingFixture(t, async () => {
     assert.fail("An empty Research check must not call a model.");
   });
   const automationId = managedResearchId(id("owner"));
   const schedule = GatewayScheduler.prototype.schedule;
-  const wallNow = Date.now.bind(Date);
-  let offset = 0;
+  let now = Date.now();
   let wake: Extract<Parameters<GatewayScheduler["schedule"]>[0], { atMs: number }> | undefined;
-  t.mock.method(Date, "now", () => wallNow() + offset);
+  t.mock.method(Date, "now", () => now);
   t.mock.method(
     GatewayScheduler.prototype,
     "schedule",
@@ -5662,31 +5686,26 @@ void test("Research restores the next check after a scheduled check finds no due
   );
   await app.startAutomations(() => {});
   assert.ok(wake);
-  offset = wake.atMs - wallNow();
+  now = wake.atMs;
   await wake.run();
-  const next = new Date(wake.atMs).toISOString();
+  assert.equal(wake.atMs, now + 60_000);
   const route = `/automations/${automationId}`;
-  assert.equal((await ok(await call("owner", route))).automation.nextCheckAt, next);
+  assert.equal(
+    (await ok(await call("owner", route))).automation.nextCheckAt,
+    new Date(wake.atMs).toISOString(),
+  );
+  now += 30_000;
   await restart();
-  assert.equal((await ok(await call("owner", route))).automation.nextCheckAt, next);
+  assert.ok(wake.atMs <= now, "Restart must not recover a cursor from an empty check.");
+  await wake.run();
+  assert.equal(wake.atMs, now + 60_000);
   assert.deepEqual((await ok(await call("owner", `${route}/run-history`))).runs, []);
-  const telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
-    readOnly: true,
+  const last = await readProtectedAutomationLastScheduledAttempt(stateDir, automationId, {
+    profileId: id("owner"),
+    assertCurrent() {},
+    async revalidate() {},
   });
-  try {
-    const skips = telemetry
-      .prepare(
-        `SELECT e.reason FROM events e JOIN traces t USING (trace_id)
-       WHERE e.type = 'automation.lifecycle' AND t.feature = 'research' AND t.outcome = 'skipped'`,
-      )
-      .all();
-    assert.deepEqual(
-      skips.map(({ reason }) => reason),
-      ["no_due_topics"],
-    );
-  } finally {
-    telemetry.close();
-  }
+  assert.deepEqual(last, { scheduledAtMs: null, run: null });
 });
 
 // Cold fixture/provider preparation needs a separate 90-second allowance.

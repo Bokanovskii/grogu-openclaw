@@ -700,7 +700,14 @@ export function createResearchTopicsTool(
         request.action === "record_check" ||
         (request.action === "complete" && !(isRecord(details) && details.replayed))
       ) {
-        member?.onTopicUpdated?.();
+        member?.onTopicUpdated?.(
+          request.action === "complete" ||
+            (request.action === "record_check" &&
+              isRecord(details) &&
+              (Array.isArray(details.topics) ? details.topics : [details]).some(
+                (topic: unknown) => isRecord(topic) && !topic.skipped && !topic.replayed,
+              )),
+        );
       }
       if (
         typeof details === "object" &&

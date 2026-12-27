@@ -211,11 +211,6 @@ export function applyProtectedAutomationLifecycleWrite(
         .set({ charged_bytes: 0 })
         .where("automation_id", "=", command.automationId),
     );
-  } else if (command.kind === "skip-empty-check") {
-    if (!write.check) {
-      throw new Error("Protected automation has no accepted next check.");
-    }
-    updateScheduledChat(db, write);
   } else if (command.kind === "queue" || command.kind === "refuse") {
     executeSqliteQuerySync(
       db,

@@ -43,7 +43,7 @@ void test("managed Research starts paced and retries a deferred cadence update",
   assert.deepEqual(
     [started?.draft.schedule, started?.draft.pacing],
     [
-      { kind: "every", everyMs: 1_200_000 },
+      { kind: "every", everyMs: 60_000 },
       { minMs: 60_000, maxMs: 1_200_000 },
     ],
   );

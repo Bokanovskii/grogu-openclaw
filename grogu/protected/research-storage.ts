@@ -756,10 +756,10 @@ export function createProtectedResearchStorage(input: {
       authority.assertCurrent();
       return slot(authority.profileId, lane).ledger;
     },
-    async hasDueMemberTopics(
+    async countDueMemberTopics(
       authority: Authority,
       enabledCheckerIds?: () => Promise<string[]>,
-    ): Promise<boolean> {
+    ): Promise<number> {
       const ledger = owner.ledger(authority, "member");
       const linked = new Map<string, string[]>();
       let after: string | undefined;
@@ -796,7 +796,12 @@ export function createProtectedResearchStorage(input: {
         (scope) =>
           scope.execute({
             type: "request",
-            input: { request: { action: "due", limit: 10 }, now, enabledCheckerIds: checkers },
+            input: {
+              request: { action: "due", limit: 10 },
+              now,
+              enabledCheckerIds: checkers,
+              includeDueCount: true,
+            },
           }),
         authority.assertCurrent,
         false,
@@ -840,7 +845,13 @@ export function createProtectedResearchStorage(input: {
           ),
         );
       }
-      return actionable;
+      if (!actionable) {
+        return 0;
+      }
+      if (typeof due.dueCount !== "number" || due.dueCount < 1) {
+        throw new Error("The native Research due queue returned an invalid count.");
+      }
+      return due.dueCount;
     },
     async *publications(
       authority: Authority,

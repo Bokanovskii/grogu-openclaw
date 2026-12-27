@@ -115,12 +115,6 @@ export type ProtectedAutomationLifecycleCommand = {
 } & (
   | { kind: "provision" }
   | {
-      kind: "skip-empty-check";
-      definitionRevision: number;
-      scheduledAtMs: number;
-      now: number;
-    }
-  | {
       kind: "queue";
       runId: string;
       definitionRevision: number;

@@ -158,7 +158,10 @@ The receipt does not include rejected output or timestamps.
 
 Build each backend archive from one clean, reviewed source revision.
 Build from that checkout with the target runtime's Node version and platform.
-This command runs the production build and both protected startup builds:
+This command builds the Alcove host and both protected startup artifacts. The
+host build includes the admitted workers, maintenance entry, plugin SDK and
+workspace runtime packages. It does not build the OpenClaw CLI, Control UI, or
+bundled plugin distribution.
 
 ```sh
 bash grogu/deploy/build-protected-backend.sh "$BACKEND_SHA"
@@ -175,7 +178,7 @@ source checkout. Preserve the hashed asset names.
 Before hashing the backend archive, include the complete `dist/` and required workspace
 build outputs with their matching source. Check that the archive contains
 `dist/protected-runtime-source/{manifest.json,source.bin}` and
-`dist/protected-startup-plugins/` with its manifest and five entries.
+`dist/protected-startup-plugins/` with its manifest and four compiled plugins.
 Include `grogu-release.json` at the archive root:
 
 ```json

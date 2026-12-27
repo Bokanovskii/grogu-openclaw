@@ -14,7 +14,7 @@ fi
 storage_helper=/Library/PrivilegedHelperTools/ai.grogu.host-storage.py
 build() {
   if [[ -n "${GROGU_STAGE:-}" ]]; then export TMPDIR="$GROGU_STAGE"; fi
-  pnpm build
+  node --import ./scripts/tsx.mjs scripts/build-all.mts alcoveHost
   node grogu/protected/build-runtime-source.mjs "$1"
   node grogu/protected/build-startup-plugins.mjs "$1"
 }

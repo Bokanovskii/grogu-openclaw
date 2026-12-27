@@ -116,7 +116,7 @@ jobs:
             node scripts/run-tsgo.mjs -p .artifacts-pr-tsconfig.json --noEmit
           fi
   # The owner Copilot chat fixture loads the protected plugins through captured plugin builds,
-  # which need the built plugin SDK and gateway protocol. It runs in its own job so the build
+  # which need the Alcove host build. It runs in its own job so the build
   # does not consume the send-path budget. The macOS sandbox launcher is local-only; the
   # ephemeral runner provides the isolation here.
   protected-owner-chat:
@@ -134,10 +134,8 @@ jobs:
         run: |
           npm install --global "pnpm@$(node -p "require('./grogu/toolchain.json').pnpm")"
           pnpm install --frozen-lockfile
-      - name: Build the plugin SDK and gateway protocol
-        run: |
-          pnpm build:plugin-sdk:strict-smoke
-          pnpm --dir packages/gateway-protocol build
+      - name: Build the Alcove host
+        run: node --import ./scripts/tsx.mjs scripts/build-all.mts alcoveHost
       - name: Owner Copilot chat and packaged connector fixtures
         run: |
           node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
@@ -279,8 +277,7 @@ jobs:
         run: |
           df -h /
           du -sh node_modules .artifacts 2>/dev/null || true
-  # sharing-http needs the plugin SDK and gateway protocol builds. Build them once and share
-  # every ignored build output, as a tar that keeps dist-runtime's symlinks.
+  # Build the host artifacts once for all sharing-http shards.
   offline-build:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
@@ -298,14 +295,11 @@ jobs:
         run: |
           npm install --global "pnpm@$(node -p "require('./grogu/toolchain.json').pnpm")"
           pnpm install --frozen-lockfile
-      - name: Build the plugin SDK and gateway protocol
+      - name: Build the Alcove host
         run: |
-          pnpm build:plugin-sdk:strict-smoke
-          pnpm --dir packages/gateway-protocol build
-          git ls-files -z --others --ignored --exclude-standard --directory \
-            | grep -zv -e node_modules -e '^\.artifacts/' \
-            | tar --null -T - -cf "$RUNNER_TEMP/offline-build.tar"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+          node --import ./scripts/tsx.mjs scripts/build-all.mts alcoveHost
+          tar -cf "$RUNNER_TEMP/offline-build.tar" dist packages/*/dist
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: offline-build
           path: ${{ runner.temp }}/offline-build.tar
@@ -335,7 +329,7 @@ jobs:
         run: |
           npm install --global "pnpm@$(node -p "require('./grogu/toolchain.json').pnpm")"
           pnpm install --frozen-lockfile
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: offline-build
           path: ${{ runner.temp }}

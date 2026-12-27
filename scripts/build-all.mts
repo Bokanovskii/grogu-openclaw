@@ -39,6 +39,7 @@ import {
   tsdownPackageOutputRoot,
 } from "./lib/tsdown-output-roots.mts";
 import {
+  ALCOVE_HOST_TSDOWN_CONFIG,
   TSDOWN_MAX_OLD_SPACE_MB_ENV,
   TSDOWN_DECLARATION_EXTENSIONS,
   TSDOWN_DECLARATION_TOOL_INPUTS,
@@ -94,6 +95,14 @@ export const BUILD_ALL_STEPS: BuildAllStep[] = [
   ]),
   pluginAssetStep("build"),
   tsxStep("tsdown", "scripts/tsdown-build.mts"),
+  tsxStep(
+    "tsdown-alcove",
+    "scripts/tsdown-build.mts",
+    "--config",
+    ALCOVE_HOST_TSDOWN_CONFIG,
+    "--concurrency",
+    "1",
+  ),
   {
     ...tsxStep("tsdown-ai", "scripts/tsdown-build.mts", "--config", "tsdown.ai.config.ts"),
     cache: {
@@ -227,6 +236,7 @@ const FULL_BUILD_STEP_LABELS = [
 
 const BUILD_ALL_PROFILES: Record<string, string[]> = {
   full: [...FULL_BUILD_STEP_LABELS],
+  alcoveHost: ["tsdown-alcove", "write-build-info"],
   package: ["clean:dist", ...FULL_BUILD_STEP_LABELS],
   ciArtifacts: [...CI_ARTIFACT_STEP_LABELS],
   // Smoke builds retain typed compilation and publication checks without the UI/metadata tail.

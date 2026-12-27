@@ -26,6 +26,7 @@ import { ALCOVE_FILES_PLUGIN_ID } from "./files/contract.js";
 import { MAIN_CONNECTOR_PLUGIN_ID } from "./main-connector-tools/contract.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
+import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
 import {
   buildProtectedTurnToolNames,
   type ProtectedMemberMemoryLease,
@@ -262,12 +263,16 @@ export function createNativeProtectedTurns(options: {
             { catalogMode: "static", abortSignal: turn.signal },
           ));
         turn.signal.throwIfAborted();
+        const sessionAccess = {
+          ...turn.sessionAccess,
+          historyReplyMaxBytes: MEMBER_WORKER_TOOL_RESULT_BYTES,
+        };
         return await withProtectedGatewayAuthority(config, turn, () =>
           withPreparedModelRuntimePluginGenerationScope(
             runtime.pluginGeneration,
             () =>
               withPluginRuntimeGenerationScope(runtime.snapshot, () =>
-                withHostSessionAccess(turn.sessionAccess, async () => {
+                withHostSessionAccess(sessionAccess, async () => {
                   const names = executionTools.filter(
                     (name) => !["exec", "bash", "web_search", "web_fetch"].includes(name),
                   );

@@ -227,51 +227,74 @@ export function prepareSessionsHistoryTextRead(params: {
           'Invalid textCursor Unicode boundary; restart with textCursor: "start".',
         );
       }
-      const text = truncateUtf16Safe(remaining, TEXT_MAX_CHARS);
-      const nextOffset = offset + text.length;
-      const nextIndex = nextOffset === field.text.length ? fieldIndex + 1 : fieldIndex;
-      const hasMore = nextIndex < fields.length;
-      const nextCursor = hasMore
-        ? Buffer.from(
-            JSON.stringify({
-              version: 1,
-              agentId: params.agentId,
-              sessionKey: params.sessionKey,
-              sessionId,
-              messageId: params.messageId,
-              hash,
-              fieldIndex: nextIndex,
-              offset: nextIndex === fieldIndex ? nextOffset : 0,
-            } satisfies TextCursor),
-          ).toString("base64url")
-        : undefined;
-      if (nextCursor && nextCursor.length > CURSOR_MAX_CHARS) {
-        throw new Error(
-          "Message identity exceeds the text continuation limit; select another message.",
-        );
-      }
-      const payload = {
-        sessionKey: params.displayKey,
-        sessionId,
-        messageId: params.messageId,
-        textPage: {
-          field: field.field,
-          offset,
-          text,
-          totalChars: field.text.length,
-          ...(nextCursor ? { nextCursor } : {}),
-        },
-        hasMore,
-        contentRedacted: sanitized.redacted,
-        ...(params.sessionLinkRule ? { sessionLinkRule: params.sessionLinkRule } : {}),
+      const page = (text: string) => {
+        const nextOffset = offset + text.length;
+        const nextIndex = nextOffset === field.text.length ? fieldIndex + 1 : fieldIndex;
+        const hasMore = nextIndex < fields.length;
+        const nextCursor = hasMore
+          ? Buffer.from(
+              JSON.stringify({
+                version: 1,
+                agentId: params.agentId,
+                sessionKey: params.sessionKey,
+                sessionId,
+                messageId: params.messageId,
+                hash,
+                fieldIndex: nextIndex,
+                offset: nextIndex === fieldIndex ? nextOffset : 0,
+              } satisfies TextCursor),
+            ).toString("base64url")
+          : undefined;
+        if (nextCursor && nextCursor.length > CURSOR_MAX_CHARS) {
+          throw new Error(
+            "Message identity exceeds the text continuation limit; select another message.",
+          );
+        }
+        const payload = {
+          sessionKey: params.displayKey,
+          sessionId,
+          messageId: params.messageId,
+          textPage: {
+            field: field.field,
+            offset,
+            text,
+            totalChars: field.text.length,
+            ...(nextCursor ? { nextCursor } : {}),
+          },
+          hasMore,
+          contentRedacted: sanitized.redacted,
+          ...(params.sessionLinkRule ? { sessionLinkRule: params.sessionLinkRule } : {}),
+        };
+        return { ...payload, bytes: jsonUtf8Bytes(payload) };
       };
-      const result = { ...payload, bytes: jsonUtf8Bytes(payload) };
-      if (jsonUtf8Bytes(result) > params.maxBytes) {
+      const text = truncateUtf16Safe(remaining, TEXT_MAX_CHARS);
+      const result = page(text);
+      if (jsonUtf8Bytes(result) <= params.maxBytes) {
+        return result;
+      }
+      // Escapes and continuation metadata count toward the same serialized reply budget.
+      let low = 1;
+      let high = text.length - 1;
+      let fitted: typeof result | undefined;
+      while (low <= high) {
+        const length = Math.floor((low + high) / 2);
+        const prefix = truncateUtf16Safe(text, length);
+        const candidate = page(prefix);
+        if (jsonUtf8Bytes(candidate) <= params.maxBytes) {
+          if (prefix) {
+            fitted = candidate;
+          }
+          low = length + 1;
+        } else {
+          high = length - 1;
+        }
+      }
+      if (!fitted) {
         throw new Error(
           "Text page metadata exceeds the history response budget; select another message.",
         );
       }
-      return result;
+      return fitted;
     },
   };
 }

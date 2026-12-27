@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import { Check } from "typebox/value";
 import { ToolInputError } from "../../src/agents/tool-input-error.js";
+import { withHostSessionAccess } from "../../src/agents/tools/scoped-session-access.js";
 import { createSessionsHistoryTool } from "../../src/agents/tools/sessions-history-tool.js";
+import { replaceSessionEntrySync } from "../../src/config/sessions/session-accessor.js";
 import { AsyncWorkScope } from "../../src/shared/async-work-scope.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
 import {
   describeInvalidRequest,
   memberToolSchema,
@@ -12,7 +18,11 @@ import {
   researchReadResult,
 } from "../plugins/research-topics/schema.js";
 import { ProtectedError } from "./errors.js";
-import { MemberWorkerFailure, MemberWorkerRetirementError } from "./member-worker-contract.js";
+import {
+  MEMBER_WORKER_TOOL_RESULT_BYTES,
+  MemberWorkerFailure,
+  MemberWorkerRetirementError,
+} from "./member-worker-contract.js";
 import {
   describeHostToolValidation,
   nativeHostToolFailureReason,
@@ -78,6 +88,86 @@ test("native sessions_send diagnostics retain the Main post refusal without its 
     assert.match(diagnostic, detail);
     assert.doesNotMatch(diagnostic, /synthetic-private-post/u);
   }
+});
+
+test("native history fits the reply budget and pages older messages from the first read", async (t) => {
+  const sessionKey = "agent:main:history-target";
+  const sessionId = "synthetic-transcript";
+  const temp = await mkdtemp(path.join(os.tmpdir(), "native-history-"));
+  t.after(async () => {
+    await closeOpenClawAgentDatabasesAsync(temp);
+    await rm(temp, { recursive: true, force: true });
+  });
+  const storePath = path.join(temp, "sessions.sqlite");
+  replaceSessionEntrySync({ storePath, sessionKey }, { sessionId, updatedAt: 1 });
+  const escapedText = "\u0001".repeat(5_000);
+  const messages = Array.from({ length: 9 }, (_, index) => ({
+    id: `message-${index}`,
+    role: "user" as const,
+    text: index === 0 ? escapedText : `${index} ${'🦊"\n'.repeat(750)}`,
+  }));
+  const tool = createSessionsHistoryTool({
+    config: { session: { store: storePath } },
+    agentSessionKey: sessionKey,
+    callGateway: async () => assert.fail("Use the host transcript"),
+  });
+  await withHostSessionAccess(
+    {
+      assertCurrent() {},
+      async revalidate() {},
+      creatorProfileId: "synthetic-member",
+      historyReplyMaxBytes: MEMBER_WORKER_TOOL_RESULT_BYTES,
+      async resolve() {
+        return { sessionKey, sessionId, agentId: "main" };
+      },
+      async readTranscript() {
+        return messages;
+      },
+    },
+    async () => {
+      let offset: number | undefined;
+      const ids: string[] = [];
+      const read = async (args: { offset?: number; messageId?: string; textCursor?: string }) => {
+        const reply = await tool.execute("history", { sessionKey, ...args });
+        const part = reply.content[0];
+        assert.ok(part?.type === "text");
+        assert.ok(Buffer.byteLength(part.text) <= MEMBER_WORKER_TOOL_RESULT_BYTES);
+        return JSON.parse(part.text);
+      };
+      do {
+        const page = await read({ offset });
+        assert.ok(page.messages.length > 0);
+        if (offset === undefined) {
+          assert.equal(page.hasMore, true);
+        }
+        if (page.hasMore) {
+          assert.ok(page.nextOffset > (offset ?? 0));
+        }
+        ids.unshift(
+          ...page.messages.map(
+            (message: { __openclaw: { id: string } }) => message["__openclaw"].id,
+          ),
+        );
+        offset = page.nextOffset;
+      } while (offset !== undefined);
+      assert.deepEqual(
+        ids,
+        messages.map(({ id }) => id),
+      );
+
+      const anchored = await read({ messageId: "message-4" });
+      assert.ok(
+        anchored.messages.some(
+          (message: { __openclaw: { id: string } }) => message["__openclaw"].id === "message-4",
+        ),
+      );
+      const first = await read({ messageId: "message-0", textCursor: "start" });
+      assert.ok(first.textPage.nextCursor);
+      const second = await read({ messageId: "message-0", textCursor: first.textPage.nextCursor });
+      assert.equal(first.textPage.text + second.textPage.text, escapedText);
+      assert.equal(second.hasMore, false);
+    },
+  );
 });
 
 test("native history diagnostics explain a rejected cursor without retaining its value", async () => {

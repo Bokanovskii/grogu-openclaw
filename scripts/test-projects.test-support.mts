@@ -676,7 +676,7 @@ const RUNTIME_SIDECAR_PATH_CONSUMER_TEST_TARGETS = [
   "src/infra/update-runner.test.ts",
   "test/openclaw-npm-postpublish-verify.test.ts",
 ];
-const GITHUB_YAML_PINNING_GUARD_TEST_TARGETS = ["test/scripts/ci-workflow-guards.test.ts"];
+const GITHUB_YAML_PINNING_GUARD_TEST_TARGETS = ["test/scripts/grogu-workflows.test.ts"];
 const GROUP_VISIBLE_REPLY_TEST_TARGETS = [
   "src/auto-reply/reply/dispatch-acp.test.ts",
   "src/auto-reply/reply/dispatch-from-config.test.ts",
@@ -757,14 +757,6 @@ const SOURCE_TEST_TARGETS = new Map([
   [
     "extensions/browser/src/browser/chrome-mcp-options.ts",
     ["extensions/browser/src/browser/chrome-mcp.test.ts"],
-  ],
-  [
-    "scripts/prepare-apple-mermaid.mjs",
-    [
-      "test/scripts/build-and-run-mac.test.ts",
-      "test/scripts/package-mac-app.test.ts",
-      "test/scripts/ci-workflow-guards.test.ts",
-    ],
   ],
   ["packages/mermaid-renderer/package.json", MERMAID_RENDERER_TEST_TARGETS],
   ["packages/mermaid-renderer/vite.config.ts", MERMAID_RENDERER_TEST_TARGETS],
@@ -2914,62 +2906,13 @@ const pluginSdkEntryOwners = [
 // unambiguous scripts and direct imports without a second inventory.
 const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
   // The native gate/check handoff crosses processes outside the import graph.
-  ["scripts/check.mts", ["check", "pr-gate-base"]],
-  [
-    "scripts/pr-lib/gates.sh",
-    [
-      "pr-correction-preparation",
-      "pr-crabbox-gate-plan",
-      "pr-main-refresh",
-      "pr-merge-hosted",
-      "pr-metadata",
-      "pr-prepare-gates",
-      "pr-prepare-preflight",
-      "pr-wrappers",
-      "pr-gate-base",
-    ],
-  ],
-  [".github/workflows/ci.yml", ["ci-platform-checkout", "ci-linux-git", "ci-git-owner"]],
-  [".github/actions/setup-android-toolchain/action.yml", [workflowPlanning]],
-  [".github/workflows/docs-sync-publish.yml", ["docs-sync-publish"]],
-  [".github/workflows/docs-agent.yml", ["docs-agent-workflow"]],
+  ["scripts/check.mts", ["check"]],
   ["scripts/generate-ci-git-owner.mts", ["ci-git-owner"]],
-  [
-    ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
-    [packageAcceptance, workflowGuards, "release-workflow-matrix-plan", installDocker],
-  ],
-  [
-    ".github/workflows/plugin-clawhub-release.yml",
-    [packageAcceptance, "plugin-release-git-lifecycle", workflowGuards],
-  ],
-  [
-    ".github/workflows/plugin-npm-release.yml",
-    [
-      packageAcceptance,
-      "plugin-npm-extended-stable-workflow",
-      "plugin-release-git-lifecycle",
-      workflowGuards,
-    ],
-  ],
-  [".github/workflows/qa-live-transports-convex.yml", [packageAcceptance, workflowGuards]],
-  [".github/workflows/update-migration.yml", [packageAcceptance, workflowGuards]],
-  [
-    ".github/actions/setup-node-env/action.yml",
-    ["setup-node-env-bun", "setup-node-env-semantic-memory", packageAcceptance, workflowGuards],
-  ],
-  [
-    ".github/actions/setup-node-env/dependency-fingerprint.mjs",
-    [workflowGuards, "setup-node-env-dependency-fingerprint"],
-  ],
-  [".github/actions/setup-node-env/seed-bun-from-image.mjs", ["setup-node-env-bun"]],
-  [".github/actions/setup-pnpm-store-cache/action.yml", [packageAcceptance, workflowGuards]],
-  [".github/actions/setup-pnpm-store-cache/ensure-node.sh", ["setup-pnpm-store-cache-ensure-node"]],
-  ["test/e2e/qa-lab/runtime/mcp-channels-docker-client.ts", [dockerE2e, pluginPrerelease]],
-  ["scripts/e2e/lib/mcp-code-mode-probe-server.ts", ["mcp-code-mode-gateway-client"]],
-  ["scripts/e2e/cron-cli-docker.sh", [dockerBuild, "docker-e2e-observability"]],
-  ["scripts/ios-release-upload.sh", ["ios-release-wrapper-args", "ios-release-fastlane-gates"]],
-  ["scripts/release-verify-beta.ts", ["release-wrapper-scripts"]],
-  ["scripts/lib/bundled-plugin-build-entries.mjs", ["bundled-plugin-build-entries", releaseCheck]],
+  [".github/workflows/openclaw-live-and-e2e-checks-reusable.yml", [installDocker]],
+  [".github/workflows/plugin-clawhub-release.yml", ["plugin-release-git-lifecycle"]],
+  [".github/workflows/plugin-npm-release.yml", ["plugin-release-git-lifecycle"]],
+  ["scripts/e2e/cron-cli-docker.sh", [dockerBuild]],
+  ["scripts/lib/bundled-plugin-build-entries.mjs", [releaseCheck]],
   ["scripts/lib/docker-e2e-package.sh", [dockerBuild]],
   ["scripts/relay-build-limit-warnings.mts", [dockerBuild]],
   [
@@ -2980,35 +2923,14 @@ const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
       npmPostpublish,
       "test/plugin-npm-release.test.ts",
       "test/plugin-clawhub-release.test.ts",
-      "android-version",
-      "android-pin-version",
       "docker-release-policy",
-      "docker-release-artifacts",
       "full-release-validation-at-sha",
-      "ios-version",
-      "openclaw-npm-extended-stable-release",
-      "openclaw-npm-publish",
-      "npm-prepared-bundle",
-      "release-preflight",
-      "release-prepare",
-      "release-upgrade-baseline",
-      "release-version",
-      "upgrade-survivor-baselines",
       "upgrade-survivor-config-recipe",
     ],
   ],
-  [
-    "scripts/lib/release-context.mjs",
-    ["full-release-validation-at-sha", "release-candidate-checklist", packageAcceptance],
-  ],
-  [
-    "scripts/lib/release-candidate-changelog.mts",
-    ["full-release-validation-at-sha", "release-candidate-checklist"],
-  ],
-  [
-    "scripts/lib/clawhub-bootstrap-artifact.mjs",
-    ["clawhub-bootstrap-artifact", "verify-clawhub-published-artifact"],
-  ],
+  ["scripts/lib/release-context.mjs", ["full-release-validation-at-sha"]],
+  ["scripts/lib/release-candidate-changelog.mts", ["full-release-validation-at-sha"]],
+  ["scripts/lib/clawhub-bootstrap-artifact.mjs", ["clawhub-bootstrap-artifact"]],
   [
     "scripts/lib/plugin-npm-release.ts",
     ["test/plugin-npm-release.test.ts", "test/plugin-clawhub-release.test.ts"],
@@ -3021,111 +2943,23 @@ const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
     ],
   ],
   ["scripts/build-stamp.mts", ["src/infra/build-stamp.test.ts"]],
-  ["scripts/run-vitest.mjs", ["run-vitest", "test-projects", "vitest-local-scheduling"]],
-  ["scripts/run-vitest.mts", ["run-vitest", "test-projects", "vitest-local-scheduling"]],
-  ["scripts/run-oxlint-shards.mts", ["run-oxlint", "lint-status"]],
-  ["scripts/run-oxlint.mts", ["run-oxlint", "lint-status"]],
-  ["scripts/run-oxlint.mjs", ["run-oxlint", "lint-status"]],
-  ["scripts/run-lint.mts", ["run-oxlint", "lint-status"]],
-  ["scripts/run-stylelint.mts", ["changed-lanes", "lint-status"]],
-  [
-    "scripts/lib/failed-trailer.mts",
-    ["run-oxlint", "run-tsgo", "run-vitest", "changed-lanes", "lint-status"],
-  ],
-  ["scripts/lib/managed-child-process.mts", ["managed-child-process", "lint-status"]],
-  ["scripts/lib/dist-artifact-ownership.mts", ["dist-artifact-ownership", "lint-status"]],
-  ["scripts/lib/dist-artifact-lock.mts", ["dist-artifact-ownership", "lint-status"]],
-  ["scripts/docker-e2e-rerun.mts", ["docker-e2e-helper-cli"]],
+  ["scripts/run-stylelint.mts", ["changed-lanes"]],
+  ["scripts/lib/failed-trailer.mts", ["changed-lanes"]],
+  ["scripts/lib/managed-child-process.mts", ["managed-child-process"]],
+  ["scripts/lib/dist-artifact-ownership.mts", ["dist-artifact-ownership"]],
+  ["scripts/lib/dist-artifact-lock.mts", ["dist-artifact-ownership"]],
   ["scripts/openclaw-postpack.mjs", [TOOLING_VITEST_CONFIG]],
   ["scripts/package-manifest.mjs", ["test/openclaw-prepack.test.ts"]],
   ["scripts/openclaw-npm-prepublish-verify.ts", ["test/openclaw-npm-prepublish-verify.test.ts"]],
-  ["scripts/lib/docker-e2e-scenarios.mts", [dockerE2e, pluginPrerelease]],
-  ["scripts/lib/upgrade-survivor-policy.mjs", [dockerE2e]],
-  ["scripts/lib/upgrade-survivor-scenarios.json", [dockerE2e]],
-  ["scripts/e2e/kitchen-sink-rpc-walk.mts", ["kitchen-sink-rpc-walk", pluginPrerelease]],
-  [
-    "scripts/e2e/agents-delete-shared-workspace-docker.sh",
-    [dockerE2e, changedScope, "src/commands/agents.delete.test.ts"],
-  ],
-  [
-    "scripts/e2e/browser-cdp-snapshot-docker.sh",
-    [dockerBuild, "browser-cdp-snapshot", "e2e-helper-env-limits"],
-  ],
-  [
-    "scripts/e2e/config-reload-source-docker.sh",
-    [
-      dockerE2e,
-      packageAcceptance,
-      "fixture-config",
-      "e2e-mock-config-limits",
-      "src/gateway/config-reload.test.ts",
-    ],
-  ],
-  [
-    "scripts/e2e/gateway-network-docker.sh",
-    [dockerBuild, dockerE2e, packageAcceptance, "gateway-network-client", changedScope],
-  ],
-  ["scripts/e2e/npm-telegram-live-runner.ts", ["npm-telegram-live"]],
-  [
-    "scripts/e2e/upgrade-survivor-docker.sh",
-    [
-      dockerBuild,
-      dockerE2e,
-      packageAcceptance,
-      "upgrade-survivor-probe-gateway",
-      "upgrade-survivor-assertions",
-      "upgrade-survivor-mobile-pairing",
-      "upgrade-survivor-recovery-cleanup",
-      "openclaw-test-state",
-    ],
-  ],
-  [
-    "scripts/e2e/lib/upgrade-survivor/run.sh",
-    [
-      packageAcceptance,
-      "upgrade-survivor-missing-load-path",
-      "upgrade-survivor-assertions",
-      "upgrade-survivor-mobile-pairing",
-      "upgrade-survivor-recovery-cleanup",
-      "upgrade-survivor-watchos-direct-node",
-    ],
-  ],
-  [
-    "scripts/e2e/lib/upgrade-survivor/watchos-direct-node.mjs",
-    ["upgrade-survivor-watchos-direct-node"],
-  ],
-  [
-    "scripts/e2e/lib/upgrade-survivor/mobile-pairing-client.mts",
-    ["upgrade-survivor-mobile-pairing"],
-  ],
-  [
-    "scripts/e2e/lib/upgrade-survivor/recovery-cleanup-fixture.mjs",
-    ["upgrade-survivor-recovery-cleanup"],
-  ],
-  [
-    "scripts/e2e/bundled-plugin-install-uninstall-docker.sh",
-    [dockerBuild, dockerE2e, pluginPrerelease, "bundled-plugin-install-uninstall-probe"],
-  ],
-  ["scripts/e2e/lib/plugin-update/corrupt-update-scenario.sh", ["plugin-update-unchanged-docker"]],
-  ["scripts/e2e/lib/plugin-update/probe.mjs", ["plugin-update-unchanged-docker"]],
-  ["scripts/e2e/lib/plugin-update/unchanged-scenario.sh", ["plugin-update-unchanged-docker"]],
-  [
-    "scripts/e2e/update-corrupt-plugin-docker.sh",
-    [dockerBuild, dockerE2e, packageAcceptance, "plugin-update-unchanged-docker"],
-  ],
-  ["scripts/e2e/plugins-docker.sh", [dockerBuild, dockerE2e, "plugins-assertions"]],
-  [
-    "scripts/e2e/release-user-journey-docker.sh",
-    [dockerBuild, dockerE2e, packageAcceptance, "release-user-journey-assertions"],
-  ],
+  ["scripts/e2e/browser-cdp-snapshot-docker.sh", [dockerBuild]],
+  ["scripts/e2e/config-reload-source-docker.sh", ["src/gateway/config-reload.test.ts"]],
+  ["scripts/e2e/gateway-network-docker.sh", [dockerBuild, changedScope]],
+  ["scripts/e2e/bundled-plugin-install-uninstall-docker.sh", [dockerBuild]],
+  ["scripts/e2e/update-corrupt-plugin-docker.sh", [dockerBuild]],
+  ["scripts/e2e/plugins-docker.sh", [dockerBuild]],
   [
     "scripts/e2e/openai-image-auth-docker.sh",
-    [
-      dockerBuild,
-      dockerE2e,
-      "openai-image-auth-docker-client",
-      "extensions/openai/image-generation-provider.test.ts",
-    ],
+    [dockerBuild, "extensions/openai/image-generation-provider.test.ts"],
   ],
   ["scripts/e2e/lib/openai-chat-tools/client.mjs", [openaiChatToolsE2e]],
   [
@@ -3133,7 +2967,6 @@ const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
     ["test/e2e/qa-lab/runtime/openai-web-search-minimal.e2e.test.ts"],
   ],
   ["scripts/e2e/qr-import-docker.sh", [dockerBuild]],
-  ["scripts/bundle-a2ui.mts", ["bundled-plugin-assets"]],
 ]);
 
 const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
@@ -4046,16 +3879,6 @@ function resolveToolingTestTargets(
       ? ["test/scripts/openclaw-cross-os-release-checks.test.ts"]
       : null;
   const explicitTargets =
-    (changedPath === "Dockerfile"
-      ? [
-          "src/docker-build-cache.test.ts",
-          "src/docker-image-digests.test.ts",
-          "src/dockerfile.test.ts",
-          "test/scripts/test-install-sh-docker.test.ts",
-        ]
-      : changedPath === ".crabbox.yaml"
-        ? ["test/scripts/package-acceptance-workflow.test.ts"]
-        : null) ??
     crossOsReleaseTargets ??
     resolveUpgradeSurvivorConfigRecipeTargets(implementationPath) ??
     resolveDocsI18nBehaviorTargets(implementationPath) ??

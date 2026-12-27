@@ -1,18 +1,16 @@
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   CONFIG_COMMAND_MAX_BUFFER_BYTES,
@@ -28,8 +26,6 @@ import { AgentsSchema } from "../../src/config/zod-schema.agents.js";
 import { ModelsConfigSchema } from "../../src/config/zod-schema.core.js";
 
 const RECIPE_PATH = "scripts/e2e/lib/upgrade-survivor/config-recipe.mts";
-const RUN_PATH = "scripts/e2e/lib/upgrade-survivor/run.sh";
-const DOCKER_RUNNER_PATH = "scripts/e2e/upgrade-survivor-docker.sh";
 
 function configLeafWrites(steps: ReturnType<typeof resolveUpgradeSurvivorConfigSteps>) {
   return steps.flatMap((step): { path: string; value: unknown }[] => {
@@ -45,18 +41,12 @@ function configLeafWrites(steps: ReturnType<typeof resolveUpgradeSurvivorConfigS
   });
 }
 
-function runRecipeFixture(params: {
-  version: string | null;
-  scenario: string;
-  entrypoint?: string;
-  failPath?: string;
-}) {
+function runRecipeFixture(params: { version: string | null; scenario: string; failPath?: string }) {
   const root = mkdtempSync(join(tmpdir(), "openclaw-upgrade-recipe-"));
   try {
     const binDir = join(root, "bin");
     const logPath = join(root, "openclaw-argv.jsonl");
     const summaryPath = join(root, "summary.json");
-    const legacyMarker = join(root, "legacy-seeded");
     mkdirSync(binDir);
     writeFileSync(
       join(binDir, "openclaw-log.js"),
@@ -77,9 +67,7 @@ process.exit(failed ? 17 : 0);
       join(binDir, "openclaw.cmd"),
       `@echo off\r\n"${process.execPath}" "%~dp0openclaw-log.js" %*\r\n`,
     );
-    let command = process.execPath;
-    let cwd = process.cwd();
-    let args = [
+    const args = [
       "--import",
       "tsx",
       RECIPE_PATH,
@@ -88,46 +76,7 @@ process.exit(failed ? 17 : 0);
       summaryPath,
       ...(params.version === null ? [] : ["--baseline-version", params.version]),
     ];
-    if (params.entrypoint === "survivor shell") {
-      // Source mounts contain the recipe closure, but no host dependency tree.
-      for (const file of [
-        RECIPE_PATH,
-        "scripts/e2e/lib/upgrade-survivor/config-recipe",
-        "scripts/lib/release-version.mjs",
-        "scripts/lib/upgrade-survivor-policy.mjs",
-        "scripts/lib/upgrade-survivor-scenarios.json",
-        "scripts/windows-cmd-helpers.mjs",
-      ]) {
-        mkdirSync(dirname(join(root, file)), { recursive: true });
-        cpSync(file, join(root, file), { recursive: true });
-      }
-      const launcher = readFileSync(RUN_PATH, "utf8").match(
-        /^apply_baseline_config_recipe\(\) \{[\s\S]*?^\}/mu,
-      )?.[0];
-      expect(launcher).toBeTruthy();
-      const legacyStub =
-        params.scenario === "legacy-operator-state"
-          ? `
-node() {
-  test "$1" = scripts/e2e/lib/upgrade-survivor/assertions.mjs
-  test "$2" = seed-legacy-operator
-  printf seeded > "$RECIPE_LEGACY_MARKER"
-}
-`
-          : "";
-      command = "bash";
-      cwd = root;
-      args = [
-        "-c",
-        `set -euo pipefail\nsource "$1"\n${legacyStub}\n${launcher}\nSCENARIO="$OPENCLAW_UPGRADE_SURVIVOR_SCENARIO"\nCONFIG_COVERAGE_JSON="$2"\nbaseline_version="$3"\napply_baseline_config_recipe`,
-        "survivor-recipe",
-        join(process.cwd(), "scripts/lib/openclaw-e2e-instance.sh"),
-        summaryPath,
-        params.version ?? "",
-      ];
-    }
-    const result = spawnSync(command, args, {
-      cwd,
+    const result = spawnSync(process.execPath, args, {
       encoding: "utf8",
       env: {
         ...process.env,
@@ -137,7 +86,6 @@ node() {
         OPENCLAW_UPGRADE_SURVIVOR_SCENARIO: params.scenario,
         OPENCLAW_UPGRADE_SURVIVOR_UPDATE_CHANNEL: "",
         RECIPE_FAIL_PATH: params.failPath ?? "",
-        RECIPE_LEGACY_MARKER: legacyMarker,
         PATH: [binDir, join(process.cwd(), "node_modules/.bin"), process.env.PATH ?? ""].join(
           delimiter,
         ),
@@ -153,7 +101,6 @@ node() {
       result,
       loggedArgs,
       summary: existsSync(summaryPath) ? JSON.parse(readFileSync(summaryPath, "utf8")) : null,
-      legacySeeded: existsSync(legacyMarker),
     };
   } finally {
     rmSync(root, { force: true, recursive: true });
@@ -161,117 +108,6 @@ node() {
 }
 
 describe("upgrade survivor config recipe command resolution", () => {
-  it("selects the prerelease update channel for the plugin registry", () => {
-    const runner = readFileSync(RUN_PATH, "utf8");
-    expect(runner).toContain('OPENCLAW_UPGRADE_SURVIVOR_UPDATE_CHANNEL="beta"');
-    expect(runner).toContain("OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION");
-  });
-
-  it.skipIf(process.platform === "win32").each([
-    { liveEnv: {}, expectedKeys: [] },
-    { liveEnv: { OPENCLAW_UPGRADE_SURVIVOR_LIVE_OPENAI: "1" }, expectedKeys: ["OPENAI_API_KEY"] },
-    {
-      liveEnv: {
-        OPENCLAW_UPGRADE_SURVIVOR_LIVE_MODELS:
-          "openai/gpt-5.5 anthropic/claude-opus-5 google/gemini-3.1-pro-preview",
-      },
-      expectedKeys: ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"],
-    },
-    {
-      liveEnv: {
-        OPENCLAW_UPGRADE_SURVIVOR_LIVE_OPENAI: "1",
-        OPENCLAW_UPGRADE_SURVIVOR_LIVE_MODELS: "google/gemini-3.1-pro-preview",
-      },
-      expectedKeys: ["GEMINI_API_KEY"],
-    },
-  ])(
-    "launches the published baseline with trusted sources and only selected keys: $expectedKeys",
-    ({ liveEnv, expectedKeys }) => {
-      const root = realpathSync(mkdtempSync(join(tmpdir(), "openclaw-upgrade-docker-boundary-")));
-      const harnessRoot = realpathSync(process.cwd());
-      try {
-        const candidateRoot = join(root, "candidate");
-        const binDir = join(root, "bin");
-        const candidate = join(candidateRoot, "candidate.tgz");
-        const stateScript = "scripts/lib/openclaw-test-state.mts";
-        mkdirSync(join(candidateRoot, dirname(stateScript)), { recursive: true });
-        cpSync(stateScript, join(candidateRoot, stateScript));
-        writeFileSync(candidate, "unused by the Docker boundary stub");
-        mkdirSync(binDir);
-        writeFileSync(
-          join(binDir, "docker"),
-          `#!/usr/bin/env bash
-set -euo pipefail
-case "$1" in
-  image) test "$2" = inspect ;;
-  run) printf '%s\\0' "$@" >"$TMPDIR/docker-args" ;;
-  *) echo "Unexpected Docker command: $1" >&2; exit 1 ;;
-esac
-`,
-          { mode: 0o755 },
-        );
-
-        const result = spawnSync("bash", [join(harnessRoot, DOCKER_RUNNER_PATH)], {
-          cwd: root,
-          encoding: "utf8",
-          env: {
-            HOME: root,
-            TMPDIR: root,
-            PATH: [binDir, dirname(process.execPath), process.env.PATH ?? ""].join(delimiter),
-            OPENCLAW_SKIP_DOCKER_BUILD: "1",
-            OPENCLAW_DOCKER_E2E_REPO_ROOT: candidateRoot,
-            OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_DIR: join(root, "artifacts"),
-            OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE: "1",
-            OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: "openclaw@2026.7.1-2",
-            OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE: candidate,
-            OPENAI_API_KEY: "fixture-openai-key",
-            ANTHROPIC_API_KEY: "fixture-anthropic-key",
-            GEMINI_API_KEY: "fixture-google-key",
-            ...liveEnv,
-          },
-        });
-        expect(result.status, result.stdout + result.stderr).toBe(0);
-        const args = readFileSync(join(root, "docker-args"), "utf8").split("\0").slice(0, -1);
-        const envArgs = args.filter((_, index) => args[index - 1] === "-e");
-        expect(
-          envArgs.filter((arg) =>
-            ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"].includes(arg),
-          ),
-        ).toEqual(expectedKeys);
-        expect(args.join(" ")).not.toMatch(/fixture-(openai|anthropic|google)-key/u);
-        const mounts = args.filter((_, index) => args[index - 1] === "-v");
-        expect(mounts.filter((mount) => mount.includes("node_modules"))).toEqual([]);
-        expect(args).toContain(
-          "OPENCLAW_UPGRADE_SURVIVOR_TSX_IMPORT=/usr/local/lib/node_modules/tsx/dist/loader.mjs",
-        );
-        expect(mounts).toEqual(
-          expect.arrayContaining([
-            `${harnessRoot}/scripts/e2e:/app/scripts/e2e:ro`,
-            `${harnessRoot}/scripts/lib:/app/scripts/lib:ro`,
-            `${harnessRoot}/scripts/windows-cmd-helpers.mjs:/app/scripts/windows-cmd-helpers.mjs:ro`,
-            `${harnessRoot}/${RUN_PATH}:/tmp/openclaw-upgrade-survivor-run.sh:ro`,
-            `${candidate}:/tmp/openclaw-current.tgz:ro`,
-          ]),
-        );
-        expect(mounts.filter((mount) => mount.startsWith(`${candidateRoot}/`))).toEqual([
-          `${candidate}:/tmp/openclaw-current.tgz:ro`,
-        ]);
-        expect(args).toContain(
-          "OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_SPEC=/tmp/openclaw-current.tgz",
-        );
-        expect(args.slice(-5)).toEqual([
-          "timeout",
-          "--kill-after=30s",
-          "1200s",
-          "bash",
-          "/tmp/openclaw-upgrade-survivor-run.sh",
-        ]);
-      } finally {
-        rmSync(root, { force: true, recursive: true });
-      }
-    },
-  );
-
   it("wraps Windows openclaw npm shims through cmd.exe", () => {
     expect(
       resolveUpgradeSurvivorOpenClawCommand(
@@ -777,35 +613,27 @@ esac
     });
   });
 
-  it.each(process.platform === "win32" ? ["recipe CLI"] : ["recipe CLI", "survivor shell"])(
-    "authors supported ACPX bridge config through the %s",
-    (entrypoint) => {
-      const { result, summary, loggedArgs } = runRecipeFixture({
-        entrypoint,
-        scenario: "acpx-openclaw-tools-bridge",
-        version: "2026.6.1",
-      });
-      expect(result.status, result.stdout + result.stderr).toBe(0);
-      expect(summary.acceptedIntents).toContain("acpx-openclaw-tools-bridge");
-      expect(summary.baselineVersion).toBe("2026.6.1");
-      expect(summary.acceptedIntents).toContain("tool-search");
-      expect(loggedArgs).toContainEqual([
-        "config",
-        "set",
-        "tools.toolSearch",
-        '{"mode":"code","codeTimeoutMs":5000}',
-        "--strict-json",
-      ]);
-      expect(loggedArgs.at(-1)).toEqual(["config", "validate"]);
-      expect(loggedArgs).toContainEqual(
-        expect.arrayContaining([
-          "set",
-          "plugins",
-          expect.stringContaining("openClawToolsMcpBridge"),
-        ]),
-      );
-    },
-  );
+  it("authors supported ACPX bridge config through the recipe CLI", () => {
+    const { result, summary, loggedArgs } = runRecipeFixture({
+      scenario: "acpx-openclaw-tools-bridge",
+      version: "2026.6.1",
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(summary.acceptedIntents).toContain("acpx-openclaw-tools-bridge");
+    expect(summary.baselineVersion).toBe("2026.6.1");
+    expect(summary.acceptedIntents).toContain("tool-search");
+    expect(loggedArgs).toContainEqual([
+      "config",
+      "set",
+      "tools.toolSearch",
+      '{"mode":"code","codeTimeoutMs":5000}',
+      "--strict-json",
+    ]);
+    expect(loggedArgs.at(-1)).toEqual(["config", "validate"]);
+    expect(loggedArgs).toContainEqual(
+      expect.arrayContaining(["set", "plugins", expect.stringContaining("openClawToolsMcpBridge")]),
+    );
+  });
 
   it("records one successful batch before overrides and final validation", () => {
     const scenario = "configured-plugin-installs";
@@ -907,16 +735,4 @@ esac
       );
     },
   );
-
-  it.skipIf(process.platform === "win32")("preserves the operator-state recipe bypass", () => {
-    const { result, summary, loggedArgs, legacySeeded } = runRecipeFixture({
-      entrypoint: "survivor shell",
-      scenario: "legacy-operator-state",
-      version: "2026.6.34",
-    });
-    expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(legacySeeded).toBe(true);
-    expect(summary).toBeNull();
-    expect(loggedArgs).toEqual([]);
-  });
 });

@@ -18,7 +18,6 @@ const repositoryScriptEntries = [
   // apps/linux/README.md invokes this live Windows native-browser proof driver by path.
   // Linux App CI executes the injected native-auth bridge tests through Node.
   // CI preflight executes the manifest from its trusted harness checkout.
-  "scripts/ci-build-manifest.mjs!",
   // CI security-fast runs this from its trusted harness checkout.
   "scripts/ci-production-audit.mjs!",
   // tsdown builds this private macOS app worker protocol entry by path.
@@ -127,7 +126,6 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/upgrade-survivor/published-plugin-registry.mjs!",
   "scripts/e2e/lib/upgrade-survivor/recovery-cleanup.mjs!",
   // The compiler below exposes the runner's inline Node imports.
-  "scripts/e2e/lib/upgrade-survivor/run.sh!",
   "scripts/e2e/lib/upgrade-survivor/schema-expectation.mjs!",
   // update-restart-auth.sh installs this manager/launch adapter into the fixture bin directory.
   "scripts/e2e/lib/upgrade-survivor/systemd-fixture.mjs!",
@@ -142,14 +140,12 @@ const repositoryScriptEntries = [
   // The diagnostics guide invokes this offline snapshot comparison CLI by path.
   // CI executes screenshot evidence from the workflow-owned harness copy.
   "scripts/ios-screenshot-evidence.mjs!",
-  "scripts/ios-release-cut.ts!",
   // Android Fastlane invokes this planner and its pre-upload validation by path.
   // The frozen compatibility shell invokes the source CLI and imports trusted tooling.
   "scripts/lib/frozen-target-source.mjs!",
   "scripts/lib/frozen-target-compat.sh!",
   // CI loads the native Vitest reporter through its CLI path.
   "scripts/lib/vitest-resource-reporter.mts!",
-  // Invoked by scripts/lib/live-docker-stage.sh during container validation.
   // Mantis controllers launch these observers and bridge by path inside isolated runtimes.
   // Immutable systemd installations invoke the packaged launcher by path.
   "scripts/openclaw-immutable-launcher.mjs!",
@@ -161,7 +157,6 @@ const repositoryScriptEntries = [
   "scripts/oxlint-boundary-guards.mjs!",
   "scripts/pre-commit/guard-staged-content.mjs!",
   // Frozen-target contract admission is invoked as a standalone Node CLI.
-  "scripts/preflight-frozen-target-contracts.mjs!",
   // Generates the checked-in native protocol models from core descriptor metadata.
   // review.sh invokes the corrected-candidate review validator by path.
   "scripts/pr-lib/gh-api-preflight.mjs!",
@@ -174,7 +169,6 @@ const repositoryScriptEntries = [
   // worktree.sh invokes this journal-state validator by path before native replay.
   "scripts/pr-lib/process-group-runner.mjs!",
   // worktree.sh launches the locked cold-worktree adapter by path.
-  "scripts/pr-lib/worktree-provision.mts!",
   // qa/README.md delegates campaign Git execution to this guarded CLI by path.
   // Docker/release workflows launch the warning relay from copied harness roots.
   "scripts/relay-build-limit-warnings.mts",
@@ -239,22 +233,7 @@ function compileShellConsumers(source: string, filePath: string): string {
       .map(([, names, specifier]) => `import {${names}} from ${JSON.stringify(specifier)};`)
       .join("\n");
   }
-  if (path.resolve(filePath) !== path.resolve("scripts/e2e/lib/upgrade-survivor/run.sh")) {
-    return "";
-  }
-  const imports = source.match(
-    /^[ \t]*import\s*\{[^}]+\}\s*from\s*["']\.\/scripts\/[^"'\r\n]+["'];?/gmu,
-  );
-  return (imports ?? [])
-    .map((declaration) =>
-      declaration.replace(/["'](\.\/scripts\/[^"']+)["']/u, (_match, specifier: string) => {
-        const relative = path
-          .relative(path.dirname(filePath), path.resolve(specifier))
-          .replaceAll("\\", "/");
-        return JSON.stringify(relative.startsWith(".") ? relative : `./${relative}`);
-      }),
-    )
-    .join("\n");
+  return "";
 }
 
 const rootEntries = [

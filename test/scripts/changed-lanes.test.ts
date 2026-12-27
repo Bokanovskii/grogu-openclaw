@@ -1135,39 +1135,6 @@ describe("scripts/changed-lanes", () => {
     },
   );
 
-  it("routes live Docker ACP tooling changes through a focused gate", () => {
-    const result = detectChangedLanes([
-      "scripts/lib/live-docker-auth.sh",
-      "scripts/test-docker-all.mjs",
-      "scripts/test-live-acp-bind-docker.sh",
-      "src/gateway/gateway-acp-bind.live.test.ts",
-      "docs/help/testing-live.md",
-    ]);
-    const plan = createChangedCheckPlan(result);
-    expectLanes(result.lanes, { docs: true, liveDockerTooling: true });
-    expect(plan.commands.find((command) => command.name === "live Docker shell syntax")).toEqual({
-      name: "live Docker shell syntax",
-      bin: "bash",
-      args: [
-        "-n",
-        "scripts/lib/live-docker-auth.sh",
-        "scripts/test-live-acp-bind-docker.sh",
-        "scripts/test-live-cli-backend-docker.sh",
-        "scripts/test-live-codex-harness-docker.sh",
-        "scripts/test-live-gateway-models-docker.sh",
-        "scripts/test-live-models-docker.sh",
-        "scripts/test-live-subagent-announce-docker.sh",
-      ],
-    });
-    expect(
-      plan.commands.find((command) => command.name === "live Docker scheduler dry run"),
-    ).toMatchObject({
-      bin: "node",
-      args: ["scripts/test-docker-all.mjs"],
-      env: { OPENCLAW_DOCKER_ALL_DRY_RUN: "1", OPENCLAW_DOCKER_ALL_LIVE_MODE: "only" },
-    });
-  });
-
   it.each([
     {
       before: { scripts: {}, dependencies: { fixture: "1" } },

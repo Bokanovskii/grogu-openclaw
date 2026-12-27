@@ -37,7 +37,7 @@ import {
   parseProfile,
   resolveDockerE2ePlan,
 } from "./lib/docker-e2e-plan.mts";
-import { liveDockerScriptCommand, type DockerE2eLane } from "./lib/docker-e2e-scenarios.mts";
+import type { DockerE2eLane } from "./lib/docker-e2e-scenarios.mts";
 import {
   hasUnjoinedWork,
   inspectManagedProcessGroup,
@@ -2316,13 +2316,6 @@ async function main() {
 
   if (buildEnabled) {
     const buildEntries: ForegroundEntry[] = [];
-    if (scheduledLanes.some((poolLane) => poolLane.needsLiveImage)) {
-      buildEntries.push({
-        command: liveDockerScriptCommand("test-live-build-docker.sh", "", { skipBuild: false }),
-        label: "shared live-test image once",
-        phaseDetails: { imageKind: "live" },
-      });
-    }
     for (const imageKind of ["bare", "functional"] as const) {
       if (!lanesNeedE2eImageKind(scheduledLanes, imageKind)) {
         continue;

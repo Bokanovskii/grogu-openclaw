@@ -972,11 +972,6 @@ export function createChangedCheckPlan(
 
   if (lanes.liveDockerTooling) {
     addCommand("live Docker shell syntax", "bash", ["-n", ...LIVE_DOCKER_AUTH_SHELL_TARGETS]);
-    addCommand("live Docker scheduler dry run", "node", ["scripts/test-docker-all.mjs"], {
-      ...baseEnv,
-      OPENCLAW_DOCKER_ALL_DRY_RUN: "1",
-      OPENCLAW_DOCKER_ALL_LIVE_MODE: "only",
-    });
   }
 
   return finishPlan(

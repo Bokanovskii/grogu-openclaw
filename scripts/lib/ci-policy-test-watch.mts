@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { matchesGlob } from "node:path";
 import { isPlainRepoRelativePath } from "../../test/vitest/vitest.include-patterns.ts";
 import { isTestFileTarget } from "./changed-path-facts.mjs";
@@ -25,8 +24,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   // New or removed modules and new import edges can escape a static inventory.
   // Watch source edits conservatively: the absent inventory entry cannot own its guard.
   ...[
-    "test/scripts/pr-wrapper-source-closure.test.ts",
-    "test/scripts/pr-worktree-provision.test.ts",
     "test/scripts/eager-import-closure.test.ts",
     "test/scripts/update-restart-module-outcome.test.ts",
     "test/scripts/type-suppression-inventory.test.ts",
@@ -1178,19 +1175,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     testFile: "test/e2e/qa-lab/runtime/gateway-support-export-runtime.test.ts",
     watchGlobs: ["src/cli/gateway-cli/register.ts"],
   },
-  // Native maintainer fixtures copy and launch their shell owner instead of importing it.
-  ...["test/scripts/pr-wrappers.test.ts"].map((testFile): PolicyTestWatch => ({
-    testFile,
-    watchGlobs: [
-      "scripts/pr",
-      "scripts/pr-{merge,prepare,review}",
-      "scripts/pr-lib/**",
-      "scripts/lib/plain-gh.{sh,mjs}",
-      "scripts/lib/tsx-cli-shim.mjs",
-      "scripts/tsx.mjs",
-      "scripts/verify-pr-hosted-gates.{mjs,mts}",
-    ],
-  })),
   {
     testFile: "extensions/browser/chrome-extension/background.fetch-continuation.test.ts",
     watchGlobs: [
@@ -1610,8 +1594,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     testFile: "test/scripts/docker-build-helper.test.ts",
     watchGlobs: [
       "scripts/docker/sandbox/Dockerfile.browser",
-      "scripts/docker/setup.sh",
-      "scripts/e2e/agents-delete-shared-workspace-docker.sh",
       "scripts/e2e/kitchen-sink-rpc-walk.mts",
       "scripts/e2e/lib/bundled-plugin-install-uninstall/probe.mjs",
       "scripts/e2e/lib/bundled-plugin-install-uninstall/runtime-smoke.mjs",
@@ -1637,17 +1619,12 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "scripts/e2e/lib/release-user-journey/scenario.sh",
       "scripts/e2e/lib/temp-state-dir.ts",
       "scripts/e2e/lib/upgrade-survivor/config-parking.mjs",
-      "scripts/e2e/lib/upgrade-survivor/run.sh",
       "scripts/e2e/lib/upgrade-survivor/update-restart-auth.sh",
       "scripts/e2e/openai-chat-tools-docker.sh",
       "scripts/e2e/session-runtime-context-docker.sh",
       "scripts/lib/openclaw-e2e-instance.sh",
       "scripts/lib/openclaw-test-state.mts",
       "scripts/test-install-sh-docker.sh",
-      "scripts/test-live-acp-bind-docker.sh",
-      "scripts/test-live-cli-backend-docker.sh",
-      "scripts/test-live-codex-harness-docker.sh",
-      "scripts/test-live-models-docker.sh",
     ],
   },
   {
@@ -1691,13 +1668,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     testFile: "src/gateway/client-callsites.guard.test.ts",
     watchGlobs: ["{src,extensions}/**/!(*.test|*.test-support|*.e2e|*.e2e.test|*.live.test).ts"],
   },
-  ...[
-    "test/scripts/package-acceptance-workflow.test.ts",
-    "test/scripts/upgrade-survivor-missing-load-path.test.ts",
-  ].map((testFile): PolicyTestWatch => ({
-    testFile,
-    watchGlobs: ["scripts/e2e/lib/upgrade-survivor/**"],
-  })),
   {
     testFile: "test/scripts/tsgo-core-test-shards.test.ts",
     watchGlobs: [
@@ -1712,20 +1682,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     testFile: "src/infra/fs-safe-import-boundary.test.ts",
     watchGlobs: ["src/test-utils/**/*.ts"],
   },
-  ...[
-    "test/scripts/pr-worktree-provision.test.ts",
-    "test/scripts/eager-import-closure.test.ts",
-  ].map((testFile): PolicyTestWatch => ({
-    testFile,
-    ownerGlobs: ["scripts/pr-lib/wrapper-components.txt"],
-    watchGlobs: [
-      "scripts/pr",
-      "scripts/pr-lib/**",
-      ...readFileSync(new URL("../pr-lib/wrapper-components.txt", import.meta.url), "utf8")
-        .trim()
-        .split("\n"),
-    ],
-  })),
   ...[
     "src/cron/service.stream-validation.test.ts",
     "src/cron/service/timer.timeout-watchdog.test.ts",

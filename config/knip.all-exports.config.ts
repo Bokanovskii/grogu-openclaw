@@ -56,7 +56,6 @@ const ROOT_TEST_ENTRY_GLOBS = [
   // The candidate reuse test spawns this CLI instead of importing it.
   "scripts/full-release-candidate-reuse.mjs!",
   // The PR artifact Vitest suite launches this standalone Node regression by path.
-  "test/scripts/pr-review-artifacts.node.mjs!",
   // SHA-pinned dispatch tests load this admission transport by a generated file URL.
   "test/scripts/full-release-validation-at-sha.admission-fixture.mjs!",
   // tsgo:test:root checks these compile-only contracts without runtime imports.
@@ -66,7 +65,6 @@ const ROOT_TEST_ENTRY_GLOBS = [
   // The plugin artifact suite launches these Node tests with the native tooling preload.
   "src/cli/plugins-feature-artifact.native.test-support.ts!",
   // ExecHostTransportProofTests.swift launches this isolated native client by path.
-  "src/infra/exec-host.native.test-support.ts!",
   // Generated handoff preload and resolver shims import this helper by URL.
   "test/helpers/managed-handoff-isolation.ts!",
   // The Windows CLI lifetime test launches this isolated probe by path.
@@ -74,9 +72,7 @@ const ROOT_TEST_ENTRY_GLOBS = [
   // The public QA Gateway child launches this transport proxy by path.
   "test/fixtures/qa-gateway-rpc-proxy.mjs!",
   // ClawSweeper's paired consumer proof launches this cross-repository fixture by path.
-  "test/fixtures/mantis-request-producer.mts!",
   // Prior-release fixture generation invokes this CLI from the selected release checkout.
-  "test/fixtures/state-corpus/generate.mjs!",
   // Vitest loads these by configuration or module alias rather than imports.
   "test/setup*.ts!",
   "test/non-isolated-runner.ts!",
@@ -89,33 +85,25 @@ const ROOT_TEST_ENTRY_GLOBS = [
   // Test drivers and Docker fixtures are executed by path from package scripts
   // and the test-project registry.
   // The published-driver lifecycle runner copies this executable into its Docker image.
-  "scripts/e2e/lib/upgrade-survivor/published-driver-process-fixture.mjs!",
   "test/e2e/qa-lab/runtime/agent-bundle-mcp-tools-docker-client.ts!",
   "test/e2e/qa-lab/runtime/docker-e2e-lane.ts!",
   "test/e2e/qa-lab/runtime/mcp-channels-docker-client.ts!",
   // The Gateway/node MCP parity tests spawn this transport fixture by path.
-  "test/e2e/qa-lab/runtime/gateway-node-mcp.fixture.mjs!",
   // The hot-reload scenario passes this isolated upstream preload to the Gateway CLI.
-  "test/e2e/qa-lab/runtime/gateway-config-hot-reload-upstream.mjs!",
   // The identity scenario spawns this process-isolated repeated-turn driver by path.
-  "test/e2e/qa-lab/runtime/agent-run-identity-repeated-turn-child.ts!",
   // The Slack requester flow seeds its stopped Gateway through this isolated process.
-  "test/e2e/qa-lab/slack-requester-profile.fixture.ts!",
   // Invoked directly by the Docker image-auth scenario.
   "test/e2e/qa-lab/runtime/openai-image-auth-docker-client.ts!",
   "test/e2e/qa-lab/runtime/system-agent-first-run-docker-client.ts!",
   // QA scenario YAML dispatches these scripts/tests by path rather than import.
   ...QA_SCENARIO_EXECUTION_ENTRIES,
   // Invoked directly by the sandbox bind-conflict E2E verification script.
-  "scripts/e2e-sandbox-bind-conflict.mts!",
   // The Voice Call QA scenario loads this fixture through a generated plugin directory.
-  "test/e2e/qa-lab/runtime/fixtures/voice-call-runtime-plugin/index.js!",
   // The topology analyzer owns these as an intentionally self-contained graph.
   "test/fixtures/ts-topology/basic/**/*.{js,mjs,cjs,ts,mts,cts}!",
   // The focused Oxlint test invokes these deliberate violations by path.
   "test/fixtures/oxlint-boundary-guards/*.ts!",
   // The ACP reset proof spawns this adapter by path from the proof driver.
-  "test/fixtures/acp-reset-timeout-adapter.ts!",
 ] as const;
 
 const workspaces = Object.fromEntries(

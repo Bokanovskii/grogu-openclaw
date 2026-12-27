@@ -64,6 +64,15 @@ selection. In test-only mode it does not touch any service. The CI job that runs
 limited to private repositories, so its absence does not waive this step.
 
 One deployment lock protects preparation, activation, and recovery.
+Backend archives do not replace LaunchDaemon definitions. Apply reviewed
+definition changes through the native maintenance owner. The protected runtime
+and entry use `Interactive`, the member worker uses `Standard`, and the tunnel
+uses `Background`.
+
+Protected native maintenance installs dependencies with the pinned
+`bin/pnpm.mjs` through Node. The install skips lifecycle scripts. Do not rely
+on a package-installed native launcher.
+
 The backend command extracts and checks the exact archive, installs frozen
 dependencies, and runs synthetic candidate tests while the installed runtime runs.
 The candidate also runs its own `release-check` in a disposable home that copies

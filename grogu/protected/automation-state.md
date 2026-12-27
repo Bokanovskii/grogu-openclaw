@@ -24,6 +24,9 @@ existing finished results at `GET /automations/:id/runs` and
 `GET /automations/:id/runs/:runId`. Only owners can read them; foreign and
 unknown records return 404.
 These routes do not start runs or enable scheduling.
+Run notes keep only what the next run needs and cannot look up again, such as
+progress markers, prior values for comparison, or what it already reported.
+Research topics remain the source for their own current state.
 Owners can enable and pause eligible
 automations, start a run with `POST /automations/:id/run`, inspect lifecycle
 history at `GET /automations/:id/run-history`, and read the owner's inbox at

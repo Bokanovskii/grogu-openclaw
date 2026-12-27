@@ -7806,7 +7806,7 @@ export function createProtectedHttp(options: {
         assignedTopicRevisions = topicsSection.revisions;
       }
     }
-    prompt += `\n\n${hasAssignedTopics ? "Use research_topics record_check only for new findings on assigned topics. " : ""}Before replying, use automation_state to save what the next run needs in notes.${requiresStagedAlert ? "" : " If a source failed or you found a better way, also update howToCheck; otherwise omit it."}`;
+    prompt += `\n\n${hasAssignedTopics ? "Use research_topics record_check only for new findings on assigned topics. " : ""}Before replying, use automation_state to save only what the next run needs and cannot look up again.${requiresStagedAlert ? "" : " If a source failed or you found a better way, also update howToCheck; otherwise omit it."}`;
     const automationInput: ProtectedTurnRequest = {
       provider: definition.model.provider,
       model: definition.model.id,

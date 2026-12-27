@@ -10,7 +10,7 @@ const notes = Type.Optional(Type.String());
 const method = Type.Optional(Type.String());
 const schemaOptions = { additionalProperties: false, minProperties: 1 };
 const notesDescription =
-  "Save what the next run needs. notes replaces the full notes: where you stopped, values to compare, and what you already reported.";
+  "notes replaces the full record: where you stopped, values to compare, and what you already reported.";
 const saveDescription = " Never save credentials or source contents. Saves only after success.";
 const notesOnlyDefinition = {
   description: notesDescription + saveDescription,

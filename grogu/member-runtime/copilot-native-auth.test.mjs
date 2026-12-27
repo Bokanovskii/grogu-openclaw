@@ -5987,7 +5987,7 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
         args = { name: userText.match(/system-admin\/system-admin/u)[0] };
       } else {
         assert.match(toolResult, /Loaded plugin skill: System administration \(read-only\)/u);
-        assert.match(toolResult, /SELECT trace_id, at_ms, reason, http_status/u);
+        assert.match(toolResult, /`fields_json` for the relevant names before writing a query/u);
       }
     } else if (userText.includes("No System Admin access")) {
       assert.doesNotMatch(userText, /system-admin\/system-admin/u);

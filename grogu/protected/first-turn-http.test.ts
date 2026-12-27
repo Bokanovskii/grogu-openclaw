@@ -74,6 +74,8 @@ void test("first turn admission at the member storage limit", async (t) => {
   const resume = createDeferred();
   const detachedReply = createDeferred();
   const detachedSaved = createDeferred();
+  const detachedAdmitting = createDeferred();
+  const admitDetached = createDeferred();
   const spendRemainder = createDeferred<number | undefined>();
   let quotaProbePassed = false;
   let quotaWorker: { folder: string; release(): Promise<void> } | undefined;
@@ -191,6 +193,10 @@ void test("first turn admission at the member storage limit", async (t) => {
             throw error;
           }
           return;
+        }
+        if (turn.input.text === "Detached") {
+          detachedAdmitting.resolve();
+          await admitDetached.promise;
         }
         const publish = await admitSyntheticReply(turn);
         dispatches++;
@@ -561,6 +567,20 @@ void test("first turn admission at the member storage limit", async (t) => {
     },
   );
   const posting = call("alice", "/first-turns", alice, lost);
+  try {
+    await Promise.race([
+      detachedAdmitting.promise,
+      posting.then(() => assert.fail("Expected admission to wait for the first-input commit")),
+    ]);
+    const pendingReceipt = await call("alice", `/first-turns/${lost.requestId}`, alice);
+    assert.equal(pendingReceipt.status, 409);
+    assert.equal((await pendingReceipt.json()).error.code, "delivery_pending");
+    const savedReceipt = await call("alice", recovery, alice);
+    assert.equal(savedReceipt.status, 200);
+    assert.equal((await savedReceipt.json()).chat.id, start.chatId);
+  } finally {
+    admitDetached.resolve();
+  }
   const releaseReply = await Promise.race([
     heldReply.promise,
     posting.then(() => assert.fail("Expected the native first-input commit reply")),

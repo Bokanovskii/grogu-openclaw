@@ -3086,7 +3086,7 @@ export async function runNativeProtectedTurn(options: {
           try {
             if (journalFailure || issue.reason === "sdk_error" || issue.reason === "stream_error") {
               sdkFailure = retainedNativeSdkFailure(
-                error,
+                primaryError,
                 openingFallback ?? selection,
                 publicIssue.code,
                 journalFailure,

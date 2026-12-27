@@ -71,6 +71,7 @@ type NativeWorkerFailureCase =
   | "complete-guard"
   | "sparky-cancel"
   | "admission-frame"
+  | "send-and-retirement"
   | "relay-refusal"
   | "worker-exit";
 
@@ -95,6 +96,8 @@ describe("native worker failure receipts", () => {
     exercise(false, "relay-refusal"));
   test("owner Health records a worker exit when the relay reports exit evidence", () =>
     exercise(false, "worker-exit"));
+  test("owner Health keeps the original disk error when workspace retirement also fails", () =>
+    exercise(false, "send-and-retirement"));
 });
 
 for (const [suite, name, warmOnly, workspaceFailureOnly, sharedOnly, telemetryOnly] of [
@@ -263,6 +266,7 @@ async function prepareNativeTurns(
   );
   let messagesReads = 0;
   let nativeWorkerFailureCase: NativeWorkerFailureCase | undefined;
+  let retainedFailureWorkspace: string | undefined;
   const invalidToolPrompt = "Check synthetic invalid tool arguments.";
   const syntheticMessageQuery = "synthetic private query";
   const failedMessageQuery = "synthetic failed Messages query";
@@ -824,6 +828,9 @@ async function prepareNativeTurns(
               messages: [],
             };
           case "workspace.close":
+            if (request.workspaceId === retainedFailureWorkspace) {
+              return { ...base, error: "workspace-scratch-retained" };
+            }
             warmWorkspaceJobs.delete(request.workspaceId);
             if (stalledSearchOpen?.workspaceId === request.workspaceId) {
               stalledSearchOpen.retired = true;
@@ -841,6 +848,15 @@ async function prepareNativeTurns(
             return { ...base, closing: true, settled: true };
           case "native.exchange": {
             const job = journalJobs.get(request.jobId);
+            if (
+              request.workspaceId === retainedFailureWorkspace &&
+              request.frame === null &&
+              !job?.closed
+            ) {
+              throw Object.assign(new Error("Synthetic private disk error detail."), {
+                code: "EIO",
+              });
+            }
             assert.ok(job);
             const received = request.frame;
             if (received === null && nativeWorkerFailureCase === "worker-exit") {
@@ -939,6 +955,14 @@ async function prepareNativeTurns(
               ]);
             }
             const infer = async (frame: NativeSessionFrame | null) => {
+              if (frame?.type === "turn" && nativeWorkerFailureCase === "send-and-retirement") {
+                retainedFailureWorkspace = request.workspaceId;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: { type: "delta", turnId: frame.turnId, text: "Synthetic partial answer." },
+                };
+              }
               if (frame?.type === "turn" && nativeWorkerFailureCase === "complete-guard") {
                 nativeWorkerFailureCase = undefined;
                 return {
@@ -3228,7 +3252,20 @@ async function prepareNativeTurns(
           },
         });
         assert.equal(response.status, 200);
-        assert.match(await response.text(), /"code":"script_worker_failed"/u);
+        const reply = await response.text();
+        if (failureCase === "send-and-retirement") {
+          assert.match(reply, /"type":"error"/u);
+          await waitForTelemetry(stateDir, { requestId }, "turn.diagnostics");
+          const health = await ok(await call("admin", `/admin/health?requestId=${requestId}`));
+          const detail = health.events.find(
+            (event: { type: string }) => event.type === "turn.diagnostics",
+          );
+          assert.equal(detail?.facts.worker_cleanup, "workspace_scratch_retained");
+          assert.deepEqual(detail?.facts.sdk_failure, { code: "EIO", error_class: "Error" });
+          assert.doesNotMatch(JSON.stringify(health), /Synthetic private disk error detail/u);
+          return;
+        }
+        assert.match(reply, /"code":"script_worker_failed"/u);
         await waitForTelemetry(stateDir, { requestId }, "turn.diagnostics");
         const health = await ok(await call("admin", `/admin/health?requestId=${requestId}`));
         assert.deepEqual(
@@ -3264,6 +3301,7 @@ async function prepareNativeTurns(
         );
       } finally {
         nativeWorkerFailureCase = undefined;
+        retainedFailureWorkspace = undefined;
       }
       return;
     }

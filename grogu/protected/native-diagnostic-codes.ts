@@ -4,6 +4,7 @@ export const sdkFailureCodes = [
   "ECONNRESET",
   "ECONNREFUSED",
   "EPIPE",
+  "EIO",
   "main_journal_resume_failed",
   "main_journal_open_failed",
   "operation_failed",

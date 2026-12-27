@@ -14,7 +14,6 @@ import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
 import {
   activityFailureReason,
   presentActivity,
-  activityToolName,
   applyActivityDurations,
   createToolTimer,
   mergeActivityDetail,
@@ -162,7 +161,7 @@ void test("a failed fetch row reports its classified cause, not the SDK exceptio
   );
 });
 
-void test("allowed member tools have a specific activity label and category", () => {
+void test("allowed member tools show their real names", () => {
   const allowed = [
     ...protectedAgentTools,
     ATTACHMENT_TOOL_NAME,
@@ -180,32 +179,32 @@ void test("allowed member tools have a specific activity label and category", ()
   assert.deepEqual(
     allowed.filter((name) => {
       const activity = projectActivity(name, "call", "running");
-      return !activity?.label || activity.label === "Using a tool" || !activityToolName(name);
+      return activity?.label !== name || activity.tool !== name;
     }),
     [],
   );
 });
 
-void test("live connector activity uses fixed labels without copying inputs or results", () => {
+void test("live connector rows show tool names without copying inputs or results", () => {
   const input = { query: "private query", calendarId: "private calendar", path: "/private/path" };
   const result = { results: [{ id: "private result" }], error: "private provider error" };
-  for (const [name, label, tool] of [
-    ["recent_messages", "Reading Messages", "Messages"],
-    ["count_messages", "Counting Messages", "Messages"],
-    ["search_messages", "Reading Messages", "Messages"],
-    ["gmail_search_threads", "Searching Gmail", "Gmail"],
-    ["calendar_list_events", "Reading calendar events", "Calendar"],
-    ["provider_recent_messages", "Using a tool", undefined],
+  for (const name of [
+    "recent_messages",
+    "count_messages",
+    "search_messages",
+    "gmail_search_threads",
+    "calendar_list_events",
+    "provider_recent_messages",
   ] as const) {
     for (const status of ["running", "done", "failed"] as const) {
       assert.deepEqual(projectActivity(name, "call", status), {
         id: "call",
         kind: "tool",
-        label,
+        label: name,
+        tool: name,
         status,
       });
     }
-    assert.equal(activityToolName(name), tool);
     assert.equal(projectToolInput(name, input), undefined);
     assert.equal(projectToolOutcome(name, result), undefined);
     assert.deepEqual(projectToolResult(name, result), { sources: [], widgets: [] });
@@ -328,8 +327,6 @@ void test("step details follow one reviewed rule per tool and never copy raw inp
   ] as const) {
     assert.equal(projectToolInput(name, args), undefined);
   }
-  assert.equal(activityToolName("web_search"), "Web search");
-  assert.equal(activityToolName("unknown_tool"), undefined);
 });
 
 void test("step outcomes report exact result counts and HTTP status only", () => {

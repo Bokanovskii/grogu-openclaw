@@ -62,10 +62,10 @@ code and does not invent a result for an earlier job.
 
 Main-run activity items in owned chats can include:
 
-- `tool`: a reviewed display name such as "Web search" or "Memory search". It
-  appears on running and finished steps. In owned chats, a native tool without
-  a reviewed display name uses its safe tool identifier. A script refusal shows
-  its specific reason when the broker returns a recognized error code.
+- `tool`: the safe tool name, such as `web_search` or `memory_search`. It
+  appears on running and finished steps. Older rows keep their saved labels.
+  A script refusal shows its specific reason when the broker returns a
+  recognized error code.
 - `finishedAt`: epoch milliseconds when the tool's result was recorded. Live
   events use the runtime clock at the result. Saved reads use the transcript's
   tool result timestamp. A placeholder result for a tool that never finished has
@@ -94,10 +94,9 @@ Main-run activity items in owned chats can include:
 Every field comes from the run's tool events or its existing transcript. Older
 chats show only the facts they recorded.
 
-Main connector reads show fixed labels in live activity and saved chats:
-"Reading Messages", "Searching Gmail", and "Reading calendar events". In
-step details, `tool` is `Messages`, `Gmail`, or `Calendar`. The connector
-marks a read as `failed` when its structured outcome is `unavailable`. Owners
+Main connector reads show names such as `search_messages`, `gmail_search_threads`,
+and `calendar_list_events` in live activity and saved chats. The connector marks
+a read as `failed` when its structured outcome is `unavailable`. Owners
 receive `detail.failure: "unavailable"` on that row. The connector does not distinguish
 permission failures from timeouts. It never includes arguments, result content,
 or error text. Shared recipients receive no failure detail.

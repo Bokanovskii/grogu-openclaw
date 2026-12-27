@@ -1666,7 +1666,7 @@ export async function runNativeProtectedTurn(options: {
       turn.nativeErrorDiagnostic?.(
         `Native send: ${errorClass}: event=tool: tool=${event.name}: code=${code}${sourceFrame ? `: source=${sourceFrame}` : ""}`,
       );
-      const activity = visibleTool(toolName, event.callId, "failed");
+      const activity = visibleTool(event.name, event.callId, "failed");
       if (activity) {
         activity.detail = fileDetail;
         hostActivity.set(event.callId, activity);
@@ -1883,7 +1883,8 @@ export async function runNativeProtectedTurn(options: {
       retainedFiles.set(file.id, file);
       await turn.file?.(file);
     }
-    const activity = hostActivity.get(event.callId) ?? visibleTool(toolName, event.callId, "done");
+    const activity =
+      hostActivity.get(event.callId) ?? visibleTool(event.name, event.callId, "done");
     if (activity) {
       activity.detail = mergeActivityDetail(
         projectToolInput(event.name, event.arguments),
@@ -2048,7 +2049,6 @@ export async function runNativeProtectedTurn(options: {
       turn.reasoningLength(event.text.length);
       await turn.reasoning(event.text);
     } else {
-      const toolName = event.name === NATIVE_WORKSPACE_PUBLICATION_TOOL ? "file" : event.name;
       const enriched = event.status !== "running" ? hostActivity.get(event.callId) : undefined;
       const evidenceId = `${event.turnId}:${event.callId}`;
       let failureReason: ProtectedToolFailureEvidence["reason"] | undefined;
@@ -2125,7 +2125,7 @@ export async function runNativeProtectedTurn(options: {
             diagnostic?.reason ??
             (failure === "http_error" ? "http_error" : "unknown");
           turn.toolFailure?.(
-            toolName,
+            event.name === NATIVE_WORKSPACE_PUBLICATION_TOOL ? "file" : event.name,
             httpStatus,
             browserFailure,
             failureReason,
@@ -2140,7 +2140,7 @@ export async function runNativeProtectedTurn(options: {
       const activity =
         enriched ??
         visibleTool(
-          toolName,
+          event.name,
           event.callId,
           event.status,
           target,

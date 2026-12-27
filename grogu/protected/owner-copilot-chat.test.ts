@@ -2860,8 +2860,8 @@ async function prepareNativeTurns(
             const event = "frame" in result ? result.frame : null;
             if (
               event?.type === "activity" &&
-              event.status === "running" &&
-              event.callId === "synthetic-browser"
+              ((event.status === "running" && event.callId === "synthetic-browser") ||
+                (event.status !== "running" && event.callId === "synthetic-search"))
             ) {
               job.files["events.jsonl"] = Buffer.concat([
                 job.files["events.jsonl"],
@@ -2890,14 +2890,10 @@ async function prepareNativeTurns(
                         ...(job.input.frame.commitFirstMessage || job.input.frame.resumeFirstMessage
                           ? {}
                           : { originatingMessageId: job.input.messageId }),
-                        toolRequests: [
-                          {
-                            toolCallId:
-                              settledSparkyFailure === "length"
-                                ? "settled-sparky-tool"
-                                : "synthetic-fetch",
-                          },
-                        ],
+                        toolRequests: (settledSparkyFailure === "length"
+                          ? ["settled-sparky-tool"]
+                          : ["synthetic-fetch", "synthetic-view", "synthetic-fetch-refused"]
+                        ).map((toolCallId) => ({ toolCallId })),
                       })
                     : Buffer.concat([
                         journalEvent("assistant.message", {

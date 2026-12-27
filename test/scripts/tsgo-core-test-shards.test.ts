@@ -72,9 +72,6 @@ describe("tsgo core test shards", () => {
       ["src/agents/model-selection.test.ts", "agents-other"],
       ["src/agents/model-catalog-view.test.ts", "agents-other"],
       ["src/agents/models-config.merge.test.ts", "agents-root"],
-      ["ui/src/pages/chat/chat-send-submit.test.ts", "ui-chat"],
-      ["ui/src/pages/config/config-page.test.ts", "ui-pages"],
-      ["ui/src/components/agent-avatar-face.test.ts", "ui-components"],
       ["src/gateway/server-methods/update-owner.test.ts", "gateway-methods"],
       ["src/gateway/talk/client-authority.test.ts", "gateway-other"],
       ["src/gateway/worker-environments/service.plugin-create.test.ts", "gateway-other"],
@@ -321,7 +318,6 @@ describe("changed core test graph selection", () => {
     ["unowned test root", ["src/missing.test.ts"]],
     ["mixed config input", [leaf, "package.json"]],
     ["ambient declarations", ["src/types/node-runtime-globals.d.ts"]],
-    ["plugin browser input claiming core ownership", ["extensions/example/browser/page.test.ts"]],
     ["incomplete inventory", [leaf]],
     ["duplicate inventory", [leaf]],
     ["deleted input", [leaf]],
@@ -329,10 +325,7 @@ describe("changed core test graph selection", () => {
     ["ambiguous ownership", [leaf]],
   ] as const)("retains full checks for %s", (failure, paths) => {
     const graphs = inventory();
-    if (failure === "plugin browser input claiming core ownership") {
-      const graph = graphs.find((entry) => entry.name === "core-test-ui-other")!;
-      graph.roots = graph.files = [...paths];
-    } else if (failure === "incomplete inventory") {
+    if (failure === "incomplete inventory") {
       graphs.shift();
     } else if (failure === "duplicate inventory") {
       graphs.push(graphs[0]!);

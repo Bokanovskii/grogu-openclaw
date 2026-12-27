@@ -10,8 +10,7 @@
   "include": [
     "scripts/**/*",
     "src/**/*.d.ts",
-    "packages/**/*.d.ts",
-    "ui/src/i18n/virtual-locale.d.ts"
+    "packages/**/*.d.ts"
   ],
   "exclude": [
     "node_modules",

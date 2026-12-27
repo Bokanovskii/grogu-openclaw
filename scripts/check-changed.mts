@@ -15,7 +15,6 @@ import {
   listStagedChangedPaths,
 } from "./changed-lanes.mts";
 import type { ChangedLaneResult } from "./changed-lanes.mts";
-import { detectChangedScope } from "./ci-changed-scope.mjs";
 import {
   booleanFlag,
   isOpenEndedTruthyValue,
@@ -127,8 +126,6 @@ const WRAPPER_SHADOWING_PATH_RE =
   /^(?:package\.json$|src\/|scripts\/(?:check-(?:export-name-collisions|wrapper-shadowing)\.mts$|lib\/(?:source-file-scan-cache|ts-guard-utils)\.mts$))/u;
 const EXTENSION_TEST_CORE_IMPORT_PATH_RE =
   /^(?:extensions\/|test\/helpers\/|scripts\/(?:check-no-extension-test-core-imports|check-file-utils)\.ts$|scripts\/check-changed\.m[jt]s$)/u;
-const CONTROL_UI_I18N_VERIFY_PATH_RE =
-  /^(?:package\.json$|ui\/(?:src\/|config\/control-ui-locales\.ts$)|scripts\/(?:control-ui-i18n(?:-(?:report|verify))?\.ts|lib\/(?:control-ui-i18n-[^/]+\.ts|control-ui-i18n-config\.json))$|test\/scripts\/control-ui-i18n[^/]*\.test\.ts$)/u;
 const SHRINK_RATCHET_OWNER_PATH = "scripts/lib/shrink-ratchet.mts";
 const CORE_OXLINT_TS_CONFIG = "config/tsconfig/oxlint.core.json";
 const EXTENSIONS_OXLINT_TS_CONFIG = "extensions/tsconfig.json";
@@ -139,7 +136,6 @@ const CORE_LINT_ARGV_BYTES = 24 * 1024;
 const LINTABLE_CORE_PATH_RE = /^(?:src|ui|packages)\/.+\.[cm]?[jt]sx?$/u;
 const LINTABLE_EXTENSION_PATH_RE = /^extensions\/[^/]+\/.+\.[cm]?[jt]sx?$/u;
 const LINTABLE_SCRIPT_PATH_RE = /^scripts\/.+\.[cm]?[jt]sx?$/u;
-const LINTABLE_UI_STYLE_PATH_RE = /^ui\/(?:src\/.+\.(?:css|ts)|public\/themes\/[^/]+\.css)$/u;
 // These baselines are checked by their ratchets, not consumed by Oxlint.
 const LINT_OPTIMIZATION_NEUTRAL_PATH_RE =
   /^(?:docs\/|README\.md$|.*\.mdx?$|config\/(?:assertion-safety-baseline|env-var-count-budget|max-lines-baseline|test-timeout-race-baseline|test-mock-exports-baseline)\.txt$)/u;
@@ -278,13 +274,6 @@ function shouldRunPromptSnapshotCheck(paths: string[]) {
 
 function shouldRunPromptSnapshotOwnerTest(paths: string[]) {
   return paths.some((changedPath) => PROMPT_SNAPSHOT_OWNER_TEST_PATH_RE.test(changedPath));
-}
-
-function shouldRunControlUiI18nVerify(paths: string[]) {
-  return (
-    detectChangedScope(paths).runControlUiI18n ||
-    paths.some((changedPath) => CONTROL_UI_I18N_VERIFY_PATH_RE.test(changedPath))
-  );
 }
 
 function shouldRunRuntimeSidecarBaselineCheck(paths: string[]) {
@@ -523,22 +512,7 @@ export function createChangedCheckPlan(
               }));
             }
             if (command.args[0] === "lint") {
-              return [
-                { ...command, name: "Control UI i18n catalog", args: ["lint:ui:i18n"] },
-                {
-                  ...command,
-                  name: "Control UI styles",
-                  bin: "node",
-                  args: [
-                    "--import",
-                    "tsx",
-                    "scripts/run-stylelint.mts",
-                    "ui/src/**/*.css",
-                    "ui/src/**/*.ts",
-                    "ui/public/themes/*.css",
-                  ],
-                },
-              ];
+              return [];
             }
             return [command];
           })
@@ -894,8 +868,6 @@ export function createChangedCheckPlan(
     add("database-first legacy-store guard", ["check:database-first-legacy-stores"]);
     add("media download helper guard", ["check:media-download-helpers"]);
     add("runtime sidecar loader guard", ["check:runtime-sidecar-loaders"]);
-  } else if (shouldRunControlUiI18nVerify(result.paths)) {
-    addLint("Control UI i18n catalog", ["lint:ui:i18n"]);
   }
 
   if (typeLanes.all) {
@@ -909,9 +881,6 @@ export function createChangedCheckPlan(
       if (narrowCoreTests) {
         commands.at(-1)!.coreTestCheck = "checkTypes";
       }
-    }
-    if (typeLanes.ui) {
-      addTypecheck("typecheck UI", ["tsgo:ui"]);
     }
     if (typeLanes.extensions) {
       addTypecheck("typecheck extensions", ["tsgo:extensions"]);
@@ -953,22 +922,6 @@ export function createChangedCheckPlan(
       }
     } else if (fallbackWithoutTargets) {
       addLint("lint core", ["lint:core"]);
-    }
-  }
-  if (lanes.ui) {
-    const targets = result.paths
-      .filter(
-        (changedPath) => LINTABLE_UI_STYLE_PATH_RE.test(changedPath) && existsSync(changedPath),
-      )
-      .toSorted((left, right) => left.localeCompare(right));
-    for (let offset = 0; offset < targets.length; offset += TARGETED_LINT_PATH_LIMIT) {
-      const batch = targets.slice(offset, offset + TARGETED_LINT_PATH_LIMIT);
-      addLintCommand(
-        batch.length === 1 ? "lint UI changed style file" : "lint UI changed style files",
-        "node",
-        ["--import", "tsx", "scripts/run-stylelint.mts", ...batch],
-        baseEnv,
-      );
     }
   }
   if (

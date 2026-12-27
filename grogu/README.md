@@ -11,20 +11,19 @@ For coding agents, start with the [Alcove and Grogu workflow](agent-workflow.md)
 It maps repository owners, shared protocol updates, isolated checks, and host
 debugging without replacing this maintenance runbook.
 
-For component work, see [Grogu compaction](plugins/grogu-compaction/README.md),
-[Grogu coordination](plugins/grogu-coordination/README.md), and
-[Grogu UI assets](ui-assets/README.md).
+For component work, see [Grogu compaction](plugins/grogu-compaction/README.md)
+and [Grogu coordination](plugins/grogu-coordination/README.md).
 
 ## What lives where
 
-| Kind                                | Location                                         | Tracked |
-| ----------------------------------- | ------------------------------------------------ | ------- |
-| Runtime and UI changes              | normal source paths (`src/`, `packages/`, `ui/`) | yes     |
-| Maintenance tooling and policy      | `grogu/`                                         | yes     |
-| Release toolchain                   | `grogu/toolchain.json`                           | yes     |
-| Private deployment settings         | operator-owned configuration outside the repo    | never   |
-| Secrets                             | native OpenClaw secret refs only                 | never   |
-| State, sessions, temporary receipts | OpenClaw state dir and the private recovery dir  | never   |
+| Kind                                | Location                                        | Tracked |
+| ----------------------------------- | ----------------------------------------------- | ------- |
+| Runtime changes                     | normal source paths (`src/`, `packages/`)       | yes     |
+| Maintenance tooling and policy      | `grogu/`                                        | yes     |
+| Release toolchain                   | `grogu/toolchain.json`                          | yes     |
+| Private deployment settings         | operator-owned configuration outside the repo   | never   |
+| Secrets                             | native OpenClaw secret refs only                | never   |
+| State, sessions, temporary receipts | OpenClaw state dir and the private recovery dir | never   |
 
 Only `grogu-ci.yml` runs. Some tests still read archived OpenClaw workflow
 definitions under `.github/upstream-workflows/`.

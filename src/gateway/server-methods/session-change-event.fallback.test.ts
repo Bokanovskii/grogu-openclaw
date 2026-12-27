@@ -1,10 +1,5 @@
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  createSessionCapabilityHarness,
-  sessionsResult,
-} from "../../../ui/src/lib/sessions/session-capability.test-support.js";
-import { createTestGatewayClient } from "../../../ui/src/test-helpers/gateway-client.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginRuntimeCapabilityLease } from "../../plugins/capability-lease.js";
@@ -91,14 +86,10 @@ it.each(["ready", "capture", "preparation", "canonical deferral"] as const)(
         cfg,
       });
       const detach = connection.attachSessionRowProjection(projection);
-      const request = vi.fn(async () => sessionsResult([], 1));
-      const client = createTestGatewayClient(request);
-      const { sessions, emitEvent } = createSessionCapabilityHarness(client.request.bind(client));
       const frames: unknown[] = [];
       const send = vi.fn((frame: string | Buffer) => {
         const decoded = JSON.parse(frame.toString());
         frames.push(decoded);
-        emitEvent(decoded);
       });
       const recipient = {
         connId: "conn-1",
@@ -164,8 +155,7 @@ it.each(["ready", "capture", "preparation", "canonical deferral"] as const)(
         getSessionEventSubscriberConnIds: () => new Set(["conn-1", "no-read"]),
       };
       try {
-        await sessions.refresh({ agentId: "main", force: true });
-        const initialReads = request.mock.calls.length;
+        await projection.ensureMaterialized();
         if (failure === "capture") {
           vi.spyOn(projection, "capture").mockImplementationOnce(() => {
             throw new Error("synthetic capture failure");
@@ -250,13 +240,11 @@ it.each(["ready", "capture", "preparation", "canonical deferral"] as const)(
         expect(broadcast.mock.calls[0]?.[2]).toEqual(new Set());
         expect(broadcast.mock.calls[1]?.[2]).toEqual(new Set(["conn-1", "no-read"]));
         expect(broadcast.mock.calls[1]?.[3]).toEqual({ agentId: "main", dropIfSlow: true });
-        expect(request).toHaveBeenCalledTimes(initialReads + 1);
       } finally {
         await flushPendingSessionsChangedEvents(context);
         sql.forEach((statement) => statement.mockRestore());
         describe.mockRestore();
         snapshot.mockRestore();
-        sessions.dispose();
         lease.revoke();
         detach();
         await connection.mentionInbox.dispose();

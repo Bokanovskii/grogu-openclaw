@@ -60,17 +60,7 @@ import {
   isToolingIsolatedTestFile,
   toolingIsolatedTestFiles,
 } from "../test/vitest/vitest.tooling-isolated-paths.mjs";
-import {
-  isUiIsolatedTestFile,
-  uiIsolatedTestFiles,
-} from "../test/vitest/vitest.ui-isolated-paths.mjs";
-import {
-  isControlUiSourcePath,
-  isPluginControlUiPath,
-  isUiBrowserTestFile,
-  uiE2eRealGatewayTestFiles,
-  uiTimingTestFiles,
-} from "../test/vitest/vitest.ui-paths.mjs";
+import { isControlUiSourcePath, isPluginControlUiPath } from "../test/vitest/vitest.ui-paths.mjs";
 import {
   getUnitFastIsolatedTestFiles,
   getUnitFastTestFiles,
@@ -503,9 +493,6 @@ const FULL_SUITE_UNIT_SRC_TEST_TARGET_CHUNK_SIZE = 150;
 const TUI_VITEST_CONFIG = "test/vitest/vitest.tui.config.ts";
 const TUI_PTY_VITEST_CONFIG = "test/vitest/vitest.tui-pty.config.ts";
 const UI_VITEST_CONFIG = "test/vitest/vitest.ui.config.ts";
-const UI_BROWSER_VITEST_CONFIG = "test/vitest/vitest.ui-browser.config.ts";
-export const UI_E2E_VITEST_CONFIG = "test/vitest/vitest.ui-e2e.config.ts";
-const UI_ISOLATED_VITEST_CONFIG = "test/vitest/vitest.ui-isolated.config.ts";
 const UTILS_VITEST_CONFIG = "test/vitest/vitest.utils.config.ts";
 const WIZARD_VITEST_CONFIG = "test/vitest/vitest.wizard.config.ts";
 const INCLUDE_FILE_ENV_KEY = "OPENCLAW_VITEST_INCLUDE_FILE";
@@ -572,10 +559,6 @@ const VITEST_CONFIG_BY_KIND: Record<string, string> = {
   agentsTools: AGENTS_TOOLS_VITEST_CONFIG,
   plugin: PLUGINS_VITEST_CONFIG,
   ui: UI_VITEST_CONFIG,
-  uiIsolated: UI_ISOLATED_VITEST_CONFIG,
-  uiBrowser: UI_BROWSER_VITEST_CONFIG,
-  uiTiming: "test/vitest/vitest.ui-timing.config.ts",
-  uiE2e: UI_E2E_VITEST_CONFIG,
   unitSrc: UNIT_SRC_VITEST_CONFIG,
   unitSecurity: UNIT_SECURITY_VITEST_CONFIG,
   unitSupport: UNIT_SUPPORT_VITEST_CONFIG,
@@ -2704,16 +2687,6 @@ function isVitestConfigTargetForKind(kind: string, targetArg: string, cwd: strin
   return resolveVitestConfigTargetKind(toRepoRelativeTarget(targetArg, cwd)) === kind;
 }
 
-function isControlUiE2eTarget(relative: string) {
-  return (
-    uiE2eRealGatewayTestFiles.includes(relative) ||
-    relative === "ui/src/test-helpers/control-ui-e2e.ts" ||
-    relative === "ui/src/e2e" ||
-    relative.startsWith("ui/src/e2e/") ||
-    (isControlUiSourcePath(relative) && relative.endsWith(".e2e.test.ts"))
-  );
-}
-
 function resolveChannelContractTargetKind(relative: string) {
   if (!relative.startsWith("src/channels/plugins/contracts/")) {
     return null;
@@ -4762,22 +4735,10 @@ function classifyTarget(arg: string, cwd: string, beforeDatabaseWorkerOwnership 
   if (isAgentsSpawnProductionBoundaryTestFile(relative)) {
     return agentVitestProjectOwners.spawnProductionBoundary.kind;
   }
-  if (isControlUiE2eTarget(relative)) {
-    return "uiE2e";
-  }
   if (packageContractTestFiles.includes(relative)) {
     return "packageContract";
   }
-  if (isUiIsolatedTestFile(relative)) {
-    return "uiIsolated";
-  }
-  if (uiTimingTestFiles.includes(relative)) {
-    return "uiTiming";
-  }
-  if (isUiBrowserTestFile(relative)) {
-    return "uiBrowser";
-  }
-  if (isPathAtOrUnder(relative, "ui") || isPluginControlUiPath(relative)) {
+  if (isPluginControlUiPath(relative)) {
     return "ui";
   }
   if (tuiPtyTestFiles.includes(relative)) {
@@ -4989,10 +4950,6 @@ function shouldUseWholeConfigTarget(kind: string, targetArg: string, cwd: string
   if (isVitestConfigTargetForKind(kind, targetArg, cwd)) {
     return true;
   }
-  if (kind === "uiE2e") {
-    const relative = toRepoRelativeTarget(targetArg, cwd);
-    return relative === "ui/src/test-helpers/control-ui-e2e.ts";
-  }
   if (kind !== "ui") {
     return false;
   }
@@ -5020,16 +4977,8 @@ function createVitestArgs(
     ...(params.watchMode ? [] : ["run"]),
     "--config",
     params.config,
-    ...(params.config === UI_E2E_VITEST_CONFIG ? ["--configLoader", "runner"] : []),
     ...params.forwardedArgs,
   ];
-}
-
-export function createVitestPreflightPnpmArgs(config: string) {
-  if (config !== UI_E2E_VITEST_CONFIG) {
-    return null;
-  }
-  return ["exec", "node", "--import", "tsx", "scripts/ensure-playwright-chromium.mts"];
 }
 
 export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
@@ -5277,47 +5226,6 @@ export function buildVitestRunPlans(
       }
     }
     groupedTargets.set("toolingIsolated", current);
-  }
-  const uiTargets = groupedTargets.get("ui") ?? [];
-  const uiIncludePatterns = uiTargets.map((target) => toScopedIncludePattern(target, cwd));
-  const impliedUiTimingTargets = uiTimingTestFiles.filter((file) =>
-    uiIncludePatterns.some((pattern) => includePatternMatchesAnyFile(pattern, [file])),
-  );
-  if (impliedUiTimingTargets.length > 0) {
-    groupedTargets.set("uiTiming", [
-      ...new Set([...(groupedTargets.get("uiTiming") ?? []), ...impliedUiTimingTargets]),
-    ]);
-  }
-  const broadUiTargets = uiTargets.filter(
-    (targetArg) => !isTestFileTarget(toRepoRelativeTarget(targetArg, cwd)),
-  );
-  if (broadUiTargets.length > 0) {
-    const browserTargets = listExplicitTestTargetFilesForCwd(cwd).filter(
-      (file) =>
-        isUiBrowserTestFile(file) &&
-        broadUiTargets.some(
-          (targetArg) =>
-            shouldUseWholeConfigTarget("ui", targetArg, cwd) ||
-            includePatternMatchesAnyFile(toScopedIncludePattern(targetArg, cwd), [file]),
-        ),
-    );
-    if (browserTargets.length > 0) {
-      groupedTargets.set("uiBrowser", [
-        ...new Set([...(groupedTargets.get("uiBrowser") ?? []), ...browserTargets]),
-      ]);
-    }
-  }
-  const impliedUiIsolatedTargets = uiIsolatedTestFiles.filter((file) =>
-    uiIncludePatterns.some((pattern) => includePatternMatchesAnyFile(pattern, [file])),
-  );
-  if (impliedUiIsolatedTargets.length > 0) {
-    const current = groupedTargets.get("uiIsolated") ?? [];
-    for (const target of impliedUiIsolatedTargets) {
-      if (!current.includes(target)) {
-        current.push(target);
-      }
-    }
-    groupedTargets.set("uiIsolated", current);
   }
   // Source-child ownership can cross shared suites (for example state tests).
   // Match every active target so broad selections cannot silently omit excluded children.
@@ -5858,7 +5766,6 @@ export function createVitestRunSpecs(
       includeFilePath,
       includePatterns: plan.includePatterns,
       pnpmArgs: createVitestArgs(plan),
-      preflightPnpmArgs: createVitestPreflightPnpmArgs(plan.config),
       watchMode: plan.watchMode,
     };
   });

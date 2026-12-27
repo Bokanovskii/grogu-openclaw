@@ -1,12 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import {
-  createSessionCapabilityHarness,
-  sessionsResult,
-} from "../../../ui/src/lib/sessions/session-capability.test-support.js";
-import { resolveChatPaneDesktopTarget } from "../../../ui/src/pages/chat/chat-pane-placement.js";
-import { createTestGatewayClient } from "../../../ui/src/test-helpers/gateway-client.js";
 import { retainLegacyDefaultAgentId } from "../../config/legacy.default-agent-owner.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -214,98 +208,29 @@ describe("sessions.changed coalescing", () => {
     expect(readGatewayAccessRevision()).toBe(initialAccessRevision + 1);
   });
 
-  it("makes the session desktop ready during roster backoff and fences late list responses", async () => {
+  it("publishes changes in placement without exposing private turn claims", async () => {
     const context = createContext();
     const sessionKey = "agent:main:cloud";
     const first = activePlacement(sessionKey);
     const placements = new Map<string, WorkerSessionPlacementRecord>([[first.sessionId, first]]);
     context.workerSessionPlacementService = { getMany: () => placements };
     const resident = preparePlacementProjection(context, sessionKey, placements);
-    const initial = sessionsResult(
-      [
-        {
-          key: sessionKey,
-          sessionId: first.sessionId,
-          kind: "direct",
-          updatedAt: 1,
-          placement: {
-            state: "requested",
-            generation: 0,
-            createdAtMs: 1,
-            updatedAtMs: 1,
-            stateChangedAtMs: 1,
-          },
-        },
-      ],
-      1,
-    );
-    let response = Promise.resolve(initial);
-    const request = vi.fn(async () => response);
-    const client = createTestGatewayClient(request);
-    const { sessions, emitEvent } = createSessionCapabilityHarness(client.request.bind(client));
-    const row = () => sessions.state.result?.sessions.find((session) => session.key === sessionKey);
-    const frames: string[] = [];
-    vi.mocked(context.broadcastToConnIds).mockImplementation((event, payload) => {
-      const frame = JSON.stringify({ type: "event", event, payload });
-      frames.push(frame);
-      emitEvent(JSON.parse(frame));
+    const lastPayload = () => vi.mocked(context.broadcastToConnIds).mock.lastCall?.[1];
+    const publish = async () => {
+      resident.update();
+      await emitAndSettleLeading(context, { reason: "placement", sessionKey });
+      await flushPendingSessionsChangedEvents(context);
+    };
+    await publish();
+    expect(lastPayload()).toMatchObject({
+      session: { placement: { environmentId: "worker-first" } },
     });
-    try {
-      await sessions.refresh({ agentId: "main", force: true });
-      const slow = createDeferred<typeof initial>();
-      response = slow.promise;
-      emitEvent({
-        type: "event",
-        event: "sessions.changed",
-        payload: { sessionKey, reason: "patch" },
-      });
-      await vi.advanceTimersByTimeAsync(5_000);
-      await vi.advanceTimersByTimeAsync(6_000);
-      slow.resolve(initial);
-      await vi.advanceTimersByTimeAsync(0);
-      const readsBeforePlacement = request.mock.calls.length;
-
-      resident.update();
-      await emitAndSettleLeading(context, { reason: "placement", sessionKey });
-      expect(resolveChatPaneDesktopTarget(row())).toBe("worker-first");
-      expect(request).toHaveBeenCalledTimes(readsBeforePlacement);
-      const stale = createDeferred<typeof initial>();
-      response = stale.promise;
-      const oldRefresh = sessions.refresh({ agentId: "main", force: true });
-
-      placements.set(first.sessionId, {
-        ...first,
-        state: "draining",
-        generation: 2,
-        turnClaim: null,
-      });
-      resident.update();
-      await emitAndSettleLeading(context, { reason: "placement", sessionKey });
-      await flushPendingSessionsChangedEvents(context);
-      expect(resolveChatPaneDesktopTarget(row())).toBeNull();
-      placements.set(first.sessionId, {
-        ...first,
-        generation: 3,
-        environmentId: "worker-replacement",
-      });
-      resident.update();
-      await emitAndSettleLeading(context, { reason: "placement", sessionKey });
-      expect(resolveChatPaneDesktopTarget(row())).toBe("worker-replacement");
-      stale.resolve(initial);
-      await oldRefresh;
-      expect(resolveChatPaneDesktopTarget(row())).toBe("worker-replacement");
-
-      placements.clear();
-      resident.update();
-      await emitAndSettleLeading(context, { reason: "placement", sessionKey });
-      await flushPendingSessionsChangedEvents(context);
-      expect(row()).not.toHaveProperty("placement");
-      expect(row()).not.toHaveProperty("placementMove");
-      expect(frames.join("\n")).not.toContain('"turnClaim"');
-      expect(frames.join("\n")).not.toContain("private-turn-claim");
-    } finally {
-      sessions.dispose();
-    }
+    expect(JSON.stringify(lastPayload())).not.toContain("private-turn-claim");
+    placements.clear();
+    await publish();
+    expect(lastPayload()).toMatchObject({ session: { key: sessionKey } });
+    expect(lastPayload()).not.toHaveProperty("session.placement");
+    expect(lastPayload()).not.toHaveProperty("session.placementMove");
   });
 
   it("publishes an exact row while unrelated bulk preparation is blocked", async () => {
@@ -429,10 +354,6 @@ describe("sessions.changed coalescing", () => {
       updatedAt: 1,
     };
     const latest = { ...first, sessionId: "generation-128", label: "latest", updatedAt: 2 };
-    let response = sessionsResult([first], 1);
-    const request = vi.fn(async () => response);
-    const client = createTestGatewayClient(request);
-    const { sessions, emitEvent } = createSessionCapabilityHarness(client.request.bind(client));
     const broadcaster = createGatewayBroadcaster({ clients: new GatewayClientRegistry() });
     const lease = createPluginRuntimeCapabilityLease("bounded-events");
     const pluginEvents = createPluginServiceGatewayEvents({
@@ -444,7 +365,6 @@ describe("sessions.changed coalescing", () => {
     pluginEvents!.onSessionsChanged(notices);
     vi.mocked(context.broadcastToConnIds).mockImplementation((event, payload, connIds, options) => {
       broadcaster.broadcastToConnIds(event, payload, connIds, options);
-      emitEvent({ type: "event", event, payload });
     });
     const prepared = createDeferred();
     const exactPreparation = holdExactPreparation(
@@ -452,8 +372,6 @@ describe("sessions.changed coalescing", () => {
       prepared.promise,
     );
     try {
-      await sessions.refresh({ agentId: "main", force: true });
-      const initialReads = request.mock.calls.length;
       emitSessionsChanged(context, { reason: "patch", sessionKey, sessionId: first.sessionId });
       await Promise.resolve();
       for (let generation = 0; generation < 128; generation += 1) {
@@ -469,7 +387,6 @@ describe("sessions.changed coalescing", () => {
         });
       }
       expect(context.broadcastToConnIds).not.toHaveBeenCalled();
-      response = sessionsResult([latest], 2);
       mocks.loadRow.mockReturnValue(latest);
       prepared.resolve();
       await flushPendingSessionsChangedEvents(context);
@@ -490,12 +407,9 @@ describe("sessions.changed coalescing", () => {
       expect(notices).toHaveBeenLastCalledWith(
         expect.objectContaining({ sessionKey, reason: "create", label: "latest" }),
       );
-      expect(request).toHaveBeenCalledTimes(initialReads + 1);
-      expect(sessions.state.result?.sessions).toEqual([latest]);
     } finally {
       prepared.resolve();
       await flushPendingSessionsChangedEvents(context);
-      sessions.dispose();
       lease.revoke();
     }
   });

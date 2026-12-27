@@ -2,21 +2,9 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core/expect";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ErrorShape } from "../../../packages/gateway-protocol/src/schema/frames.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { GatewayRequestError } from "../../../ui/src/api/gateway.ts";
-import {
-  agentFileValues,
-  setAgentFileValues,
-} from "../../../ui/src/pages/agents/agent-file-state.test-helpers.ts";
-import {
-  loadAgentFileContent,
-  saveAgentFile,
-  type AgentFilesState,
-} from "../../../ui/src/pages/agents/files.ts";
-import { createTestGatewayClient } from "../../../ui/src/test-helpers/gateway-client.ts";
 import { createSandbox } from "../../agents/sandbox/fs-bridge.test-helpers.js";
 import { createRemoteShellSandboxFsBridge } from "../../agents/sandbox/remote-fs-bridge.js";
 import { createLocalRemoteShellScriptRunner } from "../../agents/sandbox/remote-fs-bridge.test-helpers.js";
@@ -26,7 +14,7 @@ import { agentsHandlers } from "./agents.js";
 type HandlerCall = {
   ok: boolean;
   payload?: unknown;
-  error?: ConstructorParameters<typeof GatewayRequestError>[0];
+  error?: ErrorShape;
 };
 
 function hashContent(content: string): string {
@@ -123,68 +111,31 @@ for (const storage of ["local", "remote"] as const) {
         },
       );
 
-      function createFileEditor(): AgentFilesState {
-        return {
-          client: createTestGatewayClient(async (method, params) => {
-            if (
-              (method !== "agents.files.get" && method !== "agents.files.set") ||
-              !isRecord(params)
-            ) {
-              throw new Error(`Unexpected editor request: ${method}`);
-            }
-            const call = await invokeAgentFilesHandler(method, params);
-            if (call.error) {
-              throw new GatewayRequestError(call.error);
-            }
-            expect(call.ok).toBe(true);
-            return call.payload;
-          }),
-          connected: true,
-          requestGeneration: 0,
-          agents: { recordFile: () => null },
-          agentFilesLoading: false,
-          agentFilesError: null,
-          agentFileEditors: {},
-          agentFileConflict: null,
-          agentFileSaving: false,
-          agentFileWriteRevisions: new Map(),
-        };
-      }
-
       it("preserves the first creation when two editors loaded a missing document", async () => {
-        const first = createFileEditor();
-        const second = createFileEditor();
-        const name = "MEMORY.md";
-        expect(await loadAgentFileContent(first, "main", name)).toBe(true);
-        expect(await loadAgentFileContent(second, "main", name)).toBe(true);
-        expect(fs.existsSync(path.join(storageDir, name))).toBe(false);
-        setAgentFileValues(first, "draft", { [name]: "# Memory\n- first operator\n" });
-        setAgentFileValues(second, "draft", { [name]: "# Memory\n- second operator\n" });
-
-        expect(
-          await saveAgentFile(
-            first,
-            "main",
-            name,
-            expectDefined(agentFileValues(first, "draft")[name], "first editor draft"),
-          ),
-        ).toBe(true);
-        expect(readMemory()).toBe(agentFileValues(first, "draft")[name]);
-        expect(
-          await saveAgentFile(
-            second,
-            "main",
-            name,
-            expectDefined(agentFileValues(second, "draft")[name], "second editor draft"),
-          ),
-        ).toBe(false);
-        expect(second.agentFileConflict).toBe(name);
-        expect(agentFileValues(second, "draft")[name]).toBe("# Memory\n- second operator\n");
-        expect(readMemory()).toBe("# Memory\n- first operator\n");
+        const file = { agentId: "main", name: "MEMORY.md" };
+        const opened = await invokeAgentFilesHandler("agents.files.get", file);
+        expect(opened).toMatchObject({ ok: true, payload: { file: { missing: true } } });
+        const first = "# Memory\n- first operator\n";
+        const saved = await invokeAgentFilesHandler("agents.files.set", {
+          ...file,
+          expectedMissing: true,
+          content: first,
+        });
+        expect(saved.ok).toBe(true);
+        const conflict = await invokeAgentFilesHandler("agents.files.set", {
+          ...file,
+          expectedMissing: true,
+          content: "# Memory\n- second operator\n",
+        });
+        expect(conflict).toMatchObject({
+          ok: false,
+          error: { details: { type: "agent_file_conflict", name: file.name } },
+        });
+        expect(readMemory()).toBe(first);
       });
 
       it.runIf(storage === "remote")(
-        "keeps the draft when a workspace provider lacks exclusive creation, while preserving blind writes",
+        "refuses guarded creation without exclusive support, while preserving blind writes",
         async () => {
           if (!remoteBridge) {
             throw new Error("Expected the remote workspace fixture");
@@ -197,14 +148,16 @@ for (const storage of ["local", "remote"] as const) {
               stat: remoteBridge.stat.bind(remoteBridge),
             },
           });
-          const editor = createFileEditor();
-          expect(await loadAgentFileContent(editor, "main", "MEMORY.md")).toBe(true);
-          setAgentFileValues(editor, "draft", { "MEMORY.md": "unsaved new memory" });
-          expect(await saveAgentFile(editor, "main", "MEMORY.md", "unsaved new memory")).toBe(
-            false,
-          );
-          expect(editor.agentFilesError).toContain("Update its workspace provider");
-          expect(agentFileValues(editor, "draft")["MEMORY.md"]).toBe("unsaved new memory");
+          const guarded = await invokeAgentFilesHandler("agents.files.set", {
+            agentId: "main",
+            name: "MEMORY.md",
+            expectedMissing: true,
+            content: "unsaved new memory",
+          });
+          expect(guarded).toMatchObject({
+            ok: false,
+            error: { message: expect.stringContaining("Update its workspace provider") },
+          });
           expect(fs.existsSync(path.join(storageDir, "MEMORY.md"))).toBe(false);
 
           const result = await invokeAgentFilesHandler("agents.files.set", {

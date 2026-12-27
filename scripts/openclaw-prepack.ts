@@ -1,7 +1,7 @@
 #!/usr/bin/env -S node --import tsx
 
 import { spawnSync, type SpawnSyncOptions } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { formatErrorMessage } from "../src/infra/errors.ts";
@@ -14,12 +14,7 @@ import { preparePackageDocsMap } from "./package-docs-map.mjs";
 import { preparePackageManifest } from "./package-manifest.mjs";
 import { preparePackagedWorkerBundle } from "./package-worker-bundle.mts";
 import { createPnpmRunnerSpawnSpec } from "./pnpm-runner.mts";
-const requiredPreparedPathGroups = [
-  ["dist/index.js", "dist/index.mjs"],
-  ["dist/control-ui/index.html"],
-];
-const requiredControlUiAssetPrefix = "dist/control-ui/assets/";
-const requiredControlUiCompressionSuffixes = [".br", ".gz"] as const;
+const requiredPreparedEntrypoints = ["dist/index.js", "dist/index.mjs"];
 const DEFAULT_PREPACK_COMMAND_TIMEOUT_MS = 30 * 60 * 1000;
 const ALLOW_UNRELEASED_CHANGELOG_ENV = "OPENCLAW_PREPACK_ALLOW_UNRELEASED_CHANGELOG";
 const PREPARED_RELEASE_ENV = "OPENCLAW_PREPACK_PREPARED";
@@ -29,11 +24,6 @@ const OCM_ADAPTER_BASENAME = "ocm-npm-workspace-deps.mts";
 const NPM_COMMAND_ENV = "npm_command";
 const SELF_CONTAINED_SOURCE_PACK_COMMAND =
   "node scripts/package-openclaw-for-docker.mjs --allow-unreleased-changelog";
-
-type PreparedFileReader = {
-  existsSync: typeof existsSync;
-  readdirSync: typeof readdirSync;
-};
 
 type PackageManifest = {
   dependencies?: Record<string, unknown>;
@@ -64,10 +54,6 @@ function ocmExternalizesWorkspacePackage(packageName: string, env: NodeJS.Proces
       return false;
     }
   });
-}
-
-function normalizeFiles(files: Iterable<string>): Set<string> {
-  return new Set(Array.from(files, (file) => file.replace(/\\/g, "/")));
 }
 
 export function collectSourcePackWorkspaceDependencyErrors(
@@ -102,55 +88,10 @@ function ensureSupportedSourcePack(env: NodeJS.ProcessEnv = process.env): void {
   process.exit(1);
 }
 
-export function collectPreparedPrepackErrors(
-  files: Iterable<string>,
-  assetPaths: Iterable<string>,
-): string[] {
-  const normalizedFiles = normalizeFiles(files);
-  const normalizedAssets = normalizeFiles(assetPaths);
-  const errors: string[] = [];
-
-  for (const group of requiredPreparedPathGroups) {
-    if (group.some((path) => normalizedFiles.has(path))) {
-      continue;
-    }
-    errors.push(`missing required prepared artifact: ${group.join(" or ")}`);
-  }
-
-  if (normalizedAssets.size > 0) {
-    for (const suffix of requiredControlUiCompressionSuffixes) {
-      if (!Array.from(normalizedAssets).some((assetPath) => assetPath.endsWith(suffix))) {
-        errors.push(
-          `missing prepared Control UI ${suffix} asset under ${requiredControlUiAssetPrefix}`,
-        );
-      }
-    }
-    return errors;
-  }
-
-  errors.push(`missing prepared Control UI asset payload under ${requiredControlUiAssetPrefix}`);
-  return errors;
-}
-
-export function collectPreparedPrepackErrorsFromDisk(
-  reader: PreparedFileReader = { existsSync, readdirSync },
-): string[] {
-  const assets = reader
-    .readdirSync("dist/control-ui/assets", { withFileTypes: true })
-    .flatMap((entry) =>
-      entry.isDirectory() ? [] : [`${requiredControlUiAssetPrefix}${entry.name}`],
-    );
-
-  const files = new Set<string>();
-  for (const group of requiredPreparedPathGroups) {
-    for (const path of group) {
-      if (reader.existsSync(path)) {
-        files.add(path);
-      }
-    }
-  }
-
-  return collectPreparedPrepackErrors(files, assets);
+export function collectPreparedPrepackErrorsFromDisk(): string[] {
+  return requiredPreparedEntrypoints.some((entry) => existsSync(entry))
+    ? []
+    : [`missing required prepared artifact: ${requiredPreparedEntrypoints.join(" or ")}`];
 }
 
 function ensurePreparedArtifacts(): void {
@@ -169,7 +110,7 @@ function ensurePreparedArtifacts(): void {
   }
 
   console.error(
-    "prepack: requires an existing build and Control UI bundle. Run `pnpm build && pnpm ui:build` before packing or publishing.",
+    "prepack: requires an existing build. Run `pnpm build:package` before packing or publishing.",
   );
   process.exit(1);
 }

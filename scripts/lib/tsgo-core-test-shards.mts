@@ -57,21 +57,10 @@ export const TSGO_CORE_TEST_SHARDS = [
   { name: "services", group: "src", config: "test/tsconfig/tsconfig.core.test.services.json" },
   { name: "other", group: "src", config: "test/tsconfig/tsconfig.core.test.other.json" },
   {
-    name: "ui-pages",
-    group: "ui",
-    config: "test/tsconfig/tsconfig.core.test.ui-pages.json",
-  },
-  {
-    name: "ui-e2e",
-    group: "ui",
-    config: "test/tsconfig/tsconfig.core.test.ui-e2e.json",
-  },
-  { name: "ui-other", group: "ui", config: "test/tsconfig/tsconfig.core.test.ui-other.json" },
-  {
     name: "packages",
     group: "packages",
     config: "test/tsconfig/tsconfig.test.packages.json",
-    sparseRoots: ["packages", "src", "ui/src"],
+    sparseRoots: ["packages", "src"],
   },
   {
     name: "plugin-sdk",
@@ -95,11 +84,6 @@ export const TSGO_CORE_TEST_SHARDS = [
     config: "test/tsconfig/tsconfig.core.test.gateway-methods.json",
   },
   {
-    name: "ui-chat",
-    group: "ui",
-    config: "test/tsconfig/tsconfig.core.test.ui-chat.json",
-  },
-  {
     name: "agents-sessions",
     group: "src",
     config: "test/tsconfig/tsconfig.core.test.agents-sessions.json",
@@ -108,16 +92,6 @@ export const TSGO_CORE_TEST_SHARDS = [
     name: "services-cron",
     group: "src",
     config: "test/tsconfig/tsconfig.core.test.services-cron.json",
-  },
-  {
-    name: "ui-app",
-    group: "ui",
-    config: "test/tsconfig/tsconfig.core.test.ui-app.json",
-  },
-  {
-    name: "ui-components",
-    group: "ui",
-    config: "test/tsconfig/tsconfig.core.test.ui-components.json",
   },
 ] as const;
 
@@ -139,7 +113,6 @@ export function expandTsgoExecutionGraphs(
 
 export const TSGO_CORE_GRAPHS = [
   { name: "core", config: "tsconfig.core.json" },
-  { name: "ui", config: "tsconfig.ui.json" },
   ...TSGO_CORE_TEST_SHARDS.map((shard) => ({
     name: `core-test-${shard.name}`,
     config: shard.config,

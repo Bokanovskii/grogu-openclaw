@@ -46,8 +46,7 @@ const file = "test/scripts/run-vitest.test.ts";
 const toolingConfig = "test/vitest/vitest.tooling.config.ts";
 const e2eConfig = "test/vitest/vitest.e2e.config.ts";
 const gatewayConfig = "test/vitest/vitest.gateway-server.config.ts";
-const uiFile = "ui/src/pages/chat/chat-send.test.ts";
-const browserFile = "ui/src/components/markdown-mermaid.runtime.browser.test.ts";
+const uiFile = "extensions/workboard/browser/catalog.test.ts";
 const agentDir = "src/agents/embedded-agent-runner/run";
 const modulesDir = "/runner/openclaw-pnpm-node-modules";
 const baseEnv = { PATH: "/usr/bin" };
@@ -628,9 +627,8 @@ registerHooks({resolve(specifier, context, nextResolve) {
   });
 
   it.each([
-    [[browserFile], "test/vitest/vitest.ui-browser.config.ts"],
-    [["ui/src/**/*.browser.test.ts"], null],
-    [["ui/src/components/markdown.progress.node.test.ts"], null],
+    [[uiFile], "test/vitest/vitest.ui.config.ts"],
+    [["extensions/*/browser/**/*.test.ts"], null],
   ])("preserves browser ownership for implicit targets %j", (targets, config) => {
     expect(resolveImplicitVitestArgs(["run", ...targets])).toEqual(
       config ? ["run", "--config", config, ...targets] : ["run", ...targets],

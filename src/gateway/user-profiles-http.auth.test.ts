@@ -2,9 +2,6 @@ import { createServer, IncomingMessage, ServerResponse, type Server } from "node
 import { Socket } from "node:net";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { resolveControlUiAuthCandidates } from "../../ui/src/app/control-ui-auth.ts";
-import { setAvatarGatewayOrigin } from "../../ui/src/lib/identity-avatar-context.ts";
-import { resolveAvatarImageUrl } from "../../ui/src/lib/identity-avatar-loader.ts";
 import * as configIo from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
@@ -101,7 +98,6 @@ describe("personal avatar HTTP authentication", () => {
   });
 
   afterEach(() => {
-    setAvatarGatewayOrigin(null);
     rateLimiter?.dispose();
     rateLimiter = undefined;
     vi.restoreAllMocks();
@@ -211,7 +207,7 @@ describe("personal avatar HTTP authentication", () => {
   );
 
   it.each(["password", "trusted-proxy"] as const)(
-    "loads the saved personal photo with the connected credentials under %s auth",
+    "serves the saved personal photo under %s auth",
     async (mode) => {
       auth =
         mode === "trusted-proxy"
@@ -224,25 +220,15 @@ describe("personal avatar HTTP authentication", () => {
           : { mode, [mode]: "test-shared-secret", allowTailscale: false };
       cfg = { gateway: { trustedProxies: ["127.0.0.1"] } };
       const { token } = await pairDevice();
-      expect((await request("test-shared-secret")).status).toBe(200);
+      const image = await request("test-shared-secret");
+      expect(image.status).toBe(200);
+      expect(image.headers.get("content-type")).toBe("image/png");
+      expect(Buffer.from(await image.arrayBuffer())).toEqual(PNG);
       if (mode === "trusted-proxy") {
         // A tunnel may use the configured local password; paired HTTP tokens
         // must not bypass the proxy identity boundary on their own.
         expect((await request(token)).status).toBe(401);
       }
-      // The live hello credential wins even with saved shared credentials.
-      const candidates = resolveControlUiAuthCandidates({
-        hello: { auth: { deviceToken: token } },
-        settings: { token: mode === "trusted-proxy" ? "" : "test-shared-secret" },
-        password: "test-shared-secret",
-      });
-      expect(candidates[0] === token).toBe(true);
-      setAvatarGatewayOrigin(origin, candidates);
-      const blobUrl = await resolveAvatarImageUrl(avatarPath);
-      expect(blobUrl?.startsWith("blob:")).toBe(true);
-      const image = await fetch(blobUrl!);
-      expect(image.headers.get("content-type")).toBe("image/png");
-      expect(Buffer.from(await image.arrayBuffer())).toEqual(PNG);
     },
   );
 

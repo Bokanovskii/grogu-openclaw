@@ -21,13 +21,10 @@ import {
 import { startupCorpusTestFiles } from "../../test/vitest/vitest.startup-corpus-paths.mjs";
 import { fullSuiteVitestShards } from "../../test/vitest/vitest.test-shards.mjs";
 import { toolingIsolatedTestFiles } from "../../test/vitest/vitest.tooling-isolated-paths.mjs";
-import { uiIsolatedTestFiles } from "../../test/vitest/vitest.ui-isolated-paths.mjs";
 import {
   controlUiE2eTestGlobs,
   isPluginControlUiPath,
-  isUiBrowserTestFile,
   isUiTestTarget,
-  uiTimingTestFiles,
   uiE2ePrebuiltParallelTestFiles,
   uiE2eRealGatewayTestFiles,
 } from "../../test/vitest/vitest.ui-paths.mjs";
@@ -293,11 +290,7 @@ export const SOURCE_CHANNEL_TEST_POLICY = {
   },
 } as const;
 
-const EXCLUDED_PROJECT_CONFIGS = new Set([
-  SOURCE_CHANNEL_TEST_POLICY.config,
-  // checks-ui owns the Chromium project; Node stripes retain Node-driven Playwright tests.
-  "test/vitest/vitest.ui-browser.config.ts",
-]);
+const EXCLUDED_PROJECT_CONFIGS = new Set([SOURCE_CHANNEL_TEST_POLICY.config]);
 // Startup-core transforms the broad gateway graph before its assertions run.
 // Keep enough CPU here to avoid spending minutes in Vitest imports on 4 vCPU.
 const GATEWAY_STARTUP_CORE_RUNNER = DEFAULT_NODE_TEST_RUNNER;
@@ -2411,15 +2404,11 @@ function createCoreUnitSrcSecuritySplitShards(): NodeTestSplitShard[] {
 
 function createCoreRuntimeMediaUiSplitShards(): NodeTestSplitShard[] {
   const unitFastFiles = new Set(getUnitFastTestFiles());
-  const separateUiFiles = new Set([...uiIsolatedTestFiles, ...uiTimingTestFiles]);
-  const files = [
-    ...listTrackedTestFiles("ui/src"),
-    ...listTrackedTestFiles("extensions").filter(isPluginControlUiPath),
-  ].filter(
+  const files = listTrackedTestFiles("extensions").filter(
     (file) =>
+      isPluginControlUiPath(file) &&
       isStripeEligibleTestFile(file, unitFastFiles) &&
-      !separateUiFiles.has(file) &&
-      !isUiBrowserTestFile(file),
+      !file.endsWith(".browser.test.ts"),
   );
   return [
     ...createStripedSplitShards({
@@ -2433,8 +2422,6 @@ function createCoreRuntimeMediaUiSplitShards(): NodeTestSplitShard[] {
         "test/vitest/vitest.media.config.ts",
         "test/vitest/vitest.media-understanding.config.ts",
         "test/vitest/vitest.tui.config.ts",
-        "test/vitest/vitest.ui-isolated.config.ts",
-        "test/vitest/vitest.ui-timing.config.ts",
         "test/vitest/vitest.wizard.config.ts",
       ],
       requiresDist: false,

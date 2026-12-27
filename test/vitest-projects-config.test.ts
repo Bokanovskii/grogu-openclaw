@@ -44,7 +44,6 @@ import {
 } from "./vitest/vitest.shared.config.ts";
 import { fullSuiteVitestShards } from "./vitest/vitest.test-shards.mjs";
 import { DEFAULT_VITEST_TEST_TIMEOUT_MS } from "./vitest/vitest.timeouts.ts";
-import { uiIsolatedTestFiles } from "./vitest/vitest.ui-isolated-paths.mjs";
 import { createUiVitestConfig } from "./vitest/vitest.ui.config.ts";
 import { createUnitFastFakeTimersVitestConfig } from "./vitest/vitest.unit-fast-fake-timers.config.ts";
 import { createUnitFastIsolatedVitestConfig } from "./vitest/vitest.unit-fast-isolated.config.ts";
@@ -456,28 +455,22 @@ describe("projects vitest config", () => {
     },
   );
 
-  it("keeps shared and isolated UI owners together in root and full runtime runs", () => {
+  it("runs plugin browser tests once in root and full runtime runs", () => {
     for (const projects of [
       rootVitestProjects,
       fullSuiteVitestShards.find((shard) => shard.name === "core-runtime")?.projects ?? [],
     ]) {
-      for (const config of [
-        "vitest.ui.config.ts",
-        "vitest.ui-isolated.config.ts",
-        "vitest.ui-timing.config.ts",
-      ]) {
-        expect(projects.filter((project) => project === `test/vitest/${config}`)).toHaveLength(1);
-      }
+      expect(
+        projects.filter((project) => project === "test/vitest/vitest.ui.config.ts"),
+      ).toHaveLength(1);
     }
     const config = createUiVitestConfig();
     const testConfig = requireTestConfig(config);
-    expect(testConfig.exclude).toEqual(expect.arrayContaining(uiIsolatedTestFiles));
     expect(testConfig.environment).toBe("jsdom");
     expect(testConfig.isolate).toBe(false);
     expect(normalizeConfigPath(testConfig.runner)).toBe("test/non-isolated-runner.ts");
     const setupFiles = normalizeConfigPaths(testConfig.setupFiles);
     expect(setupFiles).not.toContain("test/setup-openclaw-runtime.ts");
-    expect(setupFiles).toContain("ui/src/test-helpers/lit-warnings.setup.ts");
     expect(requireClientOptimizer(testConfig).enabled).toBe(true);
   });
 

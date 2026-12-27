@@ -117,6 +117,10 @@ proof. Run one heavy check at a time on a memory-limited host. Do not widen a
 small PR into whole-repository validation. For documentation-only work, inspect
 commands and links and run `git diff --check`.
 
+Keep automated checks and reviews effective and cheap. Reuse existing fixtures
+and CI jobs, do not test the same behavior twice, and report the seconds a new
+check adds. Run one focused review per change.
+
 Keep the exact commands, results, revisions, and known gaps in the PR.
 Follow [scoped review](../AGENTS.md#scoped-review) for code changes.
 Tests of a helper do not prove a working frontend/backend flow.

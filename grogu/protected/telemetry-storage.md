@@ -1,0 +1,179 @@
+---
+summary: "Find the telemetry store, retention, and reporting contracts."
+doc-schema-version: 1
+read_when:
+  - "Find the telemetry store, retention, and reporting contracts."
+title: "Telemetry storage and reporting"
+---
+
+# Telemetry storage and reporting
+
+[Protected runtime index](README.md)
+
+### Protected telemetry storage
+
+The telemetry writer opens `telemetry/telemetry.sqlite` under the protected
+state directory on first use. One worker commits traces, spans, and events
+together using SQLite's write-ahead log (WAL). A write succeeds only after
+commit.
+The existing five-minute cleanup removes traces more than 90 days after
+their start. It removes at most 500 traces at a time, along with their
+spans and events. Reports do not extend that deadline. An exact report
+can return `telemetry.traceStatus: "expired"` when its linked run predates
+the trace window. The report, authorized chat evidence, and any remaining
+legacy diagnostics still follow their own rules.
+
+When a host tool throws, the saved Activity row shows a failure even if the
+SDK accepts the text reply and the model continues. The `tool.call` event
+records the operation, host stage, and a stable failure code. Unexpected
+errors include the allowlisted error class and, when available, a host source
+filename and line. These facts never include raw error messages or tool arguments.
+For automation tools dispatched by the host, `earlier_identical_calls` counts
+prior calls with the same tool and arguments, ignoring object key order.
+Counts carry across model continuation. Other calls record null; argument
+comparison keys exist only in memory until the run ends. Guest compaction
+progress does not distinguish success from a failed summary, so it is not used
+to split the count.
+Host calls with a schema-declared action can record that action even when their
+arguments are rejected. Validation records the schema location, not the name of
+an unexpected input key; `root` means the input object itself. A generic failure
+with no more specific evidence has `cause_code: "unmapped_failure"`.
+If an automation proposal passes the input schema but contains invalid settings,
+the row records the first known error code and field path. It records the count
+if there is more than one error. It omits the submitted values and error messages.
+The shared `outcome` field distinguishes success, empty results, truncation,
+refusal, failure, and interruption. It is `unknown` when the host only knows that
+the tool call finished. Older rows can lack this field.
+For `search_messages`, `messages_mode` distinguishes listing from literal search.
+`messages_explicit_dates` records whether the call supplied `day`, `since`, or
+`until`, without retaining the value. `messages_truncated` records whether a
+successful reply reports an unfinished search, not whether it has another page.
+For both Messages tools, a rejected time window records its specific code in
+`cause_code` without recording the submitted dates.
+For native calls, `attempt_id` identifies the `model.attempt` event that owned
+the call. It does not change if another model takes over the run.
+
+For Bash, `exit_code` is the number that the SDK reports when the shell command
+ends. Zero sets `outcome` to `ok`. Any other recorded code sets it to `failed`.
+The visible tool status and reply stay the same. If the SDK supplies no valid
+exit code, the row omits `exit_code`. View, Grep, and Glob have no documented
+result count or content size in this SDK version. The host does not read result
+text to infer those facts.
+
+The listener records regular chat Sends, including side chats and known
+admission refusals. The server assigns one run ID per Send attempt and uses it
+as the trace ID. The client request ID is a separate alias for receipts and
+duplicate detection within one chat. Running and newly saved receipts return
+the server run ID. Health can find a duplicate refusal by its own ID, but an
+alias lookup prefers the original admitted run. Errors record a phase and
+reason, not the message text.
+Each observed turn ending adds one `turn.timing` event. Its offsets count
+from listener entry for a Send and from turn entry for a background run.
+`provider_start_host_ms` marks the first host send, not a network request.
+`first_output_attempt` identifies which attempt first sent text or reasoning.
+An unobserved mark is null. A background turn has no client-visible output.
+The event records whether the first native session opened fresh or reopened a
+journal. It also records warm worker hit, join, miss, or no lookup. The
+SQLite writer assigns `turn_ordinal` to recorded turns within the trace, so a
+resumed run keeps that order across restarts. If the host exits before it sees
+the turn end, there is no timing event for that turn. The run lifecycle still
+owns its outcome.
+If a turn has additional failure evidence, `turn.diagnostics` links to its
+timing event. It keeps fixed worker, SDK, journal, and run error codes, plus
+HTTP status where known. `unlisted_code` means a code was present but not
+approved for storage; `reason_unavailable` means there was no usable code.
+It does not copy messages, stacks, or journal contents. `native_worker_failure`
+names the operation, refusal code, and source. A host rejection names the known
+frame type and, for `complete`, the guard that rejected it. A relay refusal
+without exit evidence is not reported as a worker exit.
+A reply saved with a delivery issue can add a degraded observation
+without changing the trace outcome; automation delivery keeps its own events.
+Regular Sends do not wait for SQLite. Owner qualification Sends wait so their
+proof can immediately read the recorded timings. Health and existing stores
+are unchanged.
+
+The `sdk.compaction` event records one SDK compaction observed during a Send.
+It records start and end times, duration, execution mode, outcome, and available
+token counts. A worker close marks an observed start without a completion as
+`cancelled`. Background compaction does not show member progress or add to
+`sdkCompactionMs`, which measures blocking wait.
+
+For Sends and automation turns, `model.attempt` links to `turn.timing` and records
+the order of model choices. A skipped choice has a reason but no attempt number.
+An attempt without a terminal report is marked unreported. A reported attempt
+says whether it completed, failed, or was cancelled.
+
+Several `model.request` events can link to one attempt. `attempt_summary` is
+the existing host receipt used by legacy diagnostics. `guest_model_call` is a
+separate observation from the SDK, with no host `request_id`. It does not count
+as a separate usage charge. A failed guest call can still be present when the
+attempt completes.
+The host records when it received the report, along with known durations, token
+counts, and failure codes, but no request or reply text. Events commit when the
+turn settles. `wire_link: unavailable` means there is no trustworthy ID to join
+the observation to a Sparky relay request. Relay header timings, transport
+error codes, and cancellation reasons stay with the relay evidence.
+
+The Send trace keeps tool receipts that reach the host even when the older
+timing view reaches its display limit. These events include the tool name,
+result, size, and failure code, but not tool arguments or returned text.
+Browser failures keep a fixed stage and cause, plus the browser error class
+and RPC phase when known. Argument failures keep a fixed code and the first
+field name from the tool's schema. An undeclared field is stored as
+`unknown_field`; a failure without a field omits it. If several fields failed,
+the event keeps the field count. It never keeps the submitted values or browser
+target.
+The native worker streams these events as calls start and finish. The worker
+does not cap the number of calls it reports per turn. If an older worker
+reports a gap, the trace records `tool.capture_incomplete`.
+
+An automation or Research run uses its lifecycle run ID as its trace ID.
+The listener records queue, start, interruption, and final outcome as they
+happen. Startup recovery records an interruption when it settles a run left
+behind by the previous listener. An interruption leaves the trace open. A
+restart under the same run ID adds another start event to the same trace.
+Checks that skip or refuse work before admission get their own trace.
+
+The same model and tool recorders attach events to the run trace. A failed
+turn records its phase, reason, and any HTTP status. This slice does not record
+per-turn timing spans for these runs. Inbox writes and known delivery failures
+add separate events. These events do not prove
+delivery of a push notification. If the owner supplies no reason code, the
+event records `reason_unavailable`. Runs do not wait for these writes. The
+writer does not store post text, results, commands, or tool arguments. The
+existing lifecycle and result stores still own scheduling, delivery, and
+history.
+
+The `send_to_sdk_rpc` span stores the proxy score, not a provider timestamp.
+It adds time on the host before dispatch to time in the guest before SDK
+entry. It excludes host-to-guest transit. `sdk_rpc_to_provider_dispatch`
+records the relative SDK interval only when the SDK reports HTTP dispatch.
+`send_to_provider_request_sent` records the actual Sparky request send from
+the host. The writer does not guess any missing boundary.
+
+Each event type has a version and a fixed set of fields. If a trace, span, or
+event fails validation or cannot link to its parent, the worker stores a
+`telemetry.record_rejected` event instead. Valid siblings still commit, even
+when spans arrive before their parents. Rejection receipts include the record
+kind, usable IDs, the failed field path, and the error code. They can name
+unrecognized fields but never include their values. If the original trace
+exists, the worker links the receipt to it. The same rules apply to failed
+writes saved for replay. A read-only test pins the database columns, types, and
+keys.
+
+If the worker cannot accept a batch or SQLite cannot write it, the writer saves
+the evidence in the private `telemetry/failed-writes.jsonl` file. It records
+the time, code version, and failure category. The writer retries the file before
+its first new batch and after a write failure, so it saves older spans first.
+Cleanup does not retry the file or require a successful replay.
+Shutdown waits for pending writes. SQLite stores a batch receipt with the
+evidence, so an exit between the commit and file removal does not create duplicates.
+Do not delete that file while it holds pending evidence.
+
+If an interrupted append leaves an unreadable line, the writer saves it to
+`telemetry/failed-writes-unreadable.jsonl` before it removes the live file.
+Readable entries still commit, and the next batch can write to SQLite.
+
+An invalid batch gets a `telemetry.write_failed` event instead. If both SQLite
+and the failure file are unavailable, the writer reports the loss to the host
+log. It does not report the batch as saved.

@@ -9,14 +9,14 @@ a change.
 
 ## Find the owner
 
-| Responsibility                                                               | Source of truth                                                                                                                                           |
-| ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Alcove frontend, client setup, browser checks, and consumed protocol archive | [Bokanovskii/Alcove agent workflow](https://github.com/Bokanovskii/Alcove/blob/main/docs/agent-workflow.md)                                               |
-| Protected HTTP API, streaming, admission, storage, and protected agents      | [`grogu/protected/`](protected/) and its [runtime runbook](protected/README.md)                                                                           |
-| Shared client types and validators                                           | [`packages/gateway-protocol/`](../packages/gateway-protocol/) and its [package contract](../packages/gateway-protocol/README.md)                          |
-| Protected macOS installation and fixed service helpers                       | [`grogu/deploy/protected-bootstrap-macos.sh`](deploy/protected-bootstrap-macos.sh) and the [protected deployment runbook](protected/README.md#entrypoint) |
-| Personal Grogu Gateway, private profile, updates, and cleanup                | [Grogu maintenance](README.md)                                                                                                                            |
-| Member script worker feasibility and offline native boot prototype           | [Member script foundation](protected/member-script-foundation.md), not an enabled runtime                                                                 |
+| Responsibility                                                               | Source of truth                                                                                                                                                  |
+| ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Alcove frontend, client setup, browser checks, and consumed protocol archive | [Bokanovskii/Alcove agent workflow](https://github.com/Bokanovskii/Alcove/blob/main/docs/agent-workflow.md)                                                      |
+| Protected HTTP API, streaming, admission, storage, and protected agents      | [`grogu/protected/`](protected/) and its [runtime runbook](protected/README.md)                                                                                  |
+| Shared client types and validators                                           | [`packages/gateway-protocol/`](../packages/gateway-protocol/) and its [package contract](../packages/gateway-protocol/README.md)                                 |
+| Protected macOS installation and fixed service helpers                       | [`grogu/deploy/protected-bootstrap-macos.sh`](deploy/protected-bootstrap-macos.sh) and the [protected deployment runbook](protected/release-entry.md#entrypoint) |
+| Personal Grogu Gateway, private profile, updates, and cleanup                | [Grogu maintenance](README.md)                                                                                                                                   |
+| Member script worker feasibility and offline native boot prototype           | [Member script foundation](protected/member-script-foundation.md), not an enabled runtime                                                                        |
 
 Alcove was previously named `Bokanovskii/grogu-protected`. A repository or
 product rename does not rename the installed service account or security
@@ -107,7 +107,7 @@ each. Include a case that must not trigger the new behavior. Run
 ## Use isolated checks
 
 Choose checks for the files and behavior in the current PR. Use the
-[protected isolated fixtures](protected/README.md#isolated-verification) for
+[protected isolated fixtures](protected/isolated-verification.md#isolated-verification) for
 backend HTTP and administration boundaries. Follow their launcher and network
 isolation requirements. Use synthetic identities, a task-owned HOME and state,
 and unused loopback ports. Never point a fixture at member or personal state.
@@ -133,7 +133,7 @@ machine, that alias is `grogubot`. Other installations supply their own host.
 | Protected Cloudflare Tunnel | `http://127.0.0.1:19790/ready`        | `ai.grogu.protected-control`, target `tunnel`  |
 | Personal Grogu Gateway      | `http://127.0.0.1:18789/`             | Native `openclaw gateway` CLI                  |
 
-After [prepared-release adoption](protected/README.md#adopt-the-stable-entry-once),
+After [prepared-release adoption](protected/release-entry.md#adopt-the-stable-entry-once),
 the protected entry owns port 19789 and forwards API traffic to runtime on 19791.
 The entry serves client files and maintenance status during runtime shutdown.
 Use its dedicated release helper for subsequent protected frontend or backend
@@ -153,13 +153,13 @@ ssh -o BatchMode=yes grogubot 'curl --fail --silent --show-error --max-time 5 --
 
 The HTTP probes must return `200`. They prove local readiness, not Access
 sign-in, frontend compatibility, or a provider reply. For startup failures, use
-the [bounded startup-log command](protected/README.md#entrypoint).
+the [bounded startup-log command](protected/runtime-startup.md#runtime-startup-and-recovery).
 Inspect and sanitize its output before sharing. Redaction does not make raw
 logs safe to publish.
 
 Do not run `release-check` as a health probe. It requires a stopped listener and
 holds the service-state lock. Follow the
-[release gates](protected/README.md#verification-and-release-gates) only during
+[release gates](protected/release-verification.md#verification-and-release-gates) only during
 approved maintenance. Use the
 [personal Gateway maintenance procedure](README.md#interrupt-active-work-for-maintenance)
 for personal Gateway restarts, not the protected control helper.

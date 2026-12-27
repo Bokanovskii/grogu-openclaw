@@ -1043,7 +1043,7 @@ media and installer as release evidence. The installer discards the displaced
 payload after a successful swap.
 
 For a paired host and guest release, run the
-[backend preflight](README.md#release-through-one-command) from the exact host
+[backend preflight](release-cutover.md#release-through-one-command) from the exact host
 candidate checkout on the protected Mac. Supply the reviewed entry archive and
 pins, then pass the paired activation command after `--`. Failure to verify or
 update the entry prevents paired activation:
@@ -1292,7 +1292,7 @@ Run it as the same user as that host: the host admits only a socket and stage
 directory that its own user owns with no group or other access. Stop it with
 SIGTERM. It then removes the disposable disk and prints a `candidateServe`
 receipt with `diskRemoved: true`. Real-account
-[release proof](README.md#candidate-proof-lane) is separate and runs through
+[release proof](release-verification.md#candidate-proof-lane) is separate and runs through
 the public origin after cutover, not through this socket.
 
 Use `member-worker-warm-lane.mjs` for each pre-cutover timing arm on Grogubot.

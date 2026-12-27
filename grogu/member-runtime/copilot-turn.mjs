@@ -1671,7 +1671,6 @@ export async function createNativeCopilotSession({
       const replyToolStarts = new Set();
       const hasAttribution = typeof session.rpc?.metadata?.getContextAttribution === "function";
       const boundTools = [];
-      let offeredTools;
       const availableSkills = new Map(
         [...pluginSkills].filter(
           ([, { plugin }]) =>
@@ -1928,14 +1927,6 @@ export async function createNativeCopilotSession({
                       const body = readFileSync(new URL(asset, selected.directory), "utf8");
                       return `${asset}:\n\`\`\`${asset.endsWith(".html") ? "html" : ""}\n${body}\n\`\`\``;
                     });
-                    if (name === automationsManifest.name) {
-                      const append = pluginTools.filter((tool) => !offeredTools.includes(tool));
-                      if (append.length) {
-                        const expanded = [...offeredTools, ...append];
-                        await session.setTools(expanded);
-                        offeredTools = expanded;
-                      }
-                    }
                     timing.status = "loaded";
                     let connection;
                     const connector =
@@ -2021,8 +2012,7 @@ export async function createNativeCopilotSession({
             },
           });
         }
-        offeredTools = boundTools.filter(({ name }) => !nativeAutomationAuthoringTools.has(name));
-        await Promise.race([setup.promise, session.setTools(offeredTools)]);
+        await Promise.race([setup.promise, session.setTools(boundTools)]);
         const restore = new Map(installedSkills);
         for (const entry of loadedPlugins) {
           restore.set(`${entry.plugin}/${entry.skill}`, entry);
@@ -2160,7 +2150,7 @@ export async function createNativeCopilotSession({
                     finishToolNames.add("notification_decision");
                   }
                 }
-                const finishTools = offeredTools
+                const finishTools = boundTools
                   .filter(({ name }) => finishToolNames.has(name))
                   .map((tool) =>
                     tool.name === "sessions_send"

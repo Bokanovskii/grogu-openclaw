@@ -3537,7 +3537,7 @@ test("native Copilot registers base host tools eagerly without tool search", asy
   assert.equal((await receive()).type, "complete");
   assert.deepEqual(
     registered.filter(({ name }) => names.includes(name)).map(({ name }) => name),
-    names.filter((name) => name !== "automations_list"),
+    names,
   );
   assert.ok(registered.every(({ defer }) => defer === undefined));
   disconnect();
@@ -5944,10 +5944,20 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
         assert.match(toolResult, /Omit `model` unless the member/u);
         assert.doesNotMatch(toolResult, /```html/u);
         next = tools.find(({ name }) => name === "automations_propose");
-        assert.ok(next, "Loading the skill must expose the review-card tool directly.");
+        assert.ok(next, "Reading the skill must preserve the review-card tool.");
         args = { name: "Top award deals" };
       } else if (!result) {
-        assert.ok(!tools.some(({ name }) => name === "automations_propose"));
+        for (const name of [
+          "load_plugin",
+          "automations_list",
+          "automations_read",
+          "automations_propose",
+        ]) {
+          assert.ok(
+            tools.some((tool) => tool.name === name),
+            `${name} missing from first request`,
+          );
+        }
         assert.doesNotMatch(userText, /## Additional plugins/u);
         next = loader;
         args = { name: catalogId("automations/automations") };
@@ -6149,6 +6159,12 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
   });
   const proposals = [];
   const tools = [
+    ...["automations_list", "automations_read"].map((name) => ({
+      name,
+      description: "Read synthetic automations.",
+      parameters: { type: "object" },
+      handler: () => "Synthetic automation.",
+    })),
     {
       name: "automations_propose",
       description: "Propose a new automation for member approval.",

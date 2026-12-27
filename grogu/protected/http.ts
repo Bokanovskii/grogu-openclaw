@@ -216,6 +216,8 @@ import {
   encodeProtectedClientFailure,
   protectedApiFieldHeader,
   protectedApiReasonHeader,
+  protectedApiRequestIdHeader,
+  protectedApiTestHeader,
   protectedApiTraceHeader,
   protectedApiResponseReason,
   protectedClientFailureHeader,
@@ -4155,6 +4157,9 @@ export function createProtectedHttp(options: {
     } else {
       return invalidField(turnRequestField(upload.data));
     }
+    if (!context.automationInput && data.requestId && uuidPattern.test(data.requestId)) {
+      requestFailureIds.set(request, data.requestId);
+    }
     if (data.timeZone !== undefined && !resolveTimezone(data.timeZone)) {
       throw new ProtectedError(400, "invalid_time_zone", "Use a named IANA time zone.");
     }
@@ -7298,6 +7303,8 @@ export function createProtectedHttp(options: {
     };
   };
   const requestFailureTraces = new WeakMap<Request, string>();
+  const requestFailureIds = new WeakMap<Request, string>();
+  const testRequests = new WeakSet<Request>();
   const startProtectedTurn = async (
     context: Omit<Parameters<typeof prepareProtectedTurn>[0], "replySource" | "runId">,
   ) => {
@@ -10518,6 +10525,9 @@ export function createProtectedHttp(options: {
       timing.at("accessAdmitted");
       timing.at("accessBound");
       assertCurrent();
+      if (isOwner && identity.ownerTestLane) {
+        testRequests.add(request);
+      }
       const usesNativeChatWarm =
         identity.kind === "human" && options.turns.requestNativeChatWarm !== undefined;
       const traceNativeSdk =
@@ -15811,6 +15821,9 @@ export function createProtectedHttp(options: {
         if (!selection) {
           return invalid();
         }
+        if (firstInput?.requestId && uuidPattern.test(firstInput.requestId)) {
+          requestFailureIds.set(request, firstInput.requestId);
+        }
         let currentCreation = creating.get(profile.id);
         while (currentCreation) {
           await racePromiseWithAbortSignal(currentCreation.promise, signal, interrupted);
@@ -17565,15 +17578,30 @@ export function createProtectedHttp(options: {
       !releaseMaintenance.active && isProtectedUserMutation(request, pathname)
         ? releaseMaintenance.trackUser()
         : () => {};
-    const response = handle(request, onSettled, withClosedAdmission).finally(release);
     return track(
-      pathname === PROTECTED_OWNER_GMAIL_CALLBACK_PATH ||
-        pathname === protectedSeatsAeroCallbackPath
-        ? response.then((value) => {
+      handle(request, onSettled, withClosedAdmission)
+        .finally(release)
+        .then((value) => {
+          if (
+            pathname === PROTECTED_OWNER_GMAIL_CALLBACK_PATH ||
+            pathname === protectedSeatsAeroCallbackPath
+          ) {
             value.headers.set("referrer-policy", "no-referrer");
-            return value;
-          })
-        : response,
+          }
+          if (!value.ok) {
+            const requestId = requestFailureIds.get(request);
+            if (requestId) {
+              value.headers.set(protectedApiRequestIdHeader, requestId);
+            }
+          }
+          if (
+            testRequests.has(request) &&
+            (!value.ok || value.headers.has(protectedClientFailureHeader))
+          ) {
+            value.headers.set(protectedApiTestHeader, "1");
+          }
+          return value;
+        }),
     );
   };
   const mainPrivacyAuthority = (

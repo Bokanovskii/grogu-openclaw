@@ -14,14 +14,15 @@ failures even when their runs completed.
 Times are Unix milliseconds. A missing row or field is unknown, not success.
 Join run evidence on `trace_id`; a client `request_id` is not a run key. Count
 runs from `traces`, not from joined rows. Sum `failures.count` for occurrences.
+Report test traffic (`test_traffic = 1`) separately from the rest.
 
 For recent HTTP or app failures, start with:
 
 ```sql
-SELECT kind, reason, SUM(count) AS occurrences
+SELECT test_traffic, kind, reason, SUM(count) AS occurrences
 FROM failures
 WHERE at_ms >= unixepoch('now', '-1 hour') * 1000
-GROUP BY kind, reason
+GROUP BY test_traffic, kind, reason
 ORDER BY occurrences DESC
 ```
 

@@ -200,6 +200,7 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
         "failures.request_id TEXT",
         "failures.build TEXT",
         "failures.count INTEGER!",
+        "failures.test_traffic INTEGER",
         "spans.trace_id TEXT!:1",
         "spans.span_id TEXT!:2",
         "spans.parent_span_id TEXT",
@@ -983,6 +984,7 @@ test("replays writes that could not reach SQLite and does not duplicate them aft
   }
 
   // Restore pre-cleanup bytes and a partial append left by an interrupted writer.
+  db.exec("ALTER TABLE failures DROP COLUMN test_traffic; PRAGMA user_version=2;");
   const tornLine = '{"id":"interrupted';
   await writeFile(
     log,
@@ -993,6 +995,12 @@ test("replays writes that could not reach SQLite and does not duplicate them aft
   t.after(() => restarted.close());
   await restarted.write(batch("after-torn"));
   await restarted.close();
+  assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 3);
+  assert.equal(
+    db.prepare("SELECT test_traffic FROM failures WHERE failure_id = ?").get(failure.failure_id)
+      ?.test_traffic,
+    null,
+  );
   await assert.rejects(stat(log), { code: "ENOENT" });
   assert.deepEqual(
     (await readFile(unreadable, "utf8"))

@@ -5,6 +5,8 @@ import { StringDecoder } from "node:string_decoder";
 import {
   protectedApiFieldHeader,
   protectedApiReasonHeader,
+  protectedApiRequestIdHeader,
+  protectedApiTestHeader,
   protectedApiTraceHeader,
   protectedApiFailure,
   protectedAppFailure,
@@ -94,7 +96,14 @@ export function createProtectedServer(
   const server = createServer(limits, (incoming, outgoing) => {
     const started = performance.now();
     const ingress = incoming.headers[protectedStreamProbeHeader] === "1" ? started : undefined;
-    const record = (status: number, reason?: string, field?: string, traceId?: string) => {
+    const record = (
+      status: number,
+      reason?: string,
+      field?: string,
+      traceId?: string,
+      requestId?: string,
+      testTraffic?: boolean,
+    ) => {
       // The public entry owns forwarded failures, including refusals produced by the entry itself.
       if (handoff && (status < 200 || status >= 300)) {
         const pathname = URL.parse(`${origin}${incoming.url}`)?.pathname;
@@ -109,6 +118,8 @@ export function createProtectedServer(
           performance.now() - started,
           field,
           traceId,
+          requestId,
+          testTraffic,
         );
         if (failure) {
           handoff.enqueue(failure);
@@ -139,7 +150,12 @@ export function createProtectedServer(
       const method = incoming.method ?? "GET";
       const headers = new Headers();
       for (const [name, value] of Object.entries(incoming.headers)) {
-        if (typeof value === "string" && name !== protectedLoopbackPeerHeader) {
+        if (
+          typeof value === "string" &&
+          name !== protectedLoopbackPeerHeader &&
+          name !== protectedApiRequestIdHeader &&
+          name !== protectedApiTestHeader
+        ) {
           headers.set(name, value);
         }
       }
@@ -169,15 +185,19 @@ export function createProtectedServer(
         const reason = responseHeaders[protectedApiReasonHeader];
         const field = responseHeaders[protectedApiFieldHeader];
         const traceId = responseHeaders[protectedApiTraceHeader];
+        const failureRequestId = responseHeaders[protectedApiRequestIdHeader];
+        const testTraffic = responseHeaders[protectedApiTestHeader] === "1";
         const clientFailure = responseHeaders[protectedClientFailureHeader];
         if (streamProbeHop !== "runtime-proxy") {
           delete responseHeaders[protectedStreamProbeHeader];
           delete responseHeaders[protectedApiReasonHeader];
           delete responseHeaders[protectedApiFieldHeader];
           delete responseHeaders[protectedApiTraceHeader];
+          delete responseHeaders[protectedApiRequestIdHeader];
+          delete responseHeaders[protectedApiTestHeader];
           delete responseHeaders[protectedClientFailureHeader];
           if (handoff && clientFailure) {
-            const failure = protectedAppFailure(clientFailure);
+            const failure = protectedAppFailure(clientFailure, testTraffic);
             if (failure) {
               handoff.enqueue(failure);
             } else {
@@ -205,7 +225,7 @@ export function createProtectedServer(
           });
         }
         outgoing.writeHead(response.status, responseHeaders);
-        record(response.status, reason, field, traceId);
+        record(response.status, reason, field, traceId, failureRequestId, testTraffic);
         if (!response.body) {
           outgoing.end();
           return;

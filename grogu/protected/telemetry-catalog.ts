@@ -51,7 +51,7 @@ export const telemetryCatalog = [
   [
     "table",
     "failures",
-    `HTTP, app, and host failures. Host reasons: ${hostFailureReasons.options.join(", ")}. Sum count, not rows; trace_id is optional and request_id is a client alias.`,
+    `HTTP, app, and host failures. Host reasons: ${hostFailureReasons.options.join(", ")}. Sum count, not rows. Group test_traffic = 1 separately; NULL means unclassified. trace_id joins runs; request_id is a client alias.`,
     [...new Set(protectedFailure.options.flatMap(({ shape }) => Object.keys(shape)))],
   ],
   [

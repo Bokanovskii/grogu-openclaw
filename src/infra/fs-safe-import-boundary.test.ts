@@ -105,18 +105,8 @@ const PLUGIN_OWNED_FS_SAFE_IMPORTS: Record<
   "extensions/qa-lab/src/scenario-catalog.ts": {
     "@openclaw/fs-safe/walk": { values: ["walkDirectorySync"] },
   },
-  "extensions/migrate-claude/skills.ts": {
-    "@openclaw/fs-safe/walk": { values: ["walkDirectory"] },
-  },
   "extensions/signal/src/install-signal-cli.ts": {
     "@openclaw/fs-safe/walk": { values: ["walkDirectory"] },
-  },
-  "extensions/openshell/src/backend.ts": {
-    "@openclaw/fs-safe/atomic": {
-      values: ["movePathWithCopyFallback"],
-      types: ["MovePathPublicationReceipt"],
-    },
-    "@openclaw/fs-safe/guest": { values: ["GUEST_FILESYSTEM_PYTHON"] },
   },
   "extensions/matrix/src/matrix/state-layout-walk.ts": {
     "@openclaw/fs-safe/path": { values: ["hasNodeErrorCode"] },
@@ -129,13 +119,6 @@ const PLUGIN_OWNED_FS_SAFE_IMPORTS: Record<
     "@openclaw/fs-safe/json": { values: ["tryReadJson"] },
   },
   "extensions/memory-core/src/migration/doctor-memory-sidecar.ts": {
-    "@openclaw/fs-safe/walk": { values: ["walkDirectory"] },
-  },
-  "extensions/file-transfer/src/node-host/file-write.ts": {
-    "@openclaw/fs-safe/advanced": { values: ["overwriteFileHandle"] },
-  },
-  "extensions/file-transfer/src/tools/dir-fetch-tool.ts": {
-    "@openclaw/fs-safe/durability": { values: ["sha256File"] },
     "@openclaw/fs-safe/walk": { values: ["walkDirectory"] },
   },
 };
@@ -194,86 +177,7 @@ const parser = createNativeTypeScriptParser();
 afterAll(() => parser.close());
 
 describe("fs-safe import boundary", () => {
-  it("limits File Transfer's archive inventory helpers", () => {
-    const owner = "extensions/file-transfer/src/tools/dir-fetch-tool.ts";
-    const source =
-      'import { sha256File as hash } from "@openclaw/fs-safe/durability";\n' +
-      'import { walkDirectory as walk } from "@openclaw/fs-safe/walk";';
-    expect(hasDisallowedFsSafeImport(owner, source)).toBe(false);
-    expect(hasDisallowedFsSafeImport(`${owner}.other.ts`, source)).toBe(true);
-    expect(
-      hasDisallowedFsSafeImport(
-        owner,
-        'import { sha256File, publishFileExclusive } from "@openclaw/fs-safe/durability";',
-      ),
-    ).toBe(true);
-    expect(
-      hasDisallowedFsSafeImport(owner, `${source}\nimport { root } from "@openclaw/fs-safe/root";`),
-    ).toBe(true);
-  });
-
-  it("limits File Transfer's descriptor overwrite helper", () => {
-    const owner = "extensions/file-transfer/src/node-host/file-write.ts";
-    const source = 'import { overwriteFileHandle as operation } from "@openclaw/fs-safe/advanced";';
-    expect(hasDisallowedFsSafeImport(owner, source)).toBe(false);
-    expect(hasDisallowedFsSafeImport(`${owner}.other.ts`, source)).toBe(true);
-    expect(
-      hasDisallowedFsSafeImport(
-        owner,
-        'import { overwriteFileHandle, root } from "@openclaw/fs-safe/advanced";',
-      ),
-    ).toBe(true);
-    expect(
-      hasDisallowedFsSafeImport(owner, `${source}\nimport { root } from "@openclaw/fs-safe/root";`),
-    ).toBe(true);
-  });
-
   it.each([
-    [
-      "move and receipt",
-      'import { movePathWithCopyFallback, type MovePathPublicationReceipt } from "@openclaw/fs-safe/atomic";',
-      false,
-    ],
-    [
-      "move alias",
-      'import { movePathWithCopyFallback as move } from "@openclaw/fs-safe/atomic";',
-      false,
-    ],
-    [
-      "receipt alias",
-      'import type { MovePathPublicationReceipt as Receipt } from "@openclaw/fs-safe/atomic";',
-      false,
-    ],
-    [
-      "receipt value",
-      'import { MovePathPublicationReceipt } from "@openclaw/fs-safe/atomic";',
-      true,
-    ],
-    ["other atomic helper", 'import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";', true],
-    [
-      "misleading alias",
-      'import { replaceFileAtomic as movePathWithCopyFallback } from "@openclaw/fs-safe/atomic";',
-      true,
-    ],
-    [
-      "mixed imports",
-      'import { movePathWithCopyFallback, replaceFileAtomic } from "@openclaw/fs-safe/atomic";',
-      true,
-    ],
-    ["namespace", 'import * as atomic from "@openclaw/fs-safe/atomic";', true],
-    ["default", 'import atomic from "@openclaw/fs-safe/atomic";', true],
-    ["side effect", 'import "@openclaw/fs-safe/atomic";', true],
-    ["empty import", 'import {} from "@openclaw/fs-safe/atomic";', true],
-    ["re-export", 'export { movePathWithCopyFallback } from "@openclaw/fs-safe/atomic";', true],
-    ["quoted dynamic import", 'const atomic = await import("@openclaw/fs-safe/atomic");', true],
-    ["require", 'const atomic = require("@openclaw/fs-safe/atomic");', true],
-    ["other subpath", 'import { root } from "@openclaw/fs-safe/root";', true],
-  ] as const)("limits the OpenShell exception: %s", (_label, source, expected) => {
-    expect(hasDisallowedFsSafeImport("extensions/openshell/src/backend.ts", source)).toBe(expected);
-  });
-
-  it.each([
-    ["extensions/openshell/src/elsewhere.ts", true],
     ["extensions/example/src/backend.ts", true],
     ["src/agents/workspace-bootstrap-publish.ts", false],
   ] as const)("preserves the file boundary for %s", (filePath, expected) => {
@@ -283,16 +187,6 @@ describe("fs-safe import boundary", () => {
         'import { movePathWithCopyFallback } from "@openclaw/fs-safe/atomic";',
       ),
     ).toBe(expected);
-  });
-
-  it("still rejects another direct import beside the allowed move", () => {
-    expect(
-      hasDisallowedFsSafeImport(
-        "extensions/openshell/src/backend.ts",
-        'import { movePathWithCopyFallback } from "@openclaw/fs-safe/atomic";\n' +
-          'import { root } from "@openclaw/fs-safe/root";',
-      ),
-    ).toBe(true);
   });
 
   it("lists source files without scanning boundary roots in-process", () => {

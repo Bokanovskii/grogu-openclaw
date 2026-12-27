@@ -39,44 +39,7 @@ const LIVE_DOCKER_DEFAULT_HARNESS_DIR =
   process.env.OPENCLAW_DOCKER_E2E_REPO_ROOT
     ? ".release-harness"
     : ".";
-const LIVE_ACP_TIMEOUT_MS = 20 * 60 * 1000;
-const LIVE_CLI_TIMEOUT_MS = 20 * 60 * 1000;
-const LIVE_PROFILE_TIMEOUT_MS = 30 * 60 * 1000;
-const OPENWEBUI_TIMEOUT_MS = 20 * 60 * 1000;
-const RELEASE_OPENWEBUI_COMMAND =
-  "OPENCLAW_OPENWEBUI_MODEL=openai/gpt-5.4-mini OPENCLAW_OPENWEBUI_PROVIDER_TIMEOUT_SECONDS=300 OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:openwebui";
 export const BUNDLED_PLUGIN_INSTALL_UNINSTALL_SHARDS = 24;
-const upgradeSurvivorCommand = upgradeSurvivorScriptCommand();
-// CI Docker seed runs this lane in auto-auth mode, so it carries the running-Gateway
-// recovery update and needs the restart-auth budgets below. Hosted 4-vCPU seed runs
-// measured 846s and 1054s passes, then 1515s and 1516s timeouts (CI 36496123315,
-// 36519374717, in upgrade-survivor:recovery-update-restart). Testbox 8-vCPU: 627s
-// lane, 325s recovery update; x ~2.4 hosted ratio => ~1505s, x ~1.5 => 2280s inner;
-// add 300s host margin => 2580s lane. Recovery update: 325s x 2.4 ~= 780s (hosted
-// 856s in 36506210440) against the 900s default, so use restart-auth's 1500s.
-const publishedUpgradeSurvivorCommand = upgradeSurvivorScriptCommand(
-  "OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT=1500s",
-  'export OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC="${OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:-openclaw@latest}"; export OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-2280s}"',
-);
-const rootManagedVpsUpgradeCommand = upgradeSurvivorScriptCommand(
-  "OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 OPENCLAW_UPGRADE_SURVIVOR_ROOT_MANAGED_VPS=1",
-  'export OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC="${OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:-openclaw@latest}"; export OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-1500s}"',
-);
-// Hosted release checks on 2026-10-06/07 passed in 1678-2290s (runs 37541402736,
-// 37559852628, 37589651386) and were killed at the old 2280s inner cap in
-// recovery-update-restart (37596230364, 37610648201): 2290s x ~1.5 => 3420s inner.
-// Run 36506210440: restart update took 856s; Crabbox 4-CPU took 993s x ~1.5 => 1500s.
-const updateRestartAuthCommand = upgradeSurvivorScriptCommand(
-  "OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE=auto-auth OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT=1500s",
-  'export OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC="${OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:-openclaw@latest}"; export OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-3420s}"',
-);
-const updateMigrationCommand = upgradeSurvivorScriptCommand(
-  "OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1",
-  'export OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC="${OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:-openclaw@latest}"; export OPENCLAW_UPGRADE_SURVIVOR_SCENARIO="${OPENCLAW_UPGRADE_SURVIVOR_SCENARIO:-plugin-deps-cleanup}"',
-);
-const dreamingCronDoctorCommand = upgradeSurvivorScriptCommand(
-  "OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC=openclaw@2026.9.6 OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE=current OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=dreaming-cron-doctor OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE=manual OPENCLAW_UPGRADE_SURVIVOR_ROOT_MANAGED_VPS=0 OPENCLAW_UPGRADE_SURVIVOR_LIVE_MODELS= OPENCLAW_UPGRADE_SURVIVOR_LIVE_OPENAI=0",
-);
 const updateFirstHopCompatLaneOptions = {
   resources: ["service"],
   stateScenario: "upgrade-survivor",
@@ -100,14 +63,6 @@ const updateFirstHopCompatLanes = [
       "OPENCLAW_QA_ALLOW_UPDATE_FIRST_HOP=1 OPENCLAW_UPDATE_FIRST_HOP_SCENARIO=missing-load-path OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:update-first-hop-compat",
   }),
 ];
-const CODEX_HARNESS_API_KEY_ENV = "OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key";
-const npmOnboardLaneOptions = {
-  prepublishPluginPackages: ["@openclaw/codex"],
-  resources: ["service"],
-  stateScenario: "empty",
-  weight: 3,
-} satisfies LaneOptions;
-
 export function liveDockerScriptCommand(
   script: string,
   envPrefix = "",
@@ -117,15 +72,6 @@ export function liveDockerScriptCommand(
   const shellPrelude = options.shellPrelude ? `${options.shellPrelude}; ` : "";
   const skipBuild = options.skipBuild === false ? "" : "OPENCLAW_SKIP_DOCKER_BUILD=1 ";
   return `${prefix}${skipBuild}bash -c '${shellPrelude}harness="\${OPENCLAW_DOCKER_E2E_TRUSTED_HARNESS_DIR:-${LIVE_DOCKER_DEFAULT_HARNESS_DIR}}"; OPENCLAW_LIVE_DOCKER_REPO_ROOT="\${OPENCLAW_DOCKER_E2E_REPO_ROOT:-$PWD}" bash "$harness/scripts/${script}"'`;
-}
-
-function upgradeSurvivorScriptCommand(envPrefix = "", shellPrelude = "") {
-  const rootPrefix = 'OPENCLAW_DOCKER_E2E_REPO_ROOT="${OPENCLAW_DOCKER_E2E_REPO_ROOT:-$PWD}"';
-  return liveDockerScriptCommand(
-    "e2e/upgrade-survivor-docker.sh",
-    envPrefix ? `${rootPrefix} ${envPrefix}` : rootPrefix,
-    { shellPrelude },
-  );
 }
 
 function lane(name: string, options: LaneOptions = {}): DockerE2eLane {
@@ -199,90 +145,9 @@ const bundledPluginInstallUninstallLanes = Array.from(
 );
 
 export const mainLanes: DockerE2eLane[] = [
-  lane("container-image-upgrade", {
-    command: "OPENCLAW_SKIP_DOCKER_BUILD=0 pnpm test:docker:container-image-upgrade",
-    e2eImageKind: false,
-    resources: ["docker", "service"],
-    timeoutMs: 30 * 60 * 1000,
-    weight: 4,
-  }),
-  lane("docker-selected-plugins", {
-    command: "OPENCLAW_SKIP_DOCKER_BUILD=0 pnpm test:docker:selected-plugins",
-    e2eImageKind: false,
-    estimateSeconds: 600,
-    resources: ["docker"],
-    timeoutMs: 30 * 60 * 1000,
-    weight: 4,
-  }),
-  serviceLane("compose-setup", {
-    stateScenario: "empty",
-    timeoutMs: 20 * 60 * 1000,
-    weight: 3,
-  }),
   npmLane("cli-installer-distribution", {
     stateScenario: "empty",
     timeoutMs: 30 * 60 * 1000,
-    weight: 3,
-  }),
-  npmLane("docker-package-install", {
-    command: "OPENCLAW_SKIP_DOCKER_BUILD=0 pnpm test:docker:package-install",
-    e2eImageKind: false,
-    needsPackage: true,
-    stateScenario: "empty",
-    timeoutMs: 20 * 60 * 1000,
-    weight: 3,
-  }),
-  liveLane("live-models", {
-    command: liveDockerScriptCommand("test-live-models-docker.sh"),
-    providers: ["claude-cli", "google-gemini-cli"],
-    timeoutMs: LIVE_PROFILE_TIMEOUT_MS,
-    weight: 4,
-  }),
-  liveLane("live-anthropic-cache", {
-    command: liveDockerScriptCommand("e2e/anthropic-cache-live-docker.sh"),
-    e2eImageKind: "functional",
-    provider: "claude",
-    timeoutMs: 15 * 60 * 1000,
-    weight: 2,
-  }),
-  liveLane("live-gateway", {
-    command: liveDockerScriptCommand(
-      "test-live-gateway-models-docker.sh",
-      "OPENCLAW_LIVE_GATEWAY_PROVIDERS=claude-cli,google-gemini-cli",
-    ),
-    providers: ["claude-cli", "google-gemini-cli"],
-    timeoutMs: LIVE_PROFILE_TIMEOUT_MS,
-    weight: 4,
-  }),
-  ...[
-    { agent: "claude", provider: "claude-cli", model: "claude-sonnet-4-6" },
-    { agent: "gemini", provider: "google-gemini-cli", model: "gemini-3-flash-preview" },
-  ].map(({ agent, provider, model }) =>
-    liveLane(`live-cli-backend-${agent}`, {
-      command: liveDockerScriptCommand(
-        "test-live-cli-backend-docker.sh",
-        `OPENCLAW_LIVE_CLI_BACKEND_MODEL=${provider}/${model}`,
-      ),
-      cacheKey: `cli-backend-${agent}`,
-      provider,
-      resources: ["npm"],
-      timeoutMs: LIVE_CLI_TIMEOUT_MS,
-    }),
-  ),
-  liveLane("openwebui", {
-    e2eImageKind: "functional",
-    provider: "openai",
-    resources: ["service"],
-    timeoutMs: OPENWEBUI_TIMEOUT_MS,
-    weight: 5,
-  }),
-  serviceLane("onboard", {
-    stateScenario: "empty",
-  }),
-  npmLane("codex-on-demand", {
-    prepublishPluginPackages: ["@openclaw/codex"],
-    resources: ["service"],
-    stateScenario: "empty",
     weight: 3,
   }),
   serviceLane("codex-media-path", {
@@ -291,53 +156,8 @@ export const mainLanes: DockerE2eLane[] = [
     stateScenario: "empty",
     weight: 3,
   }),
-  npmLane("npm-onboard-channel-agent", npmOnboardLaneOptions),
-  ...["discord", "slack"].map((channel) =>
-    npmLane(`npm-onboard-${channel}-channel-agent`, {
-      ...npmOnboardLaneOptions,
-      command: `OPENCLAW_NPM_ONBOARD_CHANNEL=${channel} OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:npm-onboard-channel-agent`,
-    }),
-  ),
   // Prerelease validation must pair frozen core bytes with matching target plugin bytes.
   // The lanes above leave channel source selection to the published catalog.
-  ...["discord", "slack"].map((channel) =>
-    npmLane(`npm-onboard-${channel}-candidate-channel-agent`, {
-      command: liveDockerScriptCommand(
-        "e2e/npm-onboard-channel-agent-docker.sh",
-        `OPENCLAW_NPM_ONBOARD_CHANNEL=${channel} OPENCLAW_NPM_ONBOARD_USE_SOURCE_PLUGIN_PACKAGE=1`,
-      ),
-      ...npmOnboardLaneOptions,
-      prepublishPluginPackages: ["@openclaw/codex", `@openclaw/${channel}`],
-    }),
-  ),
-  npmLane("release-user-journey", {
-    resources: ["npm", "service"],
-    stateScenario: "empty",
-    timeoutMs: 20 * 60 * 1000,
-    weight: 4,
-  }),
-  npmLane("release-typed-onboarding", {
-    ...npmOnboardLaneOptions,
-    timeoutMs: 20 * 60 * 1000,
-  }),
-  npmLane("release-media-memory", {
-    resources: ["npm", "service"],
-    stateScenario: "empty",
-    timeoutMs: 20 * 60 * 1000,
-    weight: 3,
-  }),
-  npmLane("release-upgrade-user-journey", {
-    resources: ["npm", "service"],
-    stateScenario: "empty",
-    timeoutMs: 30 * 60 * 1000,
-    weight: 5,
-  }),
-  npmLane("release-plugin-marketplace", {
-    resources: ["npm"],
-    stateScenario: "empty",
-    timeoutMs: 20 * 60 * 1000,
-    weight: 3,
-  }),
   serviceLane("gateway-concurrency", {
     command: liveDockerScriptCommand("e2e/gateway-concurrency-docker.sh"),
     timeoutMs: 10 * 60 * 1000,
@@ -355,14 +175,7 @@ export const mainLanes: DockerE2eLane[] = [
     timeoutMs: 20 * 60 * 1000,
     weight: 4,
   }),
-  serviceLane("agents-delete-shared-workspace", { stateScenario: "empty" }),
   serviceLane("mcp-channels", {
-    resources: ["npm"],
-    stateScenario: "empty",
-    weight: 3,
-  }),
-  serviceLane("mcp-code-mode-gateway", {
-    prepublishPluginPackages: ["@openclaw/codex"],
     resources: ["npm"],
     stateScenario: "empty",
     weight: 3,
@@ -378,80 +191,15 @@ export const mainLanes: DockerE2eLane[] = [
     stateScenario: "empty",
     weight: 3,
   }),
-  npmLane("update-channel-switch", {
-    stateScenario: "update-stable",
-    timeoutMs: 30 * 60 * 1000,
-    weight: 3,
-  }),
   npmLane("skill-install", {
     stateScenario: "empty",
     timeoutMs: 10 * 60 * 1000,
   }),
-  npmLane("upgrade-survivor", {
-    command: upgradeSurvivorCommand,
-    stateScenario: "upgrade-survivor",
-    timeoutMs: 20 * 60 * 1000,
-    upgradeSurvivorScenario: "base",
-    weight: 3,
-  }),
-  npmLane("published-upgrade-survivor", {
-    command: publishedUpgradeSurvivorCommand,
-    stateScenario: "upgrade-survivor",
-    timeoutMs: 2580 * 1000,
-    upgradeSurvivorScenario: "base",
-    weight: 3,
-  }),
-  // Explicit Docker/release regression; the per-PR cell still runs only one real update.
-  lane("published-driver-lifecycle", {
-    command: "pnpm test:docker:published-driver-lifecycle",
-    e2eImageKind: "bare",
-    resources: ["service"],
-    estimateSeconds: 15,
-    timeoutMs: 10 * 60 * 1000,
-  }),
-  npmLane(
-    "published-driver-update", // Outlives the script's 1125 s envelope; hosted after #162858: p50 521 s, max 659 s.
-    { resources: ["service"], stateScenario: "empty", timeoutMs: 20 * 60 * 1000 },
-  ),
-  npmLane("dreaming-cron-doctor", {
-    command: dreamingCronDoctorCommand,
-    stateScenario: "upgrade-survivor",
-    timeoutMs: 25 * 60 * 1000,
-    upgradeSurvivorScenario: "dreaming-cron-doctor",
-    weight: 3,
-  }),
-  npmLane("root-managed-vps-upgrade", {
-    command: rootManagedVpsUpgradeCommand,
-    stateScenario: "upgrade-survivor",
-    timeoutMs: 25 * 60 * 1000,
-    upgradeSurvivorScenario: "base",
-    weight: 3,
-  }),
-  npmLane("update-restart-auth", {
-    command: updateRestartAuthCommand,
-    stateScenario: "upgrade-survivor",
-    // 3420s inner + 300s host-side margin.
-    timeoutMs: 3720 * 1000,
-    upgradeSurvivorScenario: "base",
-    weight: 3,
-  }),
   ...updateFirstHopCompatLanes,
-  npmLane("update-migration", {
-    command: updateMigrationCommand,
-    stateScenario: "upgrade-survivor",
-    timeoutMs: 30 * 60 * 1000,
-    upgradeSurvivorScenario: "plugin-deps-cleanup",
-    weight: 3,
-  }),
   lane("plugins", {
     resources: ["npm", "service"],
     stateScenario: "empty",
     weight: 6,
-  }),
-  lane("kitchen-sink-plugin", {
-    resources: ["npm"],
-    stateScenario: "empty",
-    weight: 3,
   }),
   serviceLane("kitchen-sink-rpc", {
     resources: ["npm"],
@@ -497,12 +245,6 @@ export const mainLanes: DockerE2eLane[] = [
     resources: ["npm"],
     stateScenario: "empty",
   }),
-  liveLane("npm-telegram-live", {
-    e2eImageKind: "bare",
-    provider: "openai",
-    resources: ["live:telegram", "npm", "service"],
-    timeoutMs: 30 * 60 * 1000,
-  }),
   lane("qr", {
     command: "pnpm test:docker:qr",
   }),
@@ -510,89 +252,6 @@ export const mainLanes: DockerE2eLane[] = [
 
 export const tailLanes: DockerE2eLane[] = [
   serviceLane("openai-web-search-minimal", { stateScenario: "empty", timeoutMs: 8 * 60 * 1000 }),
-  liveLane("live-codex-harness", {
-    command: liveDockerScriptCommand(
-      "test-live-codex-harness-docker.sh",
-      CODEX_HARNESS_API_KEY_ENV,
-    ),
-    cacheKey: "codex-harness",
-    provider: "openai",
-    resources: ["npm"],
-    timeoutMs: LIVE_ACP_TIMEOUT_MS,
-  }),
-  liveLane("live-codex-media-path", {
-    command: liveDockerScriptCommand(
-      "test-live-codex-harness-docker.sh",
-      "OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key OPENCLAW_LIVE_CODEX_HARNESS_CHAT_IMAGE_PROBE=1 OPENCLAW_LIVE_CODEX_HARNESS_IMAGE_PROBE=0 OPENCLAW_LIVE_CODEX_HARNESS_MCP_PROBE=0 OPENCLAW_LIVE_CODEX_HARNESS_SUBAGENT_PROBE=0 OPENCLAW_LIVE_CODEX_HARNESS_GUARDIAN_PROBE=0",
-    ),
-    cacheKey: "codex-harness",
-    provider: "openai",
-    resources: ["npm"],
-    timeoutMs: LIVE_ACP_TIMEOUT_MS,
-  }),
-  liveLane("live-subagent-announce", {
-    command: liveDockerScriptCommand("test-live-subagent-announce-docker.sh"),
-    cacheKey: "subagent-announce",
-    provider: "openai",
-    resources: ["npm"],
-    timeoutMs: 25 * 60 * 1000,
-  }),
-  liveLane("live-codex-bind", {
-    command: liveDockerScriptCommand(
-      "test-live-codex-harness-docker.sh",
-      `${CODEX_HARNESS_API_KEY_ENV} OPENCLAW_LIVE_CODEX_BIND=1 OPENCLAW_LIVE_CODEX_TEST_FILES=src/gateway/gateway-codex-bind.live.test.ts`,
-    ),
-    cacheKey: "codex-harness",
-    provider: "openai",
-    resources: ["npm"],
-    timeoutMs: LIVE_ACP_TIMEOUT_MS,
-  }),
-  liveLane("live-codex-npm-plugin", {
-    command: liveDockerScriptCommand("e2e/codex-npm-plugin-live-docker.sh"),
-    cacheKey: "codex-npm-plugin",
-    e2eImageKind: "bare",
-    provider: "openai",
-    resources: ["npm"],
-    stateScenario: "empty",
-    timeoutMs: 30 * 60 * 1000,
-  }),
-  liveLane("live-mcp-code-mode-gateway", {
-    cacheKey: "mcp-code-mode-gateway",
-    e2eImageKind: "functional",
-    prepublishPluginPackages: ["@openclaw/codex"],
-    provider: "openai",
-    resources: ["npm", "service"],
-    stateScenario: "empty",
-    timeoutMs: 20 * 60 * 1000,
-  }),
-  liveLane("live-plugin-tool", {
-    command:
-      "OPENCLAW_LIVE_PLUGIN_TOOL_TIMEOUT_SECONDS=300 OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:live-plugin-tool",
-    cacheKey: "plugin-tool",
-    e2eImageKind: "bare",
-    provider: "openai",
-    resources: ["npm"],
-    stateScenario: "empty",
-    timeoutMs: 20 * 60 * 1000,
-  }),
-  ...[
-    { agent: "claude", provider: "claude-cli", requireTranscript: false },
-    { agent: "codex", provider: "codex-cli", requireTranscript: false },
-    { agent: "droid", provider: "droid", requireTranscript: true },
-    { agent: "gemini", provider: "google-gemini-cli", requireTranscript: false },
-    { agent: "opencode", provider: "opencode", requireTranscript: true },
-  ].map(({ agent, provider, requireTranscript }) =>
-    liveLane(`live-acp-bind-${agent}`, {
-      command: liveDockerScriptCommand(
-        "test-live-acp-bind-docker.sh",
-        `OPENCLAW_LIVE_ACP_BIND_AGENT=${agent}${requireTranscript ? " OPENCLAW_LIVE_ACP_BIND_REQUIRE_TRANSCRIPT=1" : ""}`,
-      ),
-      cacheKey: `acp-bind-${agent}`,
-      provider,
-      resources: agent === "codex" ? ["live:openai", "npm"] : ["npm"],
-      timeoutMs: LIVE_ACP_TIMEOUT_MS,
-    }),
-  ),
 ];
 
 const scheduledLaneByName = new Map<string, DockerE2eLane>();
@@ -620,7 +279,6 @@ const releasePathPluginRuntimeServiceLanes = scheduledLaneList(
   "cron-mcp-cleanup",
   "kitchen-sink-rpc",
   "openai-web-search-minimal",
-  "live-plugin-tool",
 );
 
 const releasePathPluginRuntimeCoreLanes = [
@@ -671,32 +329,15 @@ const releasePathPackageUpdateOpenAiLanes = [
     timeoutMs: 10 * 60 * 1000,
     weight: 2,
   }),
-  scheduledLane("live-codex-npm-plugin"),
-  scheduledLane("codex-on-demand", { timeoutMs: 30 * 60 * 1000 }),
-  scheduledLane("release-typed-onboarding"),
-  scheduledLane("root-managed-vps-upgrade"),
 ];
-const releasePathPackageUpdateRestartAuthLanes = scheduledLaneList("update-restart-auth");
 
 // Balance the npm-limited rows without raising per-runner resource caps.
-const releasePathPackageOnboardingLanes = scheduledLaneList(
-  "npm-onboard-channel-agent",
-  "npm-onboard-discord-channel-agent",
-  "npm-onboard-slack-channel-agent",
-  "doctor-switch",
-  "skill-install",
-);
-const releasePathPackageMigrationLanes = scheduledLaneList(
-  "update-channel-switch",
-  "published-upgrade-survivor",
-);
+const releasePathPackageOnboardingLanes = scheduledLaneList("doctor-switch", "skill-install");
 const releasePathPackageSelfUpgradeLanes = scheduledLaneList(
-  "upgrade-survivor",
   ...updateFirstHopCompatLanes.map((entry) => entry.name),
 );
 const releasePathPackageUpdateCoreLanes = [
   ...releasePathPackageOnboardingLanes,
-  ...releasePathPackageMigrationLanes,
   ...releasePathPackageSelfUpgradeLanes,
 ];
 
@@ -704,21 +345,16 @@ const primaryReleasePathChunks: Record<string, DockerE2eLane[]> = {
   core: [
     scheduledLane("qr", { command: "OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:qr" }),
     ...scheduledLaneList(
-      "onboard",
       "gateway-network",
       "config-reload",
       "session-runtime-context",
-      "live-anthropic-cache",
       "plugin-binding-command-escape",
       "agent-bundle-mcp-tools",
       "mcp-channels",
-      "mcp-code-mode-gateway",
     ),
   ],
   "package-update-openai": releasePathPackageUpdateOpenAiLanes,
-  "package-update-restart-auth": releasePathPackageUpdateRestartAuthLanes,
   "package-update-onboarding": releasePathPackageOnboardingLanes,
-  "package-update-migrations": releasePathPackageMigrationLanes,
   "package-update-self-upgrade": releasePathPackageSelfUpgradeLanes,
   "plugins-runtime-plugins": releasePathPluginRuntimePluginLanes,
   "plugins-runtime-services": releasePathPluginRuntimeServiceLanes,
@@ -730,23 +366,16 @@ const primaryReleasePathChunks: Record<string, DockerE2eLane[]> = {
   "plugins-runtime-install-f": bundledPluginInstallUninstallLanes.slice(15, 18),
   "plugins-runtime-install-g": bundledPluginInstallUninstallLanes.slice(18, 21),
   "plugins-runtime-install-h": bundledPluginInstallUninstallLanes.slice(21),
-  openwebui: [],
 };
 
 const betaReleasePathChunks = new Set([
   "package-update-openai",
-  "package-update-restart-auth",
   "package-update-onboarding",
-  "package-update-migrations",
   "package-update-self-upgrade",
 ]);
 
 const legacyReleasePathChunks: Record<string, DockerE2eLane[]> = {
-  "package-update": [
-    ...releasePathPackageUpdateOpenAiLanes,
-    ...releasePathPackageUpdateRestartAuthLanes,
-    ...releasePathPackageUpdateCoreLanes,
-  ],
+  "package-update": [...releasePathPackageUpdateOpenAiLanes, ...releasePathPackageUpdateCoreLanes],
   "package-update-core": releasePathPackageUpdateCoreLanes,
   "plugins-runtime-core": releasePathPluginRuntimeCoreLanes,
   "plugins-runtime": releasePathPluginRuntimeLanes,
@@ -765,17 +394,6 @@ export function normalizeReleaseProfile(raw: string | null | undefined): DockerE
   throw new Error(
     `release profile must be one of: beta, stable, full. Got: ${JSON.stringify(raw)}`,
   );
-}
-
-function openWebUILane() {
-  return liveLane("openwebui", {
-    command: RELEASE_OPENWEBUI_COMMAND,
-    e2eImageKind: "functional",
-    provider: "openai",
-    resources: ["service"],
-    timeoutMs: OPENWEBUI_TIMEOUT_MS,
-    weight: 5,
-  });
 }
 
 export function releasePathChunkLanes(
@@ -799,18 +417,7 @@ export function releasePathChunkLanes(
   ) {
     return [];
   }
-  if (chunk === "openwebui") {
-    return options.includeOpenWebUI ? [openWebUILane()] : [];
-  }
-  if (
-    (chunk !== "plugins-runtime-core" &&
-      chunk !== "plugins-runtime" &&
-      chunk !== "plugins-integrations") ||
-    !options.includeOpenWebUI
-  ) {
-    return base;
-  }
-  return [...base, openWebUILane()];
+  return base;
 }
 
 export function allReleasePathLanes(

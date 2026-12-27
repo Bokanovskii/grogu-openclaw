@@ -11,26 +11,13 @@ import { controlUiSource } from "../src/plugins/package-manifest.js";
 
 const BUNDLED_PLUGIN_ROOT_DIR = "extensions";
 
-function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""): string {
-  return `${BUNDLED_PLUGIN_ROOT_DIR}/${pluginId}/${relativePath}${suffix}`;
-}
-
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
-  "apps/linux/scripts/test-runtime-boundary.mjs!",
-  "apps/linux/scripts/stage-runtime.mjs!",
-  "apps/linux/scripts/test-stage-runtime.mjs!",
   // The Python onboarding driver installs this synthetic CLI by path.
-  "apps/linux/tests/fixtures/onboarding-cli.mjs!",
   // apps/linux/README.md invokes this live Windows native-browser proof driver by path.
-  "apps/linux/scripts/test-inline-browser.mjs!",
   // Linux App CI executes the injected native-auth bridge tests through Node.
-  "apps/linux/scripts/test-native-control-auth.mjs!",
-  "scripts/render-proof-video.mts!",
-  "scripts/ci-shard-timings-refresh.mts!",
   // CI preflight executes the manifest from its trusted harness checkout.
-  "scripts/ci-build-manifest.mjs!",
   // CI security-fast runs this from its trusted harness checkout.
   "scripts/ci-production-audit.mjs!",
   // tsdown builds this private macOS app worker protocol entry by path.
@@ -38,42 +25,24 @@ const repositoryScriptEntries = [
   // CI imports this selector from its trusted harness inside an inline Node script.
   ".github/actions/git-owner/test-prerequisites.mjs!",
   // The frozen Node compatibility action invokes this exact-candidate repair by path.
-  ".github/actions/frozen-node-test-compat/apply.mjs!",
   // The compiler below exposes this workflow's inline and generated-config imports.
-  ".github/workflows/plugin-prerelease.yml!",
   // Labeler steps import their shared helper through workspace file URLs.
-  ".github/workflows/labeler.yml!",
   // setup-node-env invokes this helper from composite-action YAML.
   ".github/actions/setup-node-env/dependency-fingerprint.mjs!",
-  ".github/actions/setup-node-env/seed-bun-from-image.mjs!",
   // setup-pnpm-store-cache invokes this helper from composite-action YAML.
-  ".github/actions/setup-pnpm-store-cache/seed-pnpm-from-image.mjs!",
-  "apps/android/scripts/build-release-artifacts.ts!",
   "scripts/bundle-a2ui.mts!",
-  "scripts/build-discord-activity-sdk.mts!",
   // Plugin package asset hooks invoke the browser builder by path.
-  "scripts/build-plugin-control-ui.mts!",
   // package-mac-app.sh launches the architecture scheduler by path.
   "scripts/build-mac-swift.mts!",
   // CI passes this native test launcher through the Apple command log wrapper.
-  "scripts/test-macos-native.mts!",
-  "scripts/check-control-ui-performance.mts!",
-  "scripts/check-control-ui-precompressed-assets.mts!",
-  "scripts/check-package-dist-imports.mjs!",
   "scripts/check-plugin-sdk-exports.mts!",
   // Declaration preparation and boundary checks launch this compiler worker by path.
   "scripts/compile-extension-boundary.mts!",
   // openclaw-performance.yml invokes the paired benchmark CLI by path.
   "scripts/vitest-pair-benchmark.mts!",
-  // Cloudflare deployment template: wrangler bundles the Worker from this entry.
-  "scripts/cloudflare/src/index.ts!",
   // Invoked by the documented Gateway and macOS Computer Use live-proof commands.
-  "scripts/dev/computer-use-gateway-live-proof.ts!",
-  "scripts/dev/computer-use-macos-live-proof.ts!",
-  "scripts/dev/ios-node-e2e.ts!",
   "scripts/diffs-shiki-curated.ts!",
   // The Doctor migration guide invokes this source-checkout replay by path.
-  "scripts/doctor-config-upgrade-replay.mjs!",
   // Reusable Docker workflows invoke this from the downloaded .release-harness tree.
   "scripts/docker-e2e.mts!",
   // Its inline Node bootstrap imports the shared watchdog by a shell-computed path.
@@ -85,12 +54,9 @@ const repositoryScriptEntries = [
   // Reusable Docker workflows invoke this selector from a trusted sparse checkout.
   "scripts/resolve-fs-safe-native-contract.mjs!",
   // The live Docker launcher executes this runner by path inside the package image.
-  "scripts/e2e/anthropic-cache-live.mts!",
   "scripts/e2e/lib/browser-cdp-snapshot/assert-snapshot.mjs!",
   "scripts/e2e/lib/browser-cdp-snapshot/fixture-server.mjs!",
   // The Bun-only smoke runs this harness by path and loads the preload through BUN_OPTIONS.
-  "scripts/e2e/lib/bun-only-runtime/harness.mjs!",
-  "scripts/e2e/lib/bun-only-runtime/spawn-trace-preload.mjs!",
   "scripts/e2e/lib/bundled-plugin-install-uninstall/runtime-smoke.mjs!",
   "scripts/e2e/lib/clawhub-fixture-server.cjs!",
   "scripts/e2e/lib/codex-media-path/client.mjs!",
@@ -100,9 +66,6 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/codex-on-demand/doctor-checks.mjs!",
   "scripts/e2e/lib/config-reload/assert-log.mjs!",
   "scripts/e2e/lib/config-reload/mutate-metadata.mjs!",
-  "scripts/e2e/lib/container-image-upgrade/assert-launch.mjs!",
-  "scripts/e2e/lib/container-image-upgrade/fixture.mjs!",
-  "scripts/e2e/lib/docker-artifact-proof/write-identities.ts!",
   "scripts/e2e/lib/docker-stats/assert-resource-ceiling.mjs!",
   "scripts/e2e/lib/doctor-install-switch/assert-exec-start.mjs!",
   "scripts/e2e/lib/doctor-install-switch/write-wrapper.mjs!",
@@ -113,11 +76,7 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/fixtures/plugins.mjs!",
   "scripts/e2e/lib/fixtures/workspace.mjs!",
   // test:e2e:node-auto-update runs the installed-package proof against a frozen tarball.
-  "scripts/e2e/lib/node-auto-update/scenario.mjs!",
   // Installed-package authority proof runs by path and injects its worker preload via NODE_OPTIONS.
-  "scripts/e2e/lib/paired-node-skills-authority/scenario.mjs!",
-  "scripts/e2e/lib/paired-node-skills-authority/pause-worker.mjs!",
-  "scripts/e2e/lib/npm-telegram-live/prepare-package.mts!",
   "scripts/e2e/lib/onboard/assert-config.mjs!",
   "scripts/e2e/lib/onboard/write-config.mjs!",
   "scripts/e2e/lib/openai-chat-tools/client.mjs!",
@@ -136,7 +95,6 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/sandbox-browser-sidecar/scenario.mjs!",
   "scripts/e2e/lib/session-cold-storage/client.mjs!",
   // systemd-sealed-service-definition.sh executes these via Node stdin and a container path.
-  "scripts/e2e/lib/systemd-sealed-service-definition/file-mount.mjs!",
   "scripts/e2e/lib/systemd-sealed-service-definition/paired-mounts.mjs!",
   // abandoned-update.sh invokes the upgrade ledger assertions through Node.
   "scripts/e2e/lib/upgrade-survivor/abandoned-update.mjs!",
@@ -160,18 +118,14 @@ const repositoryScriptEntries = [
   // run.sh starts this persistent native peer as a separate process.
   "scripts/e2e/lib/upgrade-survivor/native-assignment-app-server.mjs!",
   // package-activation-recovery.sh preloads this observer into the released updater.
-  "scripts/e2e/lib/upgrade-survivor/package-activation-fault.mjs!",
   // run.sh preloads this fixture adapter through NODE_OPTIONS by path.
-  "scripts/e2e/lib/upgrade-survivor/plugin-registry-redirect.mjs!",
   "scripts/e2e/lib/upgrade-survivor/probe-gateway.mjs!",
   "scripts/e2e/lib/upgrade-survivor/probe-volume-gateway.mjs!",
   "scripts/e2e/lib/upgrade-survivor/projects-doctor.mjs!",
   // published-driver-update-docker.sh launches this managed-update proof inside Docker.
-  "scripts/e2e/lib/upgrade-survivor/published-driver.mjs!",
   "scripts/e2e/lib/upgrade-survivor/published-plugin-registry.mjs!",
   "scripts/e2e/lib/upgrade-survivor/recovery-cleanup.mjs!",
   // The compiler below exposes the runner's inline Node imports.
-  "scripts/e2e/lib/upgrade-survivor/run.sh!",
   "scripts/e2e/lib/upgrade-survivor/schema-expectation.mjs!",
   // update-restart-auth.sh installs this manager/launch adapter into the fixture bin directory.
   "scripts/e2e/lib/upgrade-survivor/systemd-fixture.mjs!",
@@ -181,75 +135,41 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/upgrade-survivor/update-report-recovery.mjs!",
   "scripts/e2e/lib/upgrade-survivor/mobile-pairing-client.mts!",
   "scripts/e2e/lib/upgrade-survivor/watchos-direct-node.mjs!",
-  "scripts/embedded-run-abort-leak.ts!",
-  "scripts/embedded-run-liveness-leak.ts!",
   "scripts/fixtures/packed-plugin-sdk-type-smoke.ts!",
   // The diagnostics guide invokes the sustained Gateway heap rig by path.
-  "scripts/gateway-heap-rig.mjs!",
   // The diagnostics guide invokes this offline snapshot comparison CLI by path.
-  "scripts/heap-snapshot-diff.mjs!",
   // CI executes screenshot evidence from the workflow-owned harness copy.
   "scripts/ios-screenshot-evidence.mjs!",
-  "scripts/ios-release-cut.ts!",
-  "scripts/ios-release-plan.ts!",
   // Android Fastlane invokes this planner and its pre-upload validation by path.
-  "scripts/android-release-plan.ts!",
-  "scripts/ios-release-signing.mts!",
-  "scripts/lib/docker-plugin-selection.mjs!",
   // The frozen compatibility shell invokes the source CLI and imports trusted tooling.
   "scripts/lib/frozen-target-source.mjs!",
   "scripts/lib/frozen-target-compat.sh!",
   // CI loads the native Vitest reporter through its CLI path.
   "scripts/lib/vitest-resource-reporter.mts!",
-  // Invoked by scripts/lib/live-docker-stage.sh during container validation.
-  "scripts/live-docker-normalize-config.ts!",
   // Mantis controllers launch these observers and bridge by path inside isolated runtimes.
-  "scripts/mantis/observe-request-telegram-qa.mts!",
-  "scripts/mantis/observe-request-web-ui.mts!",
-  "scripts/mantis/telegram-proof-bridge.mjs!",
-  "scripts/mcp-code-mode-gateway-e2e.ts!",
   // Immutable systemd installations invoke the packaged launcher by path.
   "scripts/openclaw-immutable-launcher.mjs!",
   // Existing explicit Linux proof driver imports the inactive capsule adapter.
   // Reachability for auditing is not registration or permission to execute it.
-  "scripts/openclaw-release-clawhub-plan.ts!",
-  "scripts/openclaw-release-clawhub-runtime-state.ts!",
   // Protected preparation/button workflows invoke this coordinator by path.
   "scripts/openclaw-release-ready.mjs!",
   // Oxlint loads this JS plugin by path from config/oxlint/boundary-guards.json.
   "scripts/oxlint-boundary-guards.mjs!",
-  "scripts/plugin-prerelease-liveish-matrix.mts!",
   "scripts/pre-commit/guard-staged-content.mjs!",
   // Frozen-target contract admission is invoked as a standalone Node CLI.
-  "scripts/preflight-frozen-target-contracts.mjs!",
   // Generates the checked-in native protocol models from core descriptor metadata.
-  "scripts/protocol-gen.ts!",
-  "scripts/pr-lib/ci-dispatch.mjs!",
   // review.sh invokes the corrected-candidate review validator by path.
-  "scripts/pr-lib/correction-review.mjs!",
   "scripts/pr-lib/gh-api-preflight.mjs!",
   "scripts/pr-lib/materialize-dependencies.mjs!",
-  "scripts/pr-lib/merge-body.mjs!",
   // merge.sh executes legacy capture qualification as a standalone Node CLI.
-  "scripts/pr-lib/merge-legacy-refusal.mjs!",
   // merge.sh and merge-outcome.sh execute refusal qualification by path.
-  "scripts/pr-lib/merge-pre-dispatch-refusal.mjs!",
   // merge.sh verifies prior exact-head CI evidence through this CLI by path.
-  "scripts/pr-lib/merge-prior-ci.mjs!",
   // merge-outcome.sh launches the REST adapter as a standalone Node CLI.
-  "scripts/pr-lib/merge-rest.mjs!",
   "scripts/pr-lib/review-artifacts.mjs!",
   // worktree.sh invokes this journal-state validator by path before native replay.
-  "scripts/pr-lib/review-transition-state.mjs!",
   "scripts/pr-lib/process-group-runner.mjs!",
   // worktree.sh launches the locked cold-worktree adapter by path.
-  "scripts/pr-lib/worktree-provision.mts!",
-  "scripts/pre-commit/filter-staged-files.mjs!",
-  "scripts/print-live-docker-plugin-selection.mjs!",
-  "scripts/qa-coverage-report.ts!",
-  "scripts/qa-parity-report.ts!",
   // qa/README.md delegates campaign Git execution to this guarded CLI by path.
-  "scripts/qa/repository-checkpoint-admission.ts!",
   // Docker/release workflows launch the warning relay from copied harness roots.
   "scripts/relay-build-limit-warnings.mts",
   "scripts/resolve-frozen-codex-live-suite.mjs!",
@@ -261,21 +181,12 @@ const repositoryScriptEntries = [
   "scripts/run-vitest-child.mts",
   // The isolated Vitest adapter executes this entry by path inside its container.
   "scripts/lib/vitest-isolated-entry.mts",
-  "scripts/secrets/openclaw-bws-resolver.mjs!",
   // Security Review stages these entrypoints from isolated checkout attempts.
-  "scripts/github/security-review-event.mjs!",
-  "scripts/github/security-review.mjs!",
   "scripts/test-built-bundled-channel-entry-smoke.mts!",
   // CI launches the desktop resize proof through its bootstrap path.
-  "scripts/test-desktop-resize-real.mts!",
   // Native shell UI tests connect to this manually launched loopback Gateway fixture.
-  "scripts/test-ios-shell-gateway.mjs!",
-  "scripts/test-ios-sidebar-attention-gateway.mjs!",
   // The candidate binder invokes this trusted producer-identity verifier by path.
-  "scripts/verify-full-release-producer-job.mjs!",
   // Staging and signed-app packaging execute this verifier with each bundled Bun.
-  "scripts/verify-mac-runtime.mjs!",
-  "scripts/verify-stable-main-closeout.mjs!",
   "scripts/write-package-dist-inventory.ts!",
   "scripts/write-plugin-sdk-entry-dts.ts!",
   "scripts/write-unified-entry-dts.ts!",
@@ -302,49 +213,6 @@ function listScriptShimEntries(dir = "scripts"): string[] {
   });
 }
 
-function compileWorkflowConsumers(source: string, filePath: string): string {
-  if (path.resolve(filePath) === path.resolve(".github/workflows/labeler.yml")) {
-    return [
-      ...new Set(
-        [
-          ...source.matchAll(
-            /\bconst\s*\{([^}]+)\}\s*=\s*await\s+import\(\s*pathToFileURL\(`\$\{process\.env\.GITHUB_WORKSPACE\}\/(scripts\/[^`\r\n]+)`\)\.href\s*\)/gu,
-          ),
-        ].map(
-          ([, names, specifier]) =>
-            `import {${names}} from ${JSON.stringify(`../../${specifier}`)};`,
-        ),
-      ),
-    ].join("\n");
-  }
-  if (path.resolve(filePath) !== path.resolve(".github/workflows/plugin-prerelease.yml")) {
-    return "";
-  }
-  const names = new Set(
-    [
-      ...source.matchAll(
-        /\b(?:import|const)\s*\{([^}]+)\}\s*(?:from\s*|=\s*await\s+import\()["']\.\/\.frv-tooling\/scripts\/frv-test-exclusions\.mjs["']/gu,
-      ),
-    ].flatMap((match) => match[1]?.split(",").map((name) => name.trim()) ?? []),
-  );
-  // The run CLI writes a Vitest config importing its own URL. Model that emitted
-  // import only while the workflow invokes the generator, and derive its names
-  // from the real template so removing a consumer restores the unused finding.
-  if (/\.frv-tooling\/scripts\/frv-test-exclusions\.mjs["']?,?\s+["']?run["']?/u.test(source)) {
-    const generator = fs.readFileSync("scripts/frv-test-exclusions.mjs", "utf8");
-    for (const match of generator.matchAll(
-      /`import\s*\{([^}]+)\}\s*from\s*\$\{JSON\.stringify\(import\.meta\.url\)\};`/gu,
-    )) {
-      for (const name of match[1]?.split(",") ?? []) {
-        names.add(name.trim());
-      }
-    }
-  }
-  return names.size
-    ? `import { ${[...names].join(", ")} } from "../../scripts/frv-test-exclusions.mjs";`
-    : "";
-}
-
 function compileShellConsumers(source: string, filePath: string): string {
   if (path.resolve(filePath) === path.resolve("scripts/lib/docker-e2e-container.sh")) {
     const helper = source.match(
@@ -365,22 +233,7 @@ function compileShellConsumers(source: string, filePath: string): string {
       .map(([, names, specifier]) => `import {${names}} from ${JSON.stringify(specifier)};`)
       .join("\n");
   }
-  if (path.resolve(filePath) !== path.resolve("scripts/e2e/lib/upgrade-survivor/run.sh")) {
-    return "";
-  }
-  const imports = source.match(
-    /^[ \t]*import\s*\{[^}]+\}\s*from\s*["']\.\/scripts\/[^"'\r\n]+["'];?/gmu,
-  );
-  return (imports ?? [])
-    .map((declaration) =>
-      declaration.replace(/["'](\.\/scripts\/[^"']+)["']/u, (_match, specifier: string) => {
-        const relative = path
-          .relative(path.dirname(filePath), path.resolve(specifier))
-          .replaceAll("\\", "/");
-        return JSON.stringify(relative.startsWith(".") ? relative : `./${relative}`);
-      }),
-    )
-    .join("\n");
+  return "";
 }
 
 const rootEntries = [
@@ -430,29 +283,17 @@ const rootEntries = [
   // Shipped compatibility facade for statusCommand and getStatusSummary.
   "src/commands/status.ts!",
   "src/cli/daemon-cli.ts!",
-  "src/agents/code-mode.worker.ts!",
   // Worker-thread and script entrypoints import contracts that production Knip cannot trace.
   "src/config/sessions/disk-budget.worker.ts!",
   "scripts/print-cli-backend-live-metadata.ts!",
   // Workflow/package-script entrypoints are not imported from production modules.
   "scripts/openclaw-cross-os-release-checks.ts!",
-  "scripts/release-plan-producer-core.mts!",
-  "scripts/release-plan-producer.mts!",
   // The producer verifies committed bytes, then launches this module through node -e.
-  "scripts/lib/release-plan-child-runner.mjs!",
-  "scripts/full-release-publication-observations.mts!",
   "scripts/release-verify-publish.ts!",
   // Spawned by the agent concurrency benchmark; no static import edge exists.
-  "scripts/bench-agent-concurrency-worker.ts!",
-  "scripts/bench-sqlite-reliability.ts!",
-  "scripts/bench-cron-session-reaper.ts!",
   // docs/reference/test/performance.md invokes this standalone comparison harness.
-  "scripts/bench-workspace-computation.ts!",
   // packages/worker-runtime/README.md invokes the benchmark; its worker is loaded by URL.
-  "scripts/bench-worker-runtime.ts!",
-  "scripts/bench-worker-runtime.worker.ts!",
   // docs/help/testing/control-ui-load.md invokes this opt-in Linux process/protocol proof.
-  "scripts/bench-gateway-control-ui-proof.ts!",
   // Docker/manual E2E executables and their nested assertion/probe entrypoints.
   "scripts/e2e/*.{js,mjs,ts}!",
   "scripts/e2e/lib/**/{assertions,probe,mock-server}.{js,mjs,ts}!",
@@ -495,21 +336,8 @@ const rootEntries = [
   "src/commands/doctor/shared/deprecation-compat.ts!",
   // Compiled as the package-boundary failure canary by the extension checker.
   "src/plugins/contracts/rootdir-boundary-canary.ts!",
-  // Native applications load these JavaScript assets directly rather than through Node imports.
-  "apps/android/app/src/main/assets/katex/katex.min.js!",
-  "apps/android/app/src/main/assets/katex/renderer.js!",
-  "apps/linux/ui/main.js!",
-  "apps/linux/ui/quickchat.js!",
-  // The native window-chrome owner injects this script through Rust include_str!.
-  "apps/linux/ui/window-chrome.js!",
-  // The native Gateway auth owner injects this script through Rust include_str!.
-  "apps/linux/ui/native-control-auth.js!",
-  "apps/linux/ui/gateway-switch.js!",
-  "apps/linux/ui/gateway-notice.js!",
-  "apps/linux/ui/gateways.js!",
-  "scripts/qa/render-maturity-docs.ts!",
-  bundledPluginFile("telegram", "src/audit.ts", "!"),
-  bundledPluginFile("telegram", "src/token.ts", "!"),
+  "extensions/telegram/src/audit.ts!",
+  "extensions/telegram/src/token.ts!",
   "src/hooks/bundled/*/handler.ts!",
   "src/hooks/llm-slug-generator.ts!",
   // Local-only test-state consumers are modeled by the full-tree test scan.
@@ -543,7 +371,6 @@ const bundledPluginEntries = [
   "{api,contract-api,helper-api,runtime-api,light-runtime-api,update-offset-runtime-api,channel-plugin-api,provider-plugin-api,setup-api}.ts!",
   "subagent-hooks-api.ts!",
   "src/{api,runtime-api,light-runtime-api,update-offset-runtime-api,channel-plugin-api,provider-plugin-api,doctor-contract,setup-surface,mcp-serve}.ts!",
-  "src/subagent-hooks-api.ts!",
 ] as const;
 
 const bundledPluginIgnoredRuntimeDependencies = [
@@ -696,7 +523,6 @@ const ignoredTestSupportFiles = [
 
 const config = {
   compilers: {
-    yml: compileWorkflowConsumers,
     sh: compileShellConsumers,
   },
   ignoreFiles: [
@@ -716,7 +542,6 @@ const config = {
     // or worktree finalization adopt it; drop this entry with that first caller.
     "src/infra/sqlite-source-fence-admission.ts",
     "src/shared/text/assistant-visible-text.ts",
-    bundledPluginFile("telegram", "src/draft-chunking.ts"),
   ],
   // Knip's `ignoreFiles` only suppresses unused-file findings. Test helpers
   // belong in `ignore` so they do not inflate unused-export/type findings.
@@ -748,8 +573,6 @@ const config = {
     "src/plugins/session-discussion-registry.ts": ["exports"],
     // Focused Control UI tests consume these explicit state-machine seams;
     // production uses them through their owning module/controller.
-    "ui/src/pages/chat/chat-state-refresh.ts": ["exports"],
-    "ui/src/pages/chat/composer-persistence.ts": ["exports"],
     // Focused media tests consume these explicit seams; production uses the helpers in-module.
     "src/agents/embedded-agent-subscribe.handlers.lifecycle.ts": ["exports"],
     "src/gateway/server-methods/chat-webchat-media.ts": ["exports"],
@@ -759,20 +582,12 @@ const config = {
     // Focused tests consume these diagnostic/test seams; production code uses
     // the surrounding runtime helpers rather than importing the exports.
     "extensions/signal/src/setup-core.ts": ["exports"],
-    // Focused CLI tests exercise plan construction through this explicit test seam.
-    "extensions/onepassword/src/secret-ref-cli.ts": ["exports"],
-    // Mirror config parsing, redaction mapping, cap fitting, and the runner are
-    // asserted by the focused Beam mirror tests; production wires only the service.
-    "extensions/beam/src/mirror.ts": ["exports", "types"],
     "src/infra/heartbeat-wake.ts": ["exports"],
   },
   workspaces: {
     ".": {
       ignoreDependencies: [
         "@openclaw/*",
-        // Cloudflare template dependency: declared in scripts/cloudflare/package.json
-        // (isolated deploy tooling), not in the root manifest.
-        "@cloudflare/containers",
         // Docker packaging stages @openclaw/ai without nested dependencies after
         // verifying the root owns its exact runtime dependency versions.
         "@mistralai/mistralai",
@@ -824,27 +639,6 @@ const config = {
     "examples/ai-chat": {
       entry: ["index.mjs!"],
       project: ["**/*.{js,mjs,cjs,ts,mts,cts}!"],
-    },
-    "qa/convex-credential-broker": {
-      // Convex discovers these registered functions and schemas by filename.
-      entry: ["convex/credentials.ts!", "convex/crons.ts!", "convex/http.ts!", "convex/schema.ts!"],
-      // This intentionally standalone package is not linked into the pnpm workspace.
-      ignoreBinaries: ["convex"],
-      project: ["convex/**/*.ts!"],
-    },
-    ui: {
-      entry: [
-        // The standalone proof-video skill imports this developer API by path.
-        "src/test-helpers/proof-video.ts!",
-        "index.html!",
-        "src/main.ts!",
-        "src/lib/browser-redact.ts!",
-        "vite.config.ts!",
-        "vitest*.ts!",
-      ],
-      // Workboard lazy-loads Three.js at runtime; Knip's dependency pass misses it.
-      ignoreDependencies: ["three"],
-      project: ["src/**/*.{ts,tsx}!"],
     },
     "packages/ai": {
       // Mirror the published export map so knip sees every dist entry point.
@@ -909,7 +703,6 @@ const config = {
       // Spawned by the real-process elicitation regression through CODEX_PATH.
       "test/fixtures/codex-app-server.mjs!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/azure-speech`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/browser`]: bundledPluginWorkspace([
       // Core and plugin-SDK facades resolve these shipped Browser surfaces by basename.
       "browser-control-auth.ts!",
@@ -938,42 +731,28 @@ const config = {
       "src/host/a2ui-app/bootstrap.js!",
       "src/host/a2ui-app/bootstrap-v0.9.js!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/cloudflare-ai-gateway`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/chutes`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/clawrouter`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/cohere`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/comfy`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/copilot`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/copilot-proxy`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/codex`]: bundledPluginWorkspace([
       // Provider runtime and harness surfaces are reached through plugin
       // registration contracts rather than static imports from the entrypoint.
       "harness.ts!",
       "media-understanding-provider.ts!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/deepgram`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/deepinfra`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/discord`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/diffs`]: bundledPluginWorkspace([
       // scripts/build-diffs-viewer-runtime.mts bundles this browser entry.
       "src/viewer-client.ts!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/elevenlabs`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/featherless`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/fal`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/fireworks`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/google`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/huggingface`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/github-copilot`]: bundledPluginWorkspace([
       // Auth, replay, token, and stream helpers are runtime-owned provider
       // surfaces consumed through plugin hooks and dynamic imports.
       "connection-bound-ids.ts!",
       "login.ts!",
       "stream.ts!",
-      "token.ts!",
     ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/kilocode`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/kimi-coding`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/matrix`]: bundledPluginWorkspace([
       // The monitor lazy-loads outbound behavior on inbound-only processes.
       "src/matrix/send.ts!",
@@ -989,17 +768,6 @@ const config = {
       // LanceDB declares Arrow as a peer; the plugin provides it for runtime table values.
       ignoreDependencies: [...bundledPluginIgnoredRuntimeDependencies, "apache-arrow"],
     },
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/microsoft-foundry`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/migrate-claude`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/migrate-hermes`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/minimax`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/mistral`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/moonshot`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/mxc`]: bundledPluginWorkspace([
-      // Copied to dist and spawned by the MXC backend.
-      "src/mxc-spawn-launcher.mjs!",
-    ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/nvidia`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/openai`]: bundledPluginWorkspace([
       // OpenAI exposes provider, OAuth, overlay, media, usage, and realtime
       // contracts to runtime/plugin integration paths that Knip cannot trace.
@@ -1011,14 +779,9 @@ const config = {
       "openai-chatgpt-oauth.runtime.ts!",
       "openai-chatgpt-provider.runtime.ts!",
       "openai-provider.ts!",
-      "prompt-overlay.ts!",
       "realtime-provider-shared.ts!",
       "tts.ts!",
       "usage.ts!",
-    ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/onepassword`]: bundledPluginWorkspace([
-      // Shipped resolver child process declared as a static plugin artifact.
-      "onepassword-secret-ref-resolver.js!",
     ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/opencode`]: bundledPluginWorkspace([
       // Session catalog and provider helpers are plugin-owned runtime surfaces.
@@ -1034,8 +797,6 @@ const config = {
       "models.ts!",
       "oauth.ts!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/pixverse`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/qianfan`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/qwen`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/qa-lab`]: bundledPluginWorkspace([
       // The private QA Gateway package profile builds this entry by path.
@@ -1051,7 +812,6 @@ const config = {
       // Imported directly from the GitHub Actions evidence workflow.
       "src/profile-evidence-sharding.ts!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/senseaudio`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/slack`]: {
       ...bundledPluginWorkspace([
         // The vendor integrity test executes this verifier by path.
@@ -1060,27 +820,17 @@ const config = {
       // @slack/bolt loads Socket Mode, whose Undici 7 peer must be provided by the plugin.
       ignoreDependencies: [...bundledPluginIgnoredRuntimeDependencies, "undici"],
     },
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/tavily`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/tencent`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/vllm`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/vault`]: bundledPluginWorkspace([
-      // Shipped resolver child process declared as a static plugin artifact.
-      "vault-secret-ref-resolver.js!",
-    ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/voyage`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/whatsapp`]: {
       ...bundledPluginWorkspace(),
       // Baileys loads its optional audio decoder at runtime for supported media.
       ignoreDependencies: [...bundledPluginIgnoredRuntimeDependencies, "audio-decode"],
     },
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/xiaomi`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/xai`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/llama-cpp`]: {
       entry: bundledPluginEntries,
       project: ["**/*.{js,mjs,ts}!"],
       ignoreDependencies: bundledPluginIgnoredRuntimeDependencies,
     },
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/lmstudio`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/reef`]: {
       // Reef vendors its wire protocol under protocol/, which owns the noble
       // crypto dependencies. The protocol barrel is the vendored library's

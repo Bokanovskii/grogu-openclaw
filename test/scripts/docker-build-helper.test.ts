@@ -23,7 +23,6 @@ import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { mainLanes } from "../../scripts/lib/docker-e2e-scenarios.mts";
 import { readSystemdServiceExecStart } from "../../src/daemon/systemd-service-files.js";
 import { buildSystemdUnit } from "../../src/daemon/systemd-unit.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
@@ -38,10 +37,6 @@ import {
   copySurvivorCaptureClosure,
   UPGRADE_SURVIVOR_DIAGNOSTICS_PATH,
 } from "../helpers/upgrade-survivor-diagnostics.js";
-import {
-  readUpgradeSurvivorPaths,
-  UPGRADE_SURVIVOR_PATHS_HELPER,
-} from "./upgrade-survivor-paths.test-support.js";
 
 const pendingChildCompletions = new Set<Promise<unknown>>();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -177,10 +172,8 @@ chmod +x "$TMPDIR/bin/timeout"
 export PATH="$TMPDIR/bin:$PATH"`;
 
 const HELPER_PATH = "scripts/lib/docker-build.sh";
-const DOCKER_E2E_PACKAGE_HELPER_PATH = "scripts/lib/docker-e2e-package.sh";
 const DOCKER_E2E_IMAGE_HELPER_PATH = "scripts/lib/docker-e2e-image.sh";
 const OPENCLAW_E2E_INSTANCE_HELPER_PATH = "scripts/lib/openclaw-e2e-instance.sh";
-const DOCKER_PACKAGE_INSTALL_E2E_PATH = "scripts/e2e/docker-package-install.sh";
 // Preserve the published 2026.8.1 query; the systemd fixture tests use the current reader.
 const SURVIVOR_SERVICE_SHOW_ARGS = [
   "--user",
@@ -192,19 +185,9 @@ const SURVIVOR_SERVICE_SHOW_ARGS = [
 const INSTALL_E2E_RUNNER_PATH = "scripts/docker/install-sh-e2e/run.sh";
 const CLEANUP_DOCKER_SMOKE_PATH = "scripts/test-cleanup-docker.sh";
 const INSTALL_E2E_DOCKER_SMOKE_PATH = "scripts/test-install-sh-e2e-docker.sh";
-const LIVE_CLI_BACKEND_DOCKER_PATH = "scripts/test-live-cli-backend-docker.sh";
-const LIVE_BUILD_DOCKER_PATH = "scripts/test-live-build-docker.sh";
-const OPENWEBUI_DOCKER_E2E_PATH = "scripts/e2e/openwebui-docker.sh";
-const ONBOARD_DOCKER_E2E_PATH = "scripts/e2e/onboard-docker.sh";
 const KITCHEN_SINK_RPC_DOCKER_E2E_PATH = "scripts/e2e/kitchen-sink-rpc-docker.sh";
-const CODEX_ON_DEMAND_DOCKER_E2E_PATH = "scripts/e2e/codex-on-demand-docker.sh";
-const MCP_CODE_MODE_GATEWAY_LIVE_DOCKER_E2E_PATH =
-  "scripts/e2e/mcp-code-mode-gateway-live-docker.sh";
 const CODEX_MEDIA_PATH_SCENARIO_PATH = "scripts/e2e/lib/codex-media-path/scenario.sh";
 const OPENAI_CHAT_TOOLS_SCENARIO_PATH = "scripts/e2e/lib/openai-chat-tools/scenario.sh";
-const CODEX_NPM_PLUGIN_LIVE_DOCKER_E2E_PATH = "scripts/e2e/codex-npm-plugin-live-docker.sh";
-const LIVE_PLUGIN_TOOL_DOCKER_E2E_PATH = "scripts/e2e/live-plugin-tool-docker.sh";
-const NPM_ONBOARD_CHANNEL_AGENT_DOCKER_E2E_PATH = "scripts/e2e/npm-onboard-channel-agent-docker.sh";
 const PLUGIN_BINDING_COMMAND_ESCAPE_DOCKER_E2E_PATH =
   "scripts/e2e/plugin-binding-command-escape-docker.sh";
 const PLUGIN_BINDING_COMMAND_ESCAPE_DOCKERFILE_PATH =
@@ -212,7 +195,6 @@ const PLUGIN_BINDING_COMMAND_ESCAPE_DOCKERFILE_PATH =
 const MULTI_NODE_UPDATE_DOCKER_E2E_PATH = "scripts/e2e/multi-node-update-docker.sh";
 const CLEANUP_SMOKE_DOCKERFILE_PATH = "scripts/docker/cleanup-smoke/Dockerfile";
 const CLEANUP_SMOKE_RUN_PATH = "scripts/docker/cleanup-smoke/run.sh";
-const KITCHEN_SINK_PLUGIN_DOCKER_E2E_PATH = "scripts/e2e/kitchen-sink-plugin-docker.sh";
 const PLUGIN_UPDATE_CORRUPT_SCENARIO_PATH =
   "scripts/e2e/lib/plugin-update/corrupt-update-scenario.sh";
 const PLUGIN_LIFECYCLE_MATRIX_DOCKER_E2E_PATH = "scripts/e2e/plugin-lifecycle-matrix-docker.sh";
@@ -220,17 +202,12 @@ const DOCTOR_SWITCH_SCENARIO_PATH = "scripts/e2e/lib/doctor-install-switch/scena
 const DOCTOR_SWITCH_BUSCTL_SHIM_PATH = "scripts/e2e/lib/doctor-install-switch/shims/busctl";
 const DOCTOR_SWITCH_SYSTEMD_EXEC_START_PATH =
   "scripts/e2e/lib/doctor-install-switch/shims/systemd-exec-start.mjs";
-const UPGRADE_SURVIVOR_DOCKER_E2E_PATH = "scripts/e2e/upgrade-survivor-docker.sh";
 const UPGRADE_SURVIVOR_DIAGNOSTICS_PUBLISH_PATH = "scripts/upgrade-survivor-diagnostics.mjs";
-const PREPUBLISH_PLUGIN_REGISTRY_HELPER_PATH = "scripts/e2e/lib/prepublish-plugin-registry.sh";
-const UPDATE_CHANNEL_SWITCH_DOCKER_E2E_PATH = "scripts/e2e/update-channel-switch-docker.sh";
 const RELEASE_UPGRADE_USER_JOURNEY_SCENARIO_PATH =
   "scripts/e2e/lib/release-upgrade-user-journey/scenario.sh";
 const RELEASE_TYPED_ONBOARDING_SCENARIO_PATH =
   "scripts/e2e/lib/release-typed-onboarding/scenario.sh";
-const RELEASE_TYPED_ONBOARDING_DOCKER_E2E_PATH = "scripts/e2e/release-typed-onboarding-docker.sh";
 const RELEASE_USER_JOURNEY_SCENARIO_PATH = "scripts/e2e/lib/release-user-journey/scenario.sh";
-const UPGRADE_SURVIVOR_RUN_SCRIPT = "scripts/e2e/lib/upgrade-survivor/run.sh";
 const UPGRADE_SURVIVOR_UPDATE_RESTART_AUTH_PATH =
   "scripts/e2e/lib/upgrade-survivor/update-restart-auth.sh";
 const UPGRADE_SURVIVOR_CONFIG_PARKING_PATH = "scripts/e2e/lib/upgrade-survivor/config-parking.mjs";
@@ -240,22 +217,9 @@ const SANDBOX_BROWSER_SIDECAR_DOCKER_E2E_PATH = "scripts/e2e/sandbox-browser-sid
 const SANDBOX_BROWSER_SIDECAR_SCENARIO_PATH =
   "scripts/e2e/lib/sandbox-browser-sidecar/scenario.mjs";
 
-function extractUpgradeSurvivorPayload(script: string) {
-  const marker = " bash -lc ";
-  const start = script.indexOf(marker);
-  const quoted = script.slice(start + marker.length).trimEnd();
-  const end = quoted.search(/\n'(?:\n|$)/u);
-  if (start < 0 || !quoted.startsWith("'") || end < 0) {
-    throw new Error("upgrade survivor bash -lc payload not found");
-  }
-  return quoted.slice(1, end + 1).replaceAll(`'"'"'`, "'");
-}
-
 const BOUNDED_CLIENT_LOG_DOCKER_E2E_SCRIPTS = [
   "scripts/e2e/cron-mcp-cleanup-docker.sh",
   "scripts/e2e/mcp-channels-docker.sh",
-  "scripts/e2e/mcp-code-mode-gateway-docker.sh",
-  "scripts/e2e/mcp-code-mode-gateway-live-docker.sh",
 ] as const;
 
 type ContainerCleanupEvent = { command: string; args: string[]; content?: string };
@@ -1110,8 +1074,6 @@ print_log_tail "$LOG_PATH"
   it("lets Testbox fall back to building when a reused Docker image is missing", () => {
     const helper = readFileSync(HELPER_PATH, "utf8");
     const e2eImageHelper = readFileSync(DOCKER_E2E_IMAGE_HELPER_PATH, "utf8");
-    const liveBuild = readFileSync(LIVE_BUILD_DOCKER_PATH, "utf8");
-    const liveCliBackend = readFileSync(LIVE_CLI_BACKEND_DOCKER_PATH, "utf8");
 
     expectTextToIncludeAll(helper, [
       "docker_build_on_missing_enabled()",
@@ -1123,42 +1085,6 @@ print_log_tail "$LOG_PATH"
     expect(e2eImageHelper).toContain("Docker image not available; building");
     expect(e2eImageHelper).toContain('docker_e2e_docker_cmd image inspect "$image_name"');
     expect(e2eImageHelper).toContain('docker_e2e_docker_cmd pull "$image_name"');
-    expect(liveBuild).toContain('source "$SCRIPT_ROOT_DIR/scripts/lib/docker-e2e-container.sh"');
-    expect(liveBuild).toContain(
-      'DOCKER_COMMAND_TIMEOUT="${DOCKER_COMMAND_TIMEOUT:-${OPENCLAW_LIVE_DOCKER_PULL_TIMEOUT:-600s}}"',
-    );
-    expect(liveBuild).toContain(
-      'LIVE_IMAGE_PULL_ATTEMPTS="${OPENCLAW_LIVE_DOCKER_PULL_ATTEMPTS:-3}"',
-    );
-    expect(liveBuild).toContain('docker_e2e_docker_cmd image inspect "$LIVE_IMAGE_NAME"');
-    expect(liveBuild).toContain('docker_e2e_docker_cmd pull "$LIVE_IMAGE_NAME"');
-    expect(liveBuild).not.toContain('docker image inspect "$LIVE_IMAGE_NAME"');
-    expect(liveBuild).not.toContain('docker pull "$LIVE_IMAGE_NAME"');
-    expect(liveBuild).toContain("Live-test image not available; building");
-    const openWebUi = readFileSync(OPENWEBUI_DOCKER_E2E_PATH, "utf8");
-    expect(openWebUi).toContain(
-      'OPENWEBUI_IMAGE="${OPENWEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v0.11.0@sha256:72c0ba641ba75e7aa52655cb242570906ececd09b1140fb736483038a22b3228}"',
-    );
-    expect(openWebUi).toContain(
-      'DOCKER_COMMAND_TIMEOUT="$DOCKER_PULL_TIMEOUT" docker_e2e_docker_cmd pull "$OPENWEBUI_IMAGE"',
-    );
-    expect(openWebUi).toContain(
-      "node scripts/e2e/lib/openwebui/http-probe.mjs 'http://$OW_NAME:$WEBUI_PORT/health' 200",
-    );
-    expect(openWebUi).not.toContain(
-      'timeout "$DOCKER_PULL_TIMEOUT" docker pull "$OPENWEBUI_IMAGE"',
-    );
-    expect(openWebUi).not.toContain(
-      "node scripts/e2e/lib/openwebui/http-probe.mjs 'http://$OW_NAME:$WEBUI_PORT/' lt500",
-    );
-    expect(liveCliBackend).toContain(
-      'OPENCLAW_LIVE_DOCKER_REPO_ROOT="$ROOT_DIR" "$TRUSTED_HARNESS_DIR/scripts/test-live-build-docker.sh"',
-    );
-    expect(liveCliBackend).toContain("codex-cli is no longer a bundled CLI backend");
-    expect(liveCliBackend).not.toContain("==> Direct Codex CLI probe ok");
-    expect(liveCliBackend).not.toContain(
-      'echo "==> Reuse live-test image: $LIVE_IMAGE_NAME (OPENCLAW_SKIP_DOCKER_BUILD=1)"',
-    );
   });
 
   it("resolves source and compiled candidate test-state entrypoints", () => {
@@ -1236,12 +1162,7 @@ print_log_tail "$LOG_PATH"
 
   it("rejects malformed Docker E2E resource limits before a suite starts", () => {
     const helper = readFileSync(DOCKER_E2E_IMAGE_HELPER_PATH, "utf8");
-    const scripts = [
-      readFileSync(ONBOARD_DOCKER_E2E_PATH, "utf8"),
-      readFileSync(KITCHEN_SINK_PLUGIN_DOCKER_E2E_PATH, "utf8"),
-      readFileSync(KITCHEN_SINK_RPC_DOCKER_E2E_PATH, "utf8"),
-      readFileSync(OPENWEBUI_DOCKER_E2E_PATH, "utf8"),
-    ];
+    const scripts = [readFileSync(KITCHEN_SINK_RPC_DOCKER_E2E_PATH, "utf8")];
 
     expect(helper).toContain("docker_e2e_read_nonnegative_decimal_env()");
     for (const script of scripts) {
@@ -1275,16 +1196,6 @@ print_log_tail "$LOG_PATH"
     expect(overprecise.stderr).toContain("invalid OPENCLAW_SAMPLE_RESOURCE_LIMIT: 12.1234567");
     expect(decimal.status).toBe(0);
     expect(decimal.stdout.trimEnd()).toBe("12.5");
-  });
-
-  it("keeps Testbox image-build fallback before isolating live MCP code-mode runtime flags", () => {
-    const script = readFileSync(MCP_CODE_MODE_GATEWAY_LIVE_DOCKER_E2E_PATH, "utf8");
-    const buildIndex = script.indexOf('docker_e2e_build_or_reuse "$IMAGE_NAME"');
-    const unsetIndex = script.indexOf("unset OPENCLAW_TESTBOX");
-
-    expect(buildIndex).toBeGreaterThanOrEqual(0);
-    expect(unsetIndex).toBeGreaterThan(buildIndex);
-    expect(unsetIndex).toBeLessThan(script.indexOf("docker_e2e_run_with_harness"));
   });
 
   it("wraps centralized Docker builds with the timeout helper", () => {
@@ -2408,16 +2319,6 @@ docker_e2e_docker_run_cmd run demo
           ],
           setupError: "OpenClaw package tarball does not exist",
         },
-        {
-          script: UPGRADE_SURVIVOR_DOCKER_E2E_PATH,
-          env: [["OPENCLAW_UPGRADE_SURVIVOR_E2E_SKIP_BUILD", "1"]],
-          invalid: [
-            ["OPENCLAW_UPGRADE_SURVIVOR_START_BUDGET_SECONDS", "90s"],
-            ["OPENCLAW_UPGRADE_SURVIVOR_PROBE_TIMEOUT_MS", "soon"],
-            ["OPENCLAW_UPGRADE_SURVIVOR_PROBE_ATTEMPT_TIMEOUT_MS", "0"],
-          ],
-          setupError: "Docker image not found",
-        },
       ] satisfies {
         script: string;
         env: [string, string][];
@@ -2439,131 +2340,28 @@ docker_e2e_docker_run_cmd run demo
 
   it("wraps direct Docker E2E npm installs with the shared timeout helper", () => {
     const multiNode = readFileSync(MULTI_NODE_UPDATE_DOCKER_E2E_PATH, "utf8");
-    const updateChannel = readFileSync(UPDATE_CHANNEL_SWITCH_DOCKER_E2E_PATH, "utf8");
     const doctorSwitch = readFileSync(DOCTOR_SWITCH_SCENARIO_PATH, "utf8");
     const releaseUpgrade = readFileSync(RELEASE_UPGRADE_USER_JOURNEY_SCENARIO_PATH, "utf8");
-    const upgradeSurvivor = readFileSync(UPGRADE_SURVIVOR_RUN_SCRIPT, "utf8");
     const pluginCorrupt = readFileSync(PLUGIN_UPDATE_CORRUPT_SCENARIO_PATH, "utf8");
 
     expect(multiNode).toContain(
       'openclaw_e2e_install_package "$ARTIFACTS/install-a.log" "OpenClaw package under node-A prefix" "$NPM_PREFIX_A"',
     );
-    expectTextToIncludeAll(updateChannel, [
-      'openclaw_e2e_maybe_timeout "${OPENCLAW_E2E_NPM_INSTALL_TIMEOUT:-600s}" npm install --omit=dev --no-fund --no-audit',
-      'openclaw_e2e_maybe_timeout "${OPENCLAW_E2E_NPM_INSTALL_TIMEOUT:-600s}" npm install -g --prefix /tmp/npm-prefix --omit=optional "$pkg_tgz_path"',
-      "openclaw_e2e_print_log /tmp/openclaw-git-install.log",
-      'openclaw_e2e_print_log "$package_install_log"',
-    ]);
-
-    expect(updateChannel).not.toContain("cat /tmp/openclaw-git-install.log");
-    expect(updateChannel).not.toContain('cat "$package_install_log"');
     expectTextToIncludeAll(doctorSwitch, [
       'openclaw_e2e_maybe_timeout "${OPENCLAW_E2E_NPM_INSTALL_TIMEOUT:-600s}" npm install --omit=dev --no-fund --no-audit',
       'openclaw_e2e_maybe_timeout "${OPENCLAW_E2E_NPM_INSTALL_TIMEOUT:-600s}" npm install -g --prefix /tmp/npm-prefix --omit=optional "$package_tgz"',
       "openclaw_e2e_print_log /tmp/openclaw-git-install.log",
     ]);
-    for (const script of [releaseUpgrade, upgradeSurvivor, pluginCorrupt]) {
+    for (const script of [releaseUpgrade, pluginCorrupt]) {
       expect(script).toContain(
         'openclaw_e2e_maybe_timeout "${OPENCLAW_E2E_NPM_INSTALL_TIMEOUT:-600s}" npm install -g',
       );
     }
   });
 
-  it("keeps upgrade survivor mutable state off the host-mounted artifact tree", () => {
-    const runner = readFileSync(UPGRADE_SURVIVOR_DOCKER_E2E_PATH, "utf8");
-    const publishedRunner = readFileSync(UPGRADE_SURVIVOR_RUN_SCRIPT, "utf8");
-    expect(readFileSync(UPGRADE_SURVIVOR_PATHS_HELPER, "utf8")).toContain(
-      "openclaw-upgrade-survivor-runtime",
-    );
-
-    for (const script of [runner, publishedRunner]) {
-      expectTextToIncludeAll(script, [
-        "OPENCLAW_UPGRADE_SURVIVOR_TMPDIR",
-        "OPENCLAW_UPGRADE_SURVIVOR_TEST_STATE_TMPDIR",
-        'export npm_config_cache="${OPENCLAW_UPGRADE_SURVIVOR_NPM_CACHE:-$OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT/npm-cache}"',
-        'export NPM_CONFIG_CACHE="$npm_config_cache"',
-        'chmod 700 "$npm_config_cache" || true',
-      ]);
-
-      expect(script).not.toContain('export TMPDIR="$ARTIFACT_ROOT/tmp"');
-      expect(script).not.toContain('export TMPDIR="$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/tmp"');
-      expect(script).not.toContain('export npm_config_cache="$ARTIFACT_ROOT/npm-cache"');
-      expect(script).not.toContain(
-        'export npm_config_cache="$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/npm-cache"',
-      );
-    }
-  });
-
-  it("starts the upgrade survivor plugin registry before updates with scenario-owned config", () => {
-    const runner = readFileSync(UPGRADE_SURVIVOR_DOCKER_E2E_PATH, "utf8");
-    const publishedRunner = readFileSync(UPGRADE_SURVIVOR_RUN_SCRIPT, "utf8");
-
-    const runnerPluginRegistryIndex = runner.indexOf("\nconfigure_plugin_registry\n");
-    const runnerCompanionInstallIndex = runner.indexOf("\ninstall_companion_plugins\n");
-    const runnerUpdateIndex = runner.indexOf(
-      '\necho "Running package update against the mounted tarball..."\n',
-    );
-    expect(runnerPluginRegistryIndex).toBeLessThan(runnerCompanionInstallIndex);
-    expect(runnerCompanionInstallIndex).toBeLessThan(runnerUpdateIndex);
-    expect(
-      publishedRunner.indexOf("phase configure-plugin-registry configure_plugin_registry"),
-    ).toBeLessThan(publishedRunner.indexOf("phase update-candidate update_candidate"));
-    const runnerClawHubIndex = runner.indexOf("\nconfigure_clawhub_fixture\n");
-    const runnerPrepareIndex = runner.indexOf(
-      'prepare_update_restart_probe_current_install "$PORT" "$GATEWAY_LOG"',
-    );
-    expect(runnerClawHubIndex).toBeGreaterThan(-1);
-    expect(runnerClawHubIndex).toBeLessThan(runnerPluginRegistryIndex);
-    expect(runnerPluginRegistryIndex).toBeLessThan(runnerCompanionInstallIndex);
-    expect(runnerCompanionInstallIndex).toBeLessThan(runnerPrepareIndex);
-    expect(runnerPrepareIndex).toBeLessThan(runnerUpdateIndex);
-    const publishedClawHubIndex = publishedRunner.indexOf(
-      "phase configure-clawhub-fixture configure_clawhub_fixture",
-    );
-    const publishedPrepareIndex = publishedRunner.indexOf(
-      "phase prepare-update-restart-probe prepare_update_restart_probe",
-    );
-    const publishedPluginRegistryIndex = publishedRunner.indexOf(
-      "phase configure-plugin-registry configure_plugin_registry",
-    );
-    expect(publishedClawHubIndex).toBeGreaterThan(-1);
-    expect(publishedClawHubIndex).toBeLessThan(publishedPrepareIndex);
-    expect(publishedPrepareIndex).toBeLessThan(publishedPluginRegistryIndex);
-    expect(publishedPluginRegistryIndex).toBeLessThan(
-      publishedRunner.indexOf("phase update-candidate update_candidate"),
-    );
-    expect(publishedRunner).toContain(
-      [
-        'if [ "$SCENARIO" = "configured-plugin-installs" ] || [ "$SCENARIO" = "sqlite-volume" ]; then',
-        '  export MATRIX_ACCESS_TOKEN="upgrade-survivor-matrix-token"',
-        '  export BRAVE_API_KEY="BSA_upgrade_survivor_brave_key"',
-        "fi",
-      ].join("\n"),
-    );
-    expect(runner).toContain(
-      [
-        'if [ "$SCENARIO" = "configured-plugin-installs" ] || [ "$SCENARIO" = "sqlite-volume" ]; then',
-        '  export BRAVE_API_KEY="BSA_upgrade_survivor_brave_key"',
-        "fi",
-      ].join("\n"),
-    );
-    expect(publishedRunner).not.toContain(
-      '\nexport MATRIX_ACCESS_TOKEN="upgrade-survivor-matrix-token"\n',
-    );
-    expect(publishedRunner).not.toContain(
-      '\nexport BRAVE_API_KEY="BSA_upgrade_survivor_brave_key"\n',
-    );
-    expect(runner).not.toContain('\nexport BRAVE_API_KEY="BSA_upgrade_survivor_brave_key"\n');
-  });
-
   it("wraps package-backed scenario OpenClaw CLI calls with the shared timeout helper", () => {
     const paths = [
-      CODEX_ON_DEMAND_DOCKER_E2E_PATH,
       CODEX_MEDIA_PATH_SCENARIO_PATH,
-      CODEX_NPM_PLUGIN_LIVE_DOCKER_E2E_PATH,
-      LIVE_PLUGIN_TOOL_DOCKER_E2E_PATH,
-      NPM_ONBOARD_CHANNEL_AGENT_DOCKER_E2E_PATH,
-      UPDATE_CHANNEL_SWITCH_DOCKER_E2E_PATH,
       RELEASE_UPGRADE_USER_JOURNEY_SCENARIO_PATH,
       "scripts/e2e/lib/release-media-memory/scenario.sh",
       "scripts/e2e/lib/release-plugin-marketplace/scenario.sh",
@@ -2590,41 +2388,11 @@ docker_e2e_docker_run_cmd run demo
     expect(script).not.toContain('"$HOME/.openclaw/agents/main/agent/auth-profiles.json"');
   });
 
-  it("propagates frozen typed-onboarding ERR traps through nested helpers", () => {
-    const runner = readFileSync(RELEASE_TYPED_ONBOARDING_DOCKER_E2E_PATH, "utf8");
-    const invocation = runner.match(
-      /-i "\$IMAGE_NAME" bash(?<flags>(?: +-[A-Za-z]+)*) scripts\/e2e\/lib\/release-typed-onboarding\/scenario\.sh/u,
-    );
-    expect(invocation?.groups?.flags).toBeDefined();
-    const bashFlags = invocation?.groups?.flags?.trim().split(/ +/u).filter(Boolean) ?? [];
-    const diagnostic = "typed-onboarding diagnostic status=23";
-    const script = `set -euo pipefail
-trap 'status=$?; printf "typed-onboarding diagnostic status=%s\\n" "$status" >&2' ERR
-inner() { return 23; }
-outer() { inner; }
-outer
-`;
-
-    const result = spawnSync("bash", [...bashFlags, "-c", script], { encoding: "utf8" });
-
-    expect(result.status).toBe(23);
-    expect(result.stderr.trim().split("\n")).toEqual([diagnostic]);
-  });
-
-  it("prints channel-add failures through the shared E2E logger", () => {
-    const script = readFileSync(NPM_ONBOARD_CHANNEL_AGENT_DOCKER_E2E_PATH, "utf8");
-    expect(script).toContain(
-      'openclaw_e2e_run_logged channel-add "$OPENCLAW_E2E_CLI_BIN" channels add --channel "$CHANNEL" "${CHANNEL_ADD_ARGS[@]}"',
-    );
-    expect(script).not.toContain("/tmp/openclaw-channel-add.log");
-  });
-
   it("keeps append-only mock E2E state under per-run scratch roots", () => {
     const scripts: [string, string][] = [
       [RELEASE_TYPED_ONBOARDING_SCENARIO_PATH, "release-typed-onboarding"],
       [RELEASE_USER_JOURNEY_SCENARIO_PATH, "release-user-journey"],
       [RELEASE_UPGRADE_USER_JOURNEY_SCENARIO_PATH, "release-upgrade-user-journey"],
-      [NPM_ONBOARD_CHANNEL_AGENT_DOCKER_E2E_PATH, "npm-onboard-channel-agent"],
     ];
     for (const [path, label] of scripts) {
       const script = readFileSync(path, "utf8");
@@ -2632,16 +2400,8 @@ outer
         'scenario_tmp="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-' + label + '.XXXXXX")"',
       );
       expect(script, path).toContain('rm -rf "$scenario_tmp"');
-      expect(script, path).toContain(
-        `MOCK_REQUEST_LOG${label === "npm-onboard-channel-agent" ? "=" : " "}"$scenario_tmp/` +
-          (label === "npm-onboard-channel-agent"
-            ? "mock-openai-requests.jsonl"
-            : "openai-requests.jsonl") +
-          '"',
-      );
-      if (label !== "npm-onboard-channel-agent") {
-        expect(script, path).toContain('LOG_DIR="$scenario_tmp/logs"');
-      }
+      expect(script, path).toContain('MOCK_REQUEST_LOG "$scenario_tmp/openai-requests.jsonl"');
+      expect(script, path).toContain('LOG_DIR="$scenario_tmp/logs"');
       if (label === "release-user-journey" || label === "release-upgrade-user-journey") {
         expect(script, path).toContain('CLICKCLACK_STATE "$scenario_tmp/clickclack.json"');
       }
@@ -2652,152 +2412,9 @@ outer
 
   it("kills timed Docker scenario runners after the grace period", () => {
     const multiNode = readFileSync(MULTI_NODE_UPDATE_DOCKER_E2E_PATH, "utf8");
-    const upgradeSurvivor = readFileSync(UPGRADE_SURVIVOR_DOCKER_E2E_PATH, "utf8");
 
     expect(multiNode).toContain('timeout --kill-after=30s "$DOCKER_RUN_TIMEOUT" bash -lc');
-    expect(upgradeSurvivor).toContain(
-      'ROOT_DIR="$(cd "${OPENCLAW_DOCKER_E2E_REPO_ROOT:-$HARNESS_ROOT_DIR}" && pwd)"',
-    );
-    expect(upgradeSurvivor).toContain('DOCKER_E2E_HARNESS_ROOT_DIR="$HARNESS_ROOT_DIR"');
-    expect(upgradeSurvivor).toContain(
-      '-v "$UPGRADE_RUNNER:/tmp/openclaw-upgrade-survivor-run.sh:ro"',
-    );
-    expect(upgradeSurvivor).toContain(
-      'timeout --kill-after=30s "$DOCKER_RUN_TIMEOUT" bash /tmp/openclaw-upgrade-survivor-run.sh',
-    );
-    expect(upgradeSurvivor).toContain('timeout --kill-after=30s "$DOCKER_RUN_TIMEOUT" bash -lc');
-    for (const script of [multiNode, upgradeSurvivor]) {
-      expect(script).not.toContain('timeout "$DOCKER_RUN_TIMEOUT"');
-    }
-  });
-
-  it("propagates HTTP probe failures through command substitution", () => {
-    const source = readFileSync(UPGRADE_SURVIVOR_RUN_SCRIPT, "utf8");
-    const probeStart = source.indexOf("probe_gateway_endpoint() {");
-    const probe = source.slice(probeStart, source.indexOf("\nstart_gateway()", probeStart));
-    for (const exitCode of [0, 43]) {
-      const result = spawnDockerSnippet(
-        `set -eu
-node() {
-  if [ "$1" = scripts/e2e/lib/upgrade-survivor/probe-gateway.mjs ]; then
-    return "$SURVIVOR_TEST_PROBE_EXIT"
-  fi
-  command "$SURVIVOR_TEST_NODE" "$@"
-}
-${probe}
-seconds="$(probe_gateway_endpoint /healthz live unused.json)"
-printf '%s\\n' "$seconds"
-`,
-        {
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            SURVIVOR_TEST_NODE: process.execPath,
-            SURVIVOR_TEST_PROBE_EXIT: String(exitCode),
-          },
-        },
-      );
-      expect(result.status, result.stderr).toBe(exitCode);
-      if (exitCode === 0) {
-        expect(result.stdout).toMatch(/^\d+\n$/);
-      } else {
-        expect(result.stdout).toBe("");
-      }
-    }
-  });
-
-  it("records an interrupted upgrade survivor phase as failed", async ({ signal }) => {
-    const workDir = tempDirs.make("openclaw-upgrade-survivor-signal-");
-    const binDir = join(workDir, "bin");
-    const markerPath = join(workDir, "npm-started");
-    const reporter = writeFixtureReceiptReporter(workDir);
-    const summaryPath = join(workDir, "artifacts", "summary.json");
-    writeExecutables(binDir, {
-      npm: `#!/bin/sh
-${shellQuote(process.execPath)} ${shellQuote(reporter)} "$FAKE_NPM_MARKER" ready
-exec sleep 300
-`,
-      timeout: `#!/bin/sh
-while [ "\${1#--}" != "$1" ]; do shift; done
-shift
-exec "$@"
-`,
-    });
-
-    const child = spawn("bash", [UPGRADE_SURVIVOR_RUN_SCRIPT], {
-      detached: true,
-      env: {
-        ...process.env,
-        FAKE_NPM_MARKER: markerPath,
-        OPENCLAW_TEST_STATE_FUNCTION_B64: Buffer.from(
-          "openclaw_test_state_create() { :; }",
-        ).toString("base64"),
-        OPENCLAW_UPGRADE_SURVIVOR_BASELINE: "openclaw@2026.7.1-2",
-        OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_SPEC: join(workDir, "unused.tgz"),
-        OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT: join(workDir, "runtime"),
-        OPENCLAW_UPGRADE_SURVIVOR_STATE_HOME_ROOT: join(workDir, "state-home"),
-        OPENCLAW_UPGRADE_SURVIVOR_SUMMARY_JSON: summaryPath,
-        PATH: `${binDir}:${process.env.PATH ?? ""}`,
-      },
-      stdio: "ignore",
-    });
-    const childPid = child.pid;
-    if (!childPid) {
-      throw new Error("upgrade survivor process did not start");
-    }
-    const exitPromise = ownChildCompletion(
-      new Promise<{
-        code: number | null;
-        signal: NodeJS.Signals | null;
-      }>((resolve) => {
-        child.once("exit", (code, childSignal) => resolve({ code, signal: childSignal }));
-      }),
-    );
-
-    try {
-      await withinTest(
-        fixtureEventBeforeSettlement(
-          markerPath,
-          "ready",
-          exitPromise,
-          "npm-started marker was not written",
-        ),
-        signal,
-      );
-      expect(existsSync(markerPath)).toBe(true);
-      process.kill(-childPid, "SIGTERM");
-      const exit = await withinTest(exitPromise, signal);
-
-      expect(exit).toEqual({ code: 143, signal: null });
-      const diagnostics = JSON.parse(
-        readFileSync(join(workDir, "artifacts", "diagnostics", "raw.json"), "utf8"),
-      );
-      expect(diagnostics).toMatchObject({
-        phase: "install-baseline",
-        exitStatus: 143,
-        signal: "SIGTERM",
-      });
-      const summary = JSON.parse(readFileSync(summaryPath, "utf8"));
-      expect(summary).toMatchObject({
-        failure: {
-          message: "phase install-baseline interrupted by SIGTERM",
-          phase: "install-baseline",
-        },
-        status: "failed",
-      });
-      expect(summary.phases.at(-1)).toMatchObject({
-        phase: "install-baseline",
-        status: "started",
-      });
-      expect(
-        readFileSync(join(workDir, "artifacts", "baseline-install.log"), "utf8"),
-      ).not.toContain("Upgrade survivor summary:");
-    } finally {
-      if (child.exitCode === null && child.signalCode === null) {
-        process.kill(-childPid, "SIGKILL");
-      }
-      await exitPromise;
-    }
+    expect(multiNode).not.toContain('timeout "$DOCKER_RUN_TIMEOUT"');
   });
 
   it("keeps multi-node update Docker artifacts isolated by default", () => {
@@ -2866,299 +2483,6 @@ fi
 `;
 
     execDockerSnippet(script);
-  });
-
-  it("bounds upgrade survivor foreground OpenClaw CLI calls", () => {
-    const runner = readFileSync(UPGRADE_SURVIVOR_DOCKER_E2E_PATH, "utf8");
-    const publishedRunner = readFileSync(UPGRADE_SURVIVOR_RUN_SCRIPT, "utf8");
-    const updateRestartAuth = readFileSync(UPGRADE_SURVIVOR_UPDATE_RESTART_AUTH_PATH, "utf8");
-
-    expectTextToIncludeAll(runner, [
-      'source "$HARNESS_ROOT_DIR/scripts/lib/openclaw-e2e-instance.sh"',
-      'START_BUDGET_SECONDS="$(openclaw_e2e_read_positive_int_env OPENCLAW_UPGRADE_SURVIVOR_START_BUDGET_SECONDS 300)"',
-      'STATUS_BUDGET_SECONDS="$(openclaw_e2e_read_positive_int_env OPENCLAW_UPGRADE_SURVIVOR_STATUS_BUDGET_SECONDS 30)"',
-      '-e OPENCLAW_UPGRADE_SURVIVOR_START_BUDGET_SECONDS="$START_BUDGET_SECONDS"',
-      '-e OPENCLAW_UPGRADE_SURVIVOR_STATUS_BUDGET_SECONDS="$STATUS_BUDGET_SECONDS"',
-      'START_BUDGET="$(openclaw_e2e_read_positive_int_env OPENCLAW_UPGRADE_SURVIVOR_START_BUDGET_SECONDS 300)"',
-      'STATUS_BUDGET="$(openclaw_e2e_read_positive_int_env OPENCLAW_UPGRADE_SURVIVOR_STATUS_BUDGET_SECONDS 30)"',
-      'COMMAND_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT:-900s}"',
-      '-e OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT="$COMMAND_TIMEOUT"',
-      'command_timeout="${OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT:-900s}"',
-      'openclaw_e2e_maybe_timeout "$command_timeout" env -u OPENCLAW_GATEWAY_TOKEN',
-      'openclaw_e2e_maybe_timeout "$command_timeout" openclaw doctor --fix --non-interactive',
-      'openclaw_e2e_maybe_timeout "$command_timeout" openclaw config validate',
-      'openclaw_e2e_maybe_timeout "$command_timeout" openclaw gateway status',
-      'openclaw gateway --port "$PORT" --bind loopback --allow-unconfigured',
-      'PROBE_TIMEOUT_MS="$(openclaw_e2e_read_nonnegative_int_env OPENCLAW_UPGRADE_SURVIVOR_PROBE_TIMEOUT_MS 60000)"',
-      "openclaw_e2e_read_positive_int_env OPENCLAW_UPGRADE_SURVIVOR_PROBE_ATTEMPT_TIMEOUT_MS 5000",
-      "openclaw_e2e_read_positive_int_env OPENCLAW_UPGRADE_SURVIVOR_PROBE_MAX_BODY_BYTES 1048576",
-      '-e OPENCLAW_UPGRADE_SURVIVOR_PROBE_TIMEOUT_MS="$PROBE_TIMEOUT_MS"',
-      '-e OPENCLAW_UPGRADE_SURVIVOR_PROBE_ATTEMPT_TIMEOUT_MS="$PROBE_ATTEMPT_TIMEOUT_MS"',
-      '-e OPENCLAW_UPGRADE_SURVIVOR_PROBE_MAX_BODY_BYTES="$PROBE_MAX_BODY_BYTES"',
-      "readyz_probe_args=(",
-      'readyz_probe_args+=(--allow-failing "$OPENCLAW_UPGRADE_SURVIVOR_READYZ_ALLOW_FAILING")',
-      "readyz_probe_args+=(--allow-degraded-ready)",
-      'node scripts/e2e/lib/upgrade-survivor/probe-gateway.mjs "${readyz_probe_args[@]}"',
-      "OPENCLAW_UPGRADE_SURVIVOR_READYZ_ALLOW_FAILING",
-      "OPENCLAW_UPGRADE_SURVIVOR_READYZ_ALLOW_DEGRADED",
-    ]);
-
-    expect(publishedRunner).toContain(
-      'COMMAND_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT:-900s}"',
-    );
-    expect(publishedRunner).toContain(
-      'budget="$(openclaw_e2e_read_positive_int_env OPENCLAW_UPGRADE_SURVIVOR_START_BUDGET_SECONDS 300)"',
-    );
-    expect(publishedRunner).toContain(
-      'budget="$(openclaw_e2e_read_positive_int_env OPENCLAW_UPGRADE_SURVIVOR_STATUS_BUDGET_SECONDS 30)"',
-    );
-    expect(publishedRunner).toContain(
-      'openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw --version',
-    );
-    expect(publishedRunner).toContain(
-      'openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw config validate >"$BASELINE_CONFIG_VALIDATE_LOG"',
-    );
-    expect(publishedRunner).toContain(
-      'openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${update_env[@]}" openclaw',
-    );
-    expect(publishedRunner).toContain(
-      'openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${root_cli_env[@]}" openclaw',
-    );
-    expect(publishedRunner).toContain(
-      'openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw update repair',
-    );
-    expect(publishedRunner).toContain("--accept-capabilities --yes --no-restart --json");
-    expect(publishedRunner).toContain(
-      'openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw config validate',
-    );
-    expect(publishedRunner).toContain(
-      'openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw gateway status',
-    );
-    expect(publishedRunner).toContain('openclaw gateway --port "$port" --bind loopback');
-
-    expect(updateRestartAuth).toContain(
-      'command_timeout="${OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT:-900s}"',
-    );
-    expectTextToIncludeAll(updateRestartAuth, [
-      "command=(env -u OPENCLAW_GATEWAY_TOKEN -u OPENCLAW_GATEWAY_PASSWORD openclaw gateway install --force --json)",
-      'openclaw_e2e_maybe_timeout "$command_timeout" "${command[@]}"',
-    ]);
-  });
-
-  it.skipIf(process.platform !== "linux").for(["published", "current"])(
-    "starts the %s auth probe under the manager that owns its restart and stop",
-    { timeout: 60_000 },
-    async (lane, { signal }) => {
-      const workDir = tempDirs.make("survivor-managed-probe-");
-      const paths = readUpgradeSurvivorPaths(workDir);
-      const artifacts = paths.artifactRoot;
-      const stateDir = join(workDir, "state");
-      mkdirSync(artifacts);
-      mkdirSync(stateDir);
-      const configPath = join(stateDir, "openclaw.json");
-      const authored = '{"gateway":{"mode":"local","port":18789},"channels":{"whatsapp":{}}}\n';
-      writeFileSync(configPath, authored);
-      const childPath = join(workDir, "listener.mjs");
-      const startsPath = join(workDir, "starts.jsonl");
-      const portPath = join(workDir, "port");
-      const readyPipe = join(workDir, "ready.pipe");
-      execFileSync("mkfifo", [readyPipe]);
-      writeFileSync(
-        childPath,
-        `${fixtureReceiptClientSource(receipts.endpoint)}
-import fs from "node:fs";
-import http from "node:http";
-const identity = { pid: process.pid, managed: process.env.OPENCLAW_SYSTEMD_UNIT === "openclaw-gateway.service" };
-const server = http.createServer((_req, res) => res.end(JSON.stringify({ ready: true, ...identity })));
-const firstStart = !fs.existsSync(process.env.PORT_FILE);
-const port = fs.existsSync(process.env.PORT_FILE) ? Number(fs.readFileSync(process.env.PORT_FILE, "utf8")) : 0;
-server.listen(port, "127.0.0.1", () => {
-  fs.writeFileSync(process.env.PORT_FILE, String(server.address().port));
-  fs.appendFileSync(process.env.STARTS_FILE, JSON.stringify(identity) + "\\n");
-  sendReceipt(process.env.STARTS_FILE, "ready");
-  if (firstStart) fs.writeFileSync(process.env.READY_PIPE, "ready\\n");
-  console.log("[gateway] ready on 127.0.0.1:" + server.address().port);
-});
-`,
-      );
-      const executable = join(workDir, "bin", "openclaw");
-      const stagedUnit = join(workDir, "staged.service");
-      writeFileSync(
-        stagedUnit,
-        buildSystemdUnit({
-          programArguments: [process.execPath, executable, "gateway"],
-          environment: { OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway.service" },
-        }),
-      );
-      writeExecutables(join(workDir, "bin"), {
-        openclaw: `#!${process.execPath}
-const fs = require("node:fs"), path = require("node:path"), { spawn, spawnSync } = require("node:child_process");
-if (process.argv[2] === "doctor") process.exit(0);
-if (process.argv[3] === "install") {
-  const unit = path.join(process.env.HOME, ".config/systemd/user/openclaw-gateway.service");
-  fs.mkdirSync(path.dirname(unit), { recursive: true });
-  fs.copyFileSync(process.env.STAGED_UNIT, unit);
-  for (const args of [["daemon-reload"], ["enable", "openclaw-gateway.service"], ["restart", "openclaw-gateway.service"]]) {
-    const result = spawnSync("systemctl", ["--user", ...args], { stdio: "inherit" });
-    if (result.status !== 0) process.exit(result.status ?? 1);
-  }
-  process.exit(0);
-}
-const child = spawn(process.execPath, [process.env.LISTENER_SCRIPT], { stdio: "inherit" });
-child.once("exit", () => process.exit(0));
-// A wrapper exit must not strand the listening child outside its service owner.
-process.on("SIGTERM", () => {
-  if (!process.env.OPENCLAW_SYSTEMD_UNIT) process.exit(0);
-});
-`,
-      });
-      const env = {
-        ...process.env,
-        HOME: workDir,
-        PATH: `${join(workDir, "bin")}:${process.env.PATH}`,
-        npm_config_prefix: workDir,
-        OPENCLAW_STATE_DIR: stateDir,
-        OPENCLAW_CONFIG_PATH: configPath,
-        OPENCLAW_UPGRADE_SURVIVOR_BASELINE: "openclaw@2026.3.13",
-        OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE: "auto-auth",
-        ...paths.env,
-        OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE: join(artifacts, "systemctl-shim.pid"),
-        OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_LOG: join(artifacts, "systemctl-shim.log"),
-        OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_DAEMON_LOG: join(
-          artifacts,
-          "systemctl-shim-gateway.log",
-        ),
-        OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SERVICE_INSTALL_JSON: join(artifacts, "install.json"),
-        OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SERVICE_INSTALL_ERR: join(artifacts, "install.err"),
-        OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR: join(workDir, "registry"),
-        GATEWAY_AUTH_TOKEN_REF: "survivor-fixture-token",
-        STAGED_UNIT: stagedUnit,
-        LISTENER_SCRIPT: childPath,
-        STARTS_FILE: startsPath,
-        PORT_FILE: portPath,
-        READY_PIPE: readyPipe,
-      };
-      const source = readFileSync(UPGRADE_SURVIVOR_RUN_SCRIPT, "utf8");
-      const setup =
-        lane === "published"
-          ? source.slice(0, source.indexOf("phase storage-preflight"))
-          : `source ${shellQuote(OPENCLAW_E2E_INSTANCE_HELPER_PATH)}\nsource ${shellQuote(UPGRADE_SURVIVOR_UPDATE_RESTART_AUTH_PATH)}`;
-      // The published stop proof must inspect this fixture's listener, not a host Gateway.
-      const tcpProbeAdapter = `
-eval "$(declare -f openclaw_e2e_probe_tcp | sed '1s/openclaw_e2e_probe_tcp/fixture_probe_tcp/')"
-openclaw_e2e_probe_tcp() {
-  local port="$2"
-  [ "$port" != 18789 ] || port="$(cat "$PORT_FILE")"
-  fixture_probe_tcp "$1" "$port" "\${3:-400}"
-}
-`;
-      const script = `${setup}
-trap - EXIT ERR INT TERM
-assert_prepublish_fixture_idle() { :; }
-assert_baseline_state() { :; }
-check_gateway_status() { :; }
-${tcpProbeAdapter}
-# This fixture chooses an ephemeral port; retain the actual readiness implementation.
-eval "$(declare -f openclaw_e2e_wait_gateway_ready | sed '1s/openclaw_e2e_wait_gateway_ready/fixture_wait_gateway_ready/')"
-openclaw_e2e_wait_gateway_ready() {
-  IFS= read -r ready <"$READY_PIPE"
-  fixture_wait_gateway_ready "$1" "$2" 20 "$(cat "$PORT_FILE")" "\${5:-strict}"
-}
-${lane === "published" ? "prepare_update_restart_probe" : 'prepare_update_restart_probe_current_install 18789 "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_DAEMON_LOG"'}
-`;
-      const bin = lane === "published" ? paths.binDir : join(workDir, "bin");
-      const systemctlPath = join(bin, "systemctl");
-      const systemctl = (...args: string[]) =>
-        spawnSync(systemctlPath, ["--user", ...args], {
-          env,
-          encoding: "utf8",
-          timeout: 40_000,
-        });
-      const probeListener = () =>
-        spawnDockerSnippet(
-          `source ${shellQuote(OPENCLAW_E2E_INSTANCE_HELPER_PATH)}
-${tcpProbeAdapter}
-openclaw_e2e_probe_tcp 127.0.0.1 18789 400`,
-          { env, encoding: "utf8", timeout: 5_000 },
-        );
-      const records = (): Array<{ pid: number; managed: boolean }> =>
-        existsSync(startsPath)
-          ? readFileSync(startsPath, "utf8")
-              .split("\n")
-              .slice(0, -1)
-              .filter(Boolean)
-              .map((line) => JSON.parse(line))
-          : [];
-      try {
-        const result = spawnDockerSnippet(script, {
-          env,
-          encoding: "utf8",
-          timeout: 45_000,
-        });
-        expect(result.status, result.stdout + result.stderr).toBe(0);
-        expect(readFileSync(configPath, "utf8")).toBe(authored);
-        const url = `http://127.0.0.1:${readFileSync(portPath, "utf8")}/readyz`;
-        if (lane === "published") {
-          expect(systemctl("is-active", "openclaw-gateway.service").status).toBe(3);
-          expect(records()).toHaveLength(1);
-          expect(isProcessRunning(records()[0]!.pid)).toBe(false);
-          await expect(fetch(url, { signal: AbortSignal.timeout(1_000) })).rejects.toThrow();
-          expect(systemctl("start", "openclaw-gateway.service").status).toBe(0);
-          await withinTest(receipts.waitFor(startsPath, "ready", 2), signal);
-          expect(records()).toHaveLength(2);
-        }
-        const initial = (await (
-          await fetch(url, { signal: AbortSignal.timeout(1_000) })
-        ).json()) as { pid: number; managed: boolean };
-        expect(initial.managed).toBe(true);
-        expect(systemctl("restart", "openclaw-gateway.service").status).toBe(0);
-        const expectedStarts = lane === "published" ? 3 : 2;
-        await withinTest(receipts.waitFor(startsPath, "ready", expectedStarts), signal);
-        expect(records()).toHaveLength(expectedStarts);
-        const replacement = (await (
-          await fetch(url, { signal: AbortSignal.timeout(1_000) })
-        ).json()) as { pid: number; managed: boolean };
-        expect(replacement.managed).toBe(true);
-        expect(replacement.pid).not.toBe(initial.pid);
-        expect(isProcessRunning(initial.pid)).toBe(false);
-        expect(probeListener().status).toBe(0);
-        expect(systemctl("stop", "openclaw-gateway.service").status).toBe(0);
-        expect(probeListener().status).toBe(1);
-        await expect(fetch(url, { signal: AbortSignal.timeout(1_000) })).rejects.toThrow();
-      } finally {
-        systemctl("stop", "openclaw-gateway.service");
-        for (const { pid } of records()) {
-          try {
-            process.kill(pid, "SIGKILL");
-          } catch {}
-        }
-      }
-    },
-  );
-
-  it("returns the gateway readiness failure when startup is called conditionally", () => {
-    const workDir = tempDirs.make("survivor-start-failure-");
-    writeExecutables(join(workDir, "bin"), { openclaw: "#!/bin/sh\nexit 17\n" });
-    const source = readFileSync(UPGRADE_SURVIVOR_RUN_SCRIPT, "utf8");
-    const start = source.slice(
-      source.indexOf("start_gateway() {"),
-      source.indexOf("\nensure_gateway_started()"),
-    );
-    const result = spawnDockerSnippet(
-      repoShell(workDir)`
-export PATH="$TMPDIR/bin:$PATH"
-source "$ROOT_DIR/${OPENCLAW_E2E_INSTANCE_HELPER_PATH}"
-GATEWAY_LOG="$TMPDIR/gateway.log"
-UPDATE_RESTART_MODE=manual
-${start}
-trap 'kill "$gateway_pid" 2>/dev/null || true; wait "$gateway_pid" 2>/dev/null || true' EXIT
-start_status=0
-start_gateway || start_status=$?
-exit "$start_status"
-`,
-      { encoding: "utf8" },
-    );
-    expect(result.status, result.stdout + result.stderr).toBe(1);
   });
 
   it("scopes candidate setup Doctor markers without creating legacy device identities", () => {
@@ -3368,25 +2692,6 @@ printf '%s\n' "$status" >"$TMPDIR/status"
       plugins: { enabled: false },
       gateway: expect.objectContaining({ reload: { mode: "off" } }),
     });
-  });
-
-  it("keeps upgrade survivor auto-auth success summary set -u safe", () => {
-    const runner = readFileSync(UPGRADE_SURVIVOR_DOCKER_E2E_PATH, "utf8");
-    const summaryDefaultIndex = runner.indexOf('startup_summary="n/a"');
-    const autoAuthIndex = runner.indexOf(
-      'if [ "$UPDATE_RESTART_MODE" = "auto-auth" ]; then',
-      summaryDefaultIndex,
-    );
-    const manualSummaryIndex = runner.indexOf('startup_summary="${start_seconds}s"', autoAuthIndex);
-    const successIndex = runner.indexOf(
-      "startup=${startup_summary} status=${status_seconds}s",
-      manualSummaryIndex,
-    );
-
-    expect(summaryDefaultIndex).toBeGreaterThan(-1);
-    expect(autoAuthIndex).toBeGreaterThan(summaryDefaultIndex);
-    expect(manualSummaryIndex).toBeGreaterThan(autoAuthIndex);
-    expect(successIndex).toBeGreaterThan(manualSummaryIndex);
   });
 
   it.skipIf(process.platform === "win32").for(["zombie", "unreadable or malformed"])(
@@ -3676,176 +2981,6 @@ process.exit(78);
         availability: "unavailable",
         reason: "No complete exit snapshot; original outcome unknown",
       });
-    },
-  );
-
-  it.each([UPGRADE_SURVIVOR_RUN_SCRIPT, UPGRADE_SURVIVOR_DOCKER_E2E_PATH])(
-    "scopes the passive preload to the original update invocation in %s",
-    (scriptPath) => {
-      const { workDir, artifacts, env } = survivorPostCoreFixture();
-      const source = readFileSync(scriptPath, "utf8");
-      const published = scriptPath === UPGRADE_SURVIVOR_RUN_SCRIPT;
-      const artifactSetup = published
-        ? `source ${shellQuote(UPGRADE_SURVIVOR_PATHS_HELPER)}
-resolve_upgrade_survivor_paths`
-        : 'ARTIFACT_ROOT="$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT"';
-      const update = published
-        ? source.slice(
-            source.indexOf("update_candidate() {"),
-            source.indexOf("\nassert_root_managed_vps_cli_usable()"),
-          ) + "\nupdate_candidate\nlane_exit=$?"
-        : extractUpgradeSurvivorPayload(source)
-            .split('echo "Running package update against the mounted tarball..."')[1]!
-            .split('if [ "$update_status" -ne 0 ]; then')[0]! + "\nlane_exit=$update_status";
-      const bin = join(workDir, "bin");
-      writeExecutables(bin, {
-        openclaw: `#!${testNodeExecPath}
-const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-fs.appendFileSync(path.join(process.env.TMPDIR,"invocations.jsonl"), JSON.stringify({argv:process.argv.slice(2), options:process.env.NODE_OPTIONS, artifactRoot:process.env.OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT})+"\\n");
-if (process.env.OPENCLAW_UPDATE_POST_CORE === "1") {
-  fs.writeFileSync(process.env.OPENCLAW_UPDATE_POST_CORE_RESULT_PATH, JSON.stringify({status:"error",changed:false,sync:{changed:false,switchedToBundled:[],switchedToNpm:[],warnings:[],errors:[]},npm:{changed:false,outcomes:[]},integrityDrifts:[]}));
-  process.exit(0);
-}
-if (process.argv[2] !== "update") process.exit(0);
-const resultDir = fs.mkdtempSync(path.join(process.env.TMPDIR,"openclaw-update-post-core-"));
-const child = spawnSync(${JSON.stringify(testNodeExecPath)}, [__filename,"update","--json"], {env:{...process.env, OPENCLAW_UPDATE_POST_CORE:"1",OPENCLAW_UPDATE_POST_CORE_RESULT_PATH:path.join(resultDir,"plugins.json")}});
-if (child.status !== 0) process.exit(90);
-fs.rmSync(resultDir,{recursive:true});
-process.exit(78);
-`,
-      });
-      const result = spawnDockerSnippet(
-        `
-${artifactSetup}
-openclaw_e2e_maybe_timeout() { shift; "$@"; }
-openclaw_e2e_print_log() { :; }
-candidate_update_spec() { printf "%s" "$OPENCLAW_CURRENT_PACKAGE_TGZ"; }
-COMMAND_TIMEOUT=900s
-command_timeout=900s
-ROOT_MANAGED_VPS=0
-UPDATE_RESTART_MODE=auto-auth
-baseline_spec=openclaw@2026.7.1-2
-candidate_version=2026.8.1
-CANDIDATE_KIND=tarball
-UPDATE_JSON="$ARTIFACT_ROOT/update.json"
-UPDATE_ERR="$ARTIFACT_ROOT/update.err"
-POST_UPDATE_VALIDATE_JSON="$ARTIFACT_ROOT/post-update-validate.json"
-POST_UPDATE_VALIDATE_ERR="$ARTIFACT_ROOT/post-update-validate.err"
-${update}
-test "$NODE_OPTIONS" = --no-warnings || exit 91
-exit "$lane_exit"
-`,
-        {
-          encoding: "utf8",
-          env: {
-            ...env,
-            OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: published ? undefined : artifacts,
-            OPENCLAW_UPGRADE_SURVIVOR_SUMMARY_JSON: join(artifacts, "summary.json"),
-            PATH: `${bin}:${process.env.PATH}`,
-            OPENCLAW_UPDATE_POST_CORE: "",
-            OPENCLAW_CURRENT_PACKAGE_TGZ: join(workDir, "candidate.tgz"),
-          },
-        },
-      );
-      expect(result.status, result.stdout + result.stderr).toBe(78);
-      const calls = readFileSync(join(workDir, "invocations.jsonl"), "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-      const observationRoot = calls[0].artifactRoot;
-      expect(observationRoot).toEqual(
-        published ? expect.stringMatching(`${artifacts}/update-observation\\.[^/]+$`) : artifacts,
-      );
-      const snapshot = JSON.parse(
-        readFileSync(join(observationRoot, "diagnostics", "post-core.json"), "utf8"),
-      );
-      expect(snapshot).toMatchObject({
-        artifactRoot: realpathSync(observationRoot),
-        childExitCode: 0,
-        result: { status: "error" },
-      });
-      expect(calls[0].argv).toEqual([
-        "update",
-        "--tag",
-        join(workDir, "candidate.tgz"),
-        "--yes",
-        "--json",
-        ...(published ? ["--no-restart"] : []),
-      ]);
-      expect(calls[1].options).toBe(calls[0].options);
-      expect(calls[0].options).toContain("--no-warnings --import=");
-      expect(calls[1].artifactRoot).toBe(observationRoot);
-      for (const call of calls.slice(2)) {
-        expect(call.options).toBe("--no-warnings");
-        expect(call.artifactRoot).toBe(artifacts);
-      }
-    },
-  );
-
-  it.each(["pid-only", "request-only", "replaced"])(
-    "requires an update-owned service replacement after consent recovery (%s)",
-    (mode) => {
-      const workDir = tempDirs.make("openclaw-survivor-recovery-restart-");
-      const artifacts = join(workDir, "artifacts");
-      const bin = join(workDir, "bin");
-      mkdirSync(artifacts);
-      const pidFile = join(artifacts, "supervisor.pid");
-      const logFile = join(artifacts, "systemctl.log");
-      const invocation = join(artifacts, "update-invoked");
-      writeFileSync(pidFile, "12345\n");
-      // An earlier baseline restart must not count for the recovery invocation.
-      writeFileSync(logFile, "--user restart openclaw-gateway.service\n");
-      writeExecutables(bin, {
-        systemctl: "#!/usr/bin/env bash\nexit 0\n",
-        openclaw: `#!${process.execPath}
-const fs = require("node:fs");
-if (process.argv[2] !== "update") throw new Error("expected updater invocation");
-fs.writeFileSync(${JSON.stringify(invocation)}, "update\\n");
-if (["pid-only", "replaced"].includes(process.env.RESTART_TEST_MODE)) fs.writeFileSync(process.env.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE, "23456\\n");
-if (["request-only", "replaced"].includes(process.env.RESTART_TEST_MODE)) fs.appendFileSync(process.env.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_LOG, "--user restart openclaw-gateway.service\\n");
-console.log(JSON.stringify({status:"ok",after:{version:"2026.8.1"},steps:[{name:"global update",exitCode:0}]}));
-`,
-      });
-      const source = readFileSync(UPGRADE_SURVIVOR_RUN_SCRIPT, "utf8");
-      const update = source.slice(
-        source.indexOf("update_candidate() {"),
-        source.indexOf("\nassert_root_managed_vps_cli_usable()"),
-      );
-      const result = spawnDockerSnippet(
-        `set -eu
-source ${shellQuote(UPGRADE_SURVIVOR_UPDATE_RESTART_AUTH_PATH)}
-openclaw_e2e_maybe_timeout() { shift; "$@"; }
-candidate_update_spec() { printf '%s' fixture.tgz; }
-read_installed_version() { printf '%s' 2026.8.1; }
-ARTIFACT_ROOT=${shellQuote(artifacts)}
-SYSTEMCTL_SHIM_PID_FILE=${shellQuote(pidFile)}
-SYSTEMCTL_SHIM_LOG=${shellQuote(logFile)}
-UPDATE_JSON="$ARTIFACT_ROOT/update.json"
-UPDATE_ERR="$ARTIFACT_ROOT/update.err"
-COMMAND_TIMEOUT=900s
-ROOT_MANAGED_VPS=0
-UPDATE_RESTART_MODE=auto-auth
-SCENARIO=base
-update_repair_required=1
-baseline_spec=openclaw@2026.4.15
-candidate_version=2026.8.1
-CANDIDATE_KIND=tarball
-${update}
-update_candidate 1
-`,
-        {
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            PATH: `${bin}:${process.env.PATH ?? ""}`,
-            RESTART_TEST_MODE: mode,
-            OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE: pidFile,
-            OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_LOG: logFile,
-          },
-        },
-      );
-      expect(result.status, result.stdout + result.stderr).toBe(mode === "replaced" ? 0 : 1);
-      expect(readFileSync(invocation, "utf8")).toBe("update\n");
     },
   );
 
@@ -4239,338 +3374,6 @@ exec ${shellQuote(process.execPath)} "$@"
     expect(shown.stdout).not.toContain("ExecMainStatus=");
   });
 
-  it.each([UPGRADE_SURVIVOR_RUN_SCRIPT, UPGRADE_SURVIVOR_DOCKER_E2E_PATH])(
-    "collects before cleanup without masking failure or breaking success in %s",
-    (scriptPath) => {
-      const source = readFileSync(scriptPath, "utf8");
-      const setup =
-        scriptPath === UPGRADE_SURVIVOR_RUN_SCRIPT
-          ? source.split("\nphase storage-preflight storage_preflight")[0]
-          : extractUpgradeSurvivorPayload(source).split(
-              "\nopenclaw_e2e_eval_test_state_from_b64",
-            )[0];
-      for (const [exitCode, blocked, completed] of [
-        [78, false, true],
-        [78, true, true],
-        [0, true, true],
-        [0, false, false],
-      ] as const) {
-        const workDir = tempDirs.make("openclaw-survivor-exit-diagnostics-");
-        const paths = readUpgradeSurvivorPaths(workDir);
-        const artifacts = paths.artifactRoot;
-        mkdirSync(artifacts);
-        if (blocked) {
-          writeFileSync(join(artifacts, "diagnostics"), "not a directory");
-        }
-        let observationSetup = "";
-        if (scriptPath === UPGRADE_SURVIVOR_RUN_SCRIPT && exitCode === 0 && completed) {
-          const initialRoot = join(artifacts, "update-observation.initial");
-          const recoveryRoot = join(artifacts, "update-observation.recovery");
-          for (const [index, observationRoot] of [initialRoot, recoveryRoot].entries()) {
-            mkdirSync(join(observationRoot, "diagnostics"), { recursive: true });
-            writeFileSync(
-              join(observationRoot, "diagnostics/post-core.json"),
-              JSON.stringify({
-                artifactRoot: realpathSync(observationRoot),
-                childExitCode: index === 0 ? 1 : 0,
-                result: {
-                  status: index === 0 ? "error" : "ok",
-                  changed: false,
-                  sync: {
-                    changed: false,
-                    switchedToBundled: [],
-                    switchedToNpm: [],
-                    warnings: [],
-                    errors: [],
-                  },
-                  npm: { changed: false, outcomes: [] },
-                  integrityDrifts: [],
-                },
-              }),
-            );
-          }
-          observationSetup = `initial_update_observation_root=${shellQuote(initialRoot)}
-last_update_observation_root=${shellQuote(recoveryRoot)}`;
-        }
-        const result = spawnDockerSnippet(
-          `${setup}
-CURRENT_PHASE=update-candidate
-run_completed=${completed ? 1 : 0}
-${observationSetup}
-${scriptPath === UPGRADE_SURVIVOR_RUN_SCRIPT ? "" : `UPDATE_ERR=${shellQuote(paths.updateErr)}`}
-printf "original startup error\\n" >"$UPDATE_ERR"
-cleanup() { printf "cleanup replacement\\n" >"$UPDATE_ERR"; }
-exit ${exitCode}
-`,
-          {
-            encoding: "utf8",
-            env: {
-              ...process.env,
-              HOME: workDir,
-              OPENCLAW_STATE_DIR: workDir,
-              OPENCLAW_CONFIG_PATH: join(workDir, "absent"),
-              OPENCLAW_UPGRADE_SURVIVOR_BASELINE: "openclaw@2026.7.1-2",
-              ...paths.env,
-              OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: paths.artifactRoot,
-            },
-          },
-        );
-        const expectedStatus = exitCode || (completed ? 0 : 1);
-        expect(result.status, result.stderr).toBe(expectedStatus);
-        expect(readFileSync(paths.updateErr, "utf8")).toContain("cleanup replacement");
-        if (!blocked) {
-          const report = JSON.parse(
-            readFileSync(join(artifacts, "diagnostics", "raw.json"), "utf8"),
-          );
-          expect(report.exitStatus).toBe(expectedStatus);
-          expect(report.logs["update.err"]).toContain("original startup error");
-        } else if (exitCode) {
-          expect(result.stdout + result.stderr).toContain("diagnostics missing");
-        } else {
-          expect(result.stdout + result.stderr).not.toContain("diagnostics missing");
-        }
-        if (observationSetup) {
-          expect(JSON.parse(readFileSync(paths.summaryJson, "utf8"))).toMatchObject({
-            status: "passed",
-            firstHopPostCore: {
-              availability: "captured",
-              childExitCode: 1,
-              result: { status: "error" },
-            },
-          });
-        }
-      }
-    },
-  );
-
-  it.each([false, true])(
-    "publishes only on the host and preserves Docker outcomes (published baseline: %s)",
-    (publishedBaseline) => {
-      for (const [exitCode, capturePresent, summaryStatus] of [
-        [42, true, null],
-        [42, false, null],
-        [0, false, "passed"],
-        [0, false, "failed"],
-      ] as const) {
-        if (!publishedBaseline && summaryStatus === "failed") {
-          continue;
-        }
-        const workDir = tempDirs.make("openclaw-survivor-host-publication-");
-        const artifacts = join(workDir, "private");
-        const registry = join(workDir, "registry");
-        const publicRoot = join(workDir, "public");
-        const binDir = join(workDir, "bin");
-        mkdirSync(join(artifacts, "diagnostics"), { recursive: true });
-        mkdirSync(registry);
-        writeFileSync(
-          join(artifacts, "diagnostics", "raw.json"),
-          '{"stale":"PRIVATE_STALE_SENTINEL"}',
-        );
-        writeFileSync(
-          join(artifacts, "diagnostics", "post-core.json"),
-          '{"stale":"PRIVATE_POST_CORE_SENTINEL"}',
-        );
-        writeFileSync(join(artifacts, "summary.json"), '{"stale":"PRIVATE_SUMMARY_SENTINEL"}');
-        writeFileSync(join(workDir, "candidate.tgz"), "unused by fake Docker");
-        writeFileSync(
-          join(registry, "prepublish-plugin-registry.json"),
-          JSON.stringify({ sourceSha: "a".repeat(40), candidateVersion: "2026.8.1", packages: [] }),
-        );
-        const phases = [
-          { phase: "update-candidate", status: "started", at: "2026-09-01T00:00:00.000Z" },
-          { phase: "update-candidate", status: "passed", at: "2026-09-01T00:00:01.000Z" },
-        ];
-        const completedSummary = {
-          status: summaryStatus ?? "passed",
-          baseline: { spec: "openclaw@2026.7.1-2", version: "2026.7.1-2" },
-          candidate: { kind: "tarball", version: "2026.8.1", spec: "PRIVATE_PACKAGE_PATH" },
-          scenario: "base",
-          installedVersion: "2026.8.1",
-          candidateInstallMode: "updater",
-          updateRestartMode: "manual",
-          updateOutcome: "recoverable",
-          updateRecovery: "capability-consent",
-          updateRestartSource: null,
-          timings: { startupSeconds: 4, healthzSeconds: 1, readyzSeconds: 1, statusSeconds: 2 },
-          phases: phases.map((event) => ({ ...event, private: "PRIVATE_PHASE_FIELD" })),
-          firstHopPostCore: {
-            availability: "captured",
-            childExitCode: 1,
-            result: {
-              status: "error",
-              changed: true,
-              reason: "requires capability consent token=HOST_PUBLICATION_SECRET",
-              sync: {
-                changed: false,
-                switchedToBundled: [],
-                switchedToNpm: [],
-                warnings: [],
-                errors: [],
-              },
-              warnings: [],
-              npm: { changed: false, outcomes: [] },
-              integrityDrifts: [],
-              private: "PRIVATE_POST_CORE_FIELD",
-            },
-          },
-          config: { token: "PRIVATE_CONFIG_FIELD" },
-          watchosDirectNode: { credentials: "PRIVATE_WATCH_FIELD" },
-          restartFixture: { token: "PRIVATE_RESTART_FIELD" },
-        };
-        writeFileSync(join(workDir, "completed-summary.json"), JSON.stringify(completedSummary));
-        writeExecutables(binDir, {
-          docker: `#!/usr/bin/env bash
-set -euo pipefail
-if [ "$1" = run ]; then
-  printf "%s\\n" "$@" >"$TMPDIR/docker-args"
-  if [ ! -e "$TMPDIR/skip-optional-logs" ]; then
-    test ! -e "$TMPDIR/public"
-  fi
-  test ! -e "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_DIR/diagnostics/raw.json"
-  test ! -e "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_DIR/diagnostics/post-core.json"
-  test ! -e "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_DIR/summary.json"
-  if [ "${capturePresent}" = true ]; then
-    printf "startup failure token=HOST_PUBLICATION_SECRET\\n" >"$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_DIR/update.err"
-    ${shellQuote(process.execPath)} ${shellQuote(join(process.cwd(), UPGRADE_SURVIVOR_DIAGNOSTICS_PATH))} capture "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_DIR" update-candidate ${exitCode}
-  fi
-  if [ "${publishedBaseline}" = true ] && [ "${exitCode}" = 0 ]; then
-    cp "$TMPDIR/completed-summary.json" "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_DIR/summary.json"
-    if [ -e "$TMPDIR/skip-optional-logs" ]; then
-      printf '{"status":"ok","marker":"CURRENT_HOP","token":"HOST_PUBLICATION_SECRET"}\\n' >"$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_DIR/update.json"
-    else
-      printf 'historical preamble\\n{"status":"ok","marker":"FIRST_HOP"}\\n{"status":"warning","token":"HOST_PUBLICATION_SECRET"}\\n' >"$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_DIR/update.json"
-      printf '{"status":"ok","marker":"REPAIR"}\\n' >"$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_DIR/repair.json"
-      printf '{"status":"ok","marker":"RECOVERY"}\\n' >"$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_DIR/recovery-update.json"
-    fi
-  fi
-  exit ${exitCode}
-fi
-exit 0
-`,
-        });
-        const runWrapper = () =>
-          spawnSync("bash", [join(process.cwd(), UPGRADE_SURVIVOR_DOCKER_E2E_PATH)], {
-            encoding: "utf8",
-            cwd: workDir,
-            env: {
-              ...process.env,
-              HOME: workDir,
-              TMPDIR: workDir,
-              PATH: `${binDir}:${process.env.PATH ?? ""}`,
-              OPENCLAW_CONFIG_PATH: join(workDir, "absent"),
-              OPENCLAW_STATE_DIR: workDir,
-              OPENCLAW_SKIP_DOCKER_BUILD: "1",
-              OPENCLAW_CURRENT_PACKAGE_TGZ: join(workDir, "candidate.tgz"),
-              OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR: registry,
-              OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_DIR: artifacts,
-              OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE: publishedBaseline ? "1" : "0",
-              OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: "openclaw@2026.7.1-2",
-              OPENCLAW_DOCKER_ALL_LOG_DIR: "public",
-            },
-          });
-        const result = runWrapper();
-        expect(result.status, result.stdout + result.stderr).toBe(exitCode);
-        const dockerArgs = readFileSync(join(workDir, "docker-args"), "utf8");
-        expect(dockerArgs).toContain(`${artifacts}:/tmp/openclaw-upgrade-survivor-artifacts`);
-        expect(dockerArgs).not.toContain(publicRoot);
-        expect(dockerArgs).not.toContain(":/tmp/openclaw-upgrade-survivor-artifacts/diagnostics");
-        if (capturePresent) {
-          const directories = readdirSync(publicRoot);
-          expect(directories).toHaveLength(1);
-          const uploaded = join(publicRoot, directories[0]!);
-          expect(readdirSync(uploaded)).toEqual(["failure.json"]);
-          const text = readFileSync(join(uploaded, "failure.json"), "utf8");
-          expect(text).toContain("startup failure");
-          expect(text).not.toContain("HOST_PUBLICATION_SECRET");
-          expect(JSON.parse(text).exitStatus).toBe(exitCode);
-        } else if (exitCode) {
-          expect(result.stderr).toContain("diagnostics missing");
-          expect(
-            readdirSync(publicRoot).flatMap((dir) => readdirSync(join(publicRoot, dir))),
-          ).toEqual([]);
-        } else if (publishedBaseline && summaryStatus === "passed") {
-          expect(existsSync(publicRoot), "passed published run must publish its receipt").toBe(
-            true,
-          );
-          const directories = readdirSync(publicRoot);
-          expect(directories).toHaveLength(1);
-          const uploaded = join(publicRoot, directories[0]!);
-          expect(readdirSync(uploaded)).toEqual(["summary.json"]);
-          const text = readFileSync(join(uploaded, "summary.json"), "utf8");
-          expect(text).not.toMatch(/PRIVATE_|HOST_PUBLICATION_SECRET/);
-          const receipt = JSON.parse(text);
-          expect(receipt).toMatchObject({
-            status: "passed",
-            baseline: completedSummary.baseline,
-            candidate: { kind: "tarball", version: "2026.8.1" },
-            scenario: "base",
-            installedVersion: "2026.8.1",
-            candidateInstallMode: "updater",
-            updateRestartMode: "manual",
-            updateOutcome: "recoverable",
-            updateRecovery: "capability-consent",
-            timings: completedSummary.timings,
-            phases,
-            firstHopPostCore: {
-              availability: "captured",
-              childExitCode: 1,
-              result: { status: "error" },
-            },
-          });
-          expect(receipt.logs["update.json"]).toContain("historical preamble");
-          expect(receipt.logs["update.json"]).toContain("FIRST_HOP");
-          expect(receipt.logs["update.json"]).toContain('"status":"warning"');
-          expect(receipt.logs["update.json"]).not.toMatch(/REPAIR|RECOVERY/);
-          expect(receipt.logs["repair.json"]).toContain("REPAIR");
-          expect(receipt.logs["recovery-update.json"]).toContain("RECOVERY");
-          expect(result.stderr).not.toContain("diagnostics missing");
-
-          writeFileSync(join(workDir, "skip-optional-logs"), "1");
-          writeFileSync(
-            join(workDir, "completed-summary.json"),
-            JSON.stringify({
-              ...completedSummary,
-              updateOutcome: "success",
-              updateRecovery: null,
-              firstHopPostCore: { availability: "unavailable" },
-            }),
-          );
-          const reusedResult = runWrapper();
-          expect(reusedResult.status, reusedResult.stdout + reusedResult.stderr).toBe(0);
-          expect(reusedResult.stderr).not.toContain("diagnostics missing");
-          const reusedDirectories = readdirSync(publicRoot).filter((dir) => dir !== directories[0]);
-          expect(reusedDirectories).toHaveLength(1);
-          const reusedText = readFileSync(
-            join(publicRoot, reusedDirectories[0]!, "summary.json"),
-            "utf8",
-          );
-          expect(reusedText).not.toMatch(/PRIVATE_|HOST_PUBLICATION_SECRET/);
-          const reusedReceipt = JSON.parse(reusedText);
-          expect(reusedReceipt).toMatchObject({
-            status: "passed",
-            updateOutcome: "success",
-            updateRecovery: null,
-          });
-          expect(reusedReceipt.logs["update.json"]).toContain("CURRENT_HOP");
-          expect(reusedReceipt.logs["update.json"]).not.toMatch(/FIRST_HOP|REPAIR|RECOVERY/);
-          expect(
-            reusedReceipt.logs,
-            "reused directory must not publish previous-run repair or recovery",
-          ).toMatchObject({ "repair.json": null, "recovery-update.json": null });
-          expect(readFileSync(join(uploaded, "summary.json"), "utf8")).toBe(text);
-        } else if (publishedBaseline) {
-          expect(result.stderr).toContain("diagnostics missing");
-          expect(
-            readdirSync(publicRoot).flatMap((dir) => readdirSync(join(publicRoot, dir))),
-          ).toEqual([]);
-        } else {
-          expect(existsSync(publicRoot)).toBe(false);
-          expect(result.stderr).not.toContain("diagnostics missing");
-        }
-      }
-    },
-  );
-
   it("stops supervised gateway restarts after the systemd burst limit", async ({ signal }) => {
     const workDir = tempDirs.make("openclaw-update-restart-supervisor-");
     const scripts = [readFileSync(UPGRADE_SURVIVOR_UPDATE_RESTART_AUTH_PATH, "utf8")];
@@ -4764,103 +3567,6 @@ if (starts === 1) {
     },
   );
 
-  it("bounds upgrade survivor failure log diagnostics", () => {
-    const runner = readFileSync(UPGRADE_SURVIVOR_DOCKER_E2E_PATH, "utf8");
-    const publishedRunner = readFileSync(UPGRADE_SURVIVOR_RUN_SCRIPT, "utf8");
-    const updateRestartAuth = readFileSync(UPGRADE_SURVIVOR_UPDATE_RESTART_AUTH_PATH, "utf8");
-
-    expectTextToIncludeInOrder(runner, [
-      "update_status=$?",
-      'if [ "$update_status" -ne 0 ]; then',
-      'echo "openclaw update failed" >&2',
-      'openclaw config validate --json >"$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/post-update-validate.json"',
-      'echo "post-update config validation probe status=$validate_status" >&2',
-      'openclaw_e2e_print_log "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/post-update-validate.err" >&2 || true',
-      'openclaw_e2e_print_log "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/post-update-validate.json" >&2 || true',
-      'openclaw_e2e_print_log "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/update.err" >&2 || true',
-      'openclaw_e2e_print_log "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/update.json" >&2 || true',
-      'exit "$update_status"',
-    ]);
-    expectTextToIncludeInOrder(publishedRunner, [
-      "local update_status=0",
-      'openclaw "${update_args[@]}" >"$update_json" 2>"$update_err" || update_status=$?',
-      "assert-recoverable-update-json",
-      "assert-successful-update-json",
-      'echo "openclaw update failed before the recoverable post-core boundary" >&2',
-      'openclaw config validate --json >"$POST_UPDATE_VALIDATE_JSON"',
-      'echo "post-update config validation probe status=$validate_status" >&2',
-      'openclaw_e2e_print_log "$POST_UPDATE_VALIDATE_ERR" >&2 || true',
-      'openclaw_e2e_print_log "$POST_UPDATE_VALIDATE_JSON" >&2 || true',
-      'openclaw_e2e_print_log "$update_err" >&2 || true',
-      'openclaw_e2e_print_log "$update_json" >&2 || true',
-      'return "$update_status"',
-    ]);
-    expect(publishedRunner).not.toContain("update_args+=(--accept-capabilities)");
-    expectTextToIncludeInOrder(publishedRunner, [
-      "phase doctor run_doctor",
-      "phase assert-survival assert_survival",
-      "phase fixture-plugin-consent repair_fixture_plugin_consent",
-      "phase transcript-export node scripts/e2e/lib/upgrade-survivor/assertions.mjs assert-meeting-transcript-export",
-      "phase gateway-start ensure_gateway_started",
-    ]);
-    expect(publishedRunner).not.toContain("systemctl --user restart openclaw-gateway.service");
-    expect(publishedRunner).toContain("phase recovery-update-restart update_candidate 1");
-
-    expectTextToIncludeAll(runner, [
-      'openclaw_e2e_print_log "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/update.err"',
-      'openclaw_e2e_print_log "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/update.json"',
-      'openclaw_e2e_print_log "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/post-update-validate.err"',
-      'openclaw_e2e_print_log "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/post-update-validate.json"',
-      'openclaw_e2e_print_log "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/doctor.log"',
-      'openclaw_e2e_print_log "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/status.err"',
-      'openclaw_e2e_print_log "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/status.json"',
-      'openclaw_e2e_print_log "$GATEWAY_LOG"',
-      'openclaw_e2e_print_log "$SYSTEMCTL_SHIM_DAEMON_LOG"',
-      'openclaw_e2e_print_log "$log_file"',
-    ]);
-
-    expect(runner).not.toContain('cat "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/update.err"');
-    expect(runner).not.toContain('cat "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/update.json"');
-    expect(runner).not.toContain(
-      'cat "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/post-update-validate.err"',
-    );
-    expect(runner).not.toContain(
-      'cat "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/post-update-validate.json"',
-    );
-    expect(runner).not.toContain('cat "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/doctor.log"');
-    expect(runner).not.toContain('cat "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/status.err"');
-    expect(runner).not.toContain('cat "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/status.json"');
-    expect(runner).not.toContain('cat "$GATEWAY_LOG"');
-    expect(runner).not.toContain('cat "$SYSTEMCTL_SHIM_DAEMON_LOG"');
-    expect(runner).not.toContain('cat "$log_file"');
-    expect(runner).not.toContain('openclaw_e2e_print_log "$SYSTEMCTL_SHIM_LOG"');
-
-    expect(publishedRunner).toContain('openclaw_e2e_print_log "$BASELINE_INSTALL_LOG"');
-    expect(publishedRunner).toContain('openclaw_e2e_print_log "$BASELINE_CONFIG_VALIDATE_LOG"');
-    expect(updateRestartAuth).toContain('openclaw_e2e_print_log "$result_err"');
-    expect(updateRestartAuth).toContain('openclaw_e2e_print_log "$result_out"');
-    expect(publishedRunner).toContain('openclaw_e2e_print_log "$update_err"');
-    expect(publishedRunner).toContain('openclaw_e2e_print_log "$update_json"');
-    expect(publishedRunner).toContain('openclaw_e2e_print_log "$DOCTOR_LOG"');
-    expect(publishedRunner).toContain('openclaw_e2e_print_log "$GATEWAY_LOG"');
-    expect(publishedRunner).toContain('openclaw_e2e_print_log "$STATUS_ERR"');
-    expect(publishedRunner).toContain('openclaw_e2e_print_log "$STATUS_JSON"');
-    expect(publishedRunner).toContain('openclaw_e2e_print_log "$log_file"');
-    expect(publishedRunner).not.toContain('cat "$BASELINE_INSTALL_LOG"');
-    expect(publishedRunner).not.toContain('cat "$BASELINE_CONFIG_VALIDATE_LOG"');
-    expect(updateRestartAuth).not.toContain('cat "$result_err"');
-    expect(updateRestartAuth).not.toContain('cat "$result_out"');
-    expect(publishedRunner).not.toContain('cat "$UPDATE_ERR"');
-    expect(publishedRunner).not.toContain('cat "$UPDATE_JSON"');
-    expect(publishedRunner).not.toContain('cat "$DOCTOR_LOG"');
-    expect(publishedRunner).not.toContain('cat "$GATEWAY_LOG"');
-    expect(publishedRunner).not.toContain('cat "$STATUS_ERR"');
-    expect(publishedRunner).not.toContain('cat "$STATUS_JSON"');
-    expect(publishedRunner).not.toContain('cat "$log_file"');
-    expect(publishedRunner).not.toContain('openclaw_e2e_print_log "$SYSTEMCTL_SHIM_LOG"');
-    expect(publishedRunner).not.toContain('openclaw_e2e_print_log "$SYSTEMCTL_SHIM_DAEMON_LOG"');
-  });
-
   it("preserves caller-owned file descriptors around harness runs", () => {
     const workDir = tempDirs.make("openclaw-docker-harness-fd-");
     const script = String.raw`
@@ -4905,161 +3611,6 @@ grep -Fxq preserved "$TMPDIR/caller-fd"
     execDockerSnippet(script);
   });
 
-  it.each(
-    (
-      [
-        ["release-upgrade-user-journey", "generated-success"],
-        ["release-user-journey", "provided-run-failure"],
-        ["release-media-memory", "marked-other-name"],
-      ] satisfies [string, string][]
-    ).map(([label, scenario]) => ({ label, scenario })),
-  )("cleans release package runner $label on $scenario", ({ label, scenario }) => {
-    const workDir = join(realpathSync(tempDirs.make("openclaw-release-cleanup-")), "with spaces");
-    const binDir = join(workDir, "bin");
-    const evidenceDir = join(workDir, "retained evidence");
-    const packageRecord = join(workDir, "package-path");
-    const eventsPath = join(workDir, "events.jsonl");
-    mkdirSync(evidenceDir, { recursive: true });
-    writeFileSync(join(evidenceDir, "sentinel"), "keep evidence");
-    writeFileSync(join(workDir, "sentinel"), "keep unrelated file");
-    writeFileSync(eventsPath, "");
-
-    const provided = scenario.startsWith("provided-") || scenario === "marked-other-name";
-    const providedDir = join(workDir, "provided package");
-    const providedPackage = join(
-      providedDir,
-      scenario === "marked-other-name" ? "other.tgz" : "openclaw-current.tgz",
-    );
-    if (provided) {
-      mkdirSync(providedDir);
-      writeFileSync(providedPackage, "fixture package");
-      writeFileSync(packageRecord, providedPackage);
-      if (scenario === "marked-other-name") {
-        writeFileSync(join(providedDir, ".openclaw-docker-e2e-generated-package"), "");
-      }
-    }
-
-    const commandStub = `#!${process.execPath}
-const fs = require("node:fs");
-const path = require("node:path");
-const { spawnSync } = require("node:child_process");
-const args = process.argv.slice(2);
-const command = path.basename(process.argv[1]);
-const scenario = ${JSON.stringify(scenario)};
-const packageRecord = ${JSON.stringify(packageRecord)};
-const record = (...event) => fs.appendFileSync(${JSON.stringify(eventsPath)}, JSON.stringify(event) + "\\n");
-if (command === "node") {
-  if (args[0].endsWith("/package-openclaw-for-docker.mjs")) {
-    const output = path.join(args[args.indexOf("--output-dir") + 1], args[args.indexOf("--output-name") + 1]);
-    fs.writeFileSync(output, "fixture package");
-    fs.writeFileSync(packageRecord, output);
-    record("package", output);
-    console.log(output);
-    process.exit(0);
-  }
-  if (/\\/openclaw-test-state\\.(mts|mjs)$/.test(args[0])) {
-    console.log("export OPENCLAW_STATE_DIR=/tmp/release-cleanup-fixture");
-    process.exit(0);
-  }
-}
-if (command === "rm") {
-  record("rm", ...args);
-  const result = spawnSync("/bin/rm", args, { stdio: "inherit" });
-  process.exit(result.status ?? 99);
-}
-if (command === "docker") {
-  record("docker", ...args);
-  if (args[0] === "image" && args[1] === "inspect") process.exit(0);
-  if (args[0] === "rm") process.exit(0);
-  if (args[0] === "inspect") {
-    console.log("ExitCode=7\\nOOMKilled=false\\nError=fixture run failure");
-    process.exit(0);
-  }
-  if (args[0] === "run") {
-    const packagePath = fs.readFileSync(packageRecord, "utf8");
-    if (!args.includes(packagePath + ":/tmp/openclaw-current.tgz:ro")) throw new Error("package mount missing");
-    if (fs.readFileSync(packagePath, "utf8") !== "fixture package") throw new Error("package unavailable during run");
-    fs.writeFileSync(args[args.indexOf("--cidfile") + 1], "fixture-container\\n");
-    const evidenceMount = args.find(arg => arg.endsWith(":/tmp/release-upgrade-evidence"));
-    if (evidenceMount) fs.writeFileSync(path.join(evidenceMount.split(":")[0], "result.txt"), "keep run evidence");
-    console.log("fixture container output");
-    process.exit(scenario === "provided-run-failure" ? 7 : 0);
-  }
-}
-throw new Error("unexpected fixture command: " + command + " " + JSON.stringify(args));
-`;
-    writeExecutables(binDir, {
-      node: commandStub,
-      docker: commandStub,
-      rm: commandStub,
-      timeout: PASSTHROUGH_TIMEOUT_SCRIPT,
-    });
-
-    const result = spawnSync("/bin/bash", [`scripts/e2e/${label}-docker.sh`], {
-      encoding: "utf8",
-      timeout: 10_000,
-      env: {
-        PATH: `${binDir}:/usr/bin:/bin`,
-        HOME: workDir,
-        TMPDIR: workDir,
-        OPENCLAW_CURRENT_PACKAGE_TGZ: provided ? providedPackage : "",
-        OPENCLAW_SKIP_DOCKER_BUILD: "1",
-        OPENCLAW_DOCKER_E2E_REQUIRE_LOCAL_IMAGE: "1",
-        OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS: "2",
-        OPENCLAW_RELEASE_UPGRADE_ARTIFACT_DIR: evidenceDir,
-      },
-    });
-    const expectedStatus = scenario === "provided-run-failure" ? 1 : 0;
-    expect(result.error).toBeUndefined();
-    expect(result.status, result.stdout + result.stderr).toBe(expectedStatus);
-
-    const packagePath = readFileSync(packageRecord, "utf8");
-    const packDir = dirname(packagePath);
-    const events: string[][] = readFileSync(eventsPath, "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    const packageRemovals = events.filter((event) => event[0] === "rm" && event.includes(packDir));
-    const logPrefix = join(workDir, `openclaw-${label}.`);
-    const logRemoval = events.find(
-      (event) => event[0] === "rm" && event.some((arg) => arg.startsWith(logPrefix)),
-    );
-    const logs = readdirSync(workDir).filter((name) => join(workDir, name).startsWith(logPrefix));
-    expect(existsSync(packagePath)).toBe(provided);
-    expect(logs).toHaveLength(0);
-    if (provided) {
-      expect(readFileSync(providedPackage, "utf8")).toBe("fixture package");
-      expect(packageRemovals).toEqual([]);
-    } else {
-      expect(packageRemovals).toEqual([["rm", "-rf", packDir]]);
-    }
-    const run = events.find((event) => event[0] === "docker" && event[1] === "run");
-    expect(run).toContain(packagePath + ":/tmp/openclaw-current.tgz:ro");
-    expect(logRemoval).toEqual(["rm", "-f", expect.stringMatching(/^.+$/)]);
-    if (packageRemovals.length > 0) {
-      expect(events.indexOf(packageRemovals[0]!)).toBeLessThan(events.indexOf(logRemoval!));
-    }
-    if (scenario === "provided-run-failure") {
-      expect(result.stdout + result.stderr).toContain("fixture container output");
-    }
-    if (label === "release-upgrade-user-journey") {
-      const runs = readdirSync(evidenceDir).filter((name) => name.startsWith("run."));
-      expect(runs).toHaveLength(1);
-      const runName = runs[0];
-      if (runName === undefined) {
-        throw new Error("Expected retained run evidence");
-      }
-      expect(readFileSync(join(evidenceDir, runName, "result.txt"), "utf8")).toBe(
-        "keep run evidence",
-      );
-    }
-    expect(
-      readdirSync(workDir).some((name) => name.startsWith("openclaw-docker-e2e-container.")),
-    ).toBe(false);
-    expect(readFileSync(join(evidenceDir, "sentinel"), "utf8")).toBe("keep evidence");
-    expect(readFileSync(join(workDir, "sentinel"), "utf8")).toBe("keep unrelated file");
-  });
-
   it("preserves failing heredoc output and status through Docker E2E heartbeat logging", () => {
     const workDir = tempDirs.make("openclaw-docker-e2e-log-failing-stdin-");
     const script = repoShell(workDir)`
@@ -5077,15 +3628,6 @@ SH
     expect(result.status).toBe(37);
     expect(result.stdout).toBe("captured failure output\n");
     expect(result.stderr).toBe("");
-  });
-
-  it("copies the pnpm lockfile into the runtime image before normalizing its permissions", () => {
-    const dockerfile = readFileSync("Dockerfile", "utf8");
-    const copy = "COPY --from=runtime-assets --chown=node:node /app/pnpm-lock.yaml .";
-    const chmod = "chmod a+r /app/pnpm-lock.yaml";
-
-    expect(dockerfile).toContain(copy);
-    expect(dockerfile.indexOf(copy)).toBeLessThan(dockerfile.indexOf(chmod));
   });
 
   it("verifies fs-safe through a pnpm-style linked package root", () => {
@@ -5150,96 +3692,6 @@ export async function sha256File(file) {
     }
   });
 
-  it("builds and cleans package-lane images without touching shared image tags", () => {
-    const root = realpathSync(tempDirs.make("openclaw-package-image-owner-"));
-    for (const file of [
-      DOCKER_PACKAGE_INSTALL_E2E_PATH,
-      DOCKER_E2E_IMAGE_HELPER_PATH,
-      DOCKER_E2E_PACKAGE_HELPER_PATH,
-      HELPER_PATH,
-      "scripts/lib/docker-e2e-logs.sh",
-      "scripts/lib/docker-e2e-container.sh",
-      "scripts/lib/docker-e2e-watchdog.mjs",
-      "scripts/lib/docker-e2e-resource-diagnostics.sh",
-      PREPUBLISH_PLUGIN_REGISTRY_HELPER_PATH,
-    ]) {
-      mkdirSync(dirname(join(root, file)), { recursive: true });
-      copyFileSync(file, join(root, file));
-    }
-    mkdirSync(join(root, "packages/normalization-core/src"), { recursive: true });
-    mkdirSync(join(root, "packages/llm-core/src"), { recursive: true });
-    copyFileSync("packages/llm-core/src/types.ts", join(root, "packages/llm-core/src/types.ts"));
-    const tarball = join(root, "candidate.tgz");
-    writeFileSync(tarball, "synthetic package admission fixture");
-    const registry = join(root, "registry");
-    mkdirSync(registry);
-    writeFileSync(
-      join(registry, "prepublish-plugin-registry.json"),
-      JSON.stringify({
-        sourceSha: "a".repeat(40),
-        candidateVersion: "2026.9.1",
-        packages: [],
-      }),
-    );
-    const log = join(root, "docker.jsonl");
-    const bin = join(root, "bin");
-    writeExecutables(bin, {
-      pnpm: '#!/bin/bash\n[[ "$*" == test:docker:package-install ]] || exit 97\nexec bash scripts/e2e/docker-package-install.sh\n',
-      docker: `#!/usr/bin/env node
-const fs = require('node:fs');
-const args = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
-if (args[0] === 'build') process.exit(0);
-if (args[0] === 'image' && args[1] === 'inspect') process.exit(args[2] === 'shared-bare:fixture' ? 0 : 1);
-if (args[0] === 'image' && args[1] === 'rm' || args[0] === 'rm') process.exit(0);
-// No container body runs. Fail the final creation to exercise the real owner's cleanup.
-if (args[0] === 'run' && fs.readFileSync(${JSON.stringify(log)}, 'utf8').trim().split('\\n').map(JSON.parse).filter(call => call[0] === 'run').length < 4) process.exit(0);
-process.exit(73);
-`,
-    });
-    const command = mainLanes.find((lane) => lane.name === "docker-package-install")?.command;
-    expect(command).toBeDefined();
-    const result = spawnDockerSnippet(command!, {
-      cwd: root,
-      encoding: "utf8",
-      timeout: 10_000,
-      env: {
-        PATH: `${bin}:${dirname(testNodeExecPath)}:/usr/bin:/bin`,
-        TMPDIR: root,
-        OPENCLAW_CURRENT_PACKAGE_TGZ: tarball,
-        OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR: registry,
-        OPENCLAW_DOCKER_E2E_IMAGE: "shared-bare:fixture",
-        OPENCLAW_DOCKER_E2E_REQUIRE_LOCAL_IMAGE: "1",
-        OPENCLAW_DOCKER_BUILD_ON_MISSING: "0",
-      },
-    });
-    expect(result.status, result.stdout + result.stderr).toBe(73);
-    const calls = readFileSync(log, "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line) as string[]);
-    const builds = calls.filter((args) => args[0] === "build");
-    expect(builds.map((args) => args[args.indexOf("--target") + 1])).toEqual(["bare", "musl"]);
-    const tags = builds.map((args) => args[args.indexOf("-t") + 1]);
-    expect(new Set(tags).size).toBe(2);
-    expect(calls.flat()).not.toContain("shared-bare:fixture");
-    expect(
-      calls
-        .filter((args) => args[0] === "image" && args[1] === "rm")
-        .flatMap((args) => args.slice(2)),
-    ).toEqual(tags);
-    expect(calls.findIndex((args) => args[0] === "run")).toBeGreaterThan(calls.indexOf(builds[1]!));
-    const runs = calls.filter((args) => args[0] === "run");
-    expect(runs).toHaveLength(4);
-    for (const args of runs) {
-      expect(args).toContain(`${tarball}:/tmp/openclaw-current.tgz:ro`);
-      expect(args).toContain(`${registry}:/tmp/openclaw-prepublish-plugin-registry:ro`);
-      expect(args[args.indexOf("--entrypoint") + 1]).toBe(
-        "/opt/openclaw-e2e/scripts/e2e/lib/prepublish-plugin-registry.sh",
-      );
-    }
-  });
-
   it.each(["invalid summary"])("cleans the direct binding runner after %s", (scenario) => {
     const fixture = containerCleanupFixture(scenario);
     const result = spawnSync("/bin/bash", [PLUGIN_BINDING_COMMAND_ESCAPE_DOCKER_E2E_PATH], {
@@ -5294,60 +3746,6 @@ process.exit(73);
       }
     },
   );
-
-  it("copies the complete bun harness closure into the package-install lane", () => {
-    const packageRunner = readFileSync(DOCKER_PACKAGE_INSTALL_E2E_PATH, "utf8");
-    const listMatch = /for harness_path in \\\n([^;]*); do/u.exec(packageRunner);
-    expect(listMatch, "bun harness copy list").toBeTruthy();
-    const copiedRoots = [...(listMatch?.[1] ?? "").matchAll(/[^\s\\]+/gu)].map((match) => match[0]);
-    expect(copiedRoots.length).toBeGreaterThan(0);
-    for (const root of copiedRoots) {
-      expect(existsSync(root), `${root} missing from repo`).toBe(true);
-    }
-    const isCopied = (file: string) =>
-      copiedRoots.some((root) => file === root || file.startsWith(`${root}/`));
-
-    // Walk every source/import/spawn reachable from the bun smoke entrypoint.
-    // Anything outside the copied roots crashes the bun proof container at
-    // runtime on its /repo mount, the way the #129552 e2e-instance drift did.
-    const pending = ["scripts/e2e/bun-global-install-smoke.sh"];
-    const visited = new Set<string>();
-    while (pending.length > 0) {
-      const file = pending.pop() ?? "";
-      if (visited.has(file)) {
-        continue;
-      }
-      visited.add(file);
-      expect(existsSync(file), `${file} referenced by the bun harness is missing`).toBe(true);
-      const body = readFileSync(file, "utf8");
-      const requirements: string[] = [];
-      for (const match of body.matchAll(/source "\$ROOT_DIR\/([^"]+)"/gu)) {
-        requirements.push(match[1] ?? "");
-      }
-      for (const match of body.matchAll(/source "\$[0-9A-Z_]+_LIB_DIR\/([^"]+)"/gu)) {
-        requirements.push(join(dirname(file), match[1] ?? ""));
-      }
-      // Type-only imports are erased at runtime, so they need no copied file.
-      for (const match of body.matchAll(
-        /(?:^|\n)(?:import|export)(\s+type\b)?[^;]*?from "(\.\.?\/[^"]+)"/gu,
-      )) {
-        if (!match[1]) {
-          requirements.push(join(dirname(file), match[2] ?? ""));
-        }
-      }
-      for (const match of body.matchAll(/\bnode (scripts\/[^\s"']+\.(?:mjs|ts))/gu)) {
-        requirements.push(match[1] ?? "");
-      }
-      for (const requirement of requirements) {
-        expect(
-          isCopied(requirement),
-          `${file} needs ${requirement} inside the bun harness copy roots`,
-        ).toBe(true);
-        pending.push(requirement);
-      }
-    }
-    expect(visited.size).toBeGreaterThan(3);
-  });
 
   it("proves gateway suspension across a same-container process restart", () => {
     const runner = readFileSync(GATEWAY_NETWORK_DOCKER_E2E_PATH, "utf8");
@@ -5408,45 +3806,49 @@ process.exit(73);
     expect(capabilityBranchIndex).toBeGreaterThan(rmdirIndex);
   });
 
-  it.each([
-    ["Dockerfile", " AS dependency-inputs\n"],
-    [CLEANUP_SMOKE_DOCKERFILE_PATH, "WORKDIR /repo\n"],
-  ])("runs root lifecycles from the dependency inputs copied by %s", (file, stageMarker) => {
-    const dockerfile = readFileSync(file, "utf8");
-    const stageStart = dockerfile.indexOf(stageMarker);
-    expect(stageStart).toBeGreaterThanOrEqual(0);
-    const installIndex = dockerfile.indexOf("pnpm install --frozen-lockfile", stageStart);
-    expect(installIndex).toBeGreaterThan(stageStart);
-    const root = tempDirs.make("openclaw-docker-lifecycle-");
-    // Execute with the image's explicit file inputs, without the later full-source COPY.
-    const copies = dockerfile.slice(stageStart, installIndex).matchAll(/^COPY (.+)$/gm);
-    for (const [, instruction] of copies) {
-      const paths = instruction!.trim().split(/\s+/);
-      if (paths[0]!.startsWith("--")) {
-        continue;
-      }
-      const destination = paths.pop()!;
-      for (const source of paths) {
-        if (!statSync(source).isFile()) {
+  it.each([[CLEANUP_SMOKE_DOCKERFILE_PATH, "WORKDIR /repo\n"]])(
+    "runs root lifecycles from the dependency inputs copied by %s",
+    (file, stageMarker) => {
+      const dockerfile = readFileSync(file, "utf8");
+      const stageStart = dockerfile.indexOf(stageMarker);
+      expect(stageStart).toBeGreaterThanOrEqual(0);
+      const installIndex = dockerfile.indexOf("pnpm install --frozen-lockfile", stageStart);
+      expect(installIndex).toBeGreaterThan(stageStart);
+      const root = tempDirs.make("openclaw-docker-lifecycle-");
+      // Execute with the image's explicit file inputs, without the later full-source COPY.
+      const copies = dockerfile.slice(stageStart, installIndex).matchAll(/^COPY (.+)$/gm);
+      for (const [, instruction] of copies) {
+        const paths = instruction!.trim().split(/\s+/);
+        if (paths[0]!.startsWith("--")) {
           continue;
         }
-        const target = join(root, destination, destination.endsWith("/") ? basename(source) : "");
-        mkdirSync(dirname(target), { recursive: true });
-        copyFileSync(source, target);
+        const destination = paths.pop()!;
+        for (const source of paths) {
+          if (!statSync(source).isFile()) {
+            continue;
+          }
+          const target = join(root, destination, destination.endsWith("/") ? basename(source) : "");
+          mkdirSync(dirname(target), { recursive: true });
+          copyFileSync(source, target);
+        }
       }
-    }
-    const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-    for (const lifecycle of ["preinstall", "postinstall", "prepare"]) {
-      const [command, ...args] = manifest.scripts[lifecycle].split(/\s+/);
-      expect(command).toBe("node");
-      const result = spawnSync(testNodeExecPath, args, {
-        cwd: root,
-        encoding: "utf8",
-        env: { PATH: process.env.PATH, HOME: join(root, "home"), npm_config_user_agent: "pnpm/12" },
-      });
-      expect(result.status, `${file} ${lifecycle}: ${result.stderr}`).toBe(0);
-    }
-  });
+      const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+      for (const lifecycle of ["preinstall", "postinstall", "prepare"]) {
+        const [command, ...args] = manifest.scripts[lifecycle].split(/\s+/);
+        expect(command).toBe("node");
+        const result = spawnSync(testNodeExecPath, args, {
+          cwd: root,
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            HOME: join(root, "home"),
+            npm_config_user_agent: "pnpm/12",
+          },
+        });
+        expect(result.status, `${file} ${lifecycle}: ${result.stderr}`).toBe(0);
+      }
+    },
+  );
 
   it("selects one release-owned Windows helper mount", () => {
     const script = repoRootShell`

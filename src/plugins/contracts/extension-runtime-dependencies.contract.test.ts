@@ -63,8 +63,7 @@ const INDIRECT_RUNTIME_DEPENDENCIES = new Map<string, Set<string>>([
 const COMPUTED_RUNTIME_DEPENDENCIES = new Map<string, Set<string>>([
   [
     "extensions/discord",
-    // Bundled at build time into the served Discord Activity shell asset rather than
-    // imported by plugin runtime code; see scripts/build-discord-activity-sdk.mts.
+    // Packaged in the served Discord Activity shell asset rather than imported at runtime.
     new Set(["@discord/embedded-app-sdk"]),
   ],
   [

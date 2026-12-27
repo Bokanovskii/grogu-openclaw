@@ -274,6 +274,7 @@ jobs:
       - name: Run offline guards, format and policy checks
         if: matrix.shard == 'guards'
         run: |
+          node scripts/check-alcove-repo-paths.mjs
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             parents=$(git show -s --format=%P HEAD)
             if [[ ! "$parents" =~ ^[0-9a-f]{40}\ [0-9a-f]{40}$ ]]; then

@@ -4499,7 +4499,7 @@ void test("member automation adds a topic and records fresh evidence by name on 
                 howToCheck: learnedMethod,
               })
             ).details,
-            { status: "unchanged", writeApplied: false },
+            { status: "unchanged" },
           );
           await state.execute("racing-method", {
             howToCheck: "This staged change loses to the newer member edit.",
@@ -4526,7 +4526,7 @@ void test("member automation adds a topic and records fresh evidence by name on 
               notes: isolatedNotes,
             })
           ).details,
-          { status: "staged", writeApplied: false },
+          { status: "staged" },
         );
         turn.toolCalls?.finish("isolated-save", {
           status: "done",
@@ -4622,7 +4622,7 @@ void test("member automation adds a topic and records fresh evidence by name on 
       );
       assert.deepEqual(
         (await state.execute("stage-notes", { notes: "Last processed at 1000" })).details,
-        { status: "staged", writeApplied: false },
+        { status: "staged" },
       );
       const existing = (
         await tool.execute("find-before-add", {
@@ -5169,7 +5169,7 @@ void test("scheduled Personal Connections keeps its notification decision and st
         });
         pending.push(turn.pendingAutomationReply?.());
       } else {
-        assert.deepEqual(result.details, { status: "decided", notify: false, writeApplied: false });
+        assert.deepEqual(result.details, { status: "decided", notify: false });
         await readSource(topic.id);
       }
     },

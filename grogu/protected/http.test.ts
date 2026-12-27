@@ -688,13 +688,17 @@ void describe("SDK journal HTTP", () => {
           : [];
       }),
     );
-    const completedReceipt = /"status": "recorded"/u;
     assert.match(
       receipts.get("completeforeign") ?? "",
       /automationId is not a supported field\. Nothing was run\./u,
     );
-    assert.match(receipts.get("completefirst") ?? "", completedReceipt);
-    assert.match(receipts.get("completerepeat") ?? "", completedReceipt, "repeats are idempotent");
+    const completedReceipt = { status: "recorded", pausesAfterThisRun: true };
+    assert.deepEqual(JSON.parse(receipts.get("completefirst") ?? "null"), completedReceipt);
+    assert.deepEqual(
+      JSON.parse(receipts.get("completerepeat") ?? "null"),
+      completedReceipt,
+      "repeats are idempotent",
+    );
 
     const paused = await read(watched.id);
     assert.equal(paused.enabled, false);

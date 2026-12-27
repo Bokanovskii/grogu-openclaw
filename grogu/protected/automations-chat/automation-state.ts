@@ -106,10 +106,7 @@ export function createAutomationStateTool(
         );
       }
       context.assertInvocationCurrent();
-      return jsonResult({
-        status: state.save(update) ? "staged" : "unchanged",
-        writeApplied: false,
-      });
+      return jsonResult({ status: state.save(update) ? "staged" : "unchanged" });
     },
   };
 }

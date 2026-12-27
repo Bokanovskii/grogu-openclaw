@@ -28,7 +28,6 @@ void test("next_check accepts only a duration from the still-current protected t
   assert.deepEqual(result.details, {
     status: "proposed",
     proposedDelayMs: 90_000,
-    writeApplied: false,
   });
   turn.abort(new Error("turn revoked"));
   await assert.rejects(tool.execute("retained", { in: "5m" }), /turn revoked/);

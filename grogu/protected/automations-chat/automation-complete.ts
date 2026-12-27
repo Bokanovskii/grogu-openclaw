@@ -44,7 +44,7 @@ export function createAutomationCompleteTool(
         result.status === "recorded";
       return jsonResult(
         recorded
-          ? { status: "recorded", pausesAfterThisRun: true, writeApplied: false }
+          ? { status: "recorded", pausesAfterThisRun: true }
           : { status: "unavailable", writeApplied: false },
       );
     },

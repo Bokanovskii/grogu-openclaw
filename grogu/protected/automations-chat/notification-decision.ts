@@ -39,7 +39,6 @@ export function createNotificationDecisionTool(
       return jsonResult({
         status: "decided",
         notify: params.notify,
-        writeApplied: false,
         ...(next === "post" && {
           nextAction:
             'Call sessions_send with sessionKey="main" once per topic before writing the final report.',

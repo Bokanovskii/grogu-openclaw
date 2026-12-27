@@ -1,13 +1,18 @@
 import { constants, DatabaseSync } from "node:sqlite";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
-type Query = { filename: string; sql: string; maxBytes: number };
+type Query = {
+  filename: string;
+  sql: string;
+  maxBytes: number;
+  catalog: ReadonlyArray<readonly [string, string, string, readonly string[]]>;
+};
 const paging =
   "Result truncated. Aggregate, select fewer columns, or page with ORDER BY and LIMIT/OFFSET or a condition on the last row's key.";
 const oversized =
   "The first row does not fit. Select fewer columns or use substr() or json_extract() to narrow large values.";
 
-function encodeQuery({ filename, sql, maxBytes }: Query) {
+function encodeQuery({ filename, sql, maxBytes, catalog }: Query) {
   const errorResult = (message: string) => {
     const text = JSON.stringify({ error: message });
     return {
@@ -21,6 +26,13 @@ function encodeQuery({ filename, sql, maxBytes }: Query) {
     };
   };
   using db = new DatabaseSync(filename, { readOnly: true, allowExtension: false, defensive: true });
+  db.exec(
+    "CREATE TEMP TABLE telemetry_catalog (kind TEXT, name TEXT, description TEXT, fields_json TEXT)",
+  );
+  const describe = db.prepare("INSERT INTO telemetry_catalog VALUES (?, ?, ?, ?)");
+  for (const [kind, name, description, fields] of catalog) {
+    describe.run(kind, name, description, JSON.stringify(fields));
+  }
   db.setAuthorizer((action, _first, name) => {
     switch (action) {
       case constants.SQLITE_SELECT:

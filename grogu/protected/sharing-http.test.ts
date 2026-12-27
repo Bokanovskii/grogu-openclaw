@@ -53,7 +53,6 @@ import {
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { onInternalDiagnosticEvent } from "../../src/infra/diagnostic-events.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
-import { fileLogTransport } from "../../src/logging/logger-file-transport.js";
 import { AsyncWorkScope, runWithTrackedCancellation } from "../../src/shared/async-work-scope.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
@@ -61,15 +60,16 @@ import { runProtectedAutomationPersonalReadGrantForOwner } from "../../src/state
 import researchPlugin from "../plugins/research-topics/index.js";
 import { ResearchLedger } from "../plugins/research-topics/ledger.js";
 import { parseRequest, type ResearchPublication } from "../plugins/research-topics/schema.js";
+import { readAdminTelemetry } from "./admin-telemetry.js";
 import {
   addProtectedSubject,
   listProtectedAdmissions,
   removeProtectedAdmission,
 } from "./admission-store.js";
 import {
-  readProtectedApiResponses,
-  recordProtectedApiResponse,
-  recordProtectedClientFailure,
+  encodeProtectedClientFailure,
+  protectedApiFailure,
+  protectedAppFailure,
 } from "./api-response-outcomes.js";
 import {
   listProtectedMainPosts,
@@ -246,7 +246,6 @@ void test("saved file pages follow current chat access and open safe native rang
   assert.equal(range.headers.get("content-range"), "bytes 2-5/10");
   assert.equal(range.headers.get("content-security-policy"), "frame-ancestors 'none'");
   assert.equal(await range.text(), "2345");
-  await mkdir(path.join(stateDir, "logs"));
   const server = createProtectedServer(
     "https://alcove.example",
     app.fetch,
@@ -271,14 +270,15 @@ void test("saved file pages follow current chat access and open safe native rang
   assert.equal(denied.status, 404);
   assert.match(denied.headers.get("content-type") ?? "", /^text\/html/u);
   assert.match(await denied.text(), /<h1>Not found\.<\/h1>/u);
-  await fileLogTransport.flush();
-  const { groups } = await readProtectedApiResponses(stateDir, 0, Date.now());
-  assert.ok(
-    groups.some(
-      ({ route, reason, status }) =>
-        route === "/files/:file" && reason === "not_found" && status === 404,
-    ),
+  await server.flushFailureHandoff();
+  await app.ingestRequestFailures();
+  const telemetry = await readAdminTelemetry(
+    stateDir,
+    "SELECT route, reason, status, count FROM failures WHERE kind = 'http'",
+    AbortSignal.timeout(10_000),
   );
+  assert.equal(telemetry.failed, false, telemetry.text);
+  assert.deepEqual(JSON.parse(telemetry.text).rows, [["/files/:file", "not_found", 404, 1]]);
   for (const oldPath of [`${folder}demo.html`, `${folder}~${html.id}`, `${folder}%2Fdemo.html`]) {
     assert.equal((await open("owner", oldPath)).status, 404);
   }
@@ -9878,29 +9878,30 @@ void test("the reports grant returns only the member chat prefix they attached",
     403,
   );
   assert.equal(deniedPush.error.code, "owner_required");
-  await mkdir(path.join(stateDir, "logs"), { recursive: true });
-  recordProtectedApiResponse(
-    stateDir,
+  const httpFailure = protectedApiFailure(
     "/api/protected/v1/chats/synthetic-private-chat",
     "DELETE",
     500,
     "operation_failed",
     9,
   );
-  recordProtectedClientFailure(
-    stateDir,
-    Buffer.from(
-      JSON.stringify({
-        kind: "connection",
-        reason: "timeout",
-        error: "TimeoutError",
-        build: "dev",
-        method: "GET",
-        route: "/api/protected/v1/chats",
-      }),
-    ).toString("base64url"),
-  );
-  await fileLogTransport.flush();
+  const encoded = encodeProtectedClientFailure({
+    kind: "connection",
+    reason: "timeout",
+    error: "TimeoutError",
+    build: "dev",
+    method: "GET",
+    path: "/api/protected/v1/chats",
+  });
+  const appFailure = encoded && protectedAppFailure(encoded);
+  assert.ok(httpFailure && appFailure);
+  const { createProtectedTelemetryWriter } = await import("./telemetry-store.js");
+  const writer = createProtectedTelemetryWriter(stateDir);
+  try {
+    await writer.write({ traces: [], spans: [], events: [], failures: [httpFailure, appFailure] });
+  } finally {
+    await writer.close();
+  }
   const ownerHealth = await ok(
     await call("admin", "/admin/health", { headers: ownerStorageHeaders }),
   );

@@ -1,23 +1,27 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { appendFile, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { get } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { fileLogTransport } from "../../src/logging/logger-file-transport.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
+import { readAdminTelemetry } from "./admin-telemetry.js";
 import {
   encodeProtectedClientFailure,
   protectedApiFieldHeader,
   protectedApiReasonHeader,
   protectedApiResponseReason,
+  protectedApiTraceHeader,
   protectedClientFailureHeader,
-  readProtectedApiResponses,
 } from "./api-response-outcomes.js";
 import { createProtectedReleaseEntry } from "./release-entry.js";
 import { createProtectedServer } from "./server.js";
+import {
+  createProtectedTelemetryWriter,
+  hasProtectedTelemetryDatabase,
+} from "./telemetry-store.js";
 
 void test("the configured files host never dispatches the shell or API", async (t) => {
   const server = createProtectedServer(
@@ -55,11 +59,11 @@ void test("the configured files host never dispatches the shell or API", async (
   assert.equal(await request("/files/"), 200);
 });
 
-void test("API Health counts only final non-success responses without identifiers", async (t) => {
+void test("entry failures survive runtime downtime and are queryable without request content", async (t) => {
   const stateDir = await mkdtemp(join(tmpdir(), "alcove-api-outcomes-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
-  await mkdir(join(stateDir, "logs"));
   const origin = "https://alcove.example";
+  const traceId = "7f4e1f40-88d6-4d60-8d14-0e0ae54b0c25";
   const listen = async (server: ReturnType<typeof createProtectedServer>) => {
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -95,6 +99,7 @@ void test("API Health counts only final non-success responses without identifier
           headers: {
             [protectedApiReasonHeader]: "invalid_request",
             [protectedApiFieldHeader]: request.headers.get("x-test-field") ?? "",
+            [protectedApiTraceHeader]: traceId,
           },
         });
       }
@@ -123,9 +128,8 @@ void test("API Health counts only final non-success responses without identifier
     fetch,
     initialMaintenance: false,
   });
-  const entryUrl = await listen(
-    createProtectedServer(origin, front.fetch, undefined, "entry", stateDir),
-  );
+  const entry = createProtectedServer(origin, front.fetch, undefined, "entry", stateDir);
+  const entryUrl = await listen(entry);
 
   for (const [route, method, status] of [
     ["/api/protected/v1/chats/private-chat-id?secret=private-query", "DELETE", 500],
@@ -146,6 +150,7 @@ void test("API Health counts only final non-success responses without identifier
     });
     assert.equal(response.status, 400);
     assert.equal(response.headers.has(protectedApiFieldHeader), false);
+    assert.equal(response.headers.has(protectedApiTraceHeader), false);
     await response.body?.cancel();
   }
   const report = {
@@ -153,7 +158,7 @@ void test("API Health counts only final non-success responses without identifier
     path: "/api/protected/v1/chats/private-chat-id?secret=private-query",
     status: 200,
     schemaPath: "/chat/activity/3/details/private-key/reason",
-    error: "Expected union value \u2014 tool_reported_error",
+    error: "Expected union value \u2014 private-message",
     build: "f2bae188ea5a",
   };
   const streamReport = {
@@ -164,7 +169,7 @@ void test("API Health counts only final non-success responses without identifier
     path: "/api/protected/v1/chats/private-chat-id/turns",
     status: 200,
     schemaPath: "/text",
-    error: "delta event: must be string",
+    error: "DecodeError",
     build: "f2bae188ea5a",
     clientAt: 1_766_000_000_000,
     count: 3,
@@ -174,7 +179,8 @@ void test("API Health counts only final non-success responses without identifier
     id: "6c1d3e5f-2a3b-4c5d-9e6f-7a8b9c0d1e2f",
     kind: "crash",
     reason: "uncaught_error",
-    error: "TypeError",
+    error: "ChunkLoadError",
+    schemaPath: "/bundleManifest",
     build: "f2bae188ea5a",
   };
   const connectionReport = {
@@ -209,141 +215,104 @@ void test("API Health counts only final non-success responses without identifier
     assert.equal(response.headers.has(protectedClientFailureHeader), false);
     await response.body?.cancel();
   }
+  await entry.flushFailureHandoff();
   front.stop();
-  const refused = await fetch(`${entryUrl}/api/protected/v1/chats/another-private-id`, {
-    method: "DELETE",
+  runtime.closeAllConnections();
+  await new Promise<void>((resolve) => {
+    runtime.close(() => resolve());
   });
-  assert.equal(refused.status, 503);
-  assert.equal(refused.headers.has(protectedApiReasonHeader), false);
-  await refused.body?.cancel();
-  await fileLogTransport.flush();
-  assert.doesNotMatch(
-    await readFile(join(stateDir, "logs", "api-response-outcomes.log"), "utf8"),
-    /private-|secret/u,
-  );
-  assert.deepEqual(
-    (await readFile(join(stateDir, "logs", "api-response-outcomes.log"), "utf8"))
-      .split("\n")
-      .filter((line) => line.includes('"reason":"invalid_request"') && line.includes("/turns"))
-      .map((line) => (JSON.parse(line) as { field?: string }).field),
-    ["text", undefined],
-  );
-  // A row the #1774 recorder wrote before client failures had their own record.
-  await appendFile(
-    join(stateDir, "logs", "api-response-outcomes.log"),
-    `${JSON.stringify({ at: Date.now(), method: "GET", route: "/api/protected/v1/me", status: 200, schemaPath: "/name", error: "must be string", build: "dev", reason: "client_response_rejected", latencyMs: 0 })}\n`,
-  );
-  const result = await readProtectedApiResponses(stateDir, 0, Date.now());
-  assert.ok(result.oldestRecordedAt);
-  assert.equal(result.dropped, false);
-  const { groups, clientFailures } = result;
-  assert.ok(
-    groups.every(({ maxLatencyMs }) => Number.isSafeInteger(maxLatencyMs) && maxLatencyMs >= 0),
-  );
-  assert.deepEqual(
-    groups.map(({ maxLatencyMs: _latency, ...group }) => group),
-    [
-      {
+  await Promise.all(
+    Array.from({ length: 8 }, async () => {
+      const refused = await fetch(`${entryUrl}/api/protected/v1/chats/another-private-id`, {
         method: "DELETE",
-        route: "/api/protected/v1/chats/:chat",
-        status: 500,
-        reason: "operation_failed",
-        count: 1,
-      },
-      {
-        method: "GET",
-        route: "/api/protected/v1/me",
-        status: 304,
-        reason: "http_status",
-        count: 1,
-      },
-      {
-        method: "GET",
-        route: "/request-access/api/status",
-        status: 404,
-        reason: "not_found",
-        count: 1,
-      },
-      {
-        method: "POST",
-        route: "/api/protected/v1/chats/:chat/turns",
-        status: 400,
-        reason: "invalid_request",
-        count: 2,
-      },
-      {
-        method: "POST",
-        route: "/api/protected/v1/client-errors",
-        status: 400,
-        reason: "invalid_request",
-        count: 7,
-      },
-      {
-        method: "DELETE",
-        route: "/api/protected/v1/chats/:chat",
-        status: 503,
-        reason: "service_maintenance",
-        count: 1,
-      },
-    ],
-  );
-  assert.deepEqual(
-    clientFailures.map(({ lastAt, ...group }) => {
-      assert.ok(Number.isSafeInteger(lastAt));
-      return group;
+      });
+      assert.equal(refused.status, 503);
+      assert.equal(refused.headers.has(protectedApiReasonHeader), false);
+      await refused.body?.cancel();
     }),
+  );
+  await entry.flushFailureHandoff();
+  assert.equal(await hasProtectedTelemetryDatabase(stateDir), false);
+  const writer = createProtectedTelemetryWriter(stateDir);
+  try {
+    const now = Date.now();
+    await writer.write({
+      traces: [
+        {
+          trace_id: traceId,
+          request_id: null,
+          feature: "chat",
+          trigger: null,
+          started_at_ms: now,
+          ended_at_ms: now,
+          outcome: "refused",
+        },
+      ],
+      spans: [],
+      events: [],
+    });
+    await writer.ingestFailures();
+  } finally {
+    await writer.close();
+  }
+  const read = async (sql: string) => {
+    const reply = await readAdminTelemetry(stateDir, sql, AbortSignal.timeout(10_000));
+    assert.equal(reply.failed, false, reply.text);
+    return JSON.parse(reply.text).rows as unknown[][];
+  };
+  const recent = await read(`
+    SELECT kind, reason, SUM(count), COUNT(*) FROM failures
+    WHERE at_ms >= unixepoch('now', '-1 hour') * 1000
+    GROUP BY kind, reason ORDER BY kind, reason
+  `);
+  assert.deepEqual(recent, [
+    ["connection", "network_error", 1, 1],
+    ["crash", "uncaught_error", 1, 1],
+    ["http", "http_status", 1, 1],
+    ["http", "invalid_request", 9, 3],
+    ["http", "not_found", 1, 1],
+    ["http", "operation_failed", 1, 1],
+    ["http", "service_maintenance", 8, 1],
+    ["response", "schema_mismatch", 1, 1],
+    ["stream", "schema_mismatch", 3, 1],
+  ]);
+  assert.deepEqual(
+    await read(`
+    SELECT f.field, t.outcome FROM failures f JOIN traces t USING (trace_id)
+    ORDER BY f.field NULLS LAST
+  `),
     [
-      {
-        kind: "response",
-        reason: "schema_mismatch",
-        error: "Expected union value ? tool_reported_error",
-        method: "GET",
-        route: "/api/protected/v1/chats/:chat",
-        status: 200,
-        schemaPath: "/chat/activity/:n/details/:key/reason",
-        build: "f2bae188ea5a",
-        count: 1,
-      },
-      {
-        kind: "stream",
-        reason: "schema_mismatch",
-        error: "delta event: must be string",
-        method: "POST",
-        route: "/api/protected/v1/chats/:chat/turns",
-        status: 200,
-        schemaPath: "/text",
-        requestId: "8f0c2d4e-turn-request",
-        build: "f2bae188ea5a",
-        count: 3,
-      },
-      {
-        kind: "crash",
-        reason: "uncaught_error",
-        error: "TypeError",
-        build: "f2bae188ea5a",
-        count: 1,
-      },
-      {
-        kind: "connection",
-        reason: "network_error",
-        error: "TypeError",
-        method: "POST",
-        route: "/api/protected/v1/chats/:chat/turns",
-        build: "f2bae188ea5a",
-        count: 1,
-      },
-      {
-        kind: "response",
-        reason: "schema_mismatch",
-        error: "must be string",
-        method: "GET",
-        route: "/api/protected/v1/me",
-        status: 200,
-        schemaPath: "/name",
-        build: "dev",
-        count: 1,
-      },
+      ["text", "refused"],
+      [null, "refused"],
     ],
+  );
+  const failures = await read("SELECT kind, route, schema_path, error, request_id FROM failures");
+  assert.doesNotMatch(JSON.stringify(failures), /private-|secret/u);
+  assert.ok(
+    failures.some(
+      (row) =>
+        row.join(" ") ===
+        "response /api/protected/v1/chats/:chat /chat/activity/:n/details/:key/reason  ",
+    ),
+  );
+  assert.deepEqual(
+    failures.find((row) => row[0] === "crash"),
+    ["crash", null, crashReport.schemaPath, crashReport.error, null],
+  );
+  assert.ok(
+    failures.some(
+      (row) =>
+        row[0] === "stream" && row[3] === streamReport.error && row[4] === streamReport.requestId,
+    ),
+  );
+  assert.deepEqual(
+    await read(`
+      SELECT name FROM telemetry_catalog
+      WHERE (name = 'failures' AND instr(fields_json, '"count"') > 0)
+         OR (name = 'tool.call' AND instr(fields_json, '"outcome"') > 0)
+      ORDER BY name
+    `),
+    [["failures"], ["tool.call"]],
   );
 });
 

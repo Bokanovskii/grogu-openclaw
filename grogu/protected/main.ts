@@ -674,6 +674,20 @@ async function startProtectedRuntimeWithEntries({
     stateDir,
     behindReleaseEntry ? undefined : settings.filesOrigin,
   );
+  const ingestFailures = () =>
+    app.ingestRequestFailures().catch((error: unknown) => {
+      console.warn(
+        "[protected-telemetry] failure handoff could not be ingested:",
+        publicError(error).code,
+      );
+    });
+  let failureIngestTimer: NodeJS.Timeout | undefined;
+  const ingestFailureLoop = async () => {
+    await ingestFailures();
+    if (!runtimeLifetime.signal.aborted) {
+      failureIngestTimer = setTimeout(() => void ingestFailureLoop(), 5_000).unref();
+    }
+  };
   let seatsAeroLoginActive = false;
   const deploymentControl = await createProtectedDeploymentControl(
     path.join(path.dirname(configPath), "runtime-control.sock"),
@@ -767,6 +781,7 @@ async function startProtectedRuntimeWithEntries({
       return;
     }
     runtimeLifetime.abort();
+    clearTimeout(failureIngestTimer);
     listenerReady.resolve();
     startupTrace.close();
     stopKeyRefresh();
@@ -868,6 +883,7 @@ async function startProtectedRuntimeWithEntries({
       scheduler.record("listenerMs");
       startupTrace.mark("ready");
       listenerReady.resolve();
+      void ingestFailureLoop();
     },
   );
 }

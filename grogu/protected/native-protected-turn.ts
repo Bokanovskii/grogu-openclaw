@@ -1047,7 +1047,7 @@ export async function runNativeProtectedTurn(options: {
       name: adminTelemetryTool,
       label: "Read system telemetry",
       description:
-        "Run one read-only SQL query against Alcove telemetry. Load the system-admin skill for the schema and examples.",
+        "Run one read-only SQL query against Alcove telemetry. Query telemetry_catalog for current tables, fields, and event types.",
       parameters,
       async execute(_id, args, signal) {
         if (!Value.Check(parameters, args)) {

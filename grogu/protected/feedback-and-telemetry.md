@@ -195,7 +195,8 @@ The overview reads the last 24 hours of traces from `telemetry.sqlite`.
 Set `from` and `to` in Unix milliseconds for a window of up to seven days.
 The start is included and the end is excluded. `historyStartsAtMs` marks
 the oldest retained run, not a promise of complete coverage.
-`apiResponses` keeps the separate API outcome log and its existing time filter.
+`apiResponses` summarizes HTTP and app failures from the same SQLite snapshot.
+Its counts include coalesced occurrences, not just rows.
 `sparkyHealth` reflects current inference health, not the time window.
 
 Use `/admin/health/breakdown?modelKey=` or `?area=` for hourly counts and
@@ -296,6 +297,18 @@ until delivery finishes or is canceled. Detailed Usage reads apply the marker
 at query time; they are not a drain for an existing-chat privacy transition.
 
 ### Member telemetry access
+
+The System telemetry tool `admin_telemetry_sql` exposes a read-only
+`telemetry_catalog`: query it for table, column, and event fact names. To see
+what HTTP and app failures happened in the last hour and why:
+
+```sql
+SELECT kind, reason, SUM(count) AS occurrences
+FROM failures
+WHERE at_ms >= unixepoch('now', '-1 hour') * 1000
+GROUP BY kind, reason
+ORDER BY occurrences DESC;
+```
 
 In **System admin → People**, the owner can give an approved member access to
 the `system-admin` skill and its read-only SQL tool. The grant is off by

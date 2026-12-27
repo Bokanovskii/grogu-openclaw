@@ -1,19 +1,15 @@
-import { constants } from "node:fs";
-import { open } from "node:fs/promises";
-import path from "node:path";
-import { readFileWindowFully } from "@openclaw/fs-safe/advanced";
+import { randomUUID } from "node:crypto";
 import { safeParseJson } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { fileLogTransport } from "../../src/logging/logger-file-transport.js";
+import { z } from "zod";
 
 export const protectedApiReasonHeader = "x-alcove-private-api-reason";
 /** The server-named request field behind an invalid_request rejection; never a client-supplied key or value. */
 export const protectedApiFieldHeader = "x-alcove-private-api-field";
 const requestFieldName = /^[A-Za-z][A-Za-z0-9_]{0,39}$/u;
-/** Runtime-to-entry handoff so the single outcome-log writer records client failures. The name predates crash and stream records; host and guest release separately, so it stays. */
+/** Private runtime-to-entry response metadata, stripped at the public listener. */
 export const protectedClientFailureHeader = "x-alcove-private-client-rejection";
-// Rows written by the #1774 recorder before client failures had their own record.
-const legacyClientRejectionReason = "client_response_rejected";
+export const protectedApiTraceHeader = "x-alcove-private-api-trace";
 const protectedBase = "/api/protected/v1";
 const accessBase = "/request-access/api";
 const methods = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
@@ -62,6 +58,7 @@ const reasons = new Set([
   "edit_limit",
   "file_too_large",
   "forbidden",
+  "how_to_check_version_not_found",
   "icon_too_large",
   "icon_unsupported_type",
   "interrupted",
@@ -123,9 +120,12 @@ const reasons = new Set([
   "policy_busy",
   "policy_in_progress",
   "policy_not_retryable",
+  "post_conflict",
   "post_connector_source_required",
   "post_destination_unavailable",
+  "post_isolated_destination",
   "post_main_reference_required",
+  "post_self",
   "post_source_unavailable",
   "post_topic_context_changed",
   "post_topic_context_unavailable",
@@ -188,8 +188,10 @@ const reasons = new Set([
   "storage_unavailable",
   "thinking_unavailable",
   "topic_changed",
+  "topic_checker_unavailable",
   "topic_closed",
   "topic_history_unavailable",
+  "topic_link_conflict",
   "topic_unavailable",
   "travel_oauth_connected",
   "travel_oauth_failed",
@@ -431,11 +433,10 @@ const isClientFailureKind = (value: unknown): value is ClientFailureKind =>
 const buildPattern = /^(?:[0-9a-f]{7,40}|dev)$/u;
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const requestIdPattern = /^[A-Za-z0-9_-]{8,64}$/u;
-// Crash and connection errors carry only the error class name, never its message.
 const errorClassPattern = /^[A-Z][A-Za-z]{0,39}$/u;
 const schemaSegment = /^[a-z][A-Za-z]{0,39}$/u;
 
-// Instance paths may carry record keys or array positions; keep only schema field names.
+// Preserve schema-shaped segments and template array positions and other keys.
 function schemaPathTemplate(value: string) {
   const segments = value.split("/").slice(1, 13);
   return segments.length === 0
@@ -522,19 +523,63 @@ export function encodeProtectedClientFailure(input: unknown) {
   return failure && Buffer.from(JSON.stringify(failure)).toString("base64url");
 }
 
-const logName = "api-response-outcomes.log";
-const maxLogBytes = 512 * 1024;
-const outcomeLog = (stateDir: string) => path.join(stateDir, "logs", logName);
+const allowed = (values: ReadonlySet<string>) => z.string().refine((value) => values.has(value));
+const statusCode = z.int().min(100).max(599);
+const failureIdentity = {
+  failure_id: z.string().regex(idPattern),
+  at_ms: z.int().nonnegative(),
+  trace_id: z.string().regex(idPattern).nullable(),
+  count: z.int().positive(),
+};
+export const protectedFailure = z.discriminatedUnion("kind", [
+  z.strictObject({
+    ...failureIdentity,
+    kind: z.literal("http"),
+    route: allowed(safeRoutes),
+    method: allowed(new Set([...methods, "OTHER"])),
+    status: statusCode.refine(isNonSuccessStatus),
+    reason: z.union([z.literal("http_status"), allowed(reasons)]),
+    field: z.string().regex(requestFieldName).nullable(),
+    latency_ms: z.int().nonnegative(),
+  }),
+  z
+    .strictObject({
+      ...failureIdentity,
+      kind: z.enum(["crash", "connection", "response", "stream"]),
+      reason: z.string(),
+      error: z.string().regex(errorClassPattern).nullable(),
+      route: allowed(safeRoutes).nullable(),
+      method: allowed(methods).nullable(),
+      status: statusCode.nullable(),
+      schema_path: z
+        .string()
+        .refine((value) => schemaPathTemplate(value) === value)
+        .nullable(),
+      request_id: z.string().regex(requestIdPattern).nullable(),
+      build: z.string().regex(buildPattern),
+    })
+    .refine(
+      ({ kind, reason, error, method, route, status, count, trace_id }) =>
+        clientFailureReasons[kind].has(reason) &&
+        count <= 10_000 &&
+        trace_id === null &&
+        (kind === "crash" ? !method && !route : Boolean(method && route)) &&
+        (kind === "crash" || kind === "connection"
+          ? status === null && error !== null
+          : status !== null),
+    ),
+]);
+export type ProtectedFailure = z.infer<typeof protectedFailure>;
 
-export function recordProtectedApiResponse(
-  stateDir: string,
+export function protectedApiFailure(
   pathname: string,
   method: string | undefined,
   status: number,
   reason: string | null | undefined,
   elapsed: number,
   field?: string,
-) {
+  traceId?: string,
+): ProtectedFailure | undefined {
   if (!isNonSuccessStatus(status)) {
     return;
   }
@@ -542,168 +587,41 @@ export function recordProtectedApiResponse(
   if (!route) {
     return;
   }
-  fileLogTransport.enqueue({
-    file: outcomeLog(stateDir),
-    hostname: "grogu",
-    maxFileBytes: maxLogBytes,
-    payload: `${JSON.stringify({
-      at: Date.now(),
-      method: method && methods.has(method) ? method : "OTHER",
-      route,
-      status,
-      reason: protectedApiResponseReason(reason) ?? "http_status",
-      ...(field && requestFieldName.test(field) && { field }),
-      latencyMs: Math.max(0, Math.round(elapsed)),
-    })}\n`,
-  });
+  return {
+    failure_id: randomUUID(),
+    at_ms: Date.now(),
+    trace_id: traceId && idPattern.test(traceId) ? traceId : null,
+    count: 1,
+    kind: "http",
+    method: method && methods.has(method) ? method : "OTHER",
+    route,
+    status,
+    reason: protectedApiResponseReason(reason) ?? "http_status",
+    field: field && requestFieldName.test(field) ? field : null,
+    latency_ms: Math.max(0, Math.round(elapsed)),
+  };
 }
 
-const storedClientFailure = (row: Record<string, unknown>) =>
-  clientFailure({ ...row, path: row.route });
-
-export function recordProtectedClientFailure(stateDir: string, encoded: string) {
+export function protectedAppFailure(encoded: string): ProtectedFailure | undefined {
   const value = safeParseJson(Buffer.from(encoded, "base64url").toString("utf8"));
-  const failure = isRecord(value) ? storedClientFailure(value) : undefined;
-  if (!failure) {
+  if (!isRecord(value)) {
     return;
   }
-  fileLogTransport.enqueue({
-    file: outcomeLog(stateDir),
-    hostname: "grogu",
-    maxFileBytes: maxLogBytes,
-    payload: `${JSON.stringify({ at: Date.now(), source: "client", ...failure })}\n`,
+  const parsed = protectedFailure.safeParse({
+    failure_id: value.id ?? randomUUID(),
+    at_ms: Date.now(),
+    trace_id: null,
+    kind: value.kind,
+    reason: value.reason,
+    error:
+      typeof value.error === "string" && errorClassPattern.test(value.error) ? value.error : null,
+    route: value.route ?? null,
+    method: value.method ?? null,
+    status: value.status ?? null,
+    schema_path: typeof value.schemaPath === "string" ? schemaPathTemplate(value.schemaPath) : null,
+    request_id: value.requestId ?? null,
+    build: value.build,
+    count: value.count,
   });
-}
-
-export async function readProtectedApiResponses(stateDir: string, from: number, to: number) {
-  const file = await open(
-    outcomeLog(stateDir),
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  ).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") {
-      throw error;
-    }
-  });
-  const groups = new Map<
-    string,
-    {
-      method: string;
-      route: string;
-      status: number;
-      reason: string;
-      count: number;
-      maxLatencyMs: number;
-    }
-  >();
-  const clientFailures = new Map<
-    string,
-    Omit<ClientFailure, "id" | "clientAt"> & { lastAt: number }
-  >();
-  const clientIds = new Set<string>();
-  let oldestRecordedAt: number | null = null;
-  let dropped = false;
-  if (file) {
-    try {
-      const info = await file.stat();
-      if (!info.isFile() || info.nlink !== 1) {
-        throw new Error("The API outcome log is not a regular file.");
-      }
-      const size = Math.min(info.size, maxLogBytes);
-      const bytes = Buffer.alloc(size);
-      const bytesRead = await readFileWindowFully(file, bytes, info.size - size);
-      dropped = bytesRead !== size;
-      const lines = bytes.subarray(0, bytesRead).toString("utf8").split("\n");
-      if (info.size > size) {
-        lines.shift();
-        dropped = true;
-      }
-      lines.pop();
-      for (const line of lines) {
-        const row = safeParseJson(line);
-        if (!isRecord(row)) {
-          dropped = true;
-          continue;
-        }
-        const { at, latencyMs, method, route, status, reason, source } = row;
-        if (typeof at !== "number" || !Number.isSafeInteger(at)) {
-          dropped = true;
-          continue;
-        }
-        if (source === "client" || reason === legacyClientRejectionReason) {
-          const failure = storedClientFailure(
-            source === "client" ? row : { ...row, reason: undefined },
-          );
-          if (!failure) {
-            dropped = true;
-            continue;
-          }
-          oldestRecordedAt = Math.min(oldestRecordedAt ?? at, at);
-          // A client resends a queued record whose 204 it missed; the first accepted copy counts.
-          if (at < from || at > to || (failure.id && clientIds.has(failure.id))) {
-            continue;
-          }
-          if (failure.id) {
-            clientIds.add(failure.id);
-          }
-          const { id: _id, clientAt: _clientAt, count, ...fields } = failure;
-          const key = JSON.stringify([
-            fields.kind,
-            fields.reason,
-            fields.method,
-            fields.route,
-            fields.status,
-            fields.schemaPath,
-          ]);
-          const group = clientFailures.get(key);
-          const requestId = fields.requestId ?? group?.requestId;
-          clientFailures.set(key, {
-            ...fields,
-            ...(requestId !== undefined && { requestId }),
-            count: (group?.count ?? 0) + count,
-            lastAt: Math.max(group?.lastAt ?? at, at),
-          });
-          continue;
-        }
-        if (
-          typeof latencyMs !== "number" ||
-          !Number.isSafeInteger(latencyMs) ||
-          latencyMs < 0 ||
-          typeof method !== "string" ||
-          (method !== "OTHER" && !methods.has(method)) ||
-          typeof route !== "string" ||
-          !safeRoutes.has(route) ||
-          !isNonSuccessStatus(status) ||
-          typeof reason !== "string" ||
-          (reason !== "http_status" && !reasons.has(reason))
-        ) {
-          dropped = true;
-          continue;
-        }
-        oldestRecordedAt = Math.min(oldestRecordedAt ?? at, at);
-        if (at < from || at > to) {
-          continue;
-        }
-        const key = JSON.stringify([method, route, status, reason]);
-        const group = groups.get(key) ?? {
-          method,
-          route,
-          status,
-          reason,
-          count: 0,
-          maxLatencyMs: 0,
-        };
-        group.count += 1;
-        group.maxLatencyMs = Math.max(group.maxLatencyMs, latencyMs);
-        groups.set(key, group);
-      }
-    } finally {
-      await file.close();
-    }
-  }
-  return {
-    oldestRecordedAt,
-    dropped,
-    groups: [...groups.values()],
-    clientFailures: [...clientFailures.values()],
-  };
+  return parsed.data?.kind === "http" ? undefined : parsed.data;
 }

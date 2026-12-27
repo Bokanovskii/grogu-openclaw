@@ -180,12 +180,11 @@ before probing through it; a backend-only release does not add the entry mark.
 The Health summary includes `apiResponses` for non-2xx app API replies. The
 public entry records forwarded replies once and records its own refusals.
 An installation without an entry records at its public runtime socket.
-The rotating host log stores only the time, method, route template, status,
-reason code, and time to response headers. Unknown routes, methods, and reasons
-use fixed labels. Health groups rows by method, route, status, and reason.
-Counts cover only the requested window in the current log. `oldestRecordedAt`
-names its first retained event. A missing log or any earlier period is not
-evidence of zero failures. Cloudflare edge responses do not reach this log.
+The [telemetry database](telemetry-storage.md) stores the time, method, route
+template, status, reason code, and time to response headers. Unknown routes,
+methods, and reasons use fixed labels. Health groups rows by method, route,
+status, and reason. `oldestRecordedAt` marks the first retained failure, not
+the start of complete coverage. Cloudflare edge replies never reach the listener.
 Exact run lookups do not include these counts.
 
 An operator can run `turn-timings REQUEST_ID` to read the restricted

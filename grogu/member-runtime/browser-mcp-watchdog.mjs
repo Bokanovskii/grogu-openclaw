@@ -15,27 +15,27 @@ import catalog from "./browser-tool-catalog.json" with { type: "json" };
 
 export const pageProbeAfterMs = 15_000;
 const pageAnswerMs = 3_000;
+const navigationAnswerMs = 6_000;
 export const serverAnswerMs = 20_000;
+const startupAnswerMs = 60_000;
 // Playwright closes the browser without a deadline, and a wedged Chromium blocks it while
 // the server still answers pings. Stopping the server tree closes the browser too.
 export const closeAnswerMs = 10_000;
 const probePrefix = "alcove-page-probe-";
 const pingPrefix = "alcove-server-ping-";
-// Navigation has its own Playwright deadline; tab listing and closing never touch the renderer.
-const unwatchedTools = new Set([
-  "browser_navigate",
-  "browser_navigate_back",
-  "browser_tabs",
-  "browser_close",
-]);
-export const pageProbeCode = `async (page) => {
+const navigationTools = new Set(["browser_navigate", "browser_navigate_back"]);
+const unwatchedTools = new Set(["browser_tabs", "browser_close"]);
+const probeCode = (answerMs) => `async (page) => {
   const alive = await Promise.race([
     page.evaluate(() => 1).then(() => true, () => true),
-    new Promise((resolve) => setTimeout(() => resolve(false), ${pageAnswerMs})),
+    new Promise((resolve) => setTimeout(() => resolve(false), ${answerMs})),
   ]);
   if (!alive) await page.close({ runBeforeUnload: false });
   return alive;
 }`;
+export const pageProbeCode = probeCode(pageAnswerMs);
+// A healthy navigation can spend several seconds running synchronous page scripts.
+const navigationProbeCode = probeCode(navigationAnswerMs);
 
 export function unresponsivePageText(detectedAfterMs) {
   const seconds = Math.round(detectedAfterMs / 1000);
@@ -146,6 +146,7 @@ export function createPageWatchdog({
     clearTimeout(timer);
     timer = undefined;
     clearTimeout(pingTimer);
+    clearTimeout(probe?.deadline);
     const held = probe?.held;
     probe = undefined;
     const stuck = [...pending];
@@ -192,18 +193,35 @@ export function createPageWatchdog({
       arm();
       return;
     }
-    probe = { id: `${probePrefix}${++probes}`, calls: due.map(([id]) => id), held: new Map() };
+    const calls = due.map(([id]) => id);
+    const deadline =
+      restart &&
+      setTimeout(() => {
+        // Playwright still reads page titles after the probe script returns.
+        if (probe.held.size || calls.some((id) => watched.has(id))) {
+          restartServer();
+        } else {
+          probe = undefined;
+          arm();
+        }
+      }, serverAnswerMs);
+    deadline?.unref?.();
+    probe = { id: `${probePrefix}${++probes}`, calls, held: new Map(), deadline };
+    const code = due.some(([, { name }]) => navigationTools.has(name))
+      ? navigationProbeCode
+      : pageProbeCode;
     toServer(
       JSON.stringify({
         jsonrpc: "2.0",
         id: probe.id,
         method: "tools/call",
-        params: { name: "browser_run_code_unsafe", arguments: { code: pageProbeCode } },
+        params: { name: "browser_run_code_unsafe", arguments: { code } },
       }),
     );
   };
   const settleProbe = (message) => {
-    const { calls, held } = probe;
+    const { calls, held, deadline } = probe;
+    clearTimeout(deadline);
     probe = undefined;
     if (probeAnswer(message) === false) {
       for (const id of calls) {
@@ -217,8 +235,8 @@ export function createPageWatchdog({
         recovered.delete(id);
       }
     } else {
-      for (const { reply } of held.values()) {
-        toClient(JSON.stringify(reply));
+      for (const { reply, recovery } of held.values()) {
+        toClient(JSON.stringify(recovery ?? reply));
       }
       // A responsive page keeps running; only an unresponsive page ends a call.
       for (const id of calls) {
@@ -275,7 +293,7 @@ export function createPageWatchdog({
         typeof name === "string" &&
         !unwatchedTools.has(name)
       ) {
-        watched.set(message.id, { started: now() });
+        watched.set(message.id, { started: now(), name });
         arm();
       }
       toServer(line);
@@ -291,6 +309,7 @@ export function createPageWatchdog({
       }
       const request =
         message?.id !== undefined && message.method === undefined && pending.get(message.id);
+      let recovery;
       if (request) {
         pending.delete(message.id);
         clearTimeout(closing.get(message.id));
@@ -313,15 +332,13 @@ export function createPageWatchdog({
           return;
         }
         if (request.method === "tools/call" && request.name === "browser_navigate") {
-          const recovery = navigationRecoveryReply(message);
-          if (recovery) {
-            toClient(JSON.stringify(recovery));
-            return;
-          }
+          recovery = navigationRecoveryReply(message);
         }
       }
-      if (probe && message?.id === probe.id) {
-        settleProbe(message);
+      if (typeof message?.id === "string" && message.id.startsWith(probePrefix)) {
+        if (message.id === probe?.id) {
+          settleProbe(message);
+        }
         return;
       }
       const call = message?.id === undefined ? undefined : watched.get(message.id);
@@ -329,7 +346,11 @@ export function createPageWatchdog({
         watched.delete(message.id);
         // Closing the page rejects the stuck call before the probe itself answers.
         if (probe?.calls.includes(message.id) && message.result?.isError) {
-          probe.held.set(message.id, { reply: message, detectedAfterMs: now() - call.started });
+          probe.held.set(message.id, {
+            reply: message,
+            recovery,
+            detectedAfterMs: now() - call.started,
+          });
           return;
         }
         const detectedAfterMs = recovered.get(message.id);
@@ -340,7 +361,7 @@ export function createPageWatchdog({
           return;
         }
       }
-      toClient(line);
+      toClient(recovery ? JSON.stringify(recovery) : line);
     },
     failPending,
     close() {
@@ -348,6 +369,7 @@ export function createPageWatchdog({
       clearTimeout(timer);
       clearTimeout(pingTimer);
       clearTimeout(ping?.deadline);
+      clearTimeout(probe?.deadline);
     },
   };
 }
@@ -449,15 +471,17 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
     current.watchdog.fromClient(line);
   };
   const start = () => {
+    const started = performance.now();
     const child = spawn(command, args, {
       cwd: workingDirectory,
       env: { PATH: process.env.PATH, ...env },
       detached: true,
       stdio: ["pipe", "pipe", "inherit"],
     });
-    const state = { child, ready: false, activeId: undefined, cancelled: false };
+    const state = { ready: false, activeId: undefined, cancelled: false };
     backend = state;
     const retire = () => {
+      clearTimeout(startupTimer);
       backend = undefined;
       if (child.pid) {
         killServerTree(child);
@@ -535,6 +559,7 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
             `Playwright could not initialize: ${error?.message ?? text ?? "No result returned."}`,
           );
         } else {
+          clearTimeout(startupTimer);
           state.ready = true;
           pump();
         }
@@ -546,8 +571,18 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
         }
       },
     });
+    // The MCP server can answer pings while Chromium is still trying to start.
+    const startupTimer = setTimeout(
+      () => fail(restartedServerText(performance.now() - started)),
+      startupAnswerMs,
+    );
+    startupTimer.unref?.();
     state.watchdog = watchdog;
     state.fail = fail;
+    state.stop = () => {
+      watchdog.close();
+      retire();
+    };
     child.on("error", (error) => fail(`Playwright could not start: ${error.message}`));
     child.on("close", (code, signal) =>
       fail(`Playwright exited before answering (${signal ?? `exit ${code}`}).`),
@@ -568,12 +603,7 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
     requests.clear();
     progress.clear();
     cancelledBeforeCall.clear();
-    const current = backend;
-    backend = undefined;
-    current?.watchdog.close();
-    if (current?.child.pid) {
-      killServerTree(current.child);
-    }
+    backend?.stop();
   };
   // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes callback properties, not EventTarget.
   transport.onmessage = (request) => {

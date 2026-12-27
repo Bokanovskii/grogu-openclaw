@@ -110,12 +110,25 @@ test("a slow but responsive page keeps running without a cap", (t) => {
   watchdog.close();
 });
 
-test("navigation keeps its own deadline and is never probed", (t) => {
+test("a hung navigation closes the page and gives the next navigation a clean start", (t) => {
   t.after(() => mock.timers.reset());
-  const { watchdog, toServer, advance, call } = harness();
+  const { watchdog, toServer, toClient, advance, call, reply, probeResult } = harness();
   call(1, "browser_navigate");
-  advance(pageProbeAfterMs * 4);
-  assert.equal(toServer.length, 1);
+  advance(pageProbeAfterMs);
+  const probe = toServer[1];
+  assert.equal(probe?.params.name, "browser_run_code_unsafe");
+  advance(6_000);
+  reply(1, {
+    isError: true,
+    content: [{ type: "text", text: "### Error\nTarget page, context or browser has been closed" }],
+  });
+  reply(probe.id, probeResult(false));
+  assert.match(toClient[0].result.content[0].text, /The page stopped responding/u);
+
+  call(2, "browser_navigate");
+  const recovered = { content: [{ type: "text", text: "### Page\n- Page Title: Recovery" }] };
+  reply(2, recovered);
+  assert.deepEqual(toClient[1], { jsonrpc: "2.0", id: 2, result: recovered });
   watchdog.close();
 });
 
@@ -143,14 +156,41 @@ test("a navigation that times out waiting for DOMContentLoaded directs the model
   watchdog.close();
 });
 
+test("a lost page probe preserves the navigation error and restarts the browser", (t) => {
+  t.after(() => mock.timers.reset());
+  let restarts = 0;
+  const { watchdog, toServer, toClient, advance, call, reply } = harness(() => (restarts += 1));
+  call(1, "browser_navigate");
+  advance(pageProbeAfterMs);
+  const ping = toServer.find(({ method }) => method === "ping");
+  reply(ping.id, {});
+  const timeout = {
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: '### Error\nTimeoutError: browserBackend.callTool: Timeout 60000ms exceeded.\nCall log:\n  - navigating to "https://example.test/", waiting until "domcontentloaded"\n',
+      },
+    ],
+  };
+  reply(1, timeout);
+  advance(serverAnswerMs);
+  assert.equal(restarts, 1);
+  assert.deepEqual(
+    toClient,
+    [{ jsonrpc: "2.0", id: 1, result: timeout }],
+    "Do not suggest a snapshot of a page that no longer exists.",
+  );
+  watchdog.close();
+});
+
 test("a server that stops answering is retired and its stuck calls fail", (t) => {
   t.after(() => mock.timers.reset());
   let restarts = 0;
   const { watchdog, toServer, toClient, advance, call } = harness(() => (restarts += 1));
   call(4, "browser_navigate");
   advance(pageProbeAfterMs);
-  const ping = toServer.at(-1);
-  assert.equal(ping.method, "ping");
+  assert.ok(toServer.some(({ method }) => method === "ping"));
   advance(serverAnswerMs - 1);
   assert.equal(restarts, 0, "The server still has time to answer.");
   toClient.length = 0;
@@ -227,23 +267,92 @@ test("a close that answers in time keeps the server", (t) => {
 test("a slow page on a responsive server keeps loading without a cap", (t) => {
   t.after(() => mock.timers.reset());
   let restarts = 0;
-  const { watchdog, toServer, toClient, advance, call, reply } = harness(() => (restarts += 1));
-  call(1, "browser_navigate");
-  for (let round = 1; round <= 6; round += 1) {
+  const { watchdog, toServer, toClient, advance, call, reply, probeResult } = harness(
+    () => (restarts += 1),
+  );
+  call(1, "browser_navigate_back");
+  for (let round = 0; round < 5; round += 1) {
+    const sent = toServer.length;
     advance(pageProbeAfterMs);
-    const ping = toServer.at(-1);
-    assert.equal(ping.id, `alcove-server-ping-${round}`);
-    advance(serverAnswerMs - 1);
+    const packets = toServer.slice(sent);
+    const probe = packets.find(({ params }) => params?.name === "browser_run_code_unsafe");
+    const ping = packets.find(({ method }) => method === "ping");
+    assert.ok(probe && ping);
+    reply(probe.id, probeResult(true));
     reply(ping.id, {});
   }
   const done = { content: [{ type: "text", text: "### Page" }] };
   reply(1, done);
   assert.equal(restarts, 0);
   assert.deepEqual(toClient, [{ jsonrpc: "2.0", id: 1, result: done }]);
+  const sent = toServer.length;
   advance(pageProbeAfterMs * 4);
-  assert.equal(toServer.length, 7, "An idle server is not pinged.");
+  assert.equal(toServer.length, sent, "An idle browser is not probed.");
   watchdog.close();
 });
+
+test(
+  "a stalled browser startup fails explicitly and the next action starts a fresh browser",
+  { timeout: 5000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const startup = Promise.withResolvers();
+    let launches = 0;
+    const gate = createServer((_req, res) => {
+      if (++launches === 1) {
+        startup.resolve();
+      } else {
+        res.end();
+      }
+    }).listen(0, "127.0.0.1");
+    t.after(() => {
+      gate.closeAllConnections();
+      gate.close();
+    });
+    await once(gate, "listening");
+    const proxy = await openBrowserEndpoint({
+      command: process.execPath,
+      args: [
+        "-e",
+        `const { createInterface } = require("node:readline");
+       const send = (id, result) => console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+       createInterface({ input: process.stdin }).on("line", async (line) => {
+         const { id, method, params } = JSON.parse(line);
+         if (method === "initialize" || method === "ping") send(id, {});
+         if (method !== "tools/call") return;
+         if (params.name === "browser_wait_for") {
+           await fetch(${JSON.stringify(`http://127.0.0.1:${gate.address().port}`)});
+           send(id, { isError: true, content: [{ type: "text", text: "Either time, text or textGone must be provided" }] });
+         } else {
+           send(id, { content: [{ type: "text", text: params.arguments.url }] });
+         }
+       });`,
+      ],
+    });
+    t.after(() => proxy.close());
+    const client = new mcp.Client({ name: "fixture", version: "1" });
+    t.after(() => client.close());
+    await client.connect(
+      new mcp.StreamableHTTPClientTransport(new URL(proxy.config.url), {
+        requestInit: { headers: proxy.config.headers },
+      }),
+    );
+    const call = (url) =>
+      client.callTool({ name: "browser_navigate", arguments: { url } }, undefined, {
+        timeout: 180_000,
+      });
+    const first = call("https://example.test/first");
+    await startup.promise;
+    t.mock.timers.tick(60_000);
+    const failure = await first;
+    assert.equal(failure.isError, true);
+    assert.match(failure.content[0].text, /The browser stopped responding/u);
+    assert.equal(launches, 1, "The failed action must not be replayed.");
+    const next = await call("https://example.test/next");
+    assert.equal(next.content[0].text, "https://example.test/next");
+    assert.equal(launches, 2);
+  },
+);
 
 test("the browser relay gives parallel navigations their own page results in arrival order", async (t) => {
   let started = Promise.withResolvers();

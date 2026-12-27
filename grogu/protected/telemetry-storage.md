@@ -56,6 +56,12 @@ outcome logs are not imported. Deploy the updated entry and runtime together.
 After migration, fix forward: version 1 runtimes cannot use a version 2
 telemetry database.
 
+Failed `model.request` attempt summaries can include
+`sparky_continuation_blocked`, the bounded gate that prevented recovery from
+the Sparky journal. If the host already selected a continuation model, its
+failed attempt records the gate under the same trace as the Sparky attempt.
+Install a runtime that accepts the new receipt before updating the guest.
+
 When changing telemetry, update its contract and `telemetry_catalog` coverage
 in the same change. Describe new event types at their schema and keep SQL table
 columns discoverable. The store contract test verifies catalog coverage.

@@ -30,6 +30,7 @@ import {
 import {
   nativeCompactionCounts,
   nativeWorkerFailureCodesSchema,
+  sparkyContinuationBlockSchema,
   type NativeWorkerFailureCodes,
 } from "./member-worker-contract.js";
 import {
@@ -431,6 +432,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
         .enum(["attempt_summary", "guest_model_call", "host_sparky_stream_error"])
         .optional(),
       wire_link: z.literal("unavailable").optional(),
+      sparky_continuation_blocked: z.enum(sparkyContinuationBlockSchema.enum).optional(),
       failure_kind: z.enum(["api", "transport", "unreported"]).optional(),
       termination: z.literal(sparkyStreamProviderError).optional(),
       provider_error_code: z.string().regex(sparkyProviderErrorCodePattern).optional(),

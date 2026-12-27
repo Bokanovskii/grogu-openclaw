@@ -55,6 +55,7 @@ export type ModelRequestTraceLink = Pick<
   | "attempt_id"
   | "observation"
   | "wire_link"
+  | "sparky_continuation_blocked"
   | "failure_kind"
   | "termination"
   | "provider_error_code"

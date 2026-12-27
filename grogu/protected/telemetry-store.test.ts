@@ -138,6 +138,19 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
       },
       toolReceipt,
       modelReceipt,
+      {
+        ...modelReceipt,
+        event_id: "blocked-continuation",
+        http_status: 502,
+        facts: {
+          ...modelReceipt.facts,
+          observation: "attempt_summary",
+          failure_kind: undefined,
+          termination: undefined,
+          provider_error_code: undefined,
+          sparky_continuation_blocked: "sdk_busy",
+        },
+      },
       event,
       workspaceFailure,
     ],
@@ -244,13 +257,21 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
         )
         .all(trace.trace_id)
         .map(({ event_id }) => event_id),
-      ["valid-model-receipt", "valid-tool-receipt"],
+      ["blocked-continuation", "valid-model-receipt", "valid-tool-receipt"],
     );
     const savedModel = reader
       .prepare("SELECT http_status, facts_json FROM events WHERE event_id = ?")
       .get(modelReceipt.event_id);
     assert.equal(savedModel?.http_status, 200);
     assert.deepEqual(JSON.parse(String(savedModel?.facts_json)), modelReceipt.facts);
+    assert.equal(
+      reader
+        .prepare(
+          "SELECT json_extract(facts_json, '$.sparky_continuation_blocked') AS gate FROM events WHERE event_id = 'blocked-continuation'",
+        )
+        .get()?.gate,
+      "sdk_busy",
+    );
     const savedWorkspaceFailure = reader
       .prepare("SELECT reason, facts_json FROM events WHERE event_id = ?")
       .get(workspaceFailure.event_id);

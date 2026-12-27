@@ -838,21 +838,28 @@ async function sendTurn(
       ((failure.reason === "http_error" && failure.status === 400) ||
         (failure.reason === "sdk_error" && failure.status === null)) &&
       failure.cause?.data?.providerErrorCode === "invalid_request_error";
-    if (
-      recoverSparkyTurn &&
-      failure instanceof NativeCopilotRequestFailure &&
-      (["timeout", "stall", "stream_disconnected"].includes(failure.reason) ||
-        invalidRequest ||
-        sparkyServerFailure(failure)) &&
-      !relayInterruptedTool &&
-      !assistantStream?.finish()?.trim()
-    ) {
-      const continuation = continuationWithoutAnswer();
+    if (recoverSparkyTurn && failure instanceof NativeCopilotRequestFailure) {
+      const serverFailure = sparkyServerFailure(failure);
       if (
-        continuation &&
-        ((!invalidRequest && !sparkyServerFailure(failure)) || continuation === "settled-tools")
+        !["timeout", "stall", "stream_disconnected"].includes(failure.reason) &&
+        !invalidRequest &&
+        !serverFailure
       ) {
-        failure.journalContinuation = continuation;
+        failure.sparkyContinuationBlocked = "failure_ineligible";
+      } else if (relayInterruptedTool) {
+        failure.sparkyContinuationBlocked = "tool_interrupted";
+      } else if (assistantStream?.finish()?.trim()) {
+        failure.sparkyContinuationBlocked = "answer_visible";
+      } else {
+        const continuation = continuationWithoutAnswer();
+        if (
+          continuation &&
+          ((!invalidRequest && !serverFailure) || continuation === "settled-tools")
+        ) {
+          failure.journalContinuation = continuation;
+        } else {
+          failure.sparkyContinuationBlocked = "journal_not_recoverable";
+        }
       }
     }
     throw failure;
@@ -2117,19 +2124,22 @@ export async function createNativeCopilotSession({
           error instanceof NativeCopilotRequestFailure || signal.aborted
             ? error
             : nativeRequestFailure(error, false);
-        // A timeout does not stop SDK work. Retire before installing new tools.
+        let continuationBlocked;
         try {
           await onBeforeFailureClose?.();
-          if (
-            retainedState?.journal &&
-            turn.clientTurnId &&
-            (sparkyTurn
+          if (!retainedState?.journal || !turn.clientTurnId) {
+            continuationBlocked = "journal_unavailable";
+          } else if (
+            !(sparkyTurn
               ? failure.journalContinuation
-              : failure.journalContinuation === "settled-tools") &&
-            onRecoverSettledTurn &&
-            !signal.aborted &&
-            !(await session.rpc.metadata.activity()).hasActiveWork
+              : failure.journalContinuation === "settled-tools")
           ) {
+            continuationBlocked = failure.sparkyContinuationBlocked ?? "journal_not_recoverable";
+          } else if (!onRecoverSettledTurn || signal.aborted) {
+            continuationBlocked = "recovery_unavailable";
+          } else if ((await session.rpc.metadata.activity()).hasActiveWork) {
+            continuationBlocked = "sdk_busy";
+          } else {
             const fallback = await onRecoverSettledTurn(signal, failure);
             if (fallback) {
               signal.throwIfAborted();
@@ -2232,14 +2242,20 @@ export async function createNativeCopilotSession({
               completed = true;
               return reply;
             }
+            continuationBlocked = "host_declined";
           }
         } catch (recoveryError) {
+          continuationBlocked = "recovery_failed";
           failure =
             signal.aborted || recoveryError instanceof NativeCopilotRequestFailure
               ? recoveryError
               : nativeRequestFailure(recoveryError, false);
         } finally {
           if (!completed) {
+            if (sparkyTurn && failure instanceof NativeCopilotRequestFailure && !signal.aborted) {
+              failure.sparkyContinuationBlocked = continuationBlocked;
+            }
+            // A timeout does not stop SDK work. Retire before installing new tools.
             currentTurn.abort();
             await close();
           }

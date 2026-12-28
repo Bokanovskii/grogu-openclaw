@@ -44,6 +44,7 @@ import {
 import {
   describeInvalidRequest,
   memberResearchModelParameters,
+  producerResearchModelParameters,
   readResearchCheckRefusal,
   researchCheckRefusalMessage,
 } from "../plugins/research-topics/schema.js";
@@ -980,6 +981,7 @@ const nativeSessionDescriptions = new Map([
 
 export function projectNativeToolDefinitions(
   tools: Iterable<Pick<AnyAgentTool, "name" | "description" | "parameters">>,
+  producer = false,
 ) {
   return orderProtectedTurnTools(tools).map(({ name, description, parameters }) => {
     return {
@@ -987,7 +989,9 @@ export function projectNativeToolDefinitions(
       description: nativeSessionDescriptions.get(name) ?? description,
       parameters:
         name === "research_topics"
-          ? normalizeToolParameterSchema(memberResearchModelParameters)
+          ? normalizeToolParameterSchema(
+              producer ? producerResearchModelParameters : memberResearchModelParameters,
+            )
           : parameters,
     };
   });
@@ -1057,10 +1061,10 @@ export async function runNativeProtectedTurn(options: {
       },
     });
   }
-  const definitions = projectNativeToolDefinitions([
-    ...tools.values(),
-    ...(tools.has("file") ? [workspacePublication] : []),
-  ]);
+  const definitions = projectNativeToolDefinitions(
+    [...tools.values(), ...(tools.has("file") ? [workspacePublication] : [])],
+    turn.researchTopics?.producer,
+  );
   let usage = makeZeroUsageSnapshot();
   // Turn usage sums model calls, but the context meter shows only the latest prompt.
   let latestContextTokens: number | undefined;

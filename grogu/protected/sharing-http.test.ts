@@ -5168,9 +5168,7 @@ void test("member automation adds a topic and records fresh evidence by name on 
       ]) {
         await assert.rejects(
           tool.execute("denied", request),
-          request.action === "due"
-            ? /Paced runs list due topics in their instructions/u
-            : /Leave Research delivery, retirement, and due-queue selection/u,
+          /Leave Research delivery, retirement, and due-queue selection/u,
         );
       }
       const details = (await tool.execute("read", { action: "lookup", id: "producer-goal" }))

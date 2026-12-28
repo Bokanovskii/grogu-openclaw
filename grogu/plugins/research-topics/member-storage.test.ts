@@ -181,14 +181,15 @@ describe("encrypted MEMBER research owner", () => {
     if (!producer || Array.isArray(producer)) {
       throw new Error("Expected the registered automation Research tool");
     }
-    expect(
-      JSON.stringify({ description: producer.description, parameters: producer.parameters }),
-    ).toBe(JSON.stringify({ description: tool.description, parameters: tool.parameters }));
+    expect(producer.description).toBe(tool.description);
+    expect(producer.description).not.toMatch(/\bdue\b/u);
+    expect(Check(tool.parameters, { action: "due" })).toBe(true);
+    expect(Check(producer.parameters, { action: "due" })).toBe(false);
     for (const action of ["follow", "unfollow"]) {
       expect(Check(producer.parameters, { action, id: target.id })).toBe(false);
     }
     await expect(producer.execute("automation-due", { action: "due" })).rejects.toThrow(
-      /Paced runs list due topics in their instructions/u,
+      /due-queue selection to managed Research/u,
     );
     await expect(
       producer.execute("read-unlinked", { action: "lookup", id: target.id }),

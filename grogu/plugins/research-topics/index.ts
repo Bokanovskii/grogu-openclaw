@@ -25,8 +25,8 @@ import {
   memberToolSchema,
   parseRequest,
   producerActions,
+  producerToolSchema,
   researchReadActions,
-  ResearchCheckRefusal,
   toolSchema,
   toolDescription,
 } from "./schema.ts";
@@ -205,7 +205,7 @@ export default definePluginEntry({
             return undefined;
           }
           return policy.kind === "member" || policy.kind === "producer"
-            ? [declareResearchTopicsTool(true)]
+            ? [declareResearchTopicsTool(true, policy.kind === "producer")]
             : undefined;
         },
       },
@@ -213,11 +213,11 @@ export default definePluginEntry({
   },
 });
 
-function declareResearchTopicsTool(memberScoped: boolean) {
+function declareResearchTopicsTool(memberScoped: boolean, producer = false) {
   return {
     name: "research_topics",
     description: memberScoped ? memberToolDescription : toolDescription,
-    parameters: memberScoped ? memberToolSchema : toolSchema,
+    parameters: producer ? producerToolSchema : memberScoped ? memberToolSchema : toolSchema,
   };
 }
 
@@ -279,7 +279,7 @@ export function createResearchTopicsTool(
       : value;
   };
   return {
-    ...declareResearchTopicsTool(Boolean(member)),
+    ...declareResearchTopicsTool(Boolean(member), member?.producer),
     label: "Research topics",
     ...(member && {
       prepareArguments(value: unknown) {
@@ -479,9 +479,6 @@ export function createResearchTopicsTool(
       }
       const producerCompletion = request.action === "complete" && canComplete;
       if (member?.producer && !producerActions.has(request.action) && !producerCompletion) {
-        if (request.action === "due") {
-          throw new ResearchCheckRefusal("managedDue");
-        }
         throw new Error(
           "Leave Research delivery, retirement, and due-queue selection to managed Research.",
         );

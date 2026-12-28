@@ -23,7 +23,6 @@ import {
 } from "../../grogu/plugins/research-topics/ledger.js";
 import {
   parseRequest,
-  readResearchCheckRefusal,
   toolSchema,
   type LedgerOperations,
   type TopicObservationSource,
@@ -306,16 +305,8 @@ describe("research_topics v2", () => {
       if (!producer || Array.isArray(producer)) {
         throw new Error("Expected producer research tool");
       }
-      await expect(producer.execute("due", { action: "due", limit: 50 })).rejects.toSatisfy(
-        (error: unknown) => {
-          const refusal = readResearchCheckRefusal(error);
-          return (
-            refusal?.code === "research-check:managedDue" &&
-            /due topics in their instructions.*"lookup".*"list" for other topics/u.test(
-              refusal.message,
-            )
-          );
-        },
+      await expect(producer.execute("due", { action: "due", limit: 50 })).rejects.toThrow(
+        "Leave Research delivery, retirement, and due-queue selection to managed Research.",
       );
       expect(one.description).toMatch(/sessions_send[^.]*exactly one topic ID/);
       const update = { action: "update", updates: [{ id: "private", expectedRevision: 1 }] };

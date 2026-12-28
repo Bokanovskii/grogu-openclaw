@@ -505,7 +505,7 @@ import {
   withThinking,
   type ProtectedCopilotModel,
 } from "./models.js";
-import type { NativeWarmOrigin } from "./native-warm-marks.js";
+import type { NativeWarmOrigin, NativeWarmRetirement } from "./native-warm-marks.js";
 import type { createOwnerGmail } from "./owner-gmail.js";
 import { createOwnerRouteCounts } from "./owner-route-counts.js";
 import { bindPersonalConnectionsSources } from "./personal-connections-source.js";
@@ -17852,7 +17852,7 @@ export function createProtectedHttp(options: {
   return {
     seedDelegatedUsage,
     warmChatProjection,
-    recordWarmWorkspaceMissing(): void {
+    recordWarmRetired({ reason, facts }: NativeWarmRetirement): void {
       if (shutdown.signal.aborted) {
         return;
       }
@@ -17883,9 +17883,9 @@ export function createProtectedHttp(options: {
               at_ms: at,
               recorded_at_ms: at,
               phase: null,
-              reason: "workspace_missing",
+              reason,
               http_status: null,
-              facts: {},
+              facts,
             },
           ],
         })),

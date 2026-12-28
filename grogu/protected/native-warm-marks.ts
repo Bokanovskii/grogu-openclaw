@@ -12,6 +12,24 @@ export const nativeWarmOrigins = [
 ] as const;
 export type NativeWarmOrigin = (typeof nativeWarmOrigins)[number];
 
+export const nativeWarmRetirementReasons = [
+  "workspace_missing",
+  "expired",
+  "superseded",
+  "authority_ended",
+  "chat_closed",
+  "reservation_discarded",
+  "taken",
+] as const;
+export type NativeWarmRetirement = {
+  reason: (typeof nativeWarmRetirementReasons)[number];
+  facts: {
+    scope: "draft" | "saved_chat";
+    warm_origin?: NativeWarmOrigin;
+    replacement_origin?: NativeWarmOrigin;
+  };
+};
+
 export const nativeClaimRefusalMarks = {
   "workspace-missing": "nativeHotMissClaimWorkspaceMissing",
   "native-job-missing": "nativeHotMissClaimNativeJobMissing",

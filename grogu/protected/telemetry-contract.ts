@@ -41,7 +41,11 @@ import {
   sdkFailureClasses,
   sdkFailureCodes,
 } from "./native-diagnostic-codes.js";
-import { nativeWarmMissMarks, nativeWarmOrigins } from "./native-warm-marks.js";
+import {
+  nativeWarmMissMarks,
+  nativeWarmOrigins,
+  nativeWarmRetirementReasons,
+} from "./native-warm-marks.js";
 import {
   sparkyProviderErrorCodePattern,
   sparkyStreamProviderError,
@@ -333,9 +337,13 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     type: z.literal("worker.warm_retired").describe("A warm worker was retired."),
     schema_version: z.literal(1),
     phase: z.null(),
-    reason: z.literal("workspace_missing"),
+    reason: z.enum(nativeWarmRetirementReasons),
     http_status: z.null(),
-    facts: z.strictObject({}),
+    facts: z.strictObject({
+      scope: z.enum(["draft", "saved_chat"]).optional(),
+      warm_origin: z.enum(nativeWarmOrigins).optional(),
+      replacement_origin: z.enum(nativeWarmOrigins).optional(),
+    }),
   }),
   z.strictObject({
     ...eventIdentity,

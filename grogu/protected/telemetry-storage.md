@@ -99,6 +99,9 @@ with no more specific evidence has `cause_code: "unmapped_failure"`.
 If an automation proposal passes the input schema but contains invalid settings,
 the row records the first known error code and field path. It records the count
 if there is more than one error. It omits the submitted values and error messages.
+If the saved automation version differs from the requested version, the row
+records `host_failure_code: "version_mismatch"`. The host does not create a card
+for that request.
 The shared `outcome` field distinguishes success, empty results, truncation,
 refusal, failure, and interruption. It is `unknown` when the host only knows that
 the tool call finished. Older rows can lack this field.

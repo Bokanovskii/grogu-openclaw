@@ -11,7 +11,7 @@ import {
   type SqliteWorkerBackend,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { expireResearchTopic, handleCompletion } from "./completion.ts";
-import { lookupTopics } from "./lookup.ts";
+import { compactTopicLookup, compactTopicPage, lookupTopics } from "./lookup.ts";
 import {
   bindPublications,
   confirmPublication,
@@ -749,6 +749,13 @@ class Ledger {
         ).rows;
         if (evidence.includeDueCount) {
           return { topics, dueCount: topics[0]?.dueCount ?? 0 };
+        }
+        if (r.member) {
+          return compactTopicPage(topics, ({ id, serviceCount, priority, waitingSinceMs }) => ({
+            ...compactTopicLookup(r.get(id)),
+            serviceCount,
+            score: { round: serviceCount, priority, waitingSinceMs, tieBreak: id },
+          }));
         }
         return researchReadResult(
           request,

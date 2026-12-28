@@ -19,8 +19,8 @@ type Candidate = Pick<
   "id" | "title" | "revision" | "status" | "completionRule" | "expiresAtMs" | "notes"
 > & { excerpt?: string };
 
-function preview(value: string, bytes: number) {
-  const text = value.replace(/\s+/gu, " ").trim();
+function preview(value: string, bytes: number, keepLayout = false) {
+  const text = (keepLayout ? value : value.replace(/\s+/gu, " ")).trim();
   if (Buffer.byteLength(JSON.stringify(text)) <= bytes + 2) {
     return text;
   }
@@ -49,6 +49,73 @@ function card(row: Candidate, compact: boolean) {
         : {}),
     excerpt: preview(row.excerpt ?? (row.notes || row.title), compact ? 22 : 130),
   };
+}
+
+export function compactTopicLookup(topic: ReturnType<Records["get"]>) {
+  const {
+    id,
+    title,
+    revision,
+    status,
+    workState,
+    checkerId,
+    createdAtMs,
+    updatedAtMs,
+    lastCheckedAtMs,
+    nextDueAtMs,
+    expiresAtMs,
+    lastFindingAtMs,
+  } = topic;
+  return {
+    id,
+    title,
+    revision,
+    status,
+    workState,
+    checkerId,
+    createdAtMs,
+    updatedAtMs,
+    lastCheckedAtMs,
+    nextDueAtMs,
+    expiresAtMs,
+    lastFindingAtMs,
+    notes: preview(topic.notes, 240),
+    briefExcerpt: preview(topic.brief, 1_000, true),
+    completionRule: topic.completionRule && preview(topic.completionRule, 110),
+    notifyBar: preview(topic.notifyBar, 160),
+    monitoringReason: preview(topic.monitoringReason, 80),
+    tags: topic.tags.slice(0, 3).map((tag) => preview(tag, 30)),
+    observations: topic.observations.slice(0, 3).map(({ atMs, source, text }) => ({
+      atMs,
+      source:
+        source.kind === "automation" && source.automationName
+          ? preview(source.automationName, 36)
+          : source.kind,
+      text: preview(text, 300),
+    })),
+    sources: topic.sources.slice(0, 2).map(({ id: sourceId, lastStatus, lastFetchedAtMs }) => ({
+      id: sourceId,
+      lastStatus,
+      lastFetchedAtMs,
+    })),
+  };
+}
+
+export const researchTopicPageBytes = 22_000;
+
+export function compactTopicPage<T>(items: readonly T[], project: (item: T) => object) {
+  const topics = [];
+  let bytes = 128;
+  for (const item of items) {
+    const topic = project(item);
+    bytes += Buffer.byteLength(JSON.stringify(topic)) + 1;
+    if (bytes > researchTopicPageBytes) {
+      break;
+    }
+    topics.push(topic);
+  }
+  const omitted = items.length - topics.length;
+  return { topics, ...(omitted > 0 && { omitted }) };
 }
 
 function memberMatches(groups: { rows: Candidate[]; exact?: true }[], limit: number) {
@@ -110,7 +177,8 @@ function memberMatches(groups: { rows: Candidate[]; exact?: true }[], limit: num
 
 export function lookupTopics(records: Records, request: Extract<Request, { action: "lookup" }>) {
   if ("id" in request) {
-    return records.get(request.id);
+    const topic = records.get(request.id);
+    return records.member && !request.full ? compactTopicLookup(topic) : topic;
   }
   const { db, query, member } = records;
   let candidates = query.selectFrom("topics");

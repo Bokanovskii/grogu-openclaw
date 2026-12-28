@@ -68,7 +68,9 @@ are zero-based indexes into the deduplicated `topics` array, strongest first.
 Each query gets its best hit if it has one; `omitted` counts hits within the
 per-query limit that did not fit in the reply. A topic card includes its ID,
 title, revision, status, a goal or deadline when set, and a short excerpt.
-Look up the exact ID for the full brief and observations.
+Look up the exact ID for a summary. Set `full: true` for the full brief and observations.
+The member `due` queue includes those summaries in check order. If a batch
+doesn't fit, check the returned topics and call `due` again for the rest.
 
 One native storage-encryption envelope in `member_ledger` contains all relational rows, including
 source IDs, aliases, tags, session links, completion text, receipt data, and closed
@@ -452,15 +454,17 @@ protected Alcove, use the [backend release procedure](../../protected/release-cu
 
 ## Reconcile topics in the current turn
 
-The tool schema preserves each action's fields. For `lookup`, send `id` alone
-for the full topic or batch search terms in `queries`. Use `status` and `limit`
+The tool schema preserves each action's fields. For `lookup`, send `id` for a
+topic summary, add `full: true` for its full record, or batch search terms in
+`queries`. Use `status` and `limit`
 without a search scope to browse, as with `list`. Don't mix a topic `id` with
 filters or send write or completion fields.
 Provider schema projection and execution use the same action contract.
 
 1. Call `lookup` using the subject's ordinary words, optionally narrowing by
    `sessionKey` or `category` (an exact tag). No raw FTS syntax is accepted.
-2. Review the candidates. Call `lookup` with the topic `id` to read the full brief.
+2. Review the candidates. Use `full: true` before replacing a brief or when
+   the summary leaves out evidence you need.
 3. Add a new stable ID only when no existing topic fits. Otherwise patch with
    `update`, or supply a reconciled title and brief to `merge`.
 4. If either revision changed, reread both records and reconcile again. Never

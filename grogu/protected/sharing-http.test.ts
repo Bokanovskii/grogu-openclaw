@@ -2742,7 +2742,10 @@ void test("protected Research pages encrypted member lanes with quota and retire
       (scope) =>
         scope.execute({
           type: "request",
-          input: { request: { action: "lookup", id: "synthetic-goal" }, now: Date.now() },
+          input: {
+            request: { action: "lookup", id: "synthetic-goal", full: true },
+            now: Date.now(),
+          },
         }),
       authority.assertCurrent,
       false,
@@ -5104,8 +5107,9 @@ void test("member automation adds a topic and records fresh evidence by name on 
               },
             ],
           });
-          const saved = (await tool.execute("read-finding", { action: "lookup", id: match.id }))
-            .details;
+          const saved = (
+            await tool.execute("read-finding", { action: "lookup", id: match.id, full: true })
+          ).details;
           assert.ok(isRecord(saved));
           assert.equal(
             saved.serviceCount,

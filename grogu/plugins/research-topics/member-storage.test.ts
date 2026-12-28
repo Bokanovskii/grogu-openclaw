@@ -792,7 +792,7 @@ describe("encrypted MEMBER research owner", () => {
       });
     }
     await expect(
-      run({ action: "lookup", id: "shared-watch" }, admit, reader),
+      run({ action: "lookup", id: "shared-watch", full: true }, admit, reader),
     ).resolves.toMatchObject({
       observations: [
         {
@@ -1052,7 +1052,11 @@ describe("encrypted MEMBER research owner", () => {
       ],
     });
     await expect(
-      connections.execute("verify-finding", { action: "lookup", id: "workshop-booking" }),
+      connections.execute("verify-finding", {
+        action: "lookup",
+        id: "workshop-booking",
+        full: true,
+      }),
     ).resolves.toMatchObject({
       details: {
         revision: 2,
@@ -1112,11 +1116,24 @@ describe("encrypted MEMBER research owner", () => {
       sourceRevision: 8,
       changes: { title: "Rail fare watch", brief: "Keep the latest verified fare." },
     };
-    const lookup = (id: string) => connections.execute(`read-${id}`, { action: "lookup", id });
+    const lookup = (id: string) =>
+      connections.execute(`read-${id}`, { action: "lookup", id, full: true });
     const before = await Promise.all([lookup(merge.id), lookup(merge.sourceId)]);
     for (const topic of before) {
       expect(topic.details).toHaveProperty("observations.length", 8);
     }
+    const summary = await connections.execute("read-summary", { action: "lookup", id: merge.id });
+    const detail = before[0]!;
+    expect(summary.details).toMatchObject({
+      id: merge.id,
+      revision: 10,
+      checkedBy: "Research",
+    });
+    expect(summary.details).toHaveProperty("observations.length", 3);
+    expect(summary.details).not.toHaveProperty("brief");
+    const bytes = (result: typeof detail) => Buffer.byteLength(JSON.stringify(result.details));
+    expect(bytes(summary)).toBeLessThan(2_000);
+    expect(bytes(summary)).toBeLessThan(bytes(detail));
     await expect(
       connections.execute("stale-merge", { ...merge, sourceRevision: 7 }),
     ).rejects.toThrow(/revision changed/u);
@@ -1133,6 +1150,41 @@ describe("encrypted MEMBER research owner", () => {
       },
     });
     await expect(lookup(merge.sourceId)).rejects.toThrow(/Unknown research topic/u);
+
+    const checkOwner = open(path.join(path.dirname(databasePath), "due-summaries.sqlite"));
+    const checker = tool(checkOwner, { observationSource: source("managed-research") });
+    const savedSteps = "Read the provider timetable and compare the latest date.";
+    const brief = `${"Keep this working summary current. ".repeat(19)}\n\n${savedSteps}\n\n${"Older evidence. ".repeat(320)}`;
+    const ids = Array.from({ length: 8 }, (_, index) => `check-topic-${index}`);
+    for (const id of ids) {
+      await checker.execute(`add-${id}`, {
+        action: "add",
+        id,
+        title: `Fixture topic ${id}`,
+        brief,
+        completionRule: "The next timetable is verified.",
+        observation: "The previous timetable still applies.",
+      });
+    }
+    const due = await checker.execute("due-window", { action: "due", limit: ids.length });
+    expect(due.details).toMatchObject({
+      topics: ids.map((id) => ({
+        id,
+        revision: 1,
+        briefExcerpt: expect.stringContaining(savedSteps),
+        observations: [{ text: "The previous timetable still applies." }],
+      })),
+    });
+    expect(due.details).not.toHaveProperty("omitted");
+    const receipt = await checker.execute("check-window", {
+      action: "record_check",
+      operationId: "check-window",
+      updates: ids.map((id) => ({ id, expectedRevision: 1, observation: "No new timetable." })),
+    });
+    expect(receipt.details).toMatchObject({
+      topics: ids.map((id) => ({ id, revision: 1, status: "active" })),
+    });
+    expect(bytes(due) + bytes(receipt)).toBeLessThan(22_000);
   });
 
   it("accepts a slightly long observation and a null monitoring reason on the first call", async () => {
@@ -1176,7 +1228,7 @@ describe("encrypted MEMBER research owner", () => {
     ).resolves.toMatchObject({
       topics: [{ id, workState: "ready", nextDueAtMs: null }],
     });
-    await expect(run({ action: "lookup", id }, admit, owner)).resolves.toMatchObject({
+    await expect(run({ action: "lookup", id, full: true }, admit, owner)).resolves.toMatchObject({
       observations: [{ text: "o".repeat(1_074) }],
     });
     await owner.close();
@@ -1405,7 +1457,7 @@ describe("encrypted MEMBER research owner", () => {
     await expect(run({ action: "lookup", queries: ["private-title"] })).resolves.toMatchObject({
       topics: expect.arrayContaining([expect.objectContaining({ id: "encrypted" })]),
     });
-    await expect(run({ action: "lookup", id: "encrypted" })).resolves.toMatchObject({
+    await expect(run({ action: "lookup", id: "encrypted", full: true })).resolves.toMatchObject({
       title: "private-title",
       brief: "private-brief",
     });
@@ -1486,7 +1538,7 @@ describe("encrypted MEMBER research owner", () => {
     await expect(run({ action: "due" }, admit, owner)).resolves.toMatchObject({
       topics: [{ id, workState: "ready", revision: 2 }],
     });
-    await expect(run({ action: "lookup", id }, admit, owner)).resolves.toMatchObject({
+    await expect(run({ action: "lookup", id, full: true }, admit, owner)).resolves.toMatchObject({
       completionId: null,
       completionReason: null,
       expiresAtMs: null,

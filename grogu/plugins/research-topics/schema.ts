@@ -120,7 +120,11 @@ const flatCheck = object({
   operationId: nonblank(128),
   ...checkFields,
 });
-const exactLookup = object({ action: Type.Literal("lookup"), id });
+const exactLookup = object({
+  action: Type.Literal("lookup"),
+  id,
+  full: Type.Optional(Type.Boolean()),
+});
 const lookupBrowsePage = object({
   action: Type.Literal("lookup"),
   status: Type.Optional(status),
@@ -1279,7 +1283,7 @@ export const toolDescription =
   "No archives, source fetches, or per-topic jobs are created.";
 
 const memberEditingDescription =
-  "lookup by id for the full brief and checkedBy, or batch queries; matches index topics from zero. Use list to browse. " +
+  "Lookup by id for a summary. Use full:true before replacing a brief. Query matches index topics from zero. " +
   "For add, give a title and a deadline or completion rule. The host sets the ID. " +
   "Read before editing or closing; the host can reuse the revision read this turn. Reread on conflict. " +
   "update: updates [{id, changes}]. Put details in brief and an optional short summary in notes. " +
@@ -1296,7 +1300,7 @@ const memberResultDescription =
 export const memberToolDescription =
   "Find and maintain Research topics. Update a matching topic only with new facts. Do not guess. " +
   memberEditingDescription +
-  "Look up goals before adding. Merge only duplicates: read both, pass sourceId to remove, and one updates item for the topic to keep. Its changes must include title and a brief preserving older facts. " +
+  "Look up goals before adding. Merge only duplicates: read both with full:true, pass sourceId to remove and one updates item with a title and a brief preserving older facts. " +
   "Use link_session only for the current chat. Scheduled runs cannot add links. " +
   "If the member says they already booked, use lookup for the matching active topic before replying. Match the item and dates. A quoted post is not confirmation. " +
   "In that case, complete only if the booking meets the goal. Expire an obsolete watch and record why. Ask if the match is unclear. " +

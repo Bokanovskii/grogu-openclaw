@@ -1,6 +1,10 @@
+import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { z } from "zod";
-import { OpenClawStreamableHTTPClientTransport } from "../../src/agents/mcp-http-transport.js";
+import {
+  isMcpHttpResponseTooLargeError,
+  OpenClawStreamableHTTPClientTransport,
+} from "../../src/agents/mcp-http-transport.js";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import {
   cancelUnreadResponseBody,
@@ -292,7 +296,11 @@ async function postGmailTool(
 ): Promise<unknown> {
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const signal = AbortSignal.any([operationSignal, timeout]);
+  const body: { end?: "empty-body" | "stream-ended" } = {};
   const transport = new OpenClawStreamableHTTPClientTransport(new URL(ENDPOINT), {
+    observeBodyEnd(end) {
+      body.end = end;
+    },
     fetch: (input, init) =>
       fetchGmail(input, {
         ...init,
@@ -323,7 +331,23 @@ async function postGmailTool(
     );
   } catch (error) {
     if (timeout.aborted && signal.reason === timeout.reason) {
-      diagnostics?.timedOut("provider");
+      // The SDK silently waits past a clean SSE close without a matching result.
+      if (body.end) {
+        diagnostics?.parsed(body.end);
+      } else {
+        diagnostics?.timedOut("provider");
+      }
+    } else if (!signal.aborted) {
+      if (isMcpHttpResponseTooLargeError(error)) {
+        diagnostics?.parsed("too-large");
+      } else if (body.end === "empty-body") {
+        diagnostics?.parsed("empty-body");
+      } else if (
+        error instanceof SyntaxError ||
+        (error instanceof StreamableHTTPError && error.code === -1)
+      ) {
+        diagnostics?.parsed("not-json");
+      }
     }
     throw error;
   } finally {
@@ -414,9 +438,11 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
       // The SDK can include failed response bodies in its errors.
       throw new Error("Gmail MCP returned an unsuccessful HTTP response.");
     }
-    if (!response.body) {
+    if (!response.body || response.status === 202) {
+      diagnostics?.parsed("empty-body");
+      void cancelUnreadResponseBody(response);
       await release();
-      return response;
+      throw new Error("Gmail MCP returned no response body.");
     }
     return new Response(
       wrapGuardedBodyStream({

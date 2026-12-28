@@ -955,7 +955,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
   grantVersion = "synthetic-grant";
   retireOnReply = false;
   for (const [failure, expected] of [
-    ["framing", { providerHttp: "2xx", responseParse: "unusable" }],
+    ["framing", { providerHttp: "2xx", responseParse: "not-json" }],
     ["timeout", { timeout: "provider" }],
   ] as const) {
     const timeout = AbortSignal.timeout;

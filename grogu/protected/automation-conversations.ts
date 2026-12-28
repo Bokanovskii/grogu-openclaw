@@ -3,7 +3,6 @@ import type {
   ProtectedAutomationAlert,
   ProtectedAutomationStartRequest,
   ProtectedAutomationCreationReceipt,
-  ProtectedAutomationProposal,
   ProtectedAutomationReplyContext,
   ProtectedAutomationReplyRequest,
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
@@ -26,7 +25,6 @@ import {
   type ProtectedChatAuthority,
 } from "./chats.js";
 import { ProtectedError } from "./errors.js";
-import { sdkJournalProposalOperationId } from "./sdk-journal-projection.js";
 
 type Chats = ReturnType<typeof createProtectedChats>;
 export type ConversationAdmission = ProtectedChatAuthority & {
@@ -45,7 +43,6 @@ type ConversationPost = {
   researchPublication?: ResearchPublication;
   creationIntent?: ProtectedAutomationStartRequest;
   creationReceipt?: ProtectedAutomationCreationReceipt;
-  automationProposal?: ProtectedAutomationProposal;
   binding?: {
     requestId: string;
     request: ProtectedAutomationReplyRequest;
@@ -231,22 +228,6 @@ export function createProtectedAutomationConversations(input: {
   };
   return {
     withMainSource,
-    publishProposal(
-      caller: ConversationAdmission,
-      chatId: string,
-      proposal: ProtectedAutomationProposal,
-    ) {
-      return current(
-        caller,
-        (authority) =>
-          append(authority, chatId, {
-            operationId: sdkJournalProposalOperationId(proposal.id),
-            text: "Automation proposal ready for review.",
-            automationProposal: proposal,
-          }),
-        chatId,
-      );
-    },
     async start(caller: ConversationAdmission, request: ProtectedAutomationStartRequest) {
       return serialFromMain(caller, async (authority) => {
         if (!input.creation) {

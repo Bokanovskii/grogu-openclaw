@@ -209,7 +209,6 @@ function mainAlertText(
 export function mainJournalPost(input: {
   text: string;
   alert?: ProtectedAutomationAlert;
-  automationProposal?: ProtectedAutomationProposal;
   allowRoutineAlert?: true;
   operation?: SdkJournalImportedMessage["operation"];
 }): Omit<SdkJournalImportedMessage, "id" | "role" | "delivery"> & Pick<ProtectedMessage, "text"> {
@@ -223,7 +222,6 @@ export function mainJournalPost(input: {
     text,
     status: "complete",
     ...(input.alert && { automationAlert: input.alert }),
-    ...(input.automationProposal && { automationProposal: input.automationProposal }),
     ...(input.operation && { operation: input.operation }),
     ...(input.operation?.kind === "creationReceipt" && {
       automationCreated: input.operation.receipt,
@@ -1599,6 +1597,7 @@ export function createProtectedChats(options: {
       authority: ProtectedChatAuthority & { revalidate(): Promise<void> };
       chatId: string;
       expectedGeneration: string | null;
+      automationProposals?: readonly ProtectedAutomationProposal[];
       resumeFirstRequestId?: string;
       firstEntry?: SessionEntry;
       worker: SdkJournalWorkerFence;
@@ -1953,6 +1952,9 @@ export function createProtectedChats(options: {
                     }),
                     ...(expected.creationIntents?.length && {
                       creationIntents: expected.creationIntents,
+                    }),
+                    ...(input.automationProposals?.length && {
+                      automationProposals: [...input.automationProposals],
                     }),
                     replyUsage: expected.replyUsage,
                     ...(expected.activityFileIds?.length && {

@@ -6110,6 +6110,7 @@ export function createProtectedHttp(options: {
                           authority: { ...runAuthority, revalidate: checkRun },
                           chatId: id,
                           expectedGeneration: resumedFirstGeneration ?? journalGeneration,
+                          automationProposals,
                           ...(resumedFirstGeneration
                             ? { resumeFirstRequestId: input.requestId ?? run.id }
                             : firstJournalAdmission && { firstEntry: sessionEntry }),
@@ -6550,8 +6551,7 @@ export function createProtectedHttp(options: {
             phase = "persistence";
             storage?.assertResult();
             const saved = await chats.readWithUsage(runAuthority, id);
-            let { chat } = saved;
-            const { usage } = saved;
+            const { chat, usage } = saved;
             timing.at("resultRead");
             await checkRun();
             if (!context.first && !context.automationId && sessionEntry.protectedTitlePending) {
@@ -6561,8 +6561,13 @@ export function createProtectedHttp(options: {
               }
             }
             const newMessages = chat.messages.slice(before.messages.length);
-            messageCount = newMessages.length;
-            const latestMessage = newMessages.at(-1);
+            const savedProposals = newMessages.flatMap(({ automationProposal }) =>
+              automationProposal ? [automationProposal] : [],
+            );
+            messageCount = newMessages.length - savedProposals.length;
+            const latestMessage = newMessages.findLast(
+              ({ automationProposal }) => !automationProposal,
+            );
             responseId =
               latestMessage?.role === "assistant" && latestMessage.status === "complete"
                 ? latestMessage.id
@@ -6574,8 +6579,9 @@ export function createProtectedHttp(options: {
               !newMessages.some(
                 (message) => message.role === "user" && message.text === input.text,
               ) ||
-              newMessages.at(-1)?.role !== "assistant" ||
-              newMessages.at(-1)?.status !== "complete"
+              latestMessage?.role !== "assistant" ||
+              latestMessage.status !== "complete" ||
+              savedProposals.length !== automationProposals.length
             ) {
               throw new ProtectedError(
                 500,
@@ -6584,18 +6590,8 @@ export function createProtectedHttp(options: {
               );
             }
             const usageProvider = answeringModel?.provider ?? input.provider;
-            if (automationProposals.length) {
-              for (const receipt of automationProposals) {
-                await conversations.publishProposal(
-                  { ...runAuthority, revalidate: checkRun, turnRunId: run.id, chatWrite },
-                  id,
-                  receipt,
-                );
-                await checkRun();
-                send({ type: "automation-proposal", receipt });
-              }
-              ({ chat } = await chats.readWithUsage(runAuthority, id));
-              await checkRun();
+            for (const receipt of savedProposals) {
+              send({ type: "automation-proposal", receipt });
             }
             const usageModel = answeringModel?.id ?? input.model;
             failed = false;

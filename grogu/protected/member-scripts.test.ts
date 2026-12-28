@@ -262,7 +262,10 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   const emptyOpenStarted = Promise.withResolvers<void>();
   const finishEmptyOpen = Promise.withResolvers<void>();
   const finishRestoreOpen = Promise.withResolvers<void>();
+  const manifestRequested = Promise.withResolvers<void>();
+  const writerExited = Promise.withResolvers<void>();
   let firstEmptyJob: string | undefined;
+  let restoredWorkspace: string | undefined;
   const timingNotes: string[] = [];
   const data = Buffer.from("abc");
   const digest = createHash("sha256").update(data).digest("hex");
@@ -289,6 +292,7 @@ test("fresh and reopened Sends claim separate workers and join only their own in
           return { accepted: true };
         }
         assert.deepEqual(request.journal, { sessionId: sdkSessionId, leaseId, restore: true });
+        restoredWorkspace = request.workspaceId;
         return { accepted: true };
       case "native.journal.restore":
         assert.equal(request.leaseId, leaseId);
@@ -333,9 +337,6 @@ test("fresh and reopened Sends claim separate workers and join only their own in
         }
         return { admitted: true, frame: null };
       case "workspace.status":
-        if (!emptyJobs.has(request.jobId)) {
-          operations.push("worker settled");
-        }
         return {
           state: "exited",
           settled: true,
@@ -348,9 +349,15 @@ test("fresh and reopened Sends claim separate workers and join only their own in
       case "native.journal.manifest":
         assert.equal(request.leaseId, leaseId);
         assert.equal(request.expectedBootGeneration, bootGeneration);
+        assert.equal(request.workspaceId, restoredWorkspace);
+        manifestRequested.resolve();
+        await writerExited.promise;
         operations.push("manifest");
         return { leaseId, sdkSessionId, files: fixtureFiles };
       case "workspace.close":
+        if (request.workspaceId === restoredWorkspace) {
+          operations.push("worker settled");
+        }
         return { closing: true, settled: true };
       default:
         return undefined;
@@ -565,7 +572,7 @@ test("fresh and reopened Sends claim separate workers and join only their own in
     assert.equal(session.restoredJournal.restoredLease.expected?.generation, generation);
     assert.deepEqual(session.restoredJournal.readWorkerFence(), session.restoredJournal.worker);
     assert.equal(await session.claim(scope), true);
-    const answer = await session.send({
+    const sending = session.send({
       turn: {
         model: "fixture",
         prompt: "Synthetic request.",
@@ -581,6 +588,16 @@ test("fresh and reopened Sends claim separate workers and join only their own in
         operations.push("published");
       },
     });
+    await Promise.race([
+      manifestRequested.promise,
+      sending.then(() =>
+        assert.fail("Send finished without requesting the writer-fenced manifest."),
+      ),
+    ]);
+    assert.deepEqual(operations.slice(-2), ["model completed", "closed SDK"]);
+    operations.push("writer exited");
+    writerExited.resolve();
+    const answer = await sending;
     assert.deepEqual(answer, { type: "complete", text: "Synthetic reply." });
     assert.equal(emptyJobs.size, 2, "Refill the fresh slot without waiting for the restored Send.");
     assert.deepEqual(operations, [
@@ -591,13 +608,15 @@ test("fresh and reopened Sends claim separate workers and join only their own in
       "claimed restored",
       "model completed",
       "closed SDK",
-      "worker settled",
+      "writer exited",
       "manifest",
       "published",
     ]);
   } finally {
+    writerExited.resolve();
     await session.close();
   }
+  assert.deepEqual(operations.slice(-2), ["published", "worker settled"]);
   await setImmediate();
   const next = await broker.takeReadyHot(
     scope,

@@ -16,6 +16,7 @@ import {
   ProtectedWorkerRefusalSchema,
   ProtectedWorkerTerminationSchema,
   WorkerStartupOperationSchema,
+  WorkerWorkspaceCloseRefusalSchema,
   type WorkerStartupControlPhaseSchema,
   type WorkerStartupTransportReasonSchema,
   WorkspaceOpenCapacitySchema,
@@ -1370,6 +1371,17 @@ export function nativeWorkerStartFailure(
   ) {
     return undefined;
   }
+  if (
+    error instanceof MemberWorkerFailure &&
+    error.operation === "workspace.close" &&
+    Value.Check(WorkerWorkspaceCloseRefusalSchema, error.reason)
+  ) {
+    return {
+      operation: error.operation,
+      refusalReason: error.reason,
+      errorClass: "worker_refusal",
+    };
+  }
   const step = telemetry?.step;
   const reportedOperation =
     error instanceof MemberWorkerFailure ||
@@ -1573,11 +1585,7 @@ export function parseMemberWorkerResponse<T extends TProperties>(
               operation.op === "native.exchange"
                 ? Type.Union([ProtectedWorkerRefusalSchema, Type.Literal("invalid-native-reply")])
                 : operation.op === "workspace.close"
-                  ? Type.Union([
-                      ProtectedWorkerRefusalSchema,
-                      Type.Literal("workspace-scratch-retained"),
-                      Type.Literal("workspace-close-unconfirmed"),
-                    ])
+                  ? Type.Union([ProtectedWorkerRefusalSchema, WorkerWorkspaceCloseRefusalSchema])
                   : ProtectedWorkerRefusalSchema,
             ...(operation.op === "native.start" &&
               result.error === "execution-failed" && {

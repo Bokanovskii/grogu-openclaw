@@ -212,6 +212,10 @@ export const WorkerStartupTransportReasonSchema = Type.Union([
   Type.Literal("endpoint-changed"),
   Type.Literal("request-size"),
 ]);
+export const WorkerWorkspaceCloseRefusalSchema = Type.Union([
+  Type.Literal("workspace-scratch-retained"),
+  Type.Literal("workspace-close-unconfirmed"),
+]);
 // Report-reader evidence, separate from the member-facing issue schema.
 export const protectedWorkerStartFailureSchema = Type.Union([
   node({
@@ -230,6 +234,11 @@ export const protectedWorkerStartFailureSchema = Type.Union([
     refusalReason: Type.Literal("workspace-open-failed"),
     errorClass: Type.Literal("worker_refusal"),
     workspaceOpenDiagnostic: WorkspaceOpenDiagnosticSchema,
+  }),
+  node({
+    operation: Type.Literal("workspace.close"),
+    refusalReason: WorkerWorkspaceCloseRefusalSchema,
+    errorClass: Type.Literal("worker_refusal"),
   }),
   node({
     operation: Type.Literal("native.start"),

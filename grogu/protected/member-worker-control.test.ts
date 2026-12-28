@@ -338,10 +338,16 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
     }),
     refusal,
   );
-  stderr.mock.restore();
   assert.deepEqual(diagnostics.splice(0), [
-    `[protected-worker-refusal] {"op":"readiness","requestId":"${warmRequest.requestId}","owner":"warm","leaseId":"${leaseId}","reason":"capacity"}\n`,
+    `[protected-worker-refusal] {"op":"readiness","requestId":"${warmRequest.requestId}","owner":"warm","leaseId":"${leaseId}","reason":"capacity","errorClass":"worker_refusal"}\n`,
   ]);
+  const closeRequest = { ...warmRequest, op: "workspace.close", workspaceId: leaseId } as const;
+  reply = (request) => ({ ...request, error: "workspace-scratch-retained" });
+  await control.exchange(closeRequest, assertCurrent);
+  assert.deepEqual(diagnostics.splice(0), [
+    `[protected-worker-refusal] {"op":"workspace.close","requestId":"${closeRequest.requestId}","owner":"foreground","reason":"workspace-scratch-retained","errorClass":"worker_refusal"}\n`,
+  ]);
+  stderr.mock.restore();
   const diagnosticPath = `$.field[1][1]${"[0]".repeat(14)}`;
   const depthRefusal = {
     version: MEMBER_WORKER_VERSION,

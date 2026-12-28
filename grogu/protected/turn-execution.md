@@ -219,6 +219,11 @@ guidance belongs to the tool that uses it. Chats and scheduled runs share the
 authoring tools can load that skill. The turn context lists System Admin only
 when the host grants access to it.
 
+For a question with a few answers, the shared prompt asks the model to end
+with an `options` code fence. Each line reads as the member's own reply.
+A tap sends that line as a normal message. The same format works in Main
+posts from automations. Open questions and finished answers stay in plain text.
+
 Completed native authoring turns also log `[protected-automation-authoring]`.
 It contains the request ID and a final kind, not reply text or tool arguments.
 `tool_call` means a proposal tool was invoked, not that it issued a card or

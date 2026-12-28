@@ -400,7 +400,7 @@ do {
       object["workspaceId"] = identity
     }
     let request = try ControlRequest(JSONSerialization.data(withJSONObject: object))
-    let replies: [Data?] = op == "workspace.close"
+    let replies: [Data?] = ["workspace.open", "workspace.close"].contains(op)
       ? [nil, Data(), Data("{}".utf8)] : [nil, Data("{}".utf8)]
     for reply in replies {
       var sockets: [Int32] = [0, 0]
@@ -422,7 +422,7 @@ do {
             } else {
               try peer.writeFrame(reply)
             }
-            return try guest.readFrame()
+            return try request.readGuestReply(from: guest)
           }
           return try FramedSocket(sockets[0], seconds: 0).readFrame()
         },
@@ -444,9 +444,13 @@ do {
       case .finishVM(let error):
         precondition(op != "readiness", "Plain readiness tried to stop the VM.")
         precondition(op != "workspace.close" || reply?.isEmpty == false)
-        let expected = reply == nil
-          ? "Private control deadline expired." : "Guest response binding differs."
-        precondition(error.localizedDescription == expected)
+        if reply?.isEmpty == true {
+          precondition(error is FramedSocket.EndOfStream)
+        } else {
+          let expected = reply == nil
+            ? "Private control deadline expired." : "Guest response binding differs."
+          precondition(error.localizedDescription == expected)
+        }
       case .settled:
         fatalError("An invalid or missing reply did not trigger a failure.")
       }
@@ -454,8 +458,55 @@ do {
   }
 }
 
+do {
+  let identity = "11111111-1111-4111-8111-111111111111"
+  let binding = [
+    "version": workerVersion, "requestId": identity, "op": "workspace.open",
+    "workspaceId": identity,
+  ]
+  let request = try ControlRequest(JSONSerialization.data(
+    withJSONObject: binding.merging(["memberKey": identity]) { _, new in new }))
+  let reply = try JSONSerialization.data(
+    withJSONObject: binding.mapValues { $0 as Any }.merging(["opened": true]) { _, new in new })
+  for disconnectClient in [false, true] {
+    var guestPair: [Int32] = [0, 0]
+    var clientPair: [Int32] = [0, 0]
+    precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &guestPair) == 0)
+    precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &clientPair) == 0)
+    defer { close(guestPair[0]); close(clientPair[0]) }
+    defer { if !disconnectClient { close(clientPair[1]) } }
+    let guest = try FramedSocket(guestPair[0], seconds: 1)
+    let guestPeer = try FramedSocket(guestPair[1], seconds: 1)
+    if disconnectClient { precondition(close(clientPair[1]) == 0) }
+    var validated = false
+    let outcome = request.exchangeWithGuest(
+      write: guest.writeFrame,
+      read: {
+        let sent = try guestPeer.readFrame()
+        precondition(sent == request.bytes)
+        try guestPeer.writeFrame(reply)
+        precondition(close(guestPair[1]) == 0)
+        return try request.readGuestReply(from: guest)
+      },
+      toClient: clientPair[0], bootGeneration: identity
+    ) { validated = $0 }
+    switch outcome {
+    case .settled(let delivered):
+      precondition(validated && delivered == !disconnectClient)
+    case .finishVM(let error):
+      preconditionFailure("Guest had already replied: \(error.localizedDescription)")
+    default:
+      preconditionFailure("A complete workspace reply did not settle the guest exchange.")
+    }
+    if !disconnectClient {
+      let delivered = try FramedSocket(clientPair[1], seconds: 1).readFrame()
+      precondition(delivered == reply)
+    }
+  }
+}
+
 if CommandLine.arguments.last == "guest-exchange-policy" {
-  print("Missing workspace close replies retained workspace custody; invalid replies still refused.")
+  print("Buffered workspace replies settled; missing and invalid replies kept their custody policy.")
   exit(0)
 }
 

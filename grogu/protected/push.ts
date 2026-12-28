@@ -3,7 +3,6 @@ import {
   isWithinProtectedAutomationQuietHours,
   type ProtectedAutomationQuietHours,
 } from "../../packages/gateway-protocol/src/protected-automation.js";
-import { LruCache } from "../../src/infra/lru-cache.js";
 import type { WebPushMutationGuard } from "../../src/infra/push-web-store.records.js";
 import {
   clearBoundWebPushSubscription,
@@ -18,65 +17,26 @@ import { isProtectedAdmissionCurrent, listProtectedAdmissions } from "./admissio
 import { listProtectedAutomationOwnerInbox } from "./automation-lifecycle-store.js";
 import type { ProtectedWorkerOutageReason } from "./member-worker-health.js";
 import { plainReplyOptions } from "./reply-options.js";
+import {
+  automationPushTtlSeconds,
+  type AutomationPushUpdate,
+  type TelemetryWrite,
+} from "./telemetry-contract.js";
 
 // High urgency asks push services not to defer delivery to idle devices.
-const ownerDeliveryOptions = { TTL: 86_400, urgency: "high", timeout: 10_000 } as const;
-type AutomationPushReceipt = {
-  profileId: string;
-  runId: string;
-  provider: ReturnType<typeof pushProvider>;
-  sentAtMs: number;
-  acceptedAtMs?: number;
-  worker?: { receivedAtMs: number; shownAtMs: number; serverReceivedAtMs: number };
+const ownerDeliveryOptions = {
+  TTL: automationPushTtlSeconds,
+  urgency: "high",
+  timeout: 10_000,
+} as const;
+type AutomationPushEvent = Extract<TelemetryWrite["events"][number], { type: "automation.push" }>;
+type AutomationPushTelemetry = {
+  register(events: AutomationPushEvent[]): Promise<void>;
+  update(update: AutomationPushUpdate): Promise<void>;
 };
-const automationPushReceipts = new LruCache<AutomationPushReceipt>(2_048);
 
-function finishAutomationPushReceipt(token: string, receipt: AutomationPushReceipt) {
-  if (!receipt.worker || receipt.acceptedAtMs === undefined) {
-    return;
-  }
-  automationPushReceipts.delete(token);
-  process.stderr.write(
-    `${JSON.stringify({
-      event: "automation-alert-push-receipt",
-      runId: receipt.runId,
-      provider: receipt.provider,
-      acceptedAtMs: receipt.acceptedAtMs,
-      workerReceivedAtMs: receipt.worker.receivedAtMs,
-      workerShownAtMs: receipt.worker.shownAtMs,
-      serverReceivedAtMs: receipt.worker.serverReceivedAtMs,
-    })}\n`,
-  );
-}
-
-export function recordProtectedAutomationPushReceipt(input: {
-  profileId: string;
-  receiptToken: string;
-  receivedAtMs: number;
-  shownAtMs: number;
-}) {
-  const now = Date.now();
-  const receipt = automationPushReceipts.peek(input.receiptToken);
-  if (!receipt || receipt.profileId !== input.profileId || receipt.worker) {
-    return;
-  }
-  if (now - receipt.sentAtMs > ownerDeliveryOptions.TTL * 1_000) {
-    automationPushReceipts.delete(input.receiptToken);
-    return;
-  }
-  if (
-    input.receivedAtMs < receipt.sentAtMs - 5 * 60_000 ||
-    input.shownAtMs < input.receivedAtMs ||
-    input.shownAtMs > now + 5 * 60_000
-  ) {
-    return;
-  }
-  receipt.worker = {
-    receivedAtMs: input.receivedAtMs,
-    shownAtMs: input.shownAtMs,
-    serverReceivedAtMs: now,
-  };
-  finishAutomationPushReceipt(input.receiptToken, receipt);
+export function automationPushEventId(profileId: string, receiptToken: string) {
+  return createHash("sha256").update(`automation-push:${profileId}:${receiptToken}`).digest("hex");
 }
 
 function pushProvider(endpoint: string) {
@@ -270,8 +230,10 @@ async function notifyProtectedOwner(params: {
     automationId: string;
     runId: string;
     postCount: number;
+    claimDelivery?(): Promise<boolean>;
     /** The automation's push-silence window; the Main alert is already committed. */
     quietHours?: ProtectedAutomationQuietHours;
+    telemetry: AutomationPushTelemetry;
     onOutcome?(outcome: string): void;
     revalidate(): Promise<void>;
     assertCurrent(): void;
@@ -314,7 +276,6 @@ async function notifyProtectedOwner(params: {
       return;
     }
     const ownerProfileId = owner.profileId;
-    const receiptTokens = new Map<string, string>();
     if (params.automation && params.automation.profileId !== owner.profileId) {
       outcome = "not-service-owner";
       return;
@@ -368,25 +329,67 @@ async function notifyProtectedOwner(params: {
           outcome = "owner-unavailable";
           return undefined;
         }
+        const receiptTokens = new Map<string, { token: string; event: AutomationPushEvent }>();
+        if (automation) {
+          const now = Date.now();
+          for (const target of targets) {
+            const token = randomBytes(24).toString("base64url");
+            receiptTokens.set(target.subscriptionId, {
+              token,
+              event: {
+                event_id: automationPushEventId(ownerProfileId, token),
+                trace_id: automation.runId,
+                span_id: null,
+                at_ms: now,
+                recorded_at_ms: now,
+                source: "protected-automation",
+                type: "automation.push",
+                schema_version: 1,
+                phase: null,
+                reason: null,
+                http_status: null,
+                facts: {
+                  provider: pushProvider(target.endpoint),
+                  accepted_at_ms: null,
+                  worker_received_at_ms: null,
+                  worker_shown_at_ms: null,
+                  receipt_at_ms: null,
+                  delivery_delay_ms: null,
+                },
+              },
+            });
+          }
+          await automation.telemetry.register(
+            Array.from(receiptTokens.values(), ({ event }) => event),
+          );
+          if (
+            automation.quietHours &&
+            isWithinProtectedAutomationQuietHours(automation.quietHours, Date.now())
+          ) {
+            outcome = "quiet-hours";
+            return undefined;
+          }
+          automation.assertCurrent();
+          if (automation.claimDelivery && !(await automation.claimDelivery())) {
+            outcome = "not-claimed";
+            return undefined;
+          }
+        }
         return {
-          start: () => {
+          start: async () => {
             assertCurrent();
             params.assertCurrent?.();
             automation?.assertCurrent();
             phase = "provider-send";
-            return send({
+            const acknowledgments: Promise<void>[] = [];
+            const sent = await send({
               subscriptions: targets,
               payload: automation
                 ? (target) => {
-                    const token = randomBytes(24).toString("base64url");
-                    receiptTokens.set(target.subscriptionId, token);
-                    automationPushReceipts.set(token, {
-                      profileId: ownerProfileId,
-                      runId: automation.runId,
-                      provider: pushProvider(target.endpoint),
-                      sentAtMs: Date.now(),
-                    });
-                    return { ...params.payload, receiptToken: token };
+                    return {
+                      ...params.payload,
+                      receiptToken: receiptTokens.get(target.subscriptionId)?.token,
+                    };
                   }
                 : params.payload,
               deliveryOptions: params.onStorageDelivery
@@ -394,19 +397,13 @@ async function notifyProtectedOwner(params: {
                 : ownerDeliveryOptions,
               ...(automation && {
                 onResult(result, acceptedAtMs) {
-                  const token = receiptTokens.get(result.subscriptionId);
-                  const receipt = token && automationPushReceipts.peek(token);
-                  if (!token || !receipt) {
+                  const attempt = receiptTokens.get(result.subscriptionId);
+                  if (!attempt || !result.ok) {
                     return;
                   }
-                  if (!result.ok) {
-                    automationPushReceipts.delete(token);
-                    return;
-                  }
-                  const { provider } = receipt;
+                  const { provider } = attempt.event.facts;
                   const { statusCode } = result;
                   const { runId } = automation;
-                  receipt.acceptedAtMs = acceptedAtMs;
                   process.stderr.write(
                     `${JSON.stringify({
                       event: "automation-alert-push-accepted",
@@ -418,10 +415,18 @@ async function notifyProtectedOwner(params: {
                       urgency: ownerDeliveryOptions.urgency,
                     })}\n`,
                   );
-                  finishAutomationPushReceipt(token, receipt);
+                  acknowledgments.push(
+                    automation.telemetry.update({
+                      kind: "accepted",
+                      eventId: attempt.event.event_id,
+                      acceptedAtMs,
+                    }),
+                  );
                 },
               }),
             });
+            await Promise.all(acknowledgments);
+            return sent;
           },
         };
       },

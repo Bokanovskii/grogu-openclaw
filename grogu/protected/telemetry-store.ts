@@ -9,6 +9,7 @@ import {
   prepareTelemetryWrite,
   protectedTelemetryRetentionMs,
   telemetryDatabaseName,
+  type AutomationPushUpdate,
   type TelemetryWorkerCommand,
   type TelemetryWrite,
   type TelemetryWriteResult,
@@ -104,6 +105,15 @@ export function createProtectedTelemetryWriter(stateDir: string) {
   return {
     write(records: TelemetryWrite) {
       return serialize(() => commit(records));
+    },
+    updateAutomationPush(pushUpdate: AutomationPushUpdate, assertCurrent?: () => void) {
+      return serialize(async () => {
+        if (needsReplay) {
+          await replay();
+        }
+        assertCurrent?.();
+        await submit({ pushUpdate });
+      });
     },
     ingestFailures(assertCurrent?: () => void) {
       return serialize(() =>

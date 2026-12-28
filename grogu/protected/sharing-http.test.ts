@@ -7390,7 +7390,7 @@ async function automationTopicPush(t: TestContext, deferMain: boolean) {
   const busyEntered = createDeferredCore<void>();
   const releaseBusy = createDeferredCore<void>();
   t.signal.addEventListener("abort", () => releaseBusy.resolve(), { once: true });
-  const { app, call, ok, restart, stop } = await createSharingFixture(t, async (turn) => {
+  const { app, call, ok, restart, stop, stateDir } = await createSharingFixture(t, async (turn) => {
     if (turn.input.text === "Hold Main during publication.") {
       busyEntered.resolve();
       await releaseBusy.promise;
@@ -7490,13 +7490,20 @@ async function automationTopicPush(t: TestContext, deferMain: boolean) {
     }
     return Reflect.apply(stderr, process.stderr, args);
   });
-  const notifications: Array<{ body: string; url: string }> = [];
+  const notifications: Array<{ body: string; url: string; receiptToken?: string }> = [];
+  const providerEntered = createDeferredCore<void>();
+  const releaseProvider = createDeferredCore<void>();
+  t.signal.addEventListener("abort", () => releaseProvider.resolve(), { once: true });
   t.mock.method(
     webPush.runtime,
     "sendNotification",
     async (_subscription: WebPushSendArguments[0], payload: WebPushSendArguments[1]) => {
       assert.equal(typeof payload, "string");
       notifications.push(JSON.parse(String(payload)));
+      if (deferMain) {
+        providerEntered.resolve();
+        await releaseProvider.promise;
+      }
       return { statusCode: 201 };
     },
   );
@@ -7565,6 +7572,12 @@ async function automationTopicPush(t: TestContext, deferMain: boolean) {
   }
   assert.equal(inbox.entries.filter(({ runId }: { runId: string }) => runId === run.id).length, 1);
   assert.equal(posts[0]?.automationAlert?.topicId, stories[0]?.topicId);
+  if (deferMain) {
+    await providerEntered.promise;
+    const restarting = restart();
+    releaseProvider.resolve();
+    await restarting;
+  }
   const push = await pushSettled.promise;
   assert.equal(notifications.length, 1);
   assert.equal(notifications[0]?.url, `/#main/${main}/${posts[0]?.id}`);
@@ -7578,7 +7591,38 @@ async function automationTopicPush(t: TestContext, deferMain: boolean) {
     postCount: stories.length,
   });
   if (deferMain) {
-    await restart();
+    const receiptToken = notifications[0]?.receiptToken;
+    assert.ok(receiptToken);
+    using telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+      readOnly: true,
+    });
+    const attempt = telemetry.prepare(
+      `SELECT json_extract(facts_json, '$.accepted_at_ms') AS accepted,
+              json_extract(facts_json, '$.delivery_delay_ms') AS delay
+       FROM events WHERE trace_id = ? AND type = 'automation.push'`,
+    );
+    const acceptedAtMs = attempt.get(run.id)?.accepted;
+    assert.equal(typeof acceptedAtMs, "number");
+    const delay = 52 * 60_000;
+    const receivedAtMs = Number(acceptedAtMs) + delay;
+    const clock = t.mock.method(Date, "now", () => receivedAtMs + 100);
+    try {
+      const receipt = { receiptToken, receivedAtMs, shownAtMs: receivedAtMs + 10 };
+      await ok(await call("recipient", "/push/receipt", { method: "POST", body: receipt }), 204);
+      assert.equal(attempt.get(run.id)?.delay, null);
+      await ok(await call("owner", "/push/receipt", { method: "POST", body: receipt }), 204);
+      assert.equal(attempt.get(run.id)?.delay, delay);
+      await ok(
+        await call("owner", "/push/receipt", {
+          method: "POST",
+          body: { ...receipt, receivedAtMs: receivedAtMs + 1 },
+        }),
+        204,
+      );
+      assert.equal(attempt.get(run.id)?.delay, delay);
+    } finally {
+      clock.mock.restore();
+    }
   }
   const { chat: runChat } = await ok(await call("owner", `/chats/${run.runChatId}`));
   assert.ok(

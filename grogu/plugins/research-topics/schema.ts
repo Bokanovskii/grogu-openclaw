@@ -1,6 +1,5 @@
 import type { Generated } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Type, type Static, type TObject, type TSchema } from "typebox";
-import { Guard } from "typebox/guard";
 import { Check, Errors } from "typebox/value";
 import type { HostResultPost } from "./member-publication.schema.ts";
 import { id, nonblank, object, revision, session, timestamp } from "./schema-fields.ts";
@@ -36,6 +35,9 @@ const tags = Type.Array(nonblank(80), { maxItems: 32 });
 const sessionRefs = Type.Array(sessionRef, { maxItems: 64 });
 const notesLimit = 2_000;
 export const researchBatchLimit = 20;
+export const researchTopicPageBytes = 22_000;
+const memberBriefWriteBytes = 3_072;
+const memberFindingWriteBytes = 1_200;
 const observationTarget = 1_000;
 // Accept modest overshoots of the target: rejecting a 1,07x-character check costs a full model round.
 const observationLimit = 2_000;
@@ -120,7 +122,17 @@ const flatCheck = object({
   operationId: nonblank(128),
   ...checkFields,
 });
-const exactLookup = object({ action: Type.Literal("lookup"), id });
+const exactLookup = object({
+  action: Type.Literal("lookup"),
+  id,
+  full: Type.Optional(Type.Boolean()),
+  beforeFinding: Type.Optional(timestamp),
+  skipAtFinding: Type.Optional(Type.Integer({ minimum: 0, maximum: 8 })),
+});
+const exactLookupBatch = object({
+  action: Type.Literal("lookup"),
+  ids: Type.Array(id, { minItems: 1, maxItems: 24, uniqueItems: true }),
+});
 const lookupBrowsePage = object({
   action: Type.Literal("lookup"),
   status: Type.Optional(status),
@@ -147,6 +159,7 @@ export const requestSchema = Type.Union([
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
   }),
   exactLookup,
+  exactLookupBatch,
   lookupBrowsePage,
   object({ action: Type.Literal("add"), id, ...topicFields, title: nonblank(240) }),
   object({
@@ -254,17 +267,6 @@ const memberVariants = requestSchema.anyOf.filter(
       "forget",
     ].includes(schema.properties.action.const),
 );
-export const memberToolSchema = Type.Intersect([Type.Object({}), Type.Union(memberVariants)], {
-  type: "object",
-});
-export const producerToolSchema = Type.Intersect(
-  [
-    Type.Object({}),
-    Type.Union(memberVariants.filter((schema) => schema.properties.action.const !== "due")),
-  ],
-  { type: "object" },
-);
-
 const memberCheckSchedule = Type.Union([
   Type.Literal("waiting"),
   object({ atMs: timestamp, reason: nonblank(1_000) }),
@@ -300,6 +302,33 @@ export const memberMergeInput = object({
   sourceRevision: Type.Optional(revision),
   updates: Type.Tuple([memberUpdate]),
 });
+export const memberMergeBatch = object({
+  action: Type.Literal("merge"),
+  merges: Type.Array(
+    object({ ...memberUpdate.properties, sourceId: id, sourceRevision: Type.Optional(revision) }),
+    updatesBounds,
+  ),
+});
+const memberCompleteItem = object({
+  id,
+  expectedRevision: Type.Optional(revision),
+  reason: nonblank(2_000),
+});
+export const memberCompleteBatch = object({
+  action: Type.Literal("complete"),
+  completions: Type.Array(memberCompleteItem, updatesBounds),
+});
+const memberToolVariants = [...memberVariants, memberMergeBatch, memberCompleteBatch];
+export const memberToolSchema = Type.Intersect([Type.Object({}), Type.Union(memberToolVariants)], {
+  type: "object",
+});
+export const producerToolSchema = Type.Intersect(
+  [
+    Type.Object({}),
+    Type.Union(memberToolVariants.filter((schema) => schema.properties.action.const !== "due")),
+  ],
+  { type: "object" },
+);
 const memberChecks = Type.Array(
   object({
     id,
@@ -307,7 +336,7 @@ const memberChecks = Type.Array(
     observation: Type.Optional(
       Type.String({
         ...observation,
-        description: `${observationDescription} Aim for ${observationTarget} characters; maximum ${observationLimit}.`,
+        description: `${observationDescription} Maximum ${memberFindingWriteBytes} UTF-8 bytes.`,
       }),
     ),
     newInformation: newInformationField,
@@ -338,14 +367,9 @@ export const memberResearchModelParameters = Type.Union(
       title: nonblank(240),
     }),
     object({ action: Type.Literal("update"), updates: memberUpdates }),
-    memberMergeInput,
+    memberMergeBatch,
     memberCheckInput,
-    object({
-      action: Type.Literal("complete"),
-      id,
-      expectedRevision: Type.Optional(revision),
-      reason: nonblank(2_000),
-    }),
+    memberCompleteBatch,
   ],
   { properties: { updates: memberUpdates }, additionalProperties: false },
 );
@@ -404,6 +428,8 @@ const researchCheckRefusals = {
   duplicateCheck:
     "Invalid research_topics record_check arguments. Each topic id may appear once in updates.",
   briefTooLarge: "Research brief exceeds 65536 UTF-8 bytes. Reconcile it before saving.",
+  memberBriefTooLarge: `Shorten brief to ${memberBriefWriteBytes} UTF-8 bytes or less. Keep the current state and how to check.`,
+  memberObservationTooLarge: `Shorten observation to ${memberFindingWriteBytes} UTF-8 bytes or less. Keep one finding, its strongest evidence, and the next step.`,
   notesTooLong:
     "Research notes must be at most 2,000 characters. Move details and history to brief.",
   revision: "Research ledger revision changed. Reread and reconcile before editing.",
@@ -415,6 +441,10 @@ const researchCheckRefusals = {
   monitoringReason: "Monitoring/retry requires monitoringReason.",
   monitoringDue: "Monitoring/retry requires nextDueAtMs.",
   observation: "Describe the new information in observation before extending inactivity.",
+  mergeSameTopic: "Merge requires two different topic ids.",
+  expiredCompletion:
+    "This Research topic expired. Record the deadline without claiming completion.",
+  missingCompletionRule: "Record the topic's completionRule before completing its research.",
   publicationTopicSelection: "Use research_topics lookup for a current ID to pass in topicIds.",
   publicationTopicClosed: "Skip this topic because it is closing or closed.",
   publicationTopicExpired: "Skip this post because the topic expired.",
@@ -437,6 +467,18 @@ export class ResearchCheckRefusal extends Error {
   constructor(reason: keyof typeof researchCheckRefusals, message = researchCheckRefusals[reason]) {
     super(message);
     this.code = `research-check:${reason}`;
+  }
+}
+
+export function requireMemberResearchWriteSize(fields: { brief?: string; observation?: string }) {
+  if (fields.brief !== undefined && Buffer.byteLength(fields.brief) > memberBriefWriteBytes) {
+    throw new ResearchCheckRefusal("memberBriefTooLarge");
+  }
+  if (
+    fields.observation !== undefined &&
+    Buffer.byteLength(fields.observation.trim()) > memberFindingWriteBytes
+  ) {
+    throw new ResearchCheckRefusal("memberObservationTooLarge");
   }
 }
 
@@ -543,11 +585,18 @@ export function researchUpdateReceipt(
   };
 }
 
+export function missingResearchTopic(topicId: string) {
+  return { id: topicId, status: "missing" as const };
+}
+
 export function researchReadResult(request: Request, rows: readonly { id: string }[]): unknown {
   switch (request.action) {
     case "lookup":
       if ("id" in request) {
         return requireResearchTopic(rows[0]);
+      }
+      if ("ids" in request) {
+        return { topics: request.ids.map(missingResearchTopic) };
       }
       // Only reached for a ledger with no rows yet; matches the worker's empty batch shape.
       return {
@@ -924,7 +973,9 @@ export type MemberCommittedBytes = {
 
 const actionSchemas = requestSchema.anyOf;
 const declaredArgumentNames = new Set(
-  [...actionSchemas, memberCheckInput].flatMap(({ properties }) => Object.keys(properties)),
+  [...actionSchemas, memberCheckInput, memberMergeBatch, memberCompleteBatch].flatMap(
+    ({ properties }) => Object.keys(properties),
+  ),
 );
 const categoryHint = "it only filters lookup and due; label a topic with tags";
 const unknownNameLimit = 8;
@@ -943,17 +994,25 @@ export function describeInvalidRequest(
   const batchCheck = action === "record_check" && input && Object.hasOwn(input, "updates");
   const nativeCheck = action === "record_check" && input && Object.hasOwn(input, "checks");
   const nativeMerge = action === "merge" && input && Object.hasOwn(input, "updates");
+  const groupedMerge = action === "merge" && input && Object.hasOwn(input, "merges");
+  const groupedCompletion = action === "complete" && input && Object.hasOwn(input, "completions");
   const schema = nativeCheck
     ? memberCheckInput
-    : nativeMerge
-      ? memberMergeInput
-      : batchCheck
-        ? checkBatch
-        : action === "lookup" && input && Object.hasOwn(input, "id")
-          ? exactLookup
-          : action === "lookup" && input && Object.hasOwn(input, "after")
-            ? lookupBrowsePage
-            : actionSchemas.find((candidate) => candidate.properties.action.const === action);
+    : groupedMerge
+      ? memberMergeBatch
+      : groupedCompletion
+        ? memberCompleteBatch
+        : nativeMerge
+          ? memberMergeInput
+          : batchCheck
+            ? checkBatch
+            : action === "lookup" && input && Object.hasOwn(input, "id")
+              ? exactLookup
+              : action === "lookup" && input && Object.hasOwn(input, "ids")
+                ? exactLookupBatch
+                : action === "lookup" && input && Object.hasOwn(input, "after")
+                  ? lookupBrowsePage
+                  : actionSchemas.find((candidate) => candidate.properties.action.const === action);
   if (!input || !schema) {
     const names = new Set(actionSchemas.map((candidate) => candidate.properties.action.const));
     return `Invalid research_topics arguments: action must be one of ${[...names].join(", ")}.`;
@@ -966,6 +1025,7 @@ export function describeInvalidRequest(
   const join = (...parts: string[]) => parts.filter(Boolean).join(".");
   const isObservation = (field: string) =>
     field === "observation" || field.endsWith(".observation");
+  const isBrief = (field: string) => field === "brief" || field.endsWith(".brief");
   const addUnknown = (where: string, names: string[]) => {
     const visible =
       audience === "request"
@@ -1001,9 +1061,9 @@ export function describeInvalidRequest(
         const message =
           audience === "member-reply" &&
           error.keyword === "maxLength" &&
-          isObservation(at) &&
+          (isObservation(at) || isBrief(at)) &&
           typeof fieldValue === "string"
-            ? `was ${Guard.CodePointCount(fieldValue)} characters; shorten it to at most ${error.params.limit} characters and retry`
+            ? `was ${Buffer.byteLength(fieldValue)} UTF-8 bytes; shorten it to at most ${isObservation(at) ? memberFindingWriteBytes : memberBriefWriteBytes} UTF-8 bytes and retry`
             : error.message;
         invalid.set(at, [...(invalid.get(at) ?? []), message]);
       }
@@ -1076,7 +1136,11 @@ export function describeInvalidRequest(
     parts.push(`Invalid: ${problems.join("; ")}.`);
   }
   if ([...invalid.keys()].some(isObservation)) {
-    parts.push(observationGuidance);
+    parts.push(
+      audience === "member-reply"
+        ? `Use one nonblank observation of at most ${memberFindingWriteBytes} UTF-8 bytes, or omit it.`
+        : observationGuidance,
+    );
     if (action === "record_check") {
       parts.push(checkObservationGuidance);
     }
@@ -1090,12 +1154,35 @@ export function describeInvalidRequest(
   return parts.join(" ");
 }
 
-export function parseRequest(value: unknown): Request {
+export function parseResearchRequestShape(value: unknown, member = false) {
   if (!Check(requestSchema, value)) {
-    throw new Error(describeInvalidRequest(value));
+    throw new Error(describeInvalidRequest(value, member ? "member-reply" : "request"));
   }
+  return value;
+}
+
+export function requireUniqueResearchUpdates(
+  action: "update" | "record_check",
+  updates: readonly { id: string }[],
+) {
+  if (new Set(updates.map(({ id: topicId }) => topicId)).size !== updates.length) {
+    throw new ResearchCheckRefusal(action === "update" ? "duplicateUpdate" : "duplicateCheck");
+  }
+}
+
+export function parseRequest(input: unknown, member = false): Request {
+  const value = parseResearchRequestShape(input, member);
   if (value.action === "lookup") {
     if ("id" in value) {
+      if (
+        (value.beforeFinding !== undefined && !value.full) ||
+        (value.skipAtFinding !== undefined && value.beforeFinding === undefined)
+      ) {
+        throw new Error("Research history continuation requires full:true and beforeFinding.");
+      }
+      return value;
+    }
+    if ("ids" in value) {
       return value;
     }
     if ("after" in value) {
@@ -1109,12 +1196,7 @@ export function parseRequest(value: unknown): Request {
     }
   }
   if (value.action === "update" || (value.action === "record_check" && "updates" in value)) {
-    const ids = new Set(value.updates.map((update) => update.id));
-    if (ids.size !== value.updates.length) {
-      throw new ResearchCheckRefusal(
-        value.action === "update" ? "duplicateUpdate" : "duplicateCheck",
-      );
-    }
+    requireUniqueResearchUpdates(value.action, value.updates);
   }
   const fields: [string, { brief?: string; notes?: string }][] =
     value.action === "add"
@@ -1126,7 +1208,7 @@ export function parseRequest(value: unknown): Request {
           : [];
   for (const [field, { brief, notes }] of fields) {
     if (brief !== undefined && Buffer.byteLength(brief, "utf8") > 65_536) {
-      throw new ResearchCheckRefusal("briefTooLarge");
+      throw new ResearchCheckRefusal(member ? "memberBriefTooLarge" : "briefTooLarge");
     }
     const notesLength = notes !== undefined && notes.length > notesLimit ? [...notes].length : 0;
     if (notesLength > notesLimit) {
@@ -1279,10 +1361,11 @@ export const toolDescription =
   "No archives, source fetches, or per-topic jobs are created.";
 
 const memberEditingDescription =
-  "lookup by id for the full brief and checkedBy, or batch queries; matches index topics from zero. Use list to browse. " +
+  "Lookup by ids for summaries or by queries for matches (zero-based indexes). For missing evidence or a merge, use id and full:true; pass nextFinding fields to see older findings. " +
   "For add, give a title and a deadline or completion rule. The host sets the ID. " +
   "Read before editing or closing; the host can reuse the revision read this turn. Reread on conflict. " +
-  "update: updates [{id, changes}]. Put details in brief and an optional short summary in notes. " +
+  "Batch update with updates [{id, changes}], merge with merges [{id, sourceId, changes}], and complete with completions [{id, reason}]. Check each receipt. " +
+  `Keep brief current (max ${memberBriefWriteBytes} UTF-8 bytes) and notes short. ` +
   "Set expiresAtMs to the natural deadline, or now if the topic is obsolete. ";
 const memberCheckDescription =
   "record_check: checks [{id, observation}]. Set newInformation only for a new finding. " +
@@ -1291,12 +1374,12 @@ const memberCheckDescription =
   sourceBudgetDescription;
 const memberResultDescription =
   "When offered, use sessions_send for Main or a recorded linked chat, with exactly one topic ID. " +
-  "Read the topic and stage permitted posts before complete. Pass only id and reason; the host uses the read revision and saves the reason in History. ";
+  "Read the topic and stage permitted posts before complete. Each completion needs id and reason; the host can use the read revision and saves the reason in History. ";
 
 export const memberToolDescription =
   "Find and maintain Research topics. Update a matching topic only with new facts. Do not guess. " +
   memberEditingDescription +
-  "Look up goals before adding. Merge only duplicates: read both, pass sourceId to remove, and one updates item for the topic to keep. Its changes must include title and a brief preserving older facts. " +
+  "Look up goals before adding. Merge only duplicates: read both with full:true, pass sourceId to remove and one updates item with a title and a brief preserving older facts. " +
   "Use link_session only for the current chat. Scheduled runs cannot add links. " +
   "If the member says they already booked, use lookup for the matching active topic before replying. Match the item and dates. A quoted post is not confirmation. " +
   "In that case, complete only if the booking meets the goal. Expire an obsolete watch and record why. Ask if the match is unclear. " +

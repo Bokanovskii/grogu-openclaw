@@ -149,13 +149,15 @@ export function checkedTopicPrompt(
   }
   const lookup = overflow
     ? dueAtMs === undefined
-      ? ` Showing ${rows.length} of ${topics.length}. Use research_topics list for all assigned topics and lookup for full briefs.`
+      ? ` Showing ${rows.length} of ${topics.length}. Use research_topics list for all assigned topics.`
       : ` Showing the ${rows.length} oldest of ${topics.length} due topics.`
-    : needsLookup
-      ? " Use research_topics lookup to read a full brief."
+    : "";
+  const fullLookup =
+    overflow || needsLookup
+      ? " If a needed detail is missing, use research_topics lookup by id; use full:true for older details."
       : "";
   return {
-    text: `\n\n${dueAtMs === undefined ? "Assigned Research topics" : "Due assigned Research topics"}:${next}${lookup}\n${wrap(rows.join("\n"))}`,
+    text: `\n\n${dueAtMs === undefined ? "Assigned Research topics" : "Due assigned Research topics"}:${next}${lookup}${fullLookup}\n${wrap(rows.join("\n"))}`,
     overflow,
     revisions: topics.slice(0, rows.length).map(({ id, revision }) => [id, revision] as const),
   };

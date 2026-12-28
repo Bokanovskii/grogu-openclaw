@@ -783,7 +783,7 @@ export class ResearchLedger {
           // Exact lookup returns the full topic with its links.
           return (await scope.execute({
             type: "request",
-            input: { request: { action: "lookup", id }, now: Date.now() },
+            input: { request: { action: "lookup", id, full: true }, now: Date.now() },
           })) as TopicDetailRecord;
         } catch (error) {
           const current = await scope.execute({ type: "memberTopic", input: { id } });

@@ -42,13 +42,19 @@ deadline, so use the matching plugin for forward recovery. An expired topic
 stays available by ID with its evidence, but no longer takes work or sends a
 completion notice.
 
-Version 4 adds bounded topic observations. Pass one nonblank `observation`
-string of at most 1,000 characters, or omit it. In an `update`, put it inside
+Version 4 adds bounded topic observations. For member writes, pass one nonblank
+`observation` of at most 1,200 UTF-8 bytes, or omit it. In an `update`, put it inside
 `updates[].changes`. For `record_check`, summarize the result and next step in
 `observation`; use `update` for changes to the topic itself. The host stamps
 the source identity and time. Each
 topic keeps its eight most recent observations. Research reads the topic,
 not the automation list, when deciding what to check next.
+
+A member `brief` is the current state and how to check it, not a history log.
+New or replaced briefs must fit in 3,072 UTF-8 bytes. The tool refuses
+oversized writes without truncating them. Existing briefs and retained findings
+remain readable; routine checks and edits that leave a legacy brief unchanged
+can continue until its next explicit replacement.
 
 Version 6 adds an optional `shortTitle` of up to 40 characters. Set it with
 `add` or `update`. It does not replace the full `title`.
@@ -68,7 +74,17 @@ are zero-based indexes into the deduplicated `topics` array, strongest first.
 Each query gets its best hit if it has one; `omitted` counts hits within the
 per-query limit that did not fit in the reply. A topic card includes its ID,
 title, revision, status, a goal or deadline when set, and a short excerpt.
-Look up the exact ID for the full brief and observations.
+Look up one `id` or up to 24 exact `ids` for the same summary. Batches report
+missing IDs in place; a missing single ID returns an error. Pass any
+`remainingIds` to the next lookup.
+Set `full: true` with one `id` for the brief, fields, and newest retained
+findings. Pass `nextFinding` fields on the next full lookup for older findings;
+`skipAtFinding` handles entries with the same timestamp. Unusually large legacy
+records may report `omittedFields` or `briefTruncated`. Consult the topic record
+in the app before replacing a truncated brief.
+The member `due` queue includes those summaries in check order. If a batch
+doesn't fit, check the returned topics and call `due` again for the rest.
+Summaries must carry every field needed for a normal check or post, including linked chat IDs when present.
 
 One native storage-encryption envelope in `member_ledger` contains all relational rows, including
 source IDs, aliases, tags, session links, completion text, receipt data, and closed
@@ -452,15 +468,17 @@ protected Alcove, use the [backend release procedure](../../protected/release-cu
 
 ## Reconcile topics in the current turn
 
-The tool schema preserves each action's fields. For `lookup`, send `id` alone
-for the full topic or batch search terms in `queries`. Use `status` and `limit`
+The tool schema preserves each action's fields. For `lookup`, send `id` for a
+topic summary, add `full: true` for its full record, or batch search terms in
+`queries`. Use `status` and `limit`
 without a search scope to browse, as with `list`. Don't mix a topic `id` with
 filters or send write or completion fields.
 Provider schema projection and execution use the same action contract.
 
 1. Call `lookup` using the subject's ordinary words, optionally narrowing by
    `sessionKey` or `category` (an exact tag). No raw FTS syntax is accepted.
-2. Review the candidates. Call `lookup` with the topic `id` to read the full brief.
+2. Review the candidates. Use `full: true` before replacing a brief or when
+   the summary leaves out evidence you need.
 3. Add a new stable ID only when no existing topic fits. Otherwise patch with
    `update`, or supply a reconciled title and brief to `merge`.
 4. If either revision changed, reread both records and reconcile again. Never
@@ -501,9 +519,15 @@ The member tool accepts `update` with `updates: [{id, changes}]` and
 `record_check` with `checks: [{id, observation}]`. For a check, use
 `nextCheck: {atMs, reason}` to schedule monitoring or `"waiting"` to wait
 for input. The host
-sets the check operation ID. To merge duplicates, pass `sourceId` and one
-`updates` item for the topic to keep. Its `changes` must include `title`
-and `brief`. `list` and `lookup` can filter by `purpose`; queries on `list`
+sets the check operation ID. Merge with `merges: [{id, sourceId, changes}]`
+and complete with `completions: [{id, reason}]`. A merge's `changes` must
+include the reconciled `title` and `brief`. Grouped member writes run in order
+and return one receipt per item. A refused item does not block the rest.
+If update details exceed the reply budget, the receipts still report the
+outcomes; use lookup for details.
+If authority is lost or a write's outcome is uncertain, the call stops;
+earlier commits stand and later items are not attempted. Reread before retrying.
+`list` and `lookup` can filter by `purpose`; queries on `list`
 are treated as a lookup and preserve its search filters.
 
 The table below describes the ledger and the personal tool contract.

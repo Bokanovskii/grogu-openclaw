@@ -360,14 +360,14 @@ test("the native SDK projection separates Research edits, checks, and monitoring
   for (const input of [
     { action: "add", title: "Museum hours", completionRule: "New hours are published." },
     { action: "lookup", id },
-    { action: "complete", id, reason: "The museum published its new hours." },
+    { action: "complete", completions: [{ id, reason: "The museum published its new hours." }] },
     { action: "update", updates: [edit] },
     { action: "record_check", checks: [{ id, observation: "No new hours." }] },
     {
       action: "record_check",
       checks: [{ id, nextCheck: { atMs: 2_000, reason: "The bulletin is due." } }],
     },
-    { action: "merge", sourceId: "duplicate-hours", updates: [edit] },
+    { action: "merge", merges: [{ ...edit, sourceId: "duplicate-hours" }] },
   ]) {
     assert.equal(Check(tool.parameters, input), true, input.action);
   }
@@ -424,6 +424,10 @@ test("invalid research arguments name the failing field of the requested action"
   assert.match(detail, /updates\.0\.changes\.observation.{0,55}2000/u);
   assert.match(detail, /Unknown: 1 unexpected field\./u);
   assert.doesNotMatch(detail, /\breason\b|Synthetic rejected value|topic-1|x{100}/u);
+  assert.match(
+    describeInvalidRequest(update, "member-reply"),
+    /updates\.0\.changes\.observation was 2001 UTF-8 bytes; shorten it to at most 1200 UTF-8 bytes/u,
+  );
   assert.deepEqual(
     describeHostToolValidation(memberToolSchema, { action: "lookup", queries: [] }),
     {

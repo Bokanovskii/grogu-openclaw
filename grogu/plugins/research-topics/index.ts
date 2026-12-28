@@ -18,18 +18,25 @@ import {
 } from "./ledger.ts";
 import {
   type LedgerOperations,
+  researchTopicPageBytes,
   memberCheckInput,
+  memberCompleteBatch,
   memberEditSchedule,
+  memberMergeBatch,
   memberMergeInput,
   memberToolDescription,
   memberToolSchema,
+  parseResearchRequestShape,
   parseRequest,
   producerActions,
   producerToolSchema,
+  readResearchCheckRefusal,
+  requireUniqueResearchUpdates,
   researchReadActions,
   toolSchema,
   toolDescription,
 } from "./schema.ts";
+import { topicPreview } from "./topic-preview.ts";
 
 export default definePluginEntry({
   id: "research-topics",
@@ -221,6 +228,67 @@ function declareResearchTopicsTool(memberScoped: boolean, producer = false) {
   };
 }
 
+function fullTopicLookupPage(
+  topic: Record<string, unknown>,
+  beforeFinding?: number,
+  skipAtFinding?: number,
+) {
+  const { observations, ...fields } = topic;
+  if (
+    !Array.isArray(observations) ||
+    !observations.every(
+      (entry: unknown): entry is { atMs: number } =>
+        isRecord(entry) && typeof entry.atMs === "number",
+    )
+  ) {
+    throw new Error("Research lookup returned invalid findings.");
+  }
+  const findings = observations;
+  const identity = { id: fields.id, revision: fields.revision };
+  let base = beforeFinding === undefined ? fields : identity;
+  if (Buffer.byteLength(JSON.stringify(base)) > researchTopicPageBytes - 512) {
+    const { id, revision, title, status, brief, ...omitted } = fields;
+    const excerpt = typeof brief === "string" ? topicPreview(brief, 12_000, true) : "";
+    base = {
+      id,
+      revision,
+      title,
+      status,
+      brief: excerpt,
+      ...(excerpt !== brief && { briefTruncated: true }),
+      omittedFields: Object.keys(omitted),
+    };
+  }
+  const skip =
+    beforeFinding === undefined
+      ? 0
+      : findings.filter(({ atMs }) => atMs > beforeFinding).length +
+        (skipAtFinding ?? findings.filter(({ atMs }) => atMs === beforeFinding).length);
+  const page = findings.slice(skip);
+  while (true) {
+    const remainingFindings = findings.length - skip - page.length;
+    const boundary = page.at(-1) ?? findings[skip];
+    const reply = {
+      ...base,
+      observations: page,
+      ...(remainingFindings > 0 &&
+        boundary && {
+          remainingFindings,
+          nextFinding: {
+            beforeFinding: boundary.atMs,
+            skipAtFinding: findings
+              .slice(0, skip + page.length)
+              .filter(({ atMs }) => atMs === boundary.atMs).length,
+          },
+        }),
+    };
+    if (Buffer.byteLength(JSON.stringify(reply)) <= researchTopicPageBytes) {
+      return reply;
+    }
+    page.pop();
+  }
+}
+
 export function createResearchTopicsTool(
   context: Pick<
     OpenClawPluginToolContext<2>,
@@ -277,6 +345,47 @@ export function createResearchTopicsTool(
       )
       ? { ...fields, ...changes }
       : value;
+  };
+  const assertCurrent = () => {
+    assertActive();
+    context.assertInvocationCurrent();
+    context.assertInputCommitAllowed?.();
+    member?.assertCurrent();
+  };
+  const groupWrites = (value: unknown) => {
+    if (Check(memberMergeBatch, value)) {
+      return value.merges.map(({ sourceId, sourceRevision, ...edit }) => ({
+        action: "merge" as const,
+        ...prepareEdit(edit),
+        id: edit.id,
+        sourceId,
+        sourceRevision: sourceRevision ?? seenRevisions?.get(sourceId),
+      }));
+    }
+    if (Check(memberCompleteBatch, value)) {
+      return value.completions.map((item) => ({
+        ...withRevision(item),
+        action: "complete" as const,
+        id: item.id,
+      }));
+    }
+    if (
+      isRecord(value) &&
+      value.action === "update" &&
+      Array.isArray(value.updates) &&
+      value.updates.length > 1
+    ) {
+      const request = parseResearchRequestShape(value, true);
+      if (request.action === "update") {
+        requireUniqueResearchUpdates(request.action, request.updates);
+        return request.updates.map((item) => ({
+          action: "update" as const,
+          id: item.id,
+          updates: [item],
+        }));
+      }
+    }
+    return undefined;
   };
   return {
     ...declareResearchTopicsTool(Boolean(member), member?.producer),
@@ -463,267 +572,350 @@ export function createResearchTopicsTool(
       },
     }),
     execute: async (_callId, value) => {
-      const assertCurrent = () => {
-        assertActive();
-        context.assertInvocationCurrent();
-        context.assertInputCommitAllowed?.();
-        member?.assertCurrent();
-      };
       assertCurrent();
-      let request = parseRequest(value);
-      if (
-        member &&
-        ["prepare_text", "confirm_completion", "finalize", "forget"].includes(request.action)
-      ) {
-        throw new Error("Member receipts and topic retirement are owned by the host.");
-      }
-      const producerCompletion = request.action === "complete" && canComplete;
-      if (member?.producer && !producerActions.has(request.action) && !producerCompletion) {
-        throw new Error(
-          "Leave Research delivery, retirement, and due-queue selection to managed Research.",
-        );
-      }
-      const caller = member
-        ? member.conversation
-        : context.sessionKey && context.sessionId
-          ? { sessionKey: context.sessionKey, sessionId: context.sessionId }
-          : undefined;
-      if (
-        request.action === "add" &&
-        (member?.producer || (context.sessionKey && isCronSessionKey(context.sessionKey))) &&
-        request.sessionRefs === undefined
-      ) {
-        request = { ...request, origin: "automation", sessionRefs: [] };
-      }
-      if (
-        request.action === "link_session" &&
-        context.sessionKey &&
-        isCronSessionKey(context.sessionKey)
-      ) {
-        throw new Error(
-          "Scheduled runs are not conversations and cannot link. Use post_update for recorded conversations.",
-        );
-      }
-      const needsDelivery = [
-        "complete",
-        "post_update",
-        "notify_main",
-        "prepare_text",
-        "confirm_completion",
-      ].includes(request.action);
-      const requireDelivery = () => {
-        if (!selectedDelivery) {
-          throw new Error(
-            member
-              ? "Research delivery is not available in this conversation. Leave the goal active and report the missing capability."
-              : "Configure Research Topics delivery before using thread updates or Main handoffs.",
-          );
-        }
-        selectedDelivery.authorize(caller);
-        return selectedDelivery;
-      };
-      if (
-        resultScope &&
-        (request.action === "prepare_text" || request.action === "confirm_completion")
-      ) {
-        throw new Error(
-          "Managed Research completion receipts are recorded by the host after native delivery.",
-        );
-      }
-      if (needsDelivery && !resultScope && !producerCompletion) {
-        requireDelivery();
-      }
-      if (
-        (request.action === "prepare_text" || request.action === "confirm_completion") &&
-        !requireDelivery().isMain(caller)
-      ) {
-        throw new Error("Only configured Main can prepare or confirm completion texts.");
-      }
-      const managedMain =
-        resultScope && request.action === "notify_main"
-          ? await resultScope.mainSession(assertCurrent)
-          : undefined;
-      const mainSession =
-        (!member && request.action === "complete") ||
-        (resultScope && request.action === "notify_main")
-          ? managedMain
-            ? { sessionKey: managedMain.sessionKey, sessionId: managedMain.sessionId }
-            : await requireDelivery().mainSession(assertCurrent)
-          : undefined;
-      const publicationDestination =
-        managedMain ??
-        (resultScope && request.action === "post_update"
-          ? await resultScope.resolveSession(
-              { sessionKey: request.sessionKey, sessionId: request.sessionId },
-              assertCurrent,
-            )
-          : undefined);
-      const mutation = !researchReadActions.has(request.action);
-      let recordMainPost: ((operationId: string) => void) | undefined;
-      const executeWithAdmission = (
-        assertAdmission: () => void,
-        admitLedgerMutation?: MemberMutationAdmission,
-        admitLedgerRetirement?: MemberRetirementAdmission,
-      ) =>
-        ledger().run(
-          async (scope) => {
-            if (
-              resultScope &&
-              (request.action === "post_update" || request.action === "notify_main")
-            ) {
-              assertCurrent();
-              if (!publicationDestination) {
-                throw new Error("Managed Research requires its native destination identity.");
-              }
-              if (resultScope.source.kind === "automation") {
-                recordMainPost =
-                  request.action === "notify_main"
-                    ? resultScope.authorizeMainPost?.(request.message)
-                    : undefined;
-                return scope.execute({
-                  type: "hostStagePublication",
-                  input: {
-                    automationId: resultScope.source.automationId,
-                    runId: resultScope.source.runId,
-                    request,
-                    mainSession,
-                    destinationLifecycleRevision: publicationDestination.lifecycleRevision,
-                    now: Date.now(),
-                  },
-                });
-              }
-              throw new Error("Use sessions_send with one topic ID in topicIds.");
-            }
-            const enabledCheckerIds =
-              request.action === "due" || request.action === "record_check"
-                ? await member?.enabledCheckerIds?.()
-                : undefined;
-            const execute = (input: Partial<LedgerOperations["request"]["input"]> = {}) =>
-              scope.execute({
-                type: "request",
-                input: {
-                  request,
-                  now: Date.now(),
-                  enabledCheckerIds,
-                  overflowCheckerId: member?.overflowCheckerId,
-                  caller,
-                  observationSource:
-                    member?.observationSource ??
-                    (caller
-                      ? {
-                          kind:
-                            !member && isCronSessionKey(caller.sessionKey)
-                              ? "scheduled-session"
-                              : "chat",
-                          sessionId: caller.sessionId,
-                        }
-                      : undefined),
-                  mainSession,
-                  ...(member?.producer &&
-                    member.observationSource?.kind === "automation" && {
-                      automationId: member.observationSource.automationId,
-                    }),
-                  ...input,
-                },
-              });
-            if (
-              request.action === "post_update" ||
-              request.action === "notify_main" ||
-              request.action === "confirm_completion"
-            ) {
-              const topic = await scope.execute({
-                type: "publication",
-                input: { id: request.id, expectedRevision: request.expectedRevision },
-              });
-              assertCurrent();
-              if (request.action === "notify_main") {
-                return requireDelivery().notify(request, topic, assertCurrent);
-              }
-              if (request.action === "confirm_completion") {
-                const verifiedReceipt = await requireDelivery().recoverReceipt(
-                  caller,
-                  topic,
-                  request.toolCallId,
-                  assertCurrent,
-                );
-                return execute({ verifiedReceipt });
-              }
-              const verifiedReceipt = await requireDelivery().post(request, topic, assertCurrent);
-              return topic.status === "completion_pending"
-                ? execute({ verifiedReceipt })
-                : verifiedReceipt;
-            }
-            const result = await execute();
-            return request.action === "prepare_text"
-              ? { topic: result, route: requireDelivery().route }
-              : result;
-          },
-          () => {
-            assertCurrent();
-            assertAdmission();
-          },
-          mutation,
-          admitLedgerMutation,
-          member && request.action === "complete"
-            ? async ([topic]) => {
-                if (!member.retainCompletion || !topic) {
-                  throw new Error(
-                    "Member Research completion requires retained History admission.",
-                  );
-                }
-                await member.retainCompletion(topic, request.reason, () => {
+      const group = member && groupWrites(value);
+      const inputs = group?.map(({ id, ...item }) => ({
+        id,
+        request: parseResearchRequestShape(item.action === "update" ? item : { id, ...item }, true),
+      }));
+      const reply =
+        member && inputs
+          ? await member.withMutationAdmission(async (...admission) => {
+              const topics = [];
+              const receipts = [];
+              for (const { id, request } of inputs) {
+                try {
+                  const result = await executeRequest(request, admission);
+                  const receipt =
+                    request.action === "update" && isRecord(result) && Array.isArray(result.topics)
+                      ? result.topics[0]
+                      : result;
+                  if (!isRecord(receipt) || receipt.id !== id) {
+                    throw new Error(
+                      "Research write returned an invalid receipt. Reread before retrying.",
+                    );
+                  }
+                  const { revision, status, mergedId, deleted, replayed } = receipt;
+                  const compact = { id, revision, status, mergedId, deleted, replayed };
+                  receipts.push(compact);
+                  topics.push(request.action === "update" ? receipt : compact);
+                } catch (error) {
                   assertCurrent();
-                  assertAdmission();
-                });
+                  admission[0]();
+                  const refusal = readResearchCheckRefusal(error);
+                  if (!refusal) {
+                    throw error;
+                  }
+                  const receipt = { id, status: "refused", ...refusal };
+                  topics.push(receipt);
+                  receipts.push(receipt);
+                }
               }
-            : admitLedgerRetirement,
-        );
-      const details =
-        mutation && member
-          ? await member.withMutationAdmission(
-              async (assertAdmission, admitLedgerMutation, admitLedgerRetirement) => {
-                return executeWithAdmission(
-                  assertAdmission,
-                  admitLedgerMutation,
-                  admitLedgerRetirement,
-                );
-              },
-            )
-          : await executeWithAdmission(() => {});
-      if (
-        request.action === "add" ||
-        request.action === "update" ||
-        request.action === "merge" ||
-        request.action === "record_check" ||
-        (request.action === "complete" && !(isRecord(details) && details.replayed))
-      ) {
-        member?.onTopicUpdated?.(
-          request.action === "complete" ||
-            (request.action === "record_check" &&
-              isRecord(details) &&
-              (Array.isArray(details.topics) ? details.topics : [details]).some(
-                (topic: unknown) => isRecord(topic) && !topic.skipped && !topic.replayed,
-              )),
-        );
-      }
-      if (
-        isRecord(details) &&
-        details.status === "staged" &&
-        typeof details.operationId === "string"
-      ) {
-        recordMainPost?.(details.operationId);
-      }
-      let reply = details;
-      if (member && request.action === "lookup" && "id" in request && isRecord(details)) {
-        const { automationId: _producer, checkerId, ...topic } = details;
-        const name =
-          topic.status === "active" && typeof checkerId === "string"
-            ? await member.readCheckerName?.(checkerId)
-            : undefined;
-        assertCurrent();
-        reply = { ...topic, checkedBy: topic.status === "active" ? (name ?? "Research") : null };
-      }
+              return Buffer.byteLength(JSON.stringify({ topics })) <= researchTopicPageBytes
+                ? { topics }
+                : { topics: receipts, omittedDetails: true };
+            })
+          : await executeRequest(value);
       return { content: [{ type: "text", text: JSON.stringify(reply) }], details: reply };
     },
   };
+
+  async function executeRequest(
+    value: unknown,
+    admission?: Parameters<Parameters<ResearchMemberBinding["withMutationAdmission"]>[0]>,
+  ) {
+    assertCurrent();
+    let request = parseRequest(value, Boolean(member));
+    if (
+      member &&
+      ["prepare_text", "confirm_completion", "finalize", "forget"].includes(request.action)
+    ) {
+      throw new Error("Member receipts and topic retirement are owned by the host.");
+    }
+    const producerCompletion = request.action === "complete" && canComplete;
+    if (member?.producer && !producerActions.has(request.action) && !producerCompletion) {
+      throw new Error(
+        "Leave Research delivery, retirement, and due-queue selection to managed Research.",
+      );
+    }
+    const caller = member
+      ? member.conversation
+      : context.sessionKey && context.sessionId
+        ? { sessionKey: context.sessionKey, sessionId: context.sessionId }
+        : undefined;
+    if (
+      request.action === "add" &&
+      (member?.producer || (context.sessionKey && isCronSessionKey(context.sessionKey))) &&
+      request.sessionRefs === undefined
+    ) {
+      request = { ...request, origin: "automation", sessionRefs: [] };
+    }
+    if (
+      request.action === "link_session" &&
+      context.sessionKey &&
+      isCronSessionKey(context.sessionKey)
+    ) {
+      throw new Error(
+        "Scheduled runs are not conversations and cannot link. Use post_update for recorded conversations.",
+      );
+    }
+    const needsDelivery = [
+      "complete",
+      "post_update",
+      "notify_main",
+      "prepare_text",
+      "confirm_completion",
+    ].includes(request.action);
+    const requireDelivery = () => {
+      if (!selectedDelivery) {
+        throw new Error(
+          member
+            ? "Research delivery is not available in this conversation. Leave the goal active and report the missing capability."
+            : "Configure Research Topics delivery before using thread updates or Main handoffs.",
+        );
+      }
+      selectedDelivery.authorize(caller);
+      return selectedDelivery;
+    };
+    if (
+      resultScope &&
+      (request.action === "prepare_text" || request.action === "confirm_completion")
+    ) {
+      throw new Error(
+        "Managed Research completion receipts are recorded by the host after native delivery.",
+      );
+    }
+    if (needsDelivery && !resultScope && !producerCompletion) {
+      requireDelivery();
+    }
+    if (
+      (request.action === "prepare_text" || request.action === "confirm_completion") &&
+      !requireDelivery().isMain(caller)
+    ) {
+      throw new Error("Only configured Main can prepare or confirm completion texts.");
+    }
+    const managedMain =
+      resultScope && request.action === "notify_main"
+        ? await resultScope.mainSession(assertCurrent)
+        : undefined;
+    const mainSession =
+      (!member && request.action === "complete") ||
+      (resultScope && request.action === "notify_main")
+        ? managedMain
+          ? { sessionKey: managedMain.sessionKey, sessionId: managedMain.sessionId }
+          : await requireDelivery().mainSession(assertCurrent)
+        : undefined;
+    const publicationDestination =
+      managedMain ??
+      (resultScope && request.action === "post_update"
+        ? await resultScope.resolveSession(
+            { sessionKey: request.sessionKey, sessionId: request.sessionId },
+            assertCurrent,
+          )
+        : undefined);
+    const mutation = !researchReadActions.has(request.action);
+    let recordMainPost: ((operationId: string) => void) | undefined;
+    const executeWithAdmission = (
+      assertAdmission: () => void,
+      admitLedgerMutation?: MemberMutationAdmission,
+      admitLedgerRetirement?: MemberRetirementAdmission,
+    ) =>
+      ledger().run(
+        async (scope) => {
+          if (
+            resultScope &&
+            (request.action === "post_update" || request.action === "notify_main")
+          ) {
+            assertCurrent();
+            if (!publicationDestination) {
+              throw new Error("Managed Research requires its native destination identity.");
+            }
+            if (resultScope.source.kind === "automation") {
+              recordMainPost =
+                request.action === "notify_main"
+                  ? resultScope.authorizeMainPost?.(request.message)
+                  : undefined;
+              return scope.execute({
+                type: "hostStagePublication",
+                input: {
+                  automationId: resultScope.source.automationId,
+                  runId: resultScope.source.runId,
+                  request,
+                  mainSession,
+                  destinationLifecycleRevision: publicationDestination.lifecycleRevision,
+                  now: Date.now(),
+                },
+              });
+            }
+            throw new Error("Use sessions_send with one topic ID in topicIds.");
+          }
+          const enabledCheckerIds =
+            request.action === "due" || request.action === "record_check"
+              ? await member?.enabledCheckerIds?.()
+              : undefined;
+          const execute = (input: Partial<LedgerOperations["request"]["input"]> = {}) =>
+            scope.execute({
+              type: "request",
+              input: {
+                request,
+                now: Date.now(),
+                enabledCheckerIds,
+                overflowCheckerId: member?.overflowCheckerId,
+                caller,
+                observationSource:
+                  member?.observationSource ??
+                  (caller
+                    ? {
+                        kind:
+                          !member && isCronSessionKey(caller.sessionKey)
+                            ? "scheduled-session"
+                            : "chat",
+                        sessionId: caller.sessionId,
+                      }
+                    : undefined),
+                mainSession,
+                ...(member?.producer &&
+                  member.observationSource?.kind === "automation" && {
+                    automationId: member.observationSource.automationId,
+                  }),
+                ...input,
+              },
+            });
+          if (
+            request.action === "post_update" ||
+            request.action === "notify_main" ||
+            request.action === "confirm_completion"
+          ) {
+            const topic = await scope.execute({
+              type: "publication",
+              input: { id: request.id, expectedRevision: request.expectedRevision },
+            });
+            assertCurrent();
+            if (request.action === "notify_main") {
+              return requireDelivery().notify(request, topic, assertCurrent);
+            }
+            if (request.action === "confirm_completion") {
+              const verifiedReceipt = await requireDelivery().recoverReceipt(
+                caller,
+                topic,
+                request.toolCallId,
+                assertCurrent,
+              );
+              return execute({ verifiedReceipt });
+            }
+            const verifiedReceipt = await requireDelivery().post(request, topic, assertCurrent);
+            return topic.status === "completion_pending"
+              ? execute({ verifiedReceipt })
+              : verifiedReceipt;
+          }
+          const result = await execute();
+          return request.action === "prepare_text"
+            ? { topic: result, route: requireDelivery().route }
+            : result;
+        },
+        () => {
+          assertCurrent();
+          assertAdmission();
+        },
+        mutation,
+        admitLedgerMutation,
+        member && request.action === "complete"
+          ? async ([topic]) => {
+              if (!member.retainCompletion || !topic) {
+                throw new Error("Member Research completion requires retained History admission.");
+              }
+              await member.retainCompletion(topic, request.reason, () => {
+                assertCurrent();
+                assertAdmission();
+              });
+            }
+          : admitLedgerRetirement,
+      );
+    const details = admission
+      ? await executeWithAdmission(...admission)
+      : mutation && member
+        ? await member.withMutationAdmission(
+            async (assertAdmission, admitLedgerMutation, admitLedgerRetirement) => {
+              return executeWithAdmission(
+                assertAdmission,
+                admitLedgerMutation,
+                admitLedgerRetirement,
+              );
+            },
+          )
+        : await executeWithAdmission(() => {});
+    if (
+      request.action === "add" ||
+      request.action === "update" ||
+      request.action === "merge" ||
+      request.action === "record_check" ||
+      (request.action === "complete" && !(isRecord(details) && details.replayed))
+    ) {
+      member?.onTopicUpdated?.(
+        request.action === "complete" ||
+          (request.action === "record_check" &&
+            isRecord(details) &&
+            (Array.isArray(details.topics) ? details.topics : [details]).some(
+              (topic: unknown) => isRecord(topic) && !topic.skipped && !topic.replayed,
+            )),
+      );
+    }
+    if (
+      isRecord(details) &&
+      details.status === "staged" &&
+      typeof details.operationId === "string"
+    ) {
+      recordMainPost?.(details.operationId);
+    }
+    let reply = details;
+    if (request.action === "lookup" && isRecord(details)) {
+      const checkerNames = new Map<string, Promise<string | undefined>>();
+      const presentTopic = async (row: unknown) => {
+        if (!isRecord(row)) {
+          throw new Error("Research lookup returned an invalid topic.");
+        }
+        if (!member || row.status === "missing") {
+          return row;
+        }
+        const { automationId: _producer, checkerId, ...topic } = row;
+        let name: string | undefined;
+        if (topic.status === "active" && typeof checkerId === "string" && member.readCheckerName) {
+          let pending = checkerNames.get(checkerId);
+          if (!pending) {
+            pending = member.readCheckerName(checkerId);
+            checkerNames.set(checkerId, pending);
+          }
+          name = await pending;
+        }
+        assertCurrent();
+        return {
+          ...topic,
+          checkedBy: topic.status === "active" ? (name ?? "Research") : null,
+        };
+      };
+      if ("id" in request) {
+        const topic = await presentTopic(details);
+        reply = request.full
+          ? fullTopicLookupPage(topic, request.beforeFinding, request.skipAtFinding)
+          : topic;
+      } else if ("ids" in request) {
+        if (!Array.isArray(details.topics)) {
+          throw new Error("Research lookup returned an invalid topic batch.");
+        }
+        const topics = await Promise.all(details.topics.map(presentTopic));
+        assertCurrent();
+        const batchReply = () =>
+          topics.length === request.ids.length
+            ? { topics }
+            : { topics, remainingIds: request.ids.slice(topics.length) };
+        let page = batchReply();
+        while (Buffer.byteLength(JSON.stringify(page)) > researchTopicPageBytes) {
+          topics.pop();
+          page = batchReply();
+        }
+        reply = page;
+      }
+    }
+    return reply;
+  }
 }

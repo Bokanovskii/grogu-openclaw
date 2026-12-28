@@ -11,7 +11,7 @@ import {
   type SqliteWorkerBackend,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { expireResearchTopic, handleCompletion } from "./completion.ts";
-import { lookupTopics } from "./lookup.ts";
+import { compactTopicLookup, compactTopicPage, lookupTopics } from "./lookup.ts";
 import {
   bindPublications,
   confirmPublication,
@@ -31,6 +31,7 @@ import {
   researchUpdateReceipt,
   readTopicObservations,
   recordTopicObservations,
+  requireMemberResearchWriteSize,
   requireTopicEnd,
   readResearchAutomationEndId,
   researchDeadlineRule,
@@ -547,6 +548,9 @@ class Ledger {
     r.active(topic);
     const { aliases, tags, sourceIds, sessionRefs, observation, newInformation, ...changes } =
       request.changes;
+    if (r.member) {
+      requireMemberResearchWriteSize({ brief: changes.brief, observation });
+    }
     if (changes.shortTitle !== undefined) {
       changes.shortTitle = changes.shortTitle.trim();
     }
@@ -595,7 +599,7 @@ class Ledger {
     let merged: Topic | undefined;
     if (source) {
       if (request.id === source.id) {
-        throw new Error("Merge requires two different topic ids.");
+        throw new ResearchCheckRefusal("mergeSameTopic");
       }
       merged = r.topic(source.id);
       r.expectRevision(merged, source.expectedRevision);
@@ -750,6 +754,13 @@ class Ledger {
         if (evidence.includeDueCount) {
           return { topics, dueCount: topics[0]?.dueCount ?? 0 };
         }
+        if (r.member) {
+          return compactTopicPage(topics, ({ id, serviceCount, priority, waitingSinceMs }) => ({
+            ...compactTopicLookup(r.get(id)),
+            serviceCount,
+            score: { round: serviceCount, priority, waitingSinceMs, tieBreak: id },
+          }));
+        }
         return researchReadResult(
           request,
           topics.map((topic) =>
@@ -765,6 +776,9 @@ class Ledger {
         );
       }
       case "add": {
+        if (r.member) {
+          requireMemberResearchWriteSize(request);
+        }
         if (
           r.member &&
           executeSqliteQuerySync(
@@ -1019,6 +1033,9 @@ class Ledger {
               lastCheckOperationId: request.operationId,
               lastCheckFingerprint: signature,
             });
+          }
+          if (r.member) {
+            requireMemberResearchWriteSize(check);
           }
           const fallback = routineRecheck(now);
           const checkSchedule =

@@ -143,11 +143,15 @@ describe("encrypted MEMBER research owner", () => {
         },
       }),
     );
+    let admissions = 0;
     const binding: ResearchMemberBinding = {
       ledger: open(path.join(path.dirname(databasePath), "member-tool-merge.sqlite")),
       conversation: caller,
       assertCurrent,
-      withMutationAdmission: (operation) => operation(assertCurrent, admit),
+      withMutationAdmission: (operation) => {
+        admissions++;
+        return operation(assertCurrent, admit);
+      },
     };
     const tool = factory?.create({
       ...caller,
@@ -165,6 +169,8 @@ describe("encrypted MEMBER research owner", () => {
       completionRule: "A provider lists an open place in the course.",
     };
     await tool.execute("add-target", target);
+    const retained: string[] = [];
+    let failRetention = false;
     const producer = factory?.create({
       ...caller,
       assertInvocationCurrent: assertCurrent,
@@ -174,7 +180,12 @@ describe("encrypted MEMBER research owner", () => {
           producer: true,
           assertCurrent,
           withMutationAdmission: binding.withMutationAdmission,
-          retainCompletion: retain,
+          retainCompletion: async (topic) => {
+            if (failRetention) {
+              throw new Error("History not available.");
+            }
+            retained.push(topic.id);
+          },
         } satisfies ResearchMemberBinding,
       },
     });
@@ -239,22 +250,100 @@ describe("encrypted MEMBER research owner", () => {
     ).resolves.toMatchObject({
       details: { id: target.id, serviceCount: 1, nextDueAtMs, workState: "monitoring" },
     });
+    const oversizedId = "oversized-registration";
+    await producer.execute("add-oversized-target", { ...target, id: oversizedId });
+    const updateBatch = {
+      action: "update",
+      updates: [
+        { id: oversizedId, expectedRevision: 1, changes: { brief: "値".repeat(23_000) } },
+        { id: target.id, expectedRevision: 1, changes: { notes: "Stale edit." } },
+        {
+          id: "open-registration",
+          expectedRevision: 1,
+          changes: { notes: "Registration opened." },
+        },
+      ],
+    };
+    const beforeBatch = admissions;
+    await expect(producer.execute("batch-update", updateBatch)).resolves.toMatchObject({
+      details: {
+        topics: [
+          { id: oversizedId, status: "refused", code: "research-check:memberBriefTooLarge" },
+          { id: target.id, status: "refused", code: "research-check:revision" },
+          { id: "open-registration", revision: 2 },
+        ],
+      },
+    });
+    expect(admissions - beforeBatch).toBe(1);
+    await producer.execute("add-duplicate", { ...target, id: "duplicate-registration" });
+    const merge = {
+      id: target.id,
+      expectedRevision: 2,
+      sourceId: "duplicate-registration",
+      sourceRevision: 1,
+      changes: { title: target.title, brief: "One place is available." },
+    };
+    const mergeBatch = { action: "merge", merges: [{ ...merge, expectedRevision: 1 }, merge] };
+    expect(Check(producer.parameters, mergeBatch)).toBe(true);
+    await expect(producer.execute("batch-merge", mergeBatch)).resolves.toMatchObject({
+      details: {
+        topics: [
+          { id: target.id, status: "refused", code: "research-check:revision" },
+          { id: target.id, mergedId: merge.sourceId, revision: 3 },
+        ],
+      },
+    });
+    const completionBatch = {
+      action: "complete",
+      completions: [
+        { id: target.id, expectedRevision: 2, reason: "Stale completion." },
+        { id: target.id, expectedRevision: 3, reason: "The registration dates are confirmed." },
+        { id: "open-registration", expectedRevision: 2, reason: "Registration opened." },
+      ],
+    };
+    expect(Check(producer.parameters, completionBatch)).toBe(true);
+    failRetention = true;
+    await expect(producer.execute("batch-history-unavailable", completionBatch)).rejects.toThrow(
+      "History not available.",
+    );
     await expect(
-      producer.execute("complete-unlinked", {
-        action: "complete",
-        id: target.id,
-        expectedRevision: 2,
-        reason: "The registration dates are confirmed.",
+      producer.execute("read-untouched-completion", {
+        action: "lookup",
+        ids: [target.id, "open-registration"],
       }),
-    ).resolves.toMatchObject({ details: { deleted: true } });
+    ).resolves.toMatchObject({
+      details: {
+        topics: [
+          { id: target.id, revision: 3, status: "active" },
+          { id: "open-registration", revision: 2, status: "active" },
+        ],
+      },
+    });
+    failRetention = false;
+    await expect(producer.execute("batch-complete", completionBatch)).resolves.toMatchObject({
+      details: {
+        topics: [
+          { id: target.id, status: "refused", code: "research-check:revision" },
+          { id: target.id, deleted: true },
+          { id: "open-registration", deleted: true },
+        ],
+      },
+    });
+    expect(retained).toEqual([target.id, "open-registration"]);
     await expect(
-      producer.execute("complete", {
-        action: "complete",
-        id: "open-registration",
-        expectedRevision: 1,
-        reason: "Registration opened.",
+      producer.execute("read-closed-batch", {
+        action: "lookup",
+        ids: [target.id, merge.sourceId, "open-registration"],
       }),
-    ).resolves.toMatchObject({ details: { deleted: true } });
+    ).resolves.toMatchObject({
+      details: {
+        topics: [
+          { id: target.id, status: "missing" },
+          { id: merge.sourceId, status: "missing" },
+          { id: "open-registration", status: "missing" },
+        ],
+      },
+    });
   });
 
   it("keys host check ids on the check facts so a second check is not an operation reuse", async () => {
@@ -792,7 +881,7 @@ describe("encrypted MEMBER research owner", () => {
       });
     }
     await expect(
-      run({ action: "lookup", id: "shared-watch" }, admit, reader),
+      run({ action: "lookup", id: "shared-watch", full: true }, admit, reader),
     ).resolves.toMatchObject({
       observations: [
         {
@@ -1052,7 +1141,11 @@ describe("encrypted MEMBER research owner", () => {
       ],
     });
     await expect(
-      connections.execute("verify-finding", { action: "lookup", id: "workshop-booking" }),
+      connections.execute("verify-finding", {
+        action: "lookup",
+        id: "workshop-booking",
+        full: true,
+      }),
     ).resolves.toMatchObject({
       details: {
         revision: 2,
@@ -1112,11 +1205,24 @@ describe("encrypted MEMBER research owner", () => {
       sourceRevision: 8,
       changes: { title: "Rail fare watch", brief: "Keep the latest verified fare." },
     };
-    const lookup = (id: string) => connections.execute(`read-${id}`, { action: "lookup", id });
+    const lookup = (id: string) =>
+      connections.execute(`read-${id}`, { action: "lookup", id, full: true });
     const before = await Promise.all([lookup(merge.id), lookup(merge.sourceId)]);
     for (const topic of before) {
       expect(topic.details).toHaveProperty("observations.length", 8);
     }
+    const summary = await connections.execute("read-summary", { action: "lookup", id: merge.id });
+    const detail = before[0]!;
+    expect(summary.details).toMatchObject({
+      id: merge.id,
+      revision: 10,
+      checkedBy: "Research",
+    });
+    expect(summary.details).toHaveProperty("observations.length", 3);
+    expect(summary.details).not.toHaveProperty("brief");
+    const bytes = (result: typeof detail) => Buffer.byteLength(JSON.stringify(result.details));
+    expect(bytes(summary)).toBeLessThan(2_000);
+    expect(bytes(summary)).toBeLessThan(bytes(detail));
     await expect(
       connections.execute("stale-merge", { ...merge, sourceRevision: 7 }),
     ).rejects.toThrow(/revision changed/u);
@@ -1133,6 +1239,220 @@ describe("encrypted MEMBER research owner", () => {
       },
     });
     await expect(lookup(merge.sourceId)).rejects.toThrow(/Unknown research topic/u);
+
+    const checkOwner = open(path.join(path.dirname(databasePath), "due-summaries.sqlite"));
+    const checker = tool(checkOwner, { observationSource: source("managed-research") });
+    const savedSteps = "Read the provider timetable and compare the latest date.";
+    const brief = `${"Keep this working summary current. ".repeat(19)}\n\n${savedSteps}\n\n${"Older evidence. ".repeat(140)}`;
+    const ids = Array.from({ length: 8 }, (_, index) => `check-topic-${index}`);
+    for (const id of ids) {
+      await checker.execute(`add-${id}`, {
+        action: "add",
+        id,
+        title: `Fixture topic ${id}`,
+        brief,
+        completionRule: "The next timetable is verified.",
+        observation: "The previous timetable still applies.",
+      });
+    }
+    const due = await checker.execute("due-window", { action: "due", limit: ids.length });
+    expect(due.details).toMatchObject({
+      topics: ids.map((id) => ({
+        id,
+        revision: 1,
+        briefExcerpt: expect.stringContaining(savedSteps),
+        observations: [{ text: "The previous timetable still applies." }],
+      })),
+    });
+    expect(due.details).not.toHaveProperty("omitted");
+    const receipt = await checker.execute("check-window", {
+      action: "record_check",
+      operationId: "check-window",
+      updates: ids.map((id) => ({ id, expectedRevision: 1, observation: "No new timetable." })),
+    });
+    expect(receipt.details).toMatchObject({
+      topics: ids.map((id) => ({ id, revision: 1, status: "active" })),
+    });
+    expect(bytes(due) + bytes(receipt)).toBeLessThan(22_000);
+
+    const additionalIds = Array.from({ length: 16 }, (_, index) =>
+      `later-topic-${index}`.padEnd(96, "x"),
+    );
+    const longFinding = "Verified the published date with the regulator. ".repeat(18);
+    for (const id of additionalIds) {
+      await checker.execute(`add-${id}`, {
+        action: "add",
+        id,
+        title: "Future timetable publication status",
+        brief,
+        notes: longFinding,
+        completionRule: longFinding,
+        observation: longFinding,
+      });
+    }
+    const allIds = [...ids, ...additionalIds];
+    for (const operationId of ["check-fixture-history-1", "check-fixture-history-2"]) {
+      await checker.execute(operationId, {
+        action: "record_check",
+        operationId,
+        updates: additionalIds.map((id) => ({
+          id,
+          expectedRevision: 1,
+          observation: `${operationId}: ${longFinding}`,
+        })),
+      });
+    }
+    let remainingIds = allIds;
+    const readIds: string[] = [];
+    for (let call = 0; remainingIds.length && call < 3; call++) {
+      const page = await checker.execute(`read-batch-${call}`, {
+        action: "lookup",
+        ids: remainingIds,
+      });
+      expect(bytes(page)).toBeLessThanOrEqual(22_000);
+      const details = page.details as { topics: { id: string }[]; remainingIds?: string[] };
+      readIds.push(...details.topics.map(({ id }) => id));
+      remainingIds = details.remainingIds ?? [];
+    }
+    expect(readIds).toEqual(allIds);
+    const [denseId] = additionalIds;
+    const single = await checker.execute("single-summary", { action: "lookup", id: denseId });
+    await expect(
+      checker.execute("batch-summary", { action: "lookup", ids: [denseId] }),
+    ).resolves.toMatchObject({ details: { topics: [single.details] } });
+    await expect(
+      checker.execute("read-missing", { action: "lookup", ids: [ids[0], "missing"] }),
+    ).resolves.toMatchObject({
+      details: { topics: [{ id: ids[0] }, { id: "missing", status: "missing" }] },
+    });
+
+    const largeBrief = 'Archived synthetic 📰 result: "unchanged".\n'.repeat(650);
+    const largeId = "large-archived-topic";
+    const large = {
+      action: "add",
+      id: largeId,
+      title: "Large archived topic",
+      brief: "Check the registry for the latest price.",
+    } as const;
+    const archivePath = path.join(path.dirname(databasePath), "legacy-research-text.sqlite");
+    const archive = open(archivePath);
+    const legacyId = "legacy-brief";
+    await run(large, admit, archive);
+    await run({ ...large, id: legacyId }, admit, archive);
+    await archive.close();
+    const findingAt = Date.now();
+    const texts = Array.from({ length: 5 }, (_, i) => `${i}: ${"値".repeat(1_750)}`);
+    const database = openNodeSqliteDatabase(archivePath, undefined, {
+      version: 1,
+      encryption: "required",
+      environment: workerContext.stateContext.environment,
+    });
+    try {
+      const aad = JSON.stringify(["research-member-storage-v1", "synthetic-member", "research"]);
+      const payload = database
+        .prepare("SELECT payload FROM member_ledger WHERE singleton=1")
+        .get()?.payload;
+      if (!(payload instanceof Uint8Array)) {
+        throw new Error("Expected an encrypted legacy fixture.");
+      }
+      const state: unknown = JSON.parse(openSqliteStorageBytes(database, payload, aad).toString());
+      const rows: unknown = Array.isArray(state) && state[1];
+      if (!Array.isArray(rows) || !rows.every(Array.isArray)) {
+        throw new Error("Expected archived topic rows.");
+      }
+      const historyRow = rows.find((row) => row[0] === largeId);
+      const briefRow = rows.find((row) => row[0] === legacyId);
+      if (!historyRow || !briefRow) {
+        throw new Error("Expected a topic for each legacy text case.");
+      }
+      historyRow[29] = JSON.stringify(
+        texts.toReversed().map((text) => ({
+          atMs: findingAt,
+          source: source("managed-research"),
+          text,
+        })),
+      );
+      briefRow[2] = largeBrief;
+      database
+        .prepare("UPDATE member_ledger SET payload=? WHERE singleton=1")
+        .run(sealSqliteStorageBytes(database, Buffer.from(JSON.stringify(state)), aad));
+    } finally {
+      database.close();
+    }
+    const archived = open(archivePath);
+    const archiveChecker = tool(archived, { observationSource: source("managed-research") });
+    const head = await archiveChecker.execute("full-with-history", {
+      action: "lookup",
+      id: largeId,
+      full: true,
+    });
+    expect(bytes(head)).toBeLessThanOrEqual(22_000);
+    const raw = await archived.readTopicDetail(largeId, assertCurrent);
+    expect(raw?.observations).toEqual(
+      expect.arrayContaining(texts.map((text) => expect.objectContaining({ text }))),
+    );
+    const headDetails = head.details as {
+      observations: unknown[];
+      nextFinding: { beforeFinding: number; skipAtFinding: number };
+    };
+    expect(head.details).toMatchObject({
+      brief: large.brief,
+      nextFinding: { beforeFinding: findingAt, skipAtFinding: headDetails.observations.length },
+      remainingFindings: raw!.observations.length - headDetails.observations.length,
+    });
+    const tail = await archiveChecker.execute("older-history", {
+      action: "lookup",
+      id: largeId,
+      full: true,
+      ...headDetails.nextFinding,
+    });
+    expect(tail.details).toMatchObject({
+      id: largeId,
+      observations: raw!.observations.slice(headDetails.observations.length),
+    });
+    expect(tail.details).not.toHaveProperty("brief");
+    const legacyPage = await archiveChecker.execute("read-legacy-brief", {
+      action: "lookup",
+      id: legacyId,
+      full: true,
+    });
+    expect(bytes(legacyPage)).toBeLessThanOrEqual(22_000);
+    expect(legacyPage.details).toMatchObject({
+      briefTruncated: true,
+      brief: expect.stringMatching(/…$/u),
+    });
+    const legacyCheck = {
+      action: "record_check",
+      id: legacyId,
+      expectedRevision: 1,
+      operationId: "check-legacy-brief",
+    };
+    await expect(
+      archiveChecker.execute("oversized-finding", {
+        ...legacyCheck,
+        observation: "値".repeat(401),
+      }),
+    ).rejects.toThrow(/Shorten observation to 1200 UTF-8 bytes/u);
+    await archiveChecker.execute("normal-legacy-check", {
+      ...legacyCheck,
+      observation: "No new finding.",
+    });
+    expect(await archived.readTopicDetail(legacyId, assertCurrent)).toMatchObject({
+      brief: largeBrief,
+      revision: 1,
+    });
+    const replace = (replacement: string) => ({
+      action: "update",
+      updates: [{ id: legacyId, expectedRevision: 1, changes: { brief: replacement } }],
+    });
+    await expect(
+      archiveChecker.execute("oversized-rewrite", replace("値".repeat(1025))),
+    ).rejects.toThrow(/Shorten brief to 3072 UTF-8 bytes/u);
+    await archiveChecker.execute("reconcile-legacy-brief", replace(large.brief));
+    expect(await archived.readTopicDetail(legacyId, assertCurrent)).toMatchObject({
+      brief: large.brief,
+      revision: 2,
+    });
   });
 
   it("accepts a slightly long observation and a null monitoring reason on the first call", async () => {
@@ -1176,7 +1496,7 @@ describe("encrypted MEMBER research owner", () => {
     ).resolves.toMatchObject({
       topics: [{ id, workState: "ready", nextDueAtMs: null }],
     });
-    await expect(run({ action: "lookup", id }, admit, owner)).resolves.toMatchObject({
+    await expect(run({ action: "lookup", id, full: true }, admit, owner)).resolves.toMatchObject({
       observations: [{ text: "o".repeat(1_074) }],
     });
     await owner.close();
@@ -1405,7 +1725,7 @@ describe("encrypted MEMBER research owner", () => {
     await expect(run({ action: "lookup", queries: ["private-title"] })).resolves.toMatchObject({
       topics: expect.arrayContaining([expect.objectContaining({ id: "encrypted" })]),
     });
-    await expect(run({ action: "lookup", id: "encrypted" })).resolves.toMatchObject({
+    await expect(run({ action: "lookup", id: "encrypted", full: true })).resolves.toMatchObject({
       title: "private-title",
       brief: "private-brief",
     });
@@ -1486,7 +1806,7 @@ describe("encrypted MEMBER research owner", () => {
     await expect(run({ action: "due" }, admit, owner)).resolves.toMatchObject({
       topics: [{ id, workState: "ready", revision: 2 }],
     });
-    await expect(run({ action: "lookup", id }, admit, owner)).resolves.toMatchObject({
+    await expect(run({ action: "lookup", id, full: true }, admit, owner)).resolves.toMatchObject({
       completionId: null,
       completionReason: null,
       expiresAtMs: null,
@@ -1988,7 +2308,7 @@ describe("encrypted MEMBER research owner", () => {
   });
 
   it("admits projected bytes before commit, rolls back denial/revocation, and retains retry-safe Close tombstones", async () => {
-    await run({ action: "add", id: "quota", title: "Original", brief: "x".repeat(4_000) });
+    await run({ action: "add", id: "quota", title: "Original", brief: "x".repeat(2_000) });
     const before = projections.at(-1);
     if (!before) {
       throw new Error("Expected quota projection");
@@ -2009,7 +2329,7 @@ describe("encrypted MEMBER research owner", () => {
       run(
         {
           action: "update",
-          updates: [{ id: "quota", expectedRevision: 1, changes: { brief: "y".repeat(8_000) } }],
+          updates: [{ id: "quota", expectedRevision: 1, changes: { brief: "y".repeat(3_000) } }],
         },
         {
           ...admit,

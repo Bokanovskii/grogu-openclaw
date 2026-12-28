@@ -2596,7 +2596,7 @@ void test("protected Research pages encrypted member lanes with quota and retire
         id: "synthetic-goal",
         expectedRevision: 1,
         operationId: "synthetic-check",
-        observation: "R".repeat(1_500),
+        observation: "R".repeat(1_100),
       },
       "member",
       activityTime + 3,
@@ -2742,7 +2742,10 @@ void test("protected Research pages encrypted member lanes with quota and retire
       (scope) =>
         scope.execute({
           type: "request",
-          input: { request: { action: "lookup", id: "synthetic-goal" }, now: Date.now() },
+          input: {
+            request: { action: "lookup", id: "synthetic-goal", full: true },
+            now: Date.now(),
+          },
         }),
       authority.assertCurrent,
       false,
@@ -5104,8 +5107,9 @@ void test("member automation adds a topic and records fresh evidence by name on 
               },
             ],
           });
-          const saved = (await tool.execute("read-finding", { action: "lookup", id: match.id }))
-            .details;
+          const saved = (
+            await tool.execute("read-finding", { action: "lookup", id: match.id, full: true })
+          ).details;
           assert.ok(isRecord(saved));
           assert.equal(
             saved.serviceCount,
@@ -5171,8 +5175,9 @@ void test("member automation adds a topic and records fresh evidence by name on 
           /Leave Research delivery, retirement, and due-queue selection/u,
         );
       }
-      const details = (await tool.execute("read", { action: "lookup", id: "producer-goal" }))
-        .details;
+      const details = (
+        await tool.execute("read", { action: "lookup", id: "producer-goal", full: true })
+      ).details;
       found.set("member", details);
     },
     undefined,

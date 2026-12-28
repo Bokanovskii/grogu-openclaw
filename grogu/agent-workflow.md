@@ -202,7 +202,9 @@ Versioned documentation is the shared source of truth for coding agents:
 Use a test or check when it can enforce the lesson. Otherwise, write the
 lesson once in the owning document. State the condition, supported action,
 expected result, and source or evidence. Replace outdated guidance instead of
-adding another procedure. Save the lesson in the same focused PR as the behavior.
+adding another procedure. Save the lesson in the same focused PR as the behavior, and
+name it in the PR's `Saved knowledge` section. A required check rejects a PR
+without that section.
 Every code review checks this saved knowledge. See
 [scoped review](../AGENTS.md#scoped-review).
 

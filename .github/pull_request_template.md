@@ -46,6 +46,15 @@ in the diff or optional <details>; include technical detail only when it explain
 behavior or a material tradeoff. Do not hide risks or required actions in <details>.
 -->
 
+## Saved knowledge
+
+<!--
+Required. Name the document or test that now holds what this change taught us:
+a new rule or decision, a how-to, or an idea that was measured and rejected.
+See "Save a verified lesson" in grogu/agent-workflow.md for the right place.
+If there is nothing to save, write "None:" and the reason.
+-->
+
 ## Evidence
 
 <!--

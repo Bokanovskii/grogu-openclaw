@@ -52,7 +52,7 @@ import {
   retryNativeWorkerCapacity,
   type NativeSession,
 } from "./member-worker-native-session.js";
-import type { NativeWarmOrigin } from "./native-warm-marks.js";
+import type { NativeWarmOrigin, NativeWarmRetirement } from "./native-warm-marks.js";
 import type { ProtectedTurnTimer } from "./turn-timing.js";
 
 export type ScriptInvocation = {
@@ -224,8 +224,11 @@ type HotLease = {
   observeActivity(): void;
   renew(): Promise<void> | undefined;
   refill(origin?: NativeWarmOrigin): void;
-  retire(cancelPreparation?: boolean): void;
-  disarm(): void;
+  retire(
+    reason: NativeWarmRetirement["reason"],
+    cancelPreparation?: boolean,
+    replacementOrigin?: NativeWarmOrigin,
+  ): void;
   session?: NativeSession;
   setupNotes?: WarmSetupNote[];
   workerFailure?: ProtectedWorkerStartFailure;
@@ -296,7 +299,7 @@ export function createProtectedScriptBroker(options: {
   enabled?: boolean;
   /** Cleanup failures stay visible and retain custody. The listener records these failures. */
   onCleanupError: (error: unknown) => void;
-  onWarmWorkspaceMissing?: () => void;
+  onWarmRetired?: (event: NativeWarmRetirement) => void;
   onFence?: (phase: FencePhase, error: unknown) => void;
 }) {
   const scopes = new Set<Scope>();
@@ -1886,12 +1889,12 @@ export function createProtectedScriptBroker(options: {
       const target = hotSlot(memberId, chatId);
       deferredHot.delete(target);
       hotMisses.delete(target);
-      hotLeases.get(target)?.retire(true);
+      hotLeases.get(target)?.retire("chat_closed", true);
     },
     retireRevokedHot() {
       for (const lease of hotLeases.values()) {
         if (!lease.accountCurrent()) {
-          lease.retire(true);
+          lease.retire("authority_ended", true);
         }
       }
     },
@@ -1920,7 +1923,7 @@ export function createProtectedScriptBroker(options: {
       }
       const lease = hotLeases.get(hotSlot(memberId));
       if (lease?.firstChat?.taken && lease.firstChat.id === chatId) {
-        lease.retire(true);
+        lease.retire("reservation_discarded", true);
         lease.refill();
       }
     },
@@ -1998,7 +2001,7 @@ export function createProtectedScriptBroker(options: {
           deferredHot.delete(target);
           return chatId && !prime ? compatible.renew() : undefined;
         }
-        compatible.retire();
+        compatible.retire("authority_ended");
       }
       if (!compatible && existing?.waitingClaims) {
         noteMiss("host-busy");
@@ -2040,14 +2043,14 @@ export function createProtectedScriptBroker(options: {
       }
       if (foregroundNativeOpens) {
         if (chatId || existing?.prime) {
-          existing?.retire(Boolean(chatId));
+          existing?.retire("superseded", Boolean(chatId), origin);
         }
         defer();
         return;
       }
       if (warming.has(target)) {
         if (compatible || chatId || existing?.prime) {
-          existing?.retire(Boolean(chatId));
+          existing?.retire("superseded", Boolean(chatId), origin);
           defer();
         } else {
           noteMiss("host-busy");
@@ -2055,7 +2058,7 @@ export function createProtectedScriptBroker(options: {
         return;
       }
       deferredHot.delete(target);
-      existing?.retire();
+      existing?.retire("superseded", false, origin);
       if (hasWarmScope(target)) {
         defer();
         return;
@@ -2139,19 +2142,26 @@ export function createProtectedScriptBroker(options: {
         },
         refill: (nextOrigin) =>
           refill(lease.prime === "startup" ? true : lease.prime, false, nextOrigin),
-        disarm() {
+        retire(reason, cancelPreparation, replacementOrigin) {
           clearTimeout(timer);
           clearTimeout(statusTimer);
           clearTimeout(draftRenewTimer);
           statusLifetime.abort();
-        },
-        retire(cancelPreparation) {
-          lease.disarm();
           if (hotLeases.get(target) === lease) {
             hotLeases.delete(target);
+            if (lease.session && !closed) {
+              options.onWarmRetired?.({
+                reason,
+                facts: {
+                  scope: chatId === undefined ? "draft" : "saved_chat",
+                  warm_origin: lease.origin,
+                  replacement_origin: replacementOrigin,
+                },
+              });
+            }
           }
           // Replace a worker only after the old workspace confirms settlement.
-          if (lease.session || cancelPreparation) {
+          if (reason !== "taken" && (lease.session || cancelPreparation)) {
             lifetime.abort();
           }
         },
@@ -2169,11 +2179,12 @@ export function createProtectedScriptBroker(options: {
           isRevokedNativeWarmAuthority(error)
         );
       };
-      const endLease = () => {
-        if (hotLeases.get(target) === lease) {
-          noteMiss("revoked");
+      const endLease = (reason: "authority_ended" | "chat_closed" = "authority_ended") => {
+        if (hotLeases.get(target) !== lease) {
+          return;
         }
-        lease.retire();
+        noteMiss("revoked");
+        lease.retire(reason);
       };
       const expire = (workspaceMissing = false, replaceAfterRenewal = false) => {
         if (hotLeases.get(target) !== lease) {
@@ -2193,10 +2204,7 @@ export function createProtectedScriptBroker(options: {
             expires: performance.now() + HOT_MISS_MS,
           });
         }
-        lease.retire();
-        if (workspaceMissing) {
-          options.onWarmWorkspaceMissing?.();
-        }
+        lease.retire(workspaceMissing ? "workspace_missing" : "expired");
         drainDeferredHot();
       };
       const armExpiry = () => {
@@ -2217,11 +2225,12 @@ export function createProtectedScriptBroker(options: {
         statusTimer = setTimeout(() => {
           const signal = statusLifetime.signal;
           void (async () => {
-            if (
-              !lease.accountCurrent() ||
-              (invocation.chatStillOpen && !(await invocation.chatStillOpen(signal)))
-            ) {
+            if (!lease.accountCurrent()) {
               endLease();
+              return false;
+            }
+            if (invocation.chatStillOpen && !(await invocation.chatStillOpen(signal))) {
+              endLease("chat_closed");
               return false;
             }
             return probe(signal);
@@ -2420,7 +2429,7 @@ export function createProtectedScriptBroker(options: {
           } else if (!(error instanceof MemberWorkerFailure && error.reason === "capacity")) {
             options.onCleanupError(error);
           }
-          lease.retire();
+          lease.retire("authority_ended");
         })
         .finally(() => {
           warming.delete(target);
@@ -2536,7 +2545,7 @@ export function createProtectedScriptBroker(options: {
         return { outcome: "binding-mismatch", mismatch: hotMismatch(lease.keyParts, claimParts) };
       }
       if (!lease.accountCurrent()) {
-        lease.retire();
+        lease.retire("authority_ended");
         return noLease("revoked");
       }
       const preparation = warming.get(target);
@@ -2581,7 +2590,7 @@ export function createProtectedScriptBroker(options: {
           return { outcome: "binding-mismatch", mismatch: "other-chat" };
         }
         if (!lease.accountCurrent()) {
-          lease.retire();
+          lease.retire("authority_ended");
           return noLease("revoked");
         }
         if (lease.origin && lease.hintAt !== undefined) {
@@ -2591,14 +2600,13 @@ export function createProtectedScriptBroker(options: {
       if (!lease.session) {
         return noLease();
       }
-      hotLeases.delete(target);
+      lease.retire("taken");
       if (
         invocation.firstChatId &&
         pendingFirstChatIds.get(invocation.memberId) === invocation.firstChatId
       ) {
         pendingFirstChatIds.delete(invocation.memberId);
       }
-      lease.disarm();
       const session = lease.session;
       if (noteSetup) {
         for (const entry of lease.setupNotes ?? []) {
@@ -3159,7 +3167,7 @@ export function createProtectedScriptBroker(options: {
     clearTimeout(draftRetryTimer);
     pendingFirstChatIds.clear();
     for (const lease of hotLeases.values()) {
-      lease.retire();
+      lease.retire("authority_ended");
     }
     const results = await Promise.allSettled([...scopes].map((scope) => close(scope)));
     const network = await Promise.allSettled([networkPolicy.restart()]);

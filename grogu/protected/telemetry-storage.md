@@ -143,6 +143,12 @@ When the broker records a matching app hint, `warm_hint_timing` compares
 its listener arrival with the Send. An earlier hint does not guarantee a ready worker.
 `warm_capacity_phase` groups known workspace refusals into pressure, custody,
 or maintenance. It records `unrecorded` when the refusal gives no known phase.
+`worker.warm_retired` records why a ready worker left its slot. It identifies
+the slot as `draft` or `saved_chat` and records the preparation origin when
+known. If another preparation replaced it, the event also records that origin
+when known. A `taken` event means Send took the slot, not that the guest
+accepted the claim. Older rows record only `workspace_missing` without a slot.
+These events contain no member or chat IDs and do not count as Health runs.
 The SQLite writer assigns `turn_ordinal` to recorded turns within the trace, so a
 resumed run keeps that order across restarts. If the host exits before it sees
 the turn end, there is no timing event for that turn. The run lifecycle still

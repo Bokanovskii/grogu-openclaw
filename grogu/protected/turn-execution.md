@@ -134,9 +134,10 @@ from `no_response`, where the SDK produced no final reply at all. Both use fixed
 messages rather than saving provider output or exception text.
 The timing log remains usable after chat deletion.
 The host checks ready warm workers every five seconds until Send takes them or
-they expire. A settled or missing workspace triggers a refill and records
-`worker.warm_retired` with reason `workspace_missing`. A timeout or temporary
-refusal leaves the worker in place. These events do not count as Health runs.
+they expire. When a status check finds a missing workspace, the broker records
+`worker.warm_retired` with reason `workspace_missing`. It refills a draft slot
+after the old workspace settles. It does not refill a saved chat slot on a
+status check. A timeout or temporary refusal leaves the worker in place.
 
 When a turn takes a warm spare, `nativeWarmPreparationMs` measures its full
 background preparation; the worker launch and SDK open notes describe that

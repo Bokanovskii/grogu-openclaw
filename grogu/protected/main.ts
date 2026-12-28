@@ -424,7 +424,7 @@ async function startProtectedRuntimeWithEntries({
   const scripts = createProtectedScriptBroker({
     enabled: settings.memberScripts === true,
     control: createMemberWorkerControl(settings.memberWorkerEndpoint),
-    onWarmWorkspaceMissing: (): void => app.recordWarmWorkspaceMissing(),
+    onWarmRetired: (event): void => app.recordWarmRetired(event),
     onFence: (phase, error) => {
       process.stderr.write(
         `${JSON.stringify({

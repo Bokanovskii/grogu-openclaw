@@ -987,13 +987,20 @@ test("an existing empty chat joins its worker without taking the fresh chat spar
   assert.equal(calls.filter(({ op }) => op === "native.start").length, 2);
 });
 
-for (const claimDuringProbe of [false, true]) {
-  test(`ready warm status ${claimDuringProbe ? "cannot retire a claimed worker" : "refills a missing worker before Send"}`, async (t) => {
+for (const mode of ["draft", "claimed", "saved"] as const) {
+  const claimDuringProbe = mode === "claimed";
+  const saved = mode === "saved";
+  test(`ready warm status records the retirement of a ${mode} worker`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
-    const { scope } = invocation();
+    const scope = {
+      ...invocation().scope,
+      warmOrigin: "app-hint" as const,
+      ...(saved && { exactChat: true as const, chatStillOpen: async () => true }),
+    };
     const probe = Promise.withResolvers<object>();
+    const pressure = { error: "capacity", workspaceOpenDiagnostic: "admission:memory-pressure" };
     let statusChecks = 0;
-    let retirements = 0;
+    const retirements: unknown[] = [];
     let openings = 0;
     let missingWorkspace: string | undefined;
     const { broker, calls, errors } = fixture(
@@ -1002,8 +1009,9 @@ for (const claimDuringProbe of [false, true]) {
           case "readiness.native":
             return { ready: true, warmAdmission: true, memoryAdmission: true };
           case "workspace.open":
-            if (++openings === 2 && !claimDuringProbe) {
-              return { error: "capacity", workspaceOpenDiagnostic: "admission:memory-pressure" };
+            openings++;
+            if (openings === 2 && mode === "draft") {
+              return pressure;
             }
             return undefined;
           case "native.start":
@@ -1030,7 +1038,12 @@ for (const claimDuringProbe of [false, true]) {
         }
       },
       (options) =>
-        createProtectedScriptBroker({ ...options, onWarmWorkspaceMissing: () => retirements++ }),
+        createProtectedScriptBroker({
+          ...options,
+          onWarmRetired(event) {
+            retirements.push(event);
+          },
+        }),
     );
     t.after(() => {
       probe.resolve({ error: "not-found" });
@@ -1043,6 +1056,7 @@ for (const claimDuringProbe of [false, true]) {
     await setImmediate();
     assert.equal(statusChecks, 1, "The ready worker is checked without another Send.");
     assert.equal(workspaces().length, 1, "A temporary refusal is not evidence of removal.");
+    assert.deepEqual(retirements, []);
     t.mock.timers.tick(5_000);
     await setImmediate();
     assert.equal(statusChecks, 2);
@@ -1054,7 +1068,12 @@ for (const claimDuringProbe of [false, true]) {
       await setImmediate();
       probe.resolve({ error: "not-found" });
       await setImmediate();
-      assert.equal(retirements, 0);
+      assert.deepEqual(retirements, [
+        {
+          reason: "taken",
+          facts: { scope: "draft", warm_origin: "app-hint", replacement_origin: undefined },
+        },
+      ]);
       assert.equal(
         calls.some((request) => request.op === "workspace.close"),
         false,
@@ -1063,15 +1082,30 @@ for (const claimDuringProbe of [false, true]) {
     } else {
       probe.resolve({ error: "not-found" });
       await setImmediate();
-      assert.equal(retirements, 1);
-      assert.equal(workspaces().length, 2, "Refill does not wait for another hint or Send.");
-      assert.notEqual(workspaces()[0], workspaces()[1]);
-      t.mock.timers.tick(250);
-      await setImmediate();
-      assert.equal(workspaces().length, 3, "Refill retries after a brief capacity refusal.");
-      const replacement = await broker.takeReadyHot(scope, "binding", "fixture", null);
-      assert.equal(replacement.outcome, "ready");
-      await replacement.session.close();
+      assert.deepEqual(retirements, [
+        {
+          reason: "workspace_missing",
+          facts: {
+            scope: saved ? "saved_chat" : "draft",
+            warm_origin: "app-hint",
+            replacement_origin: undefined,
+          },
+        },
+      ]);
+      if (saved) {
+        assert.equal(workspaces().length, 1, "A status check does not refill a saved chat.");
+        const result = await broker.takeReadyHot(scope, "binding", "fixture", null);
+        assert.deepEqual(result, { outcome: "no-lease", reason: "replaced" });
+      } else {
+        assert.equal(workspaces().length, 2, "Refill does not wait for another hint or Send.");
+        assert.notEqual(workspaces()[0], workspaces()[1]);
+        t.mock.timers.tick(250);
+        await setImmediate();
+        assert.equal(workspaces().length, 3, "Refill retries after a brief capacity refusal.");
+        const replacement = await broker.takeReadyHot(scope, "binding", "fixture", null);
+        assert.equal(replacement.outcome, "ready");
+        await replacement.session.close();
+      }
     }
     assert.deepEqual(errors, []);
   });

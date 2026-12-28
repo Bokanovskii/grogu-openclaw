@@ -12,8 +12,6 @@ import {
   MemberWorkerFailure,
   NATIVE_WORKSPACE_PUBLICATION_TOOL,
   nativeWorkerFailureCodes,
-  nativeWorkerStartFailure,
-  workerStartupOperation,
   type MemberWorkerControl,
   type MemberWorkerRequest,
 } from "./member-worker-contract.js";
@@ -1254,11 +1252,10 @@ test("a failed native start does not disable later turns after workspace settlem
         await assert.rejects(open(), /Open reply lost/);
       } else {
         await assert.rejects(open(), /retirement was not confirmed/);
-        await assert.rejects(open(), /Close reply lost/);
         allowClose = true;
       }
       const next = await open();
-      assert.equal(closeAttempts, failure === "workspace-open" ? 1 : 3);
+      assert.equal(closeAttempts, failure === "workspace-open" ? 1 : 2);
       assert.deepEqual(
         await next.send({
           authority: scope,
@@ -4622,7 +4619,7 @@ test("native Seats discovery preserves model fallback and requires turn admissio
   assert.equal(relaySeatsAeroMcp.mock.callCount(), 1);
 });
 
-test("native foreground open waits for old cleanup only under legacy host admission", async (t) => {
+test("native admission keeps an unsettled close separate from a new workspace", async (t) => {
   const { scope } = invocation();
   const cleanupError = new Error("Synthetic worker close receipt lost.");
   const closeRetryStarted = Promise.withResolvers<void>();
@@ -4683,8 +4680,10 @@ test("native foreground open waits for old cleanup only under legacy host admiss
   await session.close();
   assert.deepEqual(reply, { type: "complete", text: "Native answer." });
   assert.deepEqual(errors, [cleanupError]);
-  await assert.rejects(open(), cleanupError);
-  assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 1);
+  const unrelated = await open();
+  assert.deepEqual(errors, [cleanupError, cleanupError]);
+  assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 2);
+  await unrelated.close();
 
   allowClose = true;
   const previous = await open();
@@ -4700,7 +4699,7 @@ test("native foreground open waits for old cleanup only under legacy host admiss
     await setImmediate();
     assert.equal(
       calls.filter(({ op }) => op === "workspace.open").length,
-      3,
+      4,
       "The capacity-admitting guest gets the request while the old workspace is still owned.",
     );
   } finally {
@@ -4824,17 +4823,20 @@ test("a stopped native worker cannot strand foreground admissions on its old wor
       sparky: null,
     });
   await assert.rejects(open(), { message: "Native session retirement was not confirmed." });
-  await assert.rejects(open(), { reason: "not-found" });
-  assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 1);
+  await assert.rejects(open(), /Worker stopped before dispatch/);
+  const originalWorkspaces = new Set(
+    calls.flatMap((request) => (request.op === "workspace.open" ? [request.workspaceId] : [])),
+  );
+  assert.equal(originalWorkspaces.size, 2);
   bootGeneration = randomUUID();
   await (await open()).close();
-  assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 2);
-  assert.equal(calls.filter(({ op }) => op === "native.start").length, 2);
+  assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 3);
+  assert.equal(calls.filter(({ op }) => op === "native.start").length, 3);
   for (const request of calls) {
     if ("workspaceId" in request && request.op !== "network.exchange") {
       assert.equal(
         request.expectedBootGeneration,
-        request.workspaceId === oldWorkspace ? originalBoot : bootGeneration,
+        originalWorkspaces.has(request.workspaceId) ? originalBoot : bootGeneration,
       );
     }
   }
@@ -6299,11 +6301,14 @@ test("an uncertain execute is not replayed and unconfirmed cleanup never becomes
   await assert.rejects(f.broker.shutdown(), /did not settle/u);
 });
 
-test("a new run reports the resident close that blocked startup", async (t) => {
-  const { broker, calls } = fixture(async (request) => {
+test("retained resident scratch does not fail a new run or bypass capacity", async (t) => {
+  let capacity = true;
+  const { broker, calls, errors } = fixture(async (request) => {
     switch (request.op) {
       case "readiness.native":
         return { ready: true, residentAdmission: true };
+      case "workspace.open":
+        return capacity ? undefined : { error: "capacity" };
       case "workspace.close":
         return request.workspaceId ===
           calls.find((call) => call.op === "workspace.open")?.workspaceId
@@ -6346,33 +6351,40 @@ test("a new run reports the resident close that blocked startup", async (t) => {
     onTool: async () => assert.fail("No tool was requested."),
   });
   assert.equal(await resident.holdResident?.(), true);
-  const active = await broker.openNativeCopilot(invocation().scope, opening);
-  t.after(() => active.close());
-  const marks = new Set<string>();
-  const next = () =>
-    broker.openNativeCopilot(
-      { ...invocation().scope, backgroundRun: true },
-      opening,
-      undefined,
-      (mark) => marks.add(mark),
-    );
-  await assert.rejects(next(), (error: unknown) => {
-    assert.equal(publicError(error).code, "script_worker_failed");
-    assert.equal(nativeWorkerStartFailure(error), undefined);
-    assert.deepEqual(
-      nativeWorkerStartFailure(error, {
-        step: workerStartupOperation((mark) => marks.has(mark)),
-      }),
-      {
-        operation: "workspace.close",
-        refusalReason: "workspace-scratch-retained",
-        errorClass: "worker_refusal",
-      },
-    );
-    return true;
+  const active = await broker.openNativeCopilot(invocation("member-b").scope, opening);
+  assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 0);
+  const next = (scope: ScriptInvocation, mark?: Parameters<typeof broker.openNativeCopilot>[3]) =>
+    broker.openNativeCopilot({ ...scope, backgroundRun: true }, opening, undefined, mark);
+  const run = await next(invocation("member-c").scope);
+  const opened = calls.flatMap((request) =>
+    request.op === "workspace.open" ? [request.workspaceId] : [],
+  );
+  assert.equal(opened.length, 3);
+  assert.equal(new Set(opened).size, 3);
+  assert.equal(errors.length, 1);
+  assert.ok(errors[0] instanceof MemberWorkerFailure);
+  assert.equal(errors[0].operation, "workspace.close");
+  assert.equal(errors[0].reason, "workspace-scratch-retained");
+  await run.close();
+
+  capacity = false;
+  const refused = Promise.withResolvers<void>();
+  const waiting = invocation("member-d");
+  const pending = next(waiting.scope, (mark) => {
+    if (mark === "nativeWorkspaceCapacityRefused") {
+      refused.resolve();
+    }
   });
-  assert.equal(calls.filter((request) => request.op === "workspace.open").length, 2);
-  await (await next()).close();
+  const rejected = assert.rejects(pending, { name: "AbortError" });
+  await refused.promise;
+  waiting.controller.abort();
+  await rejected;
+  assert.equal(calls.filter(({ op }) => op === "native.start").length, 3);
+  assert.equal(
+    calls.filter((call) => call.op === "workspace.close" && call.workspaceId === opened[0]).length,
+    1,
+  );
+  await active.close();
 });
 
 test("retained scratch fails its close without fencing another script workspace", async (t) => {

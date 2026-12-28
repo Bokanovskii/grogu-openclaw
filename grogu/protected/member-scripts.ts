@@ -724,20 +724,18 @@ export function createProtectedScriptBroker(options: {
             // The guest still charges the old workspace until its close settles.
             continue;
           }
-          await close(item);
-          await check(scope);
+          await retireEarlierWorkspace(item);
         }
       }
       if (useHostLimit && [...scopes].filter((item) => item.opened || item.opening).length >= 2) {
         while ([...scopes].filter((item) => item.opened || item.opening).length >= 2) {
           const resident = [...scopes].find(
-            (item) => item.nativeResidentIdle && item.opened && !item.closeUnconfirmed,
+            (item) => item.nativeResidentIdle && item.opened && !item.closed,
           );
           if (!resident) {
             break;
           }
-          await close(resident);
-          await check(scope);
+          await retireEarlierWorkspace(resident);
         }
       }
     }
@@ -810,6 +808,20 @@ export function createProtectedScriptBroker(options: {
       await scope.opening;
     }
     await check(scope);
+
+    async function retireEarlierWorkspace(earlier: Scope) {
+      if (scope.native) {
+        // Cleanup belongs to the old scope. An unsettled close retains its custody;
+        // host and guest capacity checks still decide whether a distinct open is safe.
+        await racePromiseWithAbortSignal(
+          close(earlier).catch(options.onCleanupError),
+          scope.lifetime.signal,
+        );
+      } else {
+        await close(earlier);
+      }
+      await check(scope);
+    }
   }
 
   function enqueueNativeOpen(entry: NativeOpenTurn) {

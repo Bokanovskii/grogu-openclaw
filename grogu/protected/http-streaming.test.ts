@@ -195,6 +195,15 @@ void test("protected chunks publish without remote access work and stop at local
   let streamingAccessMs = 0;
   let streamingWallMs = 0;
   let entryChecks = 0;
+  let finalJournalReads = 0;
+  let replyCommitted = false;
+  const { decrypt } = encryption;
+  t.mock.method(encryption, "decrypt", (value: Buffer, context: string) => {
+    if (replyCommitted && context.startsWith("openclaw:user-file:")) {
+      finalJournalReads++;
+    }
+    return decrypt(value, context);
+  });
   const beforeSendChecks = remoteChecks;
   run = async (turn) => {
     entryChecks = remoteChecks - beforeSendChecks;
@@ -248,6 +257,7 @@ void test("protected chunks publish without remote access work and stop at local
     streamingAccessMs = accessElapsedMs - beforeMs;
     streamingWallMs = performance.now() - beforeTime;
     await publish(Array.from({ length: 12 }, (_, i) => `chunk-${i}`).join(""));
+    replyCommitted = true;
   };
   const response = await start("smooth", smooth.profileId, smooth.route);
   assert.equal(response.status, 200);
@@ -259,8 +269,11 @@ void test("protected chunks publish without remote access work and stop at local
   assert.match(stream, /"type":"done"/u);
   assert.doesNotMatch(stream, /"type":"error"/u);
   assert.equal(entryChecks, 4, "Turn preparation must not repeat the final admission grant check.");
+  assert.equal(finalJournalReads, 0, "Finishing must not read the committed journal again.");
   const saved = await (await call("smooth", smooth.route)).json();
   assert.equal(saved.chat.messages.at(-1)?.status, "complete");
+  assert.ok(finalJournalReads > 0, "A new reader can still load the durable reply.");
+  replyCommitted = false;
   assert.equal(timingLogs.length, 1);
   const timing: unknown = JSON.parse(timingLogs[0]!);
   assert.ok(isRecord(timing));

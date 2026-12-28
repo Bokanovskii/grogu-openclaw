@@ -132,6 +132,9 @@ It never records raw omission details or accepts an image without a valid asset.
 The detail distinguishes a final reply that disagrees with the sealed journal
 from `no_response`, where the SDK produced no final reply at all. Both use fixed
 messages rather than saving provider output or exception text.
+Once the journal commits, Send uses the verified reply and checks the saved
+journal generation for the chat version. It does not read the full journal
+again to confirm the reply. A reconnect still reads the committed journal.
 The timing log remains usable after chat deletion.
 The host checks ready warm workers every five seconds until Send takes them or
 they expire. When a status check finds a missing workspace, the broker records

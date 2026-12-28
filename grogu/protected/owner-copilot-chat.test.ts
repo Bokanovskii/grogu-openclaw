@@ -3352,6 +3352,7 @@ async function prepareNativeTurns(
             "Grogu could not open the workspace because of a disk error. The worker is restarting. Try again in a minute.",
           ),
         );
+        await waitForTelemetry(stateDir, { requestId }, "turn.diagnostics");
         const health = await ok(await call("admin", `/admin/health?requestId=${requestId}`));
         assert.equal(health.run.causeKey, "worker:workspace_open_failed");
         const failedEvent = health.events.find(
@@ -3456,6 +3457,7 @@ async function prepareNativeTurns(
           assert.equal(terminal.type, "error");
           assert.equal(terminal.code, code);
           assert.equal(terminal.message, message);
+          await waitForTelemetry(stateDir, { requestId: startupRequestId }, "turn.diagnostics");
           const health = await ok(
             await call("admin", `/admin/health?requestId=${startupRequestId}`),
           );
@@ -3804,6 +3806,7 @@ async function prepareNativeTurns(
       assert.match(await recovered.text(), /"type":"done"/u);
       assert.ifError(failure);
       assert.equal(refuseNextWarmClaim, false);
+      await waitForTelemetry(stateDir, { requestId }, "turn.timing");
       const health = await ok(await call("admin", `/admin/health?requestId=${requestId}`));
       assert.equal(health.run.outcome, "completed");
       const timing = health.events.find((event: { type: string }) => event.type === "turn.timing");
@@ -4616,6 +4619,7 @@ async function prepareNativeTurns(
         headersMs <= closedMs,
     );
     const emptySparkyStart = emptySparkyTrace.find(({ type }) => type === "start");
+    await waitForTelemetry(stateDir, emptySparkyStart.runId, "turn.timing");
     const emptySparkyHealth = await ok(
       await call("admin", `/admin/health/runs/${emptySparkyStart.runId}`),
     );

@@ -7,6 +7,7 @@ import { protectedToolCallLimit } from "../../src/state/protected-tool-telemetry
 import { AutomationHostToolsFailed } from "./automation-run-tools.js";
 import { messagesWindowProblem } from "./main-connector-tools/contract.js";
 import { processLoadNotes } from "./process-load.js";
+import { telemetryCatalog } from "./telemetry-catalog.js";
 import { telemetryEvent } from "./telemetry-contract.js";
 import { projectHostToolResult } from "./tool-outcomes.js";
 import { turnErrorIssue } from "./turn-diagnostics.js";
@@ -193,6 +194,68 @@ test("turn facts distinguish a late app hint from an earlier hint that is still 
       warm_hint_timing: expected,
     });
   }
+});
+
+test("System telemetry separates guest reasoning, host text, and the finish delay", () => {
+  const startedAt = performance.now() - 300;
+  const timing = createProtectedTurnTiming(startedAt);
+  timing.nativeSdk(
+    {
+      status: "boundaries",
+      sendMs: 0,
+      sdkSendStartMs: 20,
+      firstPublicDeltaMs: 70,
+      firstPublicReasoningMs: 70,
+      firstPublicTextMs: 100,
+      spans: [],
+    },
+    "github-copilot",
+    "claude-sonnet-5.6",
+  );
+  timing.at("firstReasoning", startedAt + 130);
+  timing.at("firstReplyDelta", startedAt + 160);
+  timing.at("replyLastDelta", startedAt + 200);
+  timing.at("journalPublishStarted", startedAt + 215);
+  timing.at("journalPublishSettled", startedAt + 245);
+  timing.at("resultRead", startedAt + 250);
+  timing.at("doneSent", startedAt + 275);
+  timing.note("replyEndToDoneMs", 75);
+  timing.note("finishArtifactScanMs", 2);
+  timing.note("outcomeSaveMs", 19);
+
+  const event = telemetryEvent.parse({
+    type: "turn.timing",
+    schema_version: 1,
+    event_id: "stream-timing",
+    trace_id: "stream-trace",
+    recorded_at_ms: 1000,
+    at_ms: 1000,
+    span_id: null,
+    source: "protected-turn",
+    phase: null,
+    reason: null,
+    http_status: null,
+    facts: timing.turnTiming("complete", true),
+  });
+  const expected = {
+    first_reasoning_host_ms: 130,
+    first_text_host_ms: 160,
+    first_reasoning_guest_ms: 50,
+    first_text_guest_ms: 80,
+    last_text_to_done_ms: 75,
+    journal_publish_ms: 30,
+    journal_publish_to_result_ms: 5,
+    finish_artifact_scan_ms: 2,
+    outcome_save_ms: 19,
+    result_to_done_ms: 25,
+  };
+  assert.partialDeepStrictEqual(event.facts, expected);
+  const fields: readonly string[] | undefined = telemetryCatalog.find(
+    ([kind, name]) => kind === "event" && name === "turn.timing",
+  )?.[3];
+  assert.ok(Object.keys(expected).every((key) => fields?.includes(key)));
+  const unobserved = createProtectedTurnTiming(startedAt).turnTiming("failed", false);
+  assert.ok(Object.keys(expected).every((key) => Reflect.get(unobserved, key) === undefined));
 });
 
 test("the Send trace keeps tool receipts beyond the legacy limit and records an upstream gap", () => {

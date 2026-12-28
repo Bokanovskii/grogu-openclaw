@@ -162,6 +162,7 @@ export async function createNativeSdkTiming(scratch) {
         firstMessageContinuationMs,
         firstPublicDeltaMs,
         firstPublicTextMs,
+        firstPublicReasoningMs,
         imageCompactionStartedMs,
         imageCompactionSettledMs,
         turnWindow = false,
@@ -185,6 +186,10 @@ export async function createNativeSdkTiming(scratch) {
                 ...(firstPublicTextMs >= firstPublicDeltaMs &&
                   firstPublicTextMs - windowStart <= maxSdkTimingMs && {
                     firstPublicTextMs: firstPublicTextMs - windowStart,
+                  }),
+                ...(firstPublicReasoningMs >= firstPublicDeltaMs &&
+                  firstPublicReasoningMs - windowStart <= maxSdkTimingMs && {
+                    firstPublicReasoningMs: firstPublicReasoningMs - windowStart,
                   }),
               }),
           }),

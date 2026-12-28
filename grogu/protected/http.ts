@@ -5506,6 +5506,7 @@ export function createProtectedHttp(options: {
           const delivered = published || context.automationRunId !== undefined;
           if (delivered && event.type === "delta") {
             lastDeltaAt = performance.now();
+            timing.at("firstReplyDelta", lastDeltaAt);
           }
           if (delivered && event.type === "done" && lastDeltaAt !== undefined) {
             const doneAt = performance.now();
@@ -6573,9 +6574,11 @@ export function createProtectedHttp(options: {
                   context.closeScheduledPersonalRead?.();
                 }
                 const beforeIds = new Set(beforeArtifacts.map((file) => file.id));
+                const scanStartedAt = performance.now();
                 producedFiles = (await listChatArtifactFiles(owned, id, options.maxFileBytes))
                   .filter((file) => !beforeIds.has(file.id))
                   .concat([...requestedFiles.values()]);
+                timing.note("finishArtifactScanMs", performance.now() - scanStartedAt);
               },
               assertRun,
               signal,
@@ -6629,7 +6632,9 @@ export function createProtectedHttp(options: {
             );
             run.terminal = true;
             // The reply is committed. Close Stop before saving the outcome that done exposes.
+            const outcomeSaveStartedAt = performance.now();
             await saveLatestOutcome();
+            timing.note("outcomeSaveMs", performance.now() - outcomeSaveStartedAt);
             if (!sessionEntry.protectedAutomationRunId) {
               context.onCommittedSdkJournal?.(generation);
             }

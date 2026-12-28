@@ -301,6 +301,7 @@ const nativeSdkBoundaries = {
   firstMessageContinuationMs: Type.Optional(nativeSdkTimingMs),
   firstPublicDeltaMs: Type.Optional(nativeSdkTimingMs),
   firstPublicTextMs: Type.Optional(nativeSdkTimingMs),
+  firstPublicReasoningMs: Type.Optional(nativeSdkTimingMs),
   imageCompactionStartedMs: Type.Optional(nativeSdkTimingMs),
   imageCompactionSettledMs: Type.Optional(nativeSdkTimingMs),
 };

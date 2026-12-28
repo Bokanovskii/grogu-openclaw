@@ -103,6 +103,10 @@ Run the fake-network HTTP boundary proof with
 synthetic wire responses for Settings, with OAuth attempt identifiers removed.
 This proof does not contact Google.
 
+Gmail read diagnostics record fixed reasons for unreadable responses, such as
+an empty body or a stream that ends without a result. They do not retain
+response text or mail content.
+
 ### Gmail credential custody
 
 `gmail-credential-custody.ts` defines the boundary between protected admission,

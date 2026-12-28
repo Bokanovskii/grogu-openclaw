@@ -30,6 +30,15 @@ function isMcpSseEventTooLargeError(error: Error): boolean {
   return error.message.includes(`MCP SSE event exceeds ${STDIO_DEFAULT_MAX_BUFFER_SIZE} bytes`);
 }
 
+export function isMcpHttpResponseTooLargeError(error: unknown): boolean {
+  return (
+    error instanceof McpHttpResponseTooLargeError ||
+    (error instanceof Error && isMcpSseEventTooLargeError(error))
+  );
+}
+
+type ObserveBodyEnd = (fact: "empty-body" | "stream-ended") => void;
+
 function isEventStreamResponse(response: Response): boolean {
   const contentType = response.headers.get("content-type");
   return contentType?.split(";", 1)[0]?.trim().toLowerCase() === "text/event-stream";
@@ -38,6 +47,7 @@ function isEventStreamResponse(response: Response): boolean {
 function limitMcpResponseStream<Chunk extends Uint8Array>(
   body: ReadableStream<Chunk>,
   eventStream: boolean,
+  observeBodyEnd?: ObserveBodyEnd,
 ): ReadableStream<Chunk> {
   // Match the SDK stdio cap per MCP message. Resetting at each SSE event keeps
   // long-lived streams healthy without allowing one event to grow unbounded.
@@ -46,6 +56,7 @@ function limitMcpResponseStream<Chunk extends Uint8Array>(
   let lineBytes = 0;
   let lineIsComment = false;
   let previousByteWasCr = false;
+  let hasBytes = false;
 
   const checkEventLimit = () => {
     if (retainedEventBytes + lineBytes > STDIO_DEFAULT_MAX_BUFFER_SIZE) {
@@ -76,8 +87,12 @@ function limitMcpResponseStream<Chunk extends Uint8Array>(
       const { done, value: chunk } = readResult;
       if (done) {
         controller.close();
+        if (!hasBytes || eventStream) {
+          observeBodyEnd?.(hasBytes ? "stream-ended" : "empty-body");
+        }
         return;
       }
+      hasBytes ||= chunk.byteLength > 0;
       try {
         if (!eventStream) {
           messageBytes += chunk.byteLength;
@@ -137,15 +152,19 @@ function limitMcpResponseStream<Chunk extends Uint8Array>(
   });
 }
 
-function limitMcpHttpResponse(response: Response): Response {
+function limitMcpHttpResponse(response: Response, observeBodyEnd?: ObserveBodyEnd): Response {
   if (!response.body) {
+    observeBodyEnd?.("empty-body");
     return response;
   }
-  return new Response(limitMcpResponseStream(response.body, isEventStreamResponse(response)), {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
+  return new Response(
+    limitMcpResponseStream(response.body, isEventStreamResponse(response), observeBodyEnd),
+    {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    },
+  );
 }
 
 function withMcpHttpResponseLimits(fetchFn: FetchLike): FetchLike {
@@ -328,7 +347,10 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
   private pendingExpiredNotificationGet = false;
   private terminatedSessionId?: string;
 
-  constructor(url: URL, options: StreamableHTTPClientTransportOptions = {}) {
+  constructor(
+    url: URL,
+    options: StreamableHTTPClientTransportOptions & { observeBodyEnd?: ObserveBodyEnd } = {},
+  ) {
     super();
     this.url = url;
     this.cleanupFetch = options.fetch ?? fetch;
@@ -337,7 +359,10 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
       if (this.closed) {
         throw new Error("MCP Streamable HTTP transport is closed");
       }
-      const response = limitMcpHttpResponse(await this.cleanupFetch(input, init));
+      const response = limitMcpHttpResponse(
+        await this.cleanupFetch(input, init),
+        options.observeBodyEnd,
+      );
       if (init?.method === "GET" && response.status === 404 && this.sessionId !== undefined) {
         this.pendingExpiredNotificationGet = true;
       }

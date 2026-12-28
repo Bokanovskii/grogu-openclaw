@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, mock, test } from "node:test";
+import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import type { GuardedFetchOptions } from "../../src/infra/net/fetch-guard.js";
 import { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import { prepareGmailForegroundRead } from "./gmail-foreground-read.js";
@@ -279,6 +280,49 @@ test("records a Gmail network failure before headers under the exact run", async
       providerHttp: "not-observed",
     },
   );
+});
+
+test("records why a successful Gmail HTTP response failed without retaining its body", async (t) => {
+  const stderr = t.mock.method(process.stderr, "write", () => true);
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", (ms: number) =>
+    ms === 30_000 ? deadline.signal : timeout(ms),
+  );
+  const json = { headers: { "content-type": "application/json" } };
+  for (const [reason, makeReply] of [
+    ["empty-body", () => new Response("", json)],
+    ["not-json", () => new Response(syntheticBody, json)],
+    ["not-json", () => new Response(syntheticBody, { headers: { "content-type": "text/html" } })],
+    ["unexpected-shape", ({ id }: Rpc) => rpcResponse(id, { text: syntheticBody })],
+    ["too-large", () => new Response(new Uint8Array(STDIO_DEFAULT_MAX_BUFFER_SIZE + 1), json)],
+    [
+      "stream-ended",
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(Buffer.from(`: ${syntheticBody}\n\n`));
+              controller.close();
+              setImmediate(() => deadline.abort(new DOMException(syntheticBody, "TimeoutError")));
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+    ],
+  ] as const) {
+    reply = makeReply;
+    const diagnostic = createGmailSearchDiagnostics("main")("synthetic-run");
+    await assert.rejects(
+      executeGmailMcpOperation({ ...admitted(), diagnostics: diagnostic.progress }),
+      /Gmail MCP/u,
+    );
+    const record = diagnostic.finish("unavailable");
+    assert.equal(record.responseParse, reason);
+    assert.equal(record.timeout, "none");
+    assert.equal(releases, captured.length);
+    assert.doesNotMatch(String(stderr.mock.calls.at(-1)?.arguments[0]), new RegExp(syntheticBody));
+  }
 });
 
 test("cancels oversized or stalled error bodies and releases the guarded fetch", async (t) => {

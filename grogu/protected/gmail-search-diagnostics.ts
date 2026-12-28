@@ -7,7 +7,8 @@ type Stage =
   | "access-token-available"
   | "preview-projection";
 type HttpClass = "not-observed" | "1xx" | "2xx" | "3xx" | "4xx" | "5xx" | "other";
-type Parse = "not-observed" | "unusable" | "approval" | "result";
+type ParseFailure = "empty-body" | "not-json" | "unexpected-shape" | "too-large" | "stream-ended";
+type Parse = "not-observed" | ParseFailure | "approval" | "result";
 type Timeout = "none" | "settings" | "provider";
 type Outcome = "refused" | "unavailable" | "result" | "canceled";
 
@@ -81,7 +82,7 @@ export type GmailSearchProgress = {
   providerNetworkFailed: () => void;
   providerResponse: (status: number) => void;
   providerError: (value: ProviderError) => void;
-  parsed: (value: "approval" | "result") => void;
+  parsed: (value: Exclude<Parse, "not-observed">) => void;
   timedOut: (where: Exclude<Timeout, "none">) => void;
 };
 
@@ -132,7 +133,7 @@ export function createGmailSearchDiagnostics(surface: GmailReadSurface) {
           providerError = unknownProviderError;
         }
         if (providerHttp === "2xx") {
-          responseParse = "unusable";
+          responseParse = "unexpected-shape";
         }
       },
       providerError(value) {

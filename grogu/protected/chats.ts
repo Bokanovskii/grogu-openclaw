@@ -1683,6 +1683,7 @@ export function createProtectedChats(options: {
               requestId: string;
               runId: string;
               userText: string;
+              replyToPostId?: string;
               attachments?: ProtectedMessage["attachments"];
               modelImages?: readonly AdmittedJournalImageInput[];
               ownerTestSessionHash?: string;
@@ -1731,6 +1732,7 @@ export function createProtectedChats(options: {
                       native: true,
                       nativeFirstMessage: true,
                       runId: expected.runId,
+                      ...(expected.replyToPostId && { replyToPostId: expected.replyToPostId }),
                       ...(expected.mainPostSequence !== undefined && {
                         mainPostSequence: expected.mainPostSequence,
                       }),
@@ -1764,6 +1766,7 @@ export function createProtectedChats(options: {
             replyUsage?: SdkJournalImportedMessage["replyUsage"];
             activityFileIds?: SdkJournalImportedMessage["activityFileIds"];
             userText: string;
+            replyToPostId?: string;
             answer: string;
             continuation?: {
               replyEventId: string;
@@ -1920,6 +1923,7 @@ export function createProtectedChats(options: {
                           role: "user",
                           native: true,
                           runId: expected.runId,
+                          ...(expected.replyToPostId && { replyToPostId: expected.replyToPostId }),
                           attachments: expected.attachments,
                           ...(expected.ownerTestSessionHash && {
                             ownerTestSessionHash: expected.ownerTestSessionHash,

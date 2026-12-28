@@ -5860,6 +5860,24 @@ export function createProtectedHttp(options: {
                 modelHistory: journalMessages,
               };
             })();
+            let replyToPostId: string | undefined;
+            if (data.replyTo && !context.first) {
+              const { postId } = data.replyTo;
+              if (
+                before.messages.some(
+                  (message) => message.id === postId && message.role === "assistant",
+                ) ||
+                (!sessionEntry.protectedAutomationRunId &&
+                  !sessionEntry.protectedAuthoringKind &&
+                  (await readSavedConversationPost(
+                    { ...runAuthority, revalidate: checkRun },
+                    id,
+                    postId,
+                  )))
+              ) {
+                replyToPostId = postId;
+              }
+            }
             const conversationLedgerPosts =
               !sessionEntry.protectedAutomationRunId && !sessionEntry.protectedAuthoringKind
                 ? await (async () => {
@@ -6244,6 +6262,7 @@ export function createProtectedHttp(options: {
                     ...(researchTopics ? { researchTopics } : {}),
                     assignedTopicRevisions: context.assignedTopicRevisions,
                     ...(replyContextText ? { replyContextText } : {}),
+                    ...(replyToPostId ? { replyToPostId } : {}),
                     ...(browserEligible
                       ? {
                           browserAccess: "fresh" as const,
@@ -9071,7 +9090,7 @@ export function createProtectedHttp(options: {
     // The turn may have released while the asynchronous refusal was being recorded.
     scheduleIdleMainRecovery(profileId);
   }
-  const readSavedMainReportPost = async (
+  const readSavedConversationPost = async (
     authority: Parameters<typeof listProtectedMainPosts>[1],
     chatId: string,
     postId: string,
@@ -11092,7 +11111,7 @@ export function createProtectedHttp(options: {
             : null;
           const mainPost =
             entry && isExactProtectedMainChat(entry, profileId)
-              ? await readSavedMainReportPost(authority, report.chatId, report.responseId)
+              ? await readSavedConversationPost(authority, report.chatId, report.responseId)
               : undefined;
           const source = mainPost
             ? null
@@ -11783,7 +11802,7 @@ export function createProtectedHttp(options: {
             const entry = await chats.readEntry(owner, report.chatId);
             const main = isExactProtectedMainChat(entry, owner.profileId);
             const mainPost = main
-              ? await readSavedMainReportPost(
+              ? await readSavedConversationPost(
                   { ...owner, revalidate },
                   report.chatId,
                   report.responseId,
@@ -16767,7 +16786,7 @@ export function createProtectedHttp(options: {
           reportPhase = "reply_lookup";
           const main = isExactProtectedMainChat(chatEntry, profile.id);
           const mainPost = main
-            ? await readSavedMainReportPost({ ...authority, revalidate }, id, responseId)
+            ? await readSavedConversationPost({ ...authority, revalidate }, id, responseId)
             : undefined;
           const messages = mainPost ? [] : (await chats.read(authority, id)).messages;
           const responseIndex = messages.findIndex(

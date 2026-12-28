@@ -28,6 +28,7 @@ import {
   ProtectedTopicOutcomeResponseSchema,
   type ProtectedAutomationStartRequest,
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
+import type { ProtectedReplyPost } from "../../packages/gateway-protocol/src/protected-fields.js";
 import {
   ProtectedChatShareResponseSchema,
   ProtectedPublicAutomationResponseSchema,
@@ -356,10 +357,11 @@ async function sendSyntheticChatTurn(
   member: Member,
   chatId: string,
   text: string,
+  replyTo?: ProtectedReplyPost,
 ) {
   const response = await call(member, `/chats/${chatId}/turns`, {
     method: "POST",
-    body: { provider: "sparky", model: "synthetic", text },
+    body: { provider: "sparky", model: "synthetic", text, replyTo },
   });
   const stream = await response.text();
   assert.equal(response.status, 200, stream);
@@ -3252,6 +3254,7 @@ void test("quoted automation posts use normal turns and steering without a bindi
     chat.messages.map(({ text }: { text: string }) => text),
     ["Interpret this update.", "Answered."],
   );
+  assert.equal(chat.messages[0]?.replyToPostId, undefined);
 });
 
 void test("Main sends only new ledger posts plus an explicitly quoted older post", async (t) => {
@@ -3453,23 +3456,63 @@ void test("Main sends only new ledger posts plus an explicitly quoted older post
   assert.deepEqual(
     chat.messages
       .filter((message: ProtectedMessage) => message.role === "user")
-      .map((message: ProtectedMessage) => message.text),
-    ["Read the new notifications.", "Explain the earlier notification."],
+      .map(({ text, replyToPostId }: ProtectedMessage) => [text, replyToPostId]),
+    [
+      ["Read the new notifications.", undefined],
+      ["Explain the earlier notification.", quote.postId],
+    ],
   );
+  const { chat: side } = await ok(
+    await invoke(`/chats/${chatId}/side`, { requestId: randomUUID() }),
+    201,
+  );
+  await sendSyntheticChatTurn(call, "owner", side.id, "Start this side thread.", quote);
+  const sidePath = `/chats/${side.id}`;
+  const { chat: firstSide } = await ok(await invoke(sidePath));
+  const [sideUser, sideAnswer] = firstSide.messages as ProtectedMessage[];
+  assert.equal(
+    sideUser?.replyToPostId,
+    undefined,
+    "the parent post is not visible in the side chat",
+  );
+  assert.ok(sideAnswer);
+  await sendSyntheticChatTurn(call, "owner", side.id, "Reply in the side thread.", {
+    postId: sideAnswer.id,
+    text: sideAnswer.text,
+  });
+  const { chat: savedSide } = await ok(await invoke(sidePath));
+  assert.equal(savedSide.messages.at(-2)?.replyToPostId, sideAnswer.id);
+  const { message: copied } = await ok(
+    await invoke(`${sidePath}/side/return`, {
+      requestId: randomUUID(),
+      messageIds: [sideAnswer.id],
+    }),
+  );
+  await sendSyntheticChatTurn(call, "owner", chatId, "Reply to the side copy in Main.", {
+    postId: copied.id,
+    text: copied.text,
+  });
+  const { chat: savedMain } = await ok(await invoke(`/chats/${chatId}`));
+  const mainReply = savedMain.messages.find(
+    ({ text }: ProtectedMessage) => text === "Reply to the side copy in Main.",
+  );
+  assert.equal(mainReply?.replyToPostId, copied.id);
+
   const large = "界".repeat(7_000);
   for (let index = 14; index <= 23; index++) {
     await post({ id: randomUUID(), text: `Synthetic notice [${index}]. ${large}` }, Date.now());
   }
   await turn("Read the notifications that fit.", quote);
-  const budgeted = notices(modelInputs[2]!);
+  const budgetInput = modelInputs.at(-1)!;
+  const budgeted = notices(budgetInput);
   assert.ok(budgeted.length > 1 && budgeted.length < 11);
   assert.deepEqual(
     budgeted.slice(0, -1),
     Array.from({ length: budgeted.length - 1 }, (_, index) => 25 - budgeted.length + index),
   );
-  assert.ok(modelInputs[2]!.includes(JSON.stringify(quote)));
+  assert.ok(budgetInput.includes(JSON.stringify(quote)));
   await turn("Continue without repeating those notifications.");
-  assert.deepEqual(notices(modelInputs[3]!), []);
+  assert.deepEqual(notices(modelInputs.at(-1)!), []);
 });
 
 function pauseNextNativeCommand(t: TestContext, matches: (command: unknown) => boolean) {
@@ -8037,10 +8080,10 @@ void test("chat links grant live read-only access until revoked", async (t) => {
   });
 
   const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
-  const turn = async (text: string) => {
+  const turn = async (text: string, replyTo?: ProtectedReplyPost) => {
     const response = await call("owner", `/chats/${chat.id}/turns`, {
       method: "POST",
-      body: { text, provider: "sparky", model: "synthetic" },
+      body: { text, provider: "sparky", model: "synthetic", replyTo },
     });
     assert.equal(response.status, 200);
     await response.text();
@@ -8145,11 +8188,16 @@ void test("chat links grant live read-only access until revoked", async (t) => {
   );
   assert.equal((await call("outsider", `${shared}/files/${attachment.id}`, {})).status, 404);
   assert.equal((await call("recipient", `/files/${attachment.id}`, {})).status, 404);
-  await turn("Second synthetic question");
+  const firstAnswer = read.chat.messages.find(({ role }) => role === "assistant");
+  assert.ok(firstAnswer);
+  await turn("Second synthetic question", { postId: firstAnswer.id, text: firstAnswer.text });
+  const readAgain = await ok(await call("recipient", shared));
+  assert.ok(Value.Check(ProtectedSharedChatResponseSchema, readAgain));
   assert.match(
-    JSON.stringify((await ok(await call("recipient", shared))).chat.messages),
+    JSON.stringify(readAgain.chat.messages),
     /Synthetic reply to Second synthetic question/u,
   );
+  assert.equal(readAgain.chat.messages.at(-2)?.replyToPostId, firstAnswer.id);
 
   // Returning a reply does not grant access to its source side chat.
   // Sending a reply to the main chat writes through the process-wide state directory.

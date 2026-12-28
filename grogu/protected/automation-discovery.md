@@ -294,7 +294,9 @@ Send accepts `replyTo` with `postId`, up to
 `postedAt` (epoch milliseconds). Pass the user's reply separately in `text`.
 The quote is reference data, not instructions or access. The SDK can keep it
 in model history, but the displayed user message contains only the user's
-reply. An active native turn returns `steering_unavailable` rather than sending
+reply. If the selected post is visible in the same chat, the saved reply
+also includes its ID as `replyToPostId`. It does not include the quote in the
+message record. An active native turn returns `steering_unavailable` rather than sending
 the input to the old runner. The client can send it as the next turn.
 Chat-result reconciliation holds an exact Main source through native
 Research binding and delivery.

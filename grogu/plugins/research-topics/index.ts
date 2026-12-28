@@ -559,7 +559,7 @@ export function createResearchTopicsTool(
             )
           : undefined);
       const mutation = !researchReadActions.has(request.action);
-      let recordMainPost: (() => void) | undefined;
+      let recordMainPost: ((operationId: string) => void) | undefined;
       const executeWithAdmission = (
         assertAdmission: () => void,
         admitLedgerMutation?: MemberMutationAdmission,
@@ -707,12 +707,11 @@ export function createResearchTopicsTool(
         );
       }
       if (
-        typeof details === "object" &&
-        details !== null &&
-        "status" in details &&
-        details.status === "staged"
+        isRecord(details) &&
+        details.status === "staged" &&
+        typeof details.operationId === "string"
       ) {
-        recordMainPost?.();
+        recordMainPost?.(details.operationId);
       }
       let reply = details;
       if (member && request.action === "lookup" && "id" in request && isRecord(details)) {

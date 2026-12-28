@@ -280,6 +280,7 @@ import {
   readProtectedAutomationRunRecord,
 } from "./automation-results-read.js";
 import { commitProtectedAutomationFinishedResult } from "./automation-results-store.js";
+import { AutomationNotificationIncomplete } from "./automation-run-tools.js";
 import {
   createProtectedAutomationScheduler,
   type ProtectedScheduledAutomation,
@@ -4125,7 +4126,7 @@ export function createProtectedHttp(options: {
     proposeNextCheck?: (delayMs: number) => void;
     decideNotification?: (notify: boolean) => void;
     pendingAutomationReply?: NonNullable<ProtectedTurn["pendingAutomationReply"]>;
-    authorizeAutomationMainPost?: (text: string) => () => void;
+    authorizeAutomationMainPost?: (text: string) => (operationId: string) => void;
     completeAutomation?: AutomationCompleteBindings["completeAutomation"];
     fallbackModel?: ProtectedAutomationDraft["fallbackModel"];
     replySource: {
@@ -5340,7 +5341,7 @@ export function createProtectedHttp(options: {
         ) {
           throw new ProtectedError(500, "save_failed", "The result intent was not confirmed.");
         }
-        recordMainPost?.();
+        recordMainPost?.(staged.operationId);
         if (updatedResearchTopic && topicId === undefined && post.reference === "main") {
           timing.note(
             "automationUnboundMainPostsAfterTopicUpdate",
@@ -7946,8 +7947,20 @@ export function createProtectedHttp(options: {
     });
     let proposedDelayMs = managed && trigger === "scheduled" ? definition.pacing?.maxMs : undefined;
     let notify: boolean | undefined;
-    let mainPostAdmitted = false;
-    let mainPostStaged = false;
+    let mainPostsUnconfirmed = 0;
+    let mainPostsStagedAfterDecision = 0;
+    const stagedMainPosts = new Set<string>();
+    const refusedMainPosts = new Set<string>();
+    const pendingRefusedMainPost = () => {
+      if (
+        notificationsDisabled ||
+        notify !== true ||
+        mainPostsStagedAfterDecision >= refusedMainPosts.size
+      ) {
+        return undefined;
+      }
+      return mainPostsUnconfirmed > 0 ? ("post_unconfirmed" as const) : ("post" as const);
+    };
     const automatic = trigger === "scheduled" || textSince !== undefined;
     const eligibleScheduledCopilot =
       automatic &&
@@ -8009,12 +8022,20 @@ export function createProtectedHttp(options: {
       automationTrigger: automatic ? "scheduled" : "manual",
       fallbackModel: definition.fallbackModel,
       pendingAutomationReply: (scope) => {
-        if (scope !== "recovery" && (!requiresStagedAlert || notificationsDisabled)) {
-          return undefined;
+        const refusedPost = pendingRefusedMainPost();
+        if (refusedPost) {
+          return refusedPost;
         }
-        if (scope === "recovery" && mainPostAdmitted) {
-          // A lost staging receipt is not permission to submit a second post.
-          return mainPostStaged ? undefined : "post_unconfirmed";
+        if (scope === "recovery") {
+          if (stagedMainPosts.size > 0) {
+            return undefined;
+          }
+          if (mainPostsUnconfirmed > 0) {
+            // A lost staging receipt is not permission to submit a second post.
+            return "post_unconfirmed";
+          }
+        } else if (!requiresStagedAlert || notificationsDisabled) {
+          return undefined;
         }
         if (
           notify === undefined &&
@@ -8024,15 +8045,15 @@ export function createProtectedHttp(options: {
           return "decide";
         }
         if (
-          !mainPostStaged &&
+          stagedMainPosts.size === 0 &&
           ((!notificationsDisabled && notify) || (scope === "recovery" && completed))
         ) {
-          return mainPostAdmitted ? "post_unconfirmed" : "post";
+          return mainPostsUnconfirmed > 0 ? "post_unconfirmed" : "post";
         }
         return undefined;
       },
       decideNotification: (decision) => {
-        if (!decision && mainPostAdmitted) {
+        if (!decision && (mainPostsUnconfirmed > 0 || stagedMainPosts.size > 0)) {
           throw new ProtectedError(
             409,
             "notification_already_staged",
@@ -8043,6 +8064,9 @@ export function createProtectedHttp(options: {
       },
       authorizeAutomationMainPost: (message) => {
         if ((notificationsDisabled || notify !== true) && !completed) {
+          if (!notificationsDisabled) {
+            refusedMainPosts.add(extractAutomationNotice(message) ?? message.trim());
+          }
           throw new ProtectedError(
             409,
             "notification_not_requested",
@@ -8054,9 +8078,14 @@ export function createProtectedHttp(options: {
           throw new ProtectedError(409, refusal, mainAutomationPostRefusals[refusal]);
         }
         // A staged write can settle after a lost reply. Do not reverse its notification intent.
-        mainPostAdmitted = true;
-        return () => {
-          mainPostStaged = true;
+        mainPostsUnconfirmed++;
+        const notifyAtAdmission = notify === true;
+        return (operationId) => {
+          mainPostsUnconfirmed--;
+          if (notifyAtAdmission && !stagedMainPosts.has(operationId)) {
+            mainPostsStagedAfterDecision++;
+          }
+          stagedMainPosts.add(operationId);
         };
       },
       ...(completable ? { completeAutomation } : {}),
@@ -8085,7 +8114,8 @@ export function createProtectedHttp(options: {
     return {
       notify: completed || (!notificationsDisabled && (notify ?? alertByDefault)),
       completed,
-      mainPostStaged,
+      mainPostStaged: stagedMainPosts.size > 0,
+      pendingRefusedMainPost: pendingRefusedMainPost(),
       ...result,
       stateCiphertext:
         result.outcome === "complete" && !isDeepStrictEqual(markers, savedState)
@@ -9957,6 +9987,9 @@ export function createProtectedHttp(options: {
             throw new ProtectedError(500, turn.errorCode ?? "turn_failed", "The run failed.");
           }
           completedTurn = true;
+          if (turn.pendingRefusedMainPost) {
+            throw new AutomationNotificationIncomplete(turn.pendingRefusedMainPost);
+          }
           await runAuthority.revalidate();
           const { chat } = await chats.readWithUsage(runAuthority.authority, chatId);
           const reply = chat.messages.find((message) => message.id === turn.responseId);

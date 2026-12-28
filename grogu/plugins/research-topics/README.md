@@ -512,9 +512,15 @@ The member tool accepts `update` with `updates: [{id, changes}]` and
 `record_check` with `checks: [{id, observation}]`. For a check, use
 `nextCheck: {atMs, reason}` to schedule monitoring or `"waiting"` to wait
 for input. The host
-sets the check operation ID. To merge duplicates, pass `sourceId` and one
-`updates` item for the topic to keep. Its `changes` must include `title`
-and `brief`. `list` and `lookup` can filter by `purpose`; queries on `list`
+sets the check operation ID. Merge with `merges: [{id, sourceId, changes}]`
+and complete with `completions: [{id, reason}]`. A merge's `changes` must
+include the reconciled `title` and `brief`. Grouped member writes run in order
+and return one receipt per item. A refused item does not block the rest.
+If update details exceed the reply budget, the receipts still report the
+outcomes; use lookup for details.
+If authority is lost or a write's outcome is uncertain, the call stops;
+earlier commits stand and later items are not attempted. Reread before retrying.
+`list` and `lookup` can filter by `purpose`; queries on `list`
 are treated as a lookup and preserve its search filters.
 
 The table below describes the ledger and the personal tool contract.

@@ -360,14 +360,14 @@ test("the native SDK projection separates Research edits, checks, and monitoring
   for (const input of [
     { action: "add", title: "Museum hours", completionRule: "New hours are published." },
     { action: "lookup", id },
-    { action: "complete", id, reason: "The museum published its new hours." },
+    { action: "complete", completions: [{ id, reason: "The museum published its new hours." }] },
     { action: "update", updates: [edit] },
     { action: "record_check", checks: [{ id, observation: "No new hours." }] },
     {
       action: "record_check",
       checks: [{ id, nextCheck: { atMs: 2_000, reason: "The bulletin is due." } }],
     },
-    { action: "merge", sourceId: "duplicate-hours", updates: [edit] },
+    { action: "merge", merges: [{ ...edit, sourceId: "duplicate-hours" }] },
   ]) {
     assert.equal(Check(tool.parameters, input), true, input.action);
   }

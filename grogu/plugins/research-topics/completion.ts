@@ -1,7 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { executeSqliteQuerySync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import type { Records } from "./records.ts";
-import { readResearchAutomationEndId, usesResearchInactivity } from "./schema.ts";
+import {
+  ResearchCheckRefusal,
+  readResearchAutomationEndId,
+  usesResearchInactivity,
+} from "./schema.ts";
 import type {
   CompletionDestination,
   CompletionReceipt,
@@ -57,12 +61,10 @@ export function handleCompletion(
   if (request.action === "complete") {
     r.active(topic);
     if (topic.expiresAtMs !== null && topic.expiresAtMs <= now) {
-      throw new Error(
-        "This Research topic expired. Record the deadline without claiming completion.",
-      );
+      throw new ResearchCheckRefusal("expiredCompletion");
     }
     if (!topic.completionRule) {
-      throw new Error("Record the topic's completionRule before completing its research.");
+      throw new ResearchCheckRefusal("missingCompletionRule");
     }
     if (r.member) {
       return r.delete(topic.id, undefined, true);

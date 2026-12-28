@@ -266,17 +266,6 @@ const memberVariants = requestSchema.anyOf.filter(
       "forget",
     ].includes(schema.properties.action.const),
 );
-export const memberToolSchema = Type.Intersect([Type.Object({}), Type.Union(memberVariants)], {
-  type: "object",
-});
-export const producerToolSchema = Type.Intersect(
-  [
-    Type.Object({}),
-    Type.Union(memberVariants.filter((schema) => schema.properties.action.const !== "due")),
-  ],
-  { type: "object" },
-);
-
 const memberCheckSchedule = Type.Union([
   Type.Literal("waiting"),
   object({ atMs: timestamp, reason: nonblank(1_000) }),
@@ -312,6 +301,33 @@ export const memberMergeInput = object({
   sourceRevision: Type.Optional(revision),
   updates: Type.Tuple([memberUpdate]),
 });
+export const memberMergeBatch = object({
+  action: Type.Literal("merge"),
+  merges: Type.Array(
+    object({ ...memberUpdate.properties, sourceId: id, sourceRevision: Type.Optional(revision) }),
+    updatesBounds,
+  ),
+});
+const memberCompleteItem = object({
+  id,
+  expectedRevision: Type.Optional(revision),
+  reason: nonblank(2_000),
+});
+export const memberCompleteBatch = object({
+  action: Type.Literal("complete"),
+  completions: Type.Array(memberCompleteItem, updatesBounds),
+});
+const memberToolVariants = [...memberVariants, memberMergeBatch, memberCompleteBatch];
+export const memberToolSchema = Type.Intersect([Type.Object({}), Type.Union(memberToolVariants)], {
+  type: "object",
+});
+export const producerToolSchema = Type.Intersect(
+  [
+    Type.Object({}),
+    Type.Union(memberToolVariants.filter((schema) => schema.properties.action.const !== "due")),
+  ],
+  { type: "object" },
+);
 const memberChecks = Type.Array(
   object({
     id,
@@ -350,14 +366,9 @@ export const memberResearchModelParameters = Type.Union(
       title: nonblank(240),
     }),
     object({ action: Type.Literal("update"), updates: memberUpdates }),
-    memberMergeInput,
+    memberMergeBatch,
     memberCheckInput,
-    object({
-      action: Type.Literal("complete"),
-      id,
-      expectedRevision: Type.Optional(revision),
-      reason: nonblank(2_000),
-    }),
+    memberCompleteBatch,
   ],
   { properties: { updates: memberUpdates }, additionalProperties: false },
 );
@@ -427,6 +438,10 @@ const researchCheckRefusals = {
   monitoringReason: "Monitoring/retry requires monitoringReason.",
   monitoringDue: "Monitoring/retry requires nextDueAtMs.",
   observation: "Describe the new information in observation before extending inactivity.",
+  mergeSameTopic: "Merge requires two different topic ids.",
+  expiredCompletion:
+    "This Research topic expired. Record the deadline without claiming completion.",
+  missingCompletionRule: "Record the topic's completionRule before completing its research.",
   publicationTopicSelection: "Use research_topics lookup for a current ID to pass in topicIds.",
   publicationTopicClosed: "Skip this topic because it is closing or closed.",
   publicationTopicExpired: "Skip this post because the topic expired.",
@@ -943,7 +958,9 @@ export type MemberCommittedBytes = {
 
 const actionSchemas = requestSchema.anyOf;
 const declaredArgumentNames = new Set(
-  [...actionSchemas, memberCheckInput].flatMap(({ properties }) => Object.keys(properties)),
+  [...actionSchemas, memberCheckInput, memberMergeBatch, memberCompleteBatch].flatMap(
+    ({ properties }) => Object.keys(properties),
+  ),
 );
 const categoryHint = "it only filters lookup and due; label a topic with tags";
 const unknownNameLimit = 8;
@@ -962,19 +979,25 @@ export function describeInvalidRequest(
   const batchCheck = action === "record_check" && input && Object.hasOwn(input, "updates");
   const nativeCheck = action === "record_check" && input && Object.hasOwn(input, "checks");
   const nativeMerge = action === "merge" && input && Object.hasOwn(input, "updates");
+  const groupedMerge = action === "merge" && input && Object.hasOwn(input, "merges");
+  const groupedCompletion = action === "complete" && input && Object.hasOwn(input, "completions");
   const schema = nativeCheck
     ? memberCheckInput
-    : nativeMerge
-      ? memberMergeInput
-      : batchCheck
-        ? checkBatch
-        : action === "lookup" && input && Object.hasOwn(input, "id")
-          ? exactLookup
-          : action === "lookup" && input && Object.hasOwn(input, "ids")
-            ? exactLookupBatch
-            : action === "lookup" && input && Object.hasOwn(input, "after")
-              ? lookupBrowsePage
-              : actionSchemas.find((candidate) => candidate.properties.action.const === action);
+    : groupedMerge
+      ? memberMergeBatch
+      : groupedCompletion
+        ? memberCompleteBatch
+        : nativeMerge
+          ? memberMergeInput
+          : batchCheck
+            ? checkBatch
+            : action === "lookup" && input && Object.hasOwn(input, "id")
+              ? exactLookup
+              : action === "lookup" && input && Object.hasOwn(input, "ids")
+                ? exactLookupBatch
+                : action === "lookup" && input && Object.hasOwn(input, "after")
+                  ? lookupBrowsePage
+                  : actionSchemas.find((candidate) => candidate.properties.action.const === action);
   if (!input || !schema) {
     const names = new Set(actionSchemas.map((candidate) => candidate.properties.action.const));
     return `Invalid research_topics arguments: action must be one of ${[...names].join(", ")}.`;
@@ -1111,10 +1134,24 @@ export function describeInvalidRequest(
   return parts.join(" ");
 }
 
-export function parseRequest(value: unknown): Request {
+export function parseResearchRequestShape(value: unknown) {
   if (!Check(requestSchema, value)) {
     throw new Error(describeInvalidRequest(value));
   }
+  return value;
+}
+
+export function requireUniqueResearchUpdates(
+  action: "update" | "record_check",
+  updates: readonly { id: string }[],
+) {
+  if (new Set(updates.map(({ id: topicId }) => topicId)).size !== updates.length) {
+    throw new ResearchCheckRefusal(action === "update" ? "duplicateUpdate" : "duplicateCheck");
+  }
+}
+
+export function parseRequest(input: unknown): Request {
+  const value = parseResearchRequestShape(input);
   if (value.action === "lookup") {
     if ("id" in value) {
       if (
@@ -1139,12 +1176,7 @@ export function parseRequest(value: unknown): Request {
     }
   }
   if (value.action === "update" || (value.action === "record_check" && "updates" in value)) {
-    const ids = new Set(value.updates.map((update) => update.id));
-    if (ids.size !== value.updates.length) {
-      throw new ResearchCheckRefusal(
-        value.action === "update" ? "duplicateUpdate" : "duplicateCheck",
-      );
-    }
+    requireUniqueResearchUpdates(value.action, value.updates);
   }
   const fields: [string, { brief?: string; notes?: string }][] =
     value.action === "add"
@@ -1312,7 +1344,8 @@ const memberEditingDescription =
   "Lookup by ids for summaries or by queries for matches (zero-based indexes). For missing evidence or a merge, use id and full:true; pass nextFinding fields to see older findings. " +
   "For add, give a title and a deadline or completion rule. The host sets the ID. " +
   "Read before editing or closing; the host can reuse the revision read this turn. Reread on conflict. " +
-  "update: updates [{id, changes}]. Put details in brief and an optional short summary in notes. " +
+  "Batch update with updates [{id, changes}], merge with merges [{id, sourceId, changes}], and complete with completions [{id, reason}]. Check each receipt. " +
+  "Put details in brief and a short summary in notes. " +
   "Set expiresAtMs to the natural deadline, or now if the topic is obsolete. ";
 const memberCheckDescription =
   "record_check: checks [{id, observation}]. Set newInformation only for a new finding. " +
@@ -1321,7 +1354,7 @@ const memberCheckDescription =
   sourceBudgetDescription;
 const memberResultDescription =
   "When offered, use sessions_send for Main or a recorded linked chat, with exactly one topic ID. " +
-  "Read the topic and stage permitted posts before complete. Pass only id and reason; the host uses the read revision and saves the reason in History. ";
+  "Read the topic and stage permitted posts before complete. Each completion needs id and reason; the host can use the read revision and saves the reason in History. ";
 
 export const memberToolDescription =
   "Find and maintain Research topics. Update a matching topic only with new facts. Do not guess. " +

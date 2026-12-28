@@ -143,11 +143,15 @@ describe("encrypted MEMBER research owner", () => {
         },
       }),
     );
+    let admissions = 0;
     const binding: ResearchMemberBinding = {
       ledger: open(path.join(path.dirname(databasePath), "member-tool-merge.sqlite")),
       conversation: caller,
       assertCurrent,
-      withMutationAdmission: (operation) => operation(assertCurrent, admit),
+      withMutationAdmission: (operation) => {
+        admissions++;
+        return operation(assertCurrent, admit);
+      },
     };
     const tool = factory?.create({
       ...caller,
@@ -165,6 +169,8 @@ describe("encrypted MEMBER research owner", () => {
       completionRule: "A provider lists an open place in the course.",
     };
     await tool.execute("add-target", target);
+    const retained: string[] = [];
+    let failRetention = false;
     const producer = factory?.create({
       ...caller,
       assertInvocationCurrent: assertCurrent,
@@ -174,7 +180,12 @@ describe("encrypted MEMBER research owner", () => {
           producer: true,
           assertCurrent,
           withMutationAdmission: binding.withMutationAdmission,
-          retainCompletion: retain,
+          retainCompletion: async (topic) => {
+            if (failRetention) {
+              throw new Error("History not available.");
+            }
+            retained.push(topic.id);
+          },
         } satisfies ResearchMemberBinding,
       },
     });
@@ -239,22 +250,100 @@ describe("encrypted MEMBER research owner", () => {
     ).resolves.toMatchObject({
       details: { id: target.id, serviceCount: 1, nextDueAtMs, workState: "monitoring" },
     });
+    const oversizedId = "oversized-registration";
+    await producer.execute("add-oversized-target", { ...target, id: oversizedId });
+    const updateBatch = {
+      action: "update",
+      updates: [
+        { id: oversizedId, expectedRevision: 1, changes: { brief: "値".repeat(23_000) } },
+        { id: target.id, expectedRevision: 1, changes: { notes: "Stale edit." } },
+        {
+          id: "open-registration",
+          expectedRevision: 1,
+          changes: { notes: "Registration opened." },
+        },
+      ],
+    };
+    const beforeBatch = admissions;
+    await expect(producer.execute("batch-update", updateBatch)).resolves.toMatchObject({
+      details: {
+        topics: [
+          { id: oversizedId, status: "refused", code: "research-check:briefTooLarge" },
+          { id: target.id, status: "refused", code: "research-check:revision" },
+          { id: "open-registration", revision: 2 },
+        ],
+      },
+    });
+    expect(admissions - beforeBatch).toBe(1);
+    await producer.execute("add-duplicate", { ...target, id: "duplicate-registration" });
+    const merge = {
+      id: target.id,
+      expectedRevision: 2,
+      sourceId: "duplicate-registration",
+      sourceRevision: 1,
+      changes: { title: target.title, brief: "One place is available." },
+    };
+    const mergeBatch = { action: "merge", merges: [{ ...merge, expectedRevision: 1 }, merge] };
+    expect(Check(producer.parameters, mergeBatch)).toBe(true);
+    await expect(producer.execute("batch-merge", mergeBatch)).resolves.toMatchObject({
+      details: {
+        topics: [
+          { id: target.id, status: "refused", code: "research-check:revision" },
+          { id: target.id, mergedId: merge.sourceId, revision: 3 },
+        ],
+      },
+    });
+    const completionBatch = {
+      action: "complete",
+      completions: [
+        { id: target.id, expectedRevision: 2, reason: "Stale completion." },
+        { id: target.id, expectedRevision: 3, reason: "The registration dates are confirmed." },
+        { id: "open-registration", expectedRevision: 2, reason: "Registration opened." },
+      ],
+    };
+    expect(Check(producer.parameters, completionBatch)).toBe(true);
+    failRetention = true;
+    await expect(producer.execute("batch-history-unavailable", completionBatch)).rejects.toThrow(
+      "History not available.",
+    );
     await expect(
-      producer.execute("complete-unlinked", {
-        action: "complete",
-        id: target.id,
-        expectedRevision: 2,
-        reason: "The registration dates are confirmed.",
+      producer.execute("read-untouched-completion", {
+        action: "lookup",
+        ids: [target.id, "open-registration"],
       }),
-    ).resolves.toMatchObject({ details: { deleted: true } });
+    ).resolves.toMatchObject({
+      details: {
+        topics: [
+          { id: target.id, revision: 3, status: "active" },
+          { id: "open-registration", revision: 2, status: "active" },
+        ],
+      },
+    });
+    failRetention = false;
+    await expect(producer.execute("batch-complete", completionBatch)).resolves.toMatchObject({
+      details: {
+        topics: [
+          { id: target.id, status: "refused", code: "research-check:revision" },
+          { id: target.id, deleted: true },
+          { id: "open-registration", deleted: true },
+        ],
+      },
+    });
+    expect(retained).toEqual([target.id, "open-registration"]);
     await expect(
-      producer.execute("complete", {
-        action: "complete",
-        id: "open-registration",
-        expectedRevision: 1,
-        reason: "Registration opened.",
+      producer.execute("read-closed-batch", {
+        action: "lookup",
+        ids: [target.id, merge.sourceId, "open-registration"],
       }),
-    ).resolves.toMatchObject({ details: { deleted: true } });
+    ).resolves.toMatchObject({
+      details: {
+        topics: [
+          { id: target.id, status: "missing" },
+          { id: merge.sourceId, status: "missing" },
+          { id: "open-registration", status: "missing" },
+        ],
+      },
+    });
   });
 
   it("keys host check ids on the check facts so a second check is not an operation reuse", async () => {

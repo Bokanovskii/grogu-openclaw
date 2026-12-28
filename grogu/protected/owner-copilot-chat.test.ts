@@ -2385,15 +2385,17 @@ async function prepareNativeTurns(
                     name: "research_topics",
                     arguments: {
                       action: "complete",
-                      id,
-                      expectedRevision: revision,
-                      reason: bookingConfirmation,
+                      completions: [
+                        { id, expectedRevision: revision, reason: bookingConfirmation },
+                      ],
                     },
                   },
                 };
               }
               if (frame?.type === "toolResult" && frame.callId === "booking-complete") {
-                assert.deepEqual(JSON.parse(frame.text), { id: "native-research", deleted: true });
+                assert.deepEqual(JSON.parse(frame.text), {
+                  topics: [{ id: "native-research", deleted: true }],
+                });
                 return {
                   ...base,
                   admitted: true,

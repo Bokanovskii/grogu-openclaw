@@ -595,7 +595,7 @@ class Ledger {
     let merged: Topic | undefined;
     if (source) {
       if (request.id === source.id) {
-        throw new Error("Merge requires two different topic ids.");
+        throw new ResearchCheckRefusal("mergeSameTopic");
       }
       merged = r.topic(source.id);
       r.expectRevision(merged, source.expectedRevision);

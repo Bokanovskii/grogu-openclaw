@@ -2243,13 +2243,12 @@ export async function runNativeCopilotSocket(
         imageCompactionStartedMs,
         imageCompactionSettledMs,
       });
-      const readTurnTiming = (awaitRequestSpans = false) =>
+      const readTurnTiming = () =>
         lifetime.signal.aborted
           ? undefined
           : sdkTiming?.report(sendMs, false, {
               ...publicationTiming(),
               turnWindow: true,
-              awaitRequestSpans,
             });
       const publishTiming = (report) => {
         lifetime.signal.throwIfAborted();
@@ -2578,7 +2577,7 @@ export async function runNativeCopilotSocket(
             if (flushTiming) {
               await finishOwnerTiming(true);
             } else if (sdkTiming) {
-              const report = await readTurnTiming(true);
+              const report = await readTurnTiming();
               if (report) {
                 publishTiming(report);
               }

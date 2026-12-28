@@ -116,6 +116,8 @@ class Relay:
             return self.network_exchange(request)
         if op == "native.exchange":
             return self.native_exchange(request)
+        if op == "native.journal.manifest":
+            self.wait_for_final_journal(request)
         with self.lock:
             if op in ("readiness.native", "readiness.nativeJournal", "native.start") and not self.engine.native_network:
                 raise Refused("not-ready")
@@ -213,7 +215,8 @@ class Relay:
                             raise Refused("not-ready")
                         if op != "native.journal.restore":
                             if job.first_journal_message is None:
-                                if not job.settled or job.state != "exited" or job.exit_code != 0:
+                                if (not job.journal_writer_sealed
+                                        and (not job.settled or job.state != "exited" or job.exit_code != 0)):
                                     raise Refused("not-ready")
                             else:
                                 job._require_current(workspace, request["jobId"])
@@ -242,6 +245,9 @@ class Relay:
                             job.activate.set()
                         return {"complete": job.settled}
                 if op == "workspace.status":
+                    if job.journal_close_requested:
+                        # Older hosts wait for full cleanup before reading the manifest.
+                        job.journal_cleanup_requested.set()
                     result = job.status()
                     result["executionSettled"] = result["settled"]
                     result["workspaceClosed"] = workspace.settled
@@ -317,6 +323,21 @@ class Relay:
         finally:
             with self.lock:
                 workspace.file_busy = False
+
+    def wait_for_final_journal(self, request):
+        with self.lock:
+            workspace = self.workspaces.get(request["workspaceId"])
+            job = workspace.job if workspace is not None else None
+            if (job is None or job.identity != request["jobId"] or workspace.closing):
+                return
+            with job.lock:
+                if (job.journal is None or request["leaseId"] != job.journal.lease_id
+                        or not job.journal_close_requested or job.cancel.is_set()):
+                    return
+                ready = job.journal_final_ready
+        # A manifest waits for the writer fence, not for resource retirement.
+        # Revalidate workspace ownership in the normal result admission below.
+        ready.wait(timeout=FRAME_SECONDS / 2)
 
     def job_conflicts(self, workspace, request):
         op = request["op"]

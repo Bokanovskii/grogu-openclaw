@@ -228,6 +228,57 @@ class FramingTest(unittest.TestCase):
             self.assertEqual(relay.dispatch(manifest)["error"], "not-ready")
             self.assertEqual(send(ack)["error"], "not-ready")
 
+    def test_final_journal_refuses_a_live_writer_then_seals_without_cleaning_up(self):
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(files_module, "UID", os.getuid()), \
+                patch.object(files_module, "GID", os.getgid()):
+            mount = Path(temp)
+            (mount / "stage").mkdir()
+            group = mount / "cgroup"
+            group.mkdir()
+            (group / "cgroup.procs").write_text("")
+            staging_group = group / "staging"
+            staging_group.mkdir()
+            container_group = group / "docker"
+            container_group.mkdir()
+            events = container_group / "cgroup.events"
+            events.write_text("populated 1\nfrozen 0\n")
+            relay = relay_module.Relay(SimpleNamespace(available=True, native_network=True))
+            workspace = SimpleNamespace(identity=WORKSPACE_ID, mount=mount, job=None, closing=False,
+                                        settled=False, used_jobs=set(), file_busy=False,
+                                        group=group, staging_group=staging_group)
+            relay.workspaces[WORKSPACE_ID] = workspace
+            scope = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID}
+            with patch.object(threading.Thread, "start"):
+                self.assertTrue(relay.dispatch(request("native.start", **scope, journal={
+                    "sessionId": WORKSPACE_ID, "leaseId": TRANSFER_ID, "restore": False,
+                }))["accepted"])
+            job = workspace.job
+            job.journal.begin()
+            directory = job.journal.root / "session-state" / WORKSPACE_ID
+            (directory / "events.jsonl").write_bytes(b"synthetic reply\n")
+            (directory / "workspace.yaml").write_bytes(b"fixture: true\n")
+            job.journal_close_requested = True
+            job.exit_code = 0
+            job._seal_journal_before_cleanup()
+            self.assertFalse(job.journal_final_ready.is_set())
+            self.assertEqual(job.journal.phase, "running")
+
+            events.write_text("populated 0\nfrozen 0\n")
+            finishing = threading.Thread(target=job._seal_journal_before_cleanup)
+            finishing.start()
+            try:
+                manifest = relay.dispatch(request("native.journal.manifest", **scope,
+                                                  leaseId=TRANSFER_ID))
+                self.assertEqual(manifest["files"][0]["bytes"], 16)
+                self.assertTrue(finishing.is_alive(), "The journal must be readable before cleanup.")
+                self.assertFalse(job.settled)
+                self.assertEqual(job.current_refusal(workspace, REQUEST_ID), "job-settled")
+            finally:
+                job.request_cancel()
+                finishing.join(timeout=2)
+            self.assertFalse(finishing.is_alive())
+
     def test_journal_requests_bind_exact_names_and_aligned_ranges(self):
         context = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID, "leaseId": TRANSFER_ID}
         read = request("native.journal.read", **context, name="events.jsonl",
@@ -848,6 +899,7 @@ class FramingTest(unittest.TestCase):
                 def workspace(identity, last_used, parked=None):
                     job = None if parked is None else SimpleNamespace(
                         identity=REQUEST_ID, sdk_park_resident=parked, sdk_parked=parked,
+                        journal_close_requested=False,
                         cancel=threading.Event(), request_cancel=MagicMock(),
                         wait_for_settlement=MagicMock(return_value=True),
                         status=MagicMock(return_value={"settled": False}), cleanup_failure=None,

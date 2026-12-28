@@ -195,7 +195,7 @@ test("a promoted SDK report separates buffered warm-up from Send without exporti
   await timing.dispose();
 });
 
-test("a completed turn window keeps the outbound request span the SDK exports at settle", async (t) => {
+test("a completed turn records the spans available without waiting for the exporter", async (t) => {
   const scratch = await mkdtemp(join(tmpdir(), "native-sdk-timing-"));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const origin = Date.now();
@@ -216,10 +216,8 @@ test("a completed turn window keeps the outbound request span the SDK exports at
     early.spans.map(({ phase }) => phase),
     ["session.timing.turn_preparation"],
   );
-  const settled = timing.report(30, false, { ...window, awaitRequestSpans: true });
-  await delay(25);
   await appendFile(timing.telemetry.filePath, line(httpPhase, 40));
-  assert.deepEqual((await settled).spans, [
+  assert.deepEqual((await timing.report(30, false, window)).spans, [
     { phase: "session.timing.turn_preparation", startMs: 2, durationMs: 5 },
     { phase: httpPhase, startMs: 10, durationMs: 5 },
   ]);
@@ -231,16 +229,13 @@ test("an empty SDK trace does not hold back a completed reply", async (t) => {
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const timing = await createNativeSdkTiming(scratch);
   await writeFile(timing.telemetry.filePath, "");
-  const started = performance.now();
   const report = await timing.report(30, false, {
     sdkSendMs: 31,
     sdkSendStartMs: 31,
     turnWindow: true,
-    awaitRequestSpans: true,
   });
   assert.equal(report.status, "boundaries");
   assert.deepEqual(report.spans, []);
-  assert.ok(performance.now() - started < 150);
   await timing.dispose();
 });
 
@@ -4569,6 +4564,7 @@ test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
   const finish = [Promise.withResolvers(), Promise.withResolvers()];
   const catalog = Promise.withResolvers();
   const attributionRequested = Promise.withResolvers();
+  const attribution = Promise.withResolvers();
   let calls = 0;
   const session = new CopilotSession("fixture", {
     async sendRequest(method) {
@@ -4583,7 +4579,7 @@ test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
           return { contextAttribution: null };
         }
         attributionRequested.resolve();
-        return new Promise(() => {});
+        return attribution.promise;
       }
       assert.equal(method, "session.sendAndWait");
       const attempt = calls++;
@@ -4658,7 +4654,6 @@ test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
     response: { type: "assistant.message", data: { content: "Final answer." } },
   });
   await attributionRequested.promise;
-  t.mock.timers.tick(100);
   const { sdkToolExposure, ...completion } = withoutSdkTurnOrder(await receive());
   assert.deepEqual(completion, {
     type: "complete",
@@ -4670,6 +4665,7 @@ test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
   assert.equal(firstResponse.phase, "first-response");
   assert.equal(firstResponse.promptProfile.totalTokens, null);
   assert.ok(firstResponse.promptProfile.inputBytes.identity > 0);
+  attribution.resolve({ contextAttribution: null });
   send({ type: "turn", turnId: "quiet-provider", model, prompt: "Continue.", tools: [] });
   await started[1].promise;
   await toolActivity("finished-fetch", true);
@@ -4792,7 +4788,14 @@ test("the native socket acknowledges idle retention only for the last completed 
       assert.deepEqual(await receive(), {
         type: "sdkTiming",
         turnId: "saved-turn",
-        report: { status: "boundaries", sendMs: 0, sdkSendMs: 0, sdkSendStartMs: 0, spans: [] },
+        report: {
+          status: "boundaries",
+          sendMs: 0,
+          sdkSendMs: 0,
+          sdkSendStartMs: 0,
+          toolBindingMs: 0,
+          spans: [],
+        },
       });
     }
     assert.equal((await receive()).type, "complete");
@@ -4832,6 +4835,8 @@ test("the native socket acknowledges idle retention only for the last completed 
             sdkSendStartMs: 0,
             firstPublicDeltaMs: 7,
             firstPublicTextMs: 11,
+            firstPublicReasoningMs: 7,
+            toolBindingMs: 0,
             spans: [],
           },
         });
@@ -4848,7 +4853,14 @@ test("the native socket acknowledges idle retention only for the last completed 
       assert.deepEqual(await receive(), {
         type: "sdkTiming",
         turnId: "fast-failure",
-        report: { status: "boundaries", sendMs: 0, sdkSendMs: 0, sdkSendStartMs: 0, spans: [] },
+        report: {
+          status: "boundaries",
+          sendMs: 0,
+          sdkSendMs: 0,
+          sdkSendStartMs: 0,
+          toolBindingMs: 0,
+          spans: [],
+        },
       });
       const failure = await receive();
       assert.equal(failure.type, "requestFailed");

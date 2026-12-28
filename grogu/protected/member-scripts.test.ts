@@ -20,7 +20,10 @@ import {
   memberWorkerControlLane,
   type MemberWorkerControlLane,
 } from "./member-worker-control.js";
-import { NativeSparePreparationFailure } from "./member-worker-native-session.js";
+import {
+  NativeSparePreparationFailure,
+  type NativeSession,
+} from "./member-worker-native-session.js";
 import { turnErrorIssue } from "./turn-diagnostics.js";
 
 function fixture(
@@ -259,7 +262,10 @@ test("fresh and reopened Sends claim separate workers and join only their own in
   const emptyOpenStarted = Promise.withResolvers<void>();
   const finishEmptyOpen = Promise.withResolvers<void>();
   const finishRestoreOpen = Promise.withResolvers<void>();
+  const manifestRequested = Promise.withResolvers<void>();
+  const writerExited = Promise.withResolvers<void>();
   let firstEmptyJob: string | undefined;
+  let restoredWorkspace: string | undefined;
   const timingNotes: string[] = [];
   const data = Buffer.from("abc");
   const digest = createHash("sha256").update(data).digest("hex");
@@ -286,6 +292,7 @@ test("fresh and reopened Sends claim separate workers and join only their own in
           return { accepted: true };
         }
         assert.deepEqual(request.journal, { sessionId: sdkSessionId, leaseId, restore: true });
+        restoredWorkspace = request.workspaceId;
         return { accepted: true };
       case "native.journal.restore":
         assert.equal(request.leaseId, leaseId);
@@ -330,9 +337,6 @@ test("fresh and reopened Sends claim separate workers and join only their own in
         }
         return { admitted: true, frame: null };
       case "workspace.status":
-        if (!emptyJobs.has(request.jobId)) {
-          operations.push("worker settled");
-        }
         return {
           state: "exited",
           settled: true,
@@ -345,9 +349,15 @@ test("fresh and reopened Sends claim separate workers and join only their own in
       case "native.journal.manifest":
         assert.equal(request.leaseId, leaseId);
         assert.equal(request.expectedBootGeneration, bootGeneration);
+        assert.equal(request.workspaceId, restoredWorkspace);
+        manifestRequested.resolve();
+        await writerExited.promise;
         operations.push("manifest");
         return { leaseId, sdkSessionId, files: fixtureFiles };
       case "workspace.close":
+        if (request.workspaceId === restoredWorkspace) {
+          operations.push("worker settled");
+        }
         return { closing: true, settled: true };
       default:
         return undefined;
@@ -562,7 +572,7 @@ test("fresh and reopened Sends claim separate workers and join only their own in
     assert.equal(session.restoredJournal.restoredLease.expected?.generation, generation);
     assert.deepEqual(session.restoredJournal.readWorkerFence(), session.restoredJournal.worker);
     assert.equal(await session.claim(scope), true);
-    const answer = await session.send({
+    const sending = session.send({
       turn: {
         model: "fixture",
         prompt: "Synthetic request.",
@@ -578,6 +588,16 @@ test("fresh and reopened Sends claim separate workers and join only their own in
         operations.push("published");
       },
     });
+    await Promise.race([
+      manifestRequested.promise,
+      sending.then(() =>
+        assert.fail("Send finished without requesting the writer-fenced manifest."),
+      ),
+    ]);
+    assert.deepEqual(operations.slice(-2), ["model completed", "closed SDK"]);
+    operations.push("writer exited");
+    writerExited.resolve();
+    const answer = await sending;
     assert.deepEqual(answer, { type: "complete", text: "Synthetic reply." });
     assert.equal(emptyJobs.size, 2, "Refill the fresh slot without waiting for the restored Send.");
     assert.deepEqual(operations, [
@@ -588,13 +608,15 @@ test("fresh and reopened Sends claim separate workers and join only their own in
       "claimed restored",
       "model completed",
       "closed SDK",
-      "worker settled",
+      "writer exited",
       "manifest",
       "published",
     ]);
   } finally {
+    writerExited.resolve();
     await session.close();
   }
+  assert.deepEqual(operations.slice(-2), ["published", "worker settled"]);
   await setImmediate();
   const next = await broker.takeReadyHot(
     scope,
@@ -4361,6 +4383,104 @@ async function checkNativeSparkyLateSummary(t: TestContext, staleFrame: boolean)
   }
 }
 
+test("the next native Send can finish while the previous sealed worker retires", async (t) => {
+  const { scope } = invocation();
+  const bootGeneration = randomUUID();
+  const sdkSessionId = randomUUID();
+  const leaseId = randomUUID();
+  const closeStarted = Promise.withResolvers<void>();
+  const releaseClose = Promise.withResolvers<void>();
+  const files = ["events.jsonl", "workspace.yaml"].map((name) => ({
+    name,
+    bytes: 1,
+    sha256: createHash("sha256").update("x").digest("hex"),
+  }));
+  let firstWorkspace: string | undefined;
+  let completed = 0;
+  const { broker, errors } = fixture(async (operation) => {
+    if (operation.op === "readiness.native") {
+      return { ready: true, bootGeneration, memoryAdmission: true, warmAdmission: true };
+    }
+    if (operation.op === "readiness.nativeJournal") {
+      return { ready: true, bootGeneration, journalRouting: true };
+    }
+    if (operation.op === "native.start") {
+      firstWorkspace ??= operation.workspaceId;
+      return { accepted: true };
+    }
+    if (operation.op === "native.exchange") {
+      const { frame } = operation;
+      return {
+        admitted: true,
+        frame:
+          frame?.type === "open"
+            ? { type: "ready", retainedState: true }
+            : frame?.type === "turn"
+              ? { type: "complete", turnId: frame.turnId, text: "Finished." }
+              : null,
+      };
+    }
+    if (operation.op === "native.journal.manifest") {
+      return { leaseId, sdkSessionId, files };
+    }
+    if (operation.op === "workspace.status") {
+      assert.fail("A final manifest already proves the journal writer has exited.");
+    }
+    if (operation.op === "workspace.close" && operation.workspaceId === firstWorkspace) {
+      closeStarted.resolve();
+      await releaseClose.promise;
+      return { error: "workspace-scratch-retained" };
+    }
+    return undefined;
+  });
+  t.after(() => broker.shutdown());
+  const send = async (authority: ScriptInvocation) => {
+    const model = "gpt-6-luna";
+    const session = await broker.openNativeCopilot(
+      authority,
+      {
+        type: "open",
+        sessionId: sdkSessionId,
+        model,
+        github: { kind: "member-oauth", token: "ghu_fixture" },
+        sparky: null,
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      async () => ({ sdkSessionId, leaseId }),
+    );
+    assert.deepEqual(
+      await session.send({
+        authority,
+        turn: { model, prompt: "Reply.", tools: [] },
+        onEvent() {},
+        onTool: async () => assert.fail("Unexpected tool call."),
+        async commitJournal({ manifest }) {
+          assert.equal(manifest.sdkSessionId, sdkSessionId);
+          completed++;
+        },
+      }),
+      { type: "complete", text: "Finished." },
+    );
+    return session;
+  };
+  const first = await send(scope);
+  const retiring = first.close();
+  try {
+    await closeStarted.promise;
+    const next = await send({ ...scope, runId: randomUUID() });
+    await next.close();
+    assert.equal(completed, 2);
+    assert.equal(errors.length, 0);
+  } finally {
+    releaseClose.resolve();
+    await retiring;
+  }
+  assert.ok(errors.some((error) => error instanceof Error));
+});
+
 test("native Sparky detects worker loss while its provider is quiet", async (t) => {
   const { scope } = invocation();
   const providerWaiting = Promise.withResolvers<void>();
@@ -5307,6 +5427,7 @@ test("native backpressure retries on an independently prepared fallback only bef
               )
             : await open(primaryModel);
         const observed: unknown[] = [];
+        let retireFallback: (() => Promise<void>) | undefined;
         const callbacks = {
           authority: scope,
           onEvent(event: { type: string }) {
@@ -5359,6 +5480,11 @@ test("native backpressure retries on an independently prepared fallback only bef
               };
             },
             onAttempt: (event) => observed.push(event),
+            ...(mode === "recover" && {
+              deferCompletedRetirement(session: NativeSession) {
+                retireFallback = () => session.close();
+              },
+            }),
           },
         );
         if (unclassified) {
@@ -5390,6 +5516,12 @@ test("native backpressure retries on an independently prepared fallback only bef
           );
         } else {
           assert.deepEqual(await result, { type: "complete", text: "Recovered." });
+          if (mode === "recover") {
+            assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 1);
+            assert.ok(retireFallback, "The successful fallback must defer its own retirement.");
+            await retireFallback();
+            assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 2);
+          }
           assert.deepEqual(observed, [
             {
               reason:

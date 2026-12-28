@@ -1084,7 +1084,7 @@ function observeTools(
       }
     }
   };
-  return ({ type, data, agentId, checkpoint }) => {
+  return ({ type, data, agentId, checkpoint }, browserTiming) => {
     if (checkpoint) {
       return;
     }
@@ -1356,6 +1356,7 @@ function observeTools(
           ),
         }),
         durationMs: Math.round(performance.now() - call.started),
+        ...(browserCall && browserTiming && { browserTiming }),
         ...(data.result !== undefined && {
           outputBytes: Buffer.byteLength(JSON.stringify(data.result)),
         }),
@@ -2547,7 +2548,7 @@ export async function runNativeCopilotSocket(
                 });
               }
             },
-            onEvent(event) {
+            onEvent(event, browserTiming) {
               if (
                 event.type === "tool.execution_start" ||
                 event.type === "assistant.server_tool_progress" ||
@@ -2555,7 +2556,7 @@ export async function runNativeCopilotSocket(
               ) {
                 usedSdkTools = true;
               }
-              publishActivity(event);
+              publishActivity(event, browserTiming);
             },
           });
         })

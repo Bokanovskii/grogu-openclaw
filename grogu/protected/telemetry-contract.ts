@@ -507,7 +507,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     type: z
       .literal("tool.call")
       .describe(
-        "Host-observed tool operation and outcome. dispatch_wait_ms measures observed tool start to host dispatch; messages_queue_ms measures the Messages connector lease wait.",
+        "Host-observed tool operation and outcome. dispatch_wait_ms measures observed tool start to host dispatch; messages_queue_ms measures the Messages connector lease wait. browser_timing holds browser admission, cold startup wait, and dispatched Playwright call time in ms.",
       ),
     schema_version: z.literal(1),
     phase: z.null(),
@@ -535,6 +535,13 @@ export const telemetryEvent = z.discriminatedUnion("type", [
       dispatch_wait_ms: time.optional(),
       ...messagesReadPhaseFacts,
       chat_search: chatSearchFacts.optional(),
+      browser_timing: z
+        .strictObject({
+          admit_wait_ms: time,
+          startup_wait_ms: time.optional(),
+          backend_ms: time.optional(),
+        })
+        .optional(),
       input_bytes: time.nullable(),
       output_bytes: time.nullable(),
       full_output_bytes: time.nullable(),

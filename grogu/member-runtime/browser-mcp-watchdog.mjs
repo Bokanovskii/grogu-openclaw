@@ -433,6 +433,10 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
   const send = (packet) => {
     const relatedRequestId = progress.get(packet.params?.progressToken);
     if (packet.id !== undefined && packet.method === undefined) {
+      const request = requests.get(packet.id);
+      if (request?.admission && request.sentAt !== undefined) {
+        request.admission.timing.backend_ms = Math.round(performance.now() - request.sentAt);
+      }
       clearRequest(packet.id);
     }
     void transport.send({ jsonrpc: "2.0", ...packet }, { relatedRequestId }).catch(() => {
@@ -467,6 +471,13 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
     }
     const [id, line] = waiting.entries().next().value;
     waiting.delete(id);
+    const request = requests.get(id);
+    if (request?.admission) {
+      request.sentAt = performance.now();
+      if (request.receivedAt < current.readyAt) {
+        request.admission.timing.startup_wait_ms = Math.round(current.readyAt - request.receivedAt);
+      }
+    }
     current.activeId = id;
     current.watchdog.fromClient(line);
   };
@@ -478,7 +489,7 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
       detached: true,
       stdio: ["pipe", "pipe", "inherit"],
     });
-    const state = { ready: false, activeId: undefined, cancelled: false };
+    const state = { ready: false, readyAt: undefined, activeId: undefined, cancelled: false };
     backend = state;
     const retire = () => {
       clearTimeout(startupTimer);
@@ -560,6 +571,7 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
           );
         } else {
           clearTimeout(startupTimer);
+          state.readyAt = performance.now();
           state.ready = true;
           pump();
         }
@@ -629,7 +641,16 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
         return;
       }
       const token = params?._meta?.progressToken;
-      requests.set(id, { token, name: params?.name });
+      const admission =
+        admittedCall &&
+        !admittedCall.requested &&
+        admittedCall.id === params?._meta?.["com.github.copilot/toolCallId"]
+          ? admittedCall
+          : undefined;
+      if (admission) {
+        admission.requested = true;
+      }
+      requests.set(id, { token, name: params?.name, admission, receivedAt: performance.now() });
       if (token !== undefined) {
         progress.set(token, id);
       }
@@ -700,20 +721,20 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
     },
     admitToolCall(id) {
       // Wait before Copilot starts its MCP request timeout, not only at the HTTP relay.
-      if (turnSignal?.aborted || admittedCall === id) {
+      if (turnSignal?.aborted || admittedCall?.id === id) {
         return;
       }
       if (admittedCall === undefined) {
-        admittedCall = id;
+        admittedCall = { id, timing: { admit_wait_ms: 0 } };
         return;
       }
       if (!awaitingAdmission.has(id)) {
-        awaitingAdmission.set(id, Promise.withResolvers());
+        awaitingAdmission.set(id, { ...Promise.withResolvers(), queuedAt: performance.now() });
       }
       return awaitingAdmission.get(id).promise;
     },
     finishToolCall(id) {
-      if (admittedCall !== id) {
+      if (admittedCall?.id !== id) {
         const queued = awaitingAdmission.get(id);
         if (queued) {
           awaitingAdmission.delete(id);
@@ -721,12 +742,19 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
         }
         return;
       }
+      const timing = admittedCall.timing;
       const next = awaitingAdmission.entries().next().value;
-      admittedCall = next?.[0];
+      admittedCall = undefined;
       if (next) {
-        awaitingAdmission.delete(admittedCall);
-        next[1].resolve();
+        const [nextId, { queuedAt, resolve }] = next;
+        admittedCall = {
+          id: nextId,
+          timing: { admit_wait_ms: Math.round(performance.now() - queuedAt) },
+        };
+        awaitingAdmission.delete(nextId);
+        resolve();
       }
+      return timing;
     },
     async close() {
       server.close();

@@ -717,6 +717,16 @@ const nativeEvent = Type.Union([
       target: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
       details: Type.Optional(ProtectedActivityDetailsSchema),
       browserFailure: Type.Optional(NativeBrowserFailureSchema),
+      browserTiming: Type.Optional(
+        Type.Object(
+          {
+            admit_wait_ms: profileCount,
+            startup_wait_ms: Type.Optional(profileCount),
+            backend_ms: Type.Optional(profileCount),
+          },
+          { additionalProperties: false },
+        ),
+      ),
       fetchOutcome: Type.Optional(ProtectedFetchOutcomeSchema),
       nativeFetchFailureCode: Type.Optional(NativeFetchFailureCodeSchema),
       toolFailure: Type.Optional(NativeSdkToolFailureSchema),

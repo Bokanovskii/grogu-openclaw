@@ -1652,7 +1652,7 @@ export async function createNativeCopilotSession({
       browser?.setTurnSignal(signal);
       const finishBrowserCall = (event) => {
         if (!event.checkpoint && event.type === "tool.execution_complete") {
-          browser?.finishToolCall(event.data.toolCallId);
+          return browser?.finishToolCall(event.data.toolCallId);
         }
       };
       const sparkyTurn = (model ?? initialModel).startsWith("sparky/");
@@ -2077,7 +2077,7 @@ export async function createNativeCopilotSession({
             },
           }),
           onEvent(event) {
-            finishBrowserCall(event);
+            const browserTiming = finishBrowserCall(event);
             if (!event.checkpoint && !event.agentId) {
               if (
                 event.type === "session.compaction_start" &&
@@ -2101,7 +2101,7 @@ export async function createNativeCopilotSession({
                 firstResponseSnapshot ??= snapshot("first-response");
               }
             }
-            turn.onEvent?.(event);
+            turn.onEvent?.(event, browserTiming);
           },
           onReasoning: reasoningSummary || streamReasoning ? turn.onReasoning : undefined,
           onNarration: turn.onNarration,
@@ -2228,9 +2228,9 @@ export async function createNativeCopilotSession({
                 signal,
                 onOrderEvent: turn.onOrderEvent,
                 onEvent(event) {
-                  finishBrowserCall(event);
+                  const browserTiming = finishBrowserCall(event);
                   if (resumeAutomation) {
-                    turn.onEvent?.(event);
+                    turn.onEvent?.(event, browserTiming);
                   }
                 },
                 onDelta: turn.onDelta,

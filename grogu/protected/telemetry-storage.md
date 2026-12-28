@@ -83,6 +83,14 @@ filename and line. These facts never include raw error messages or tool argument
 Native host calls record `dispatch_wait_ms` from the first observed tool start
 to host dispatch. It includes any host wait before dispatch, not tool service
 time or the separate `messages_queue_ms` connector lease wait.
+Native browser calls record `browser_timing`. Its `admit_wait_ms` measures the
+wait for the previous browser action. If the relay waits for the browser to
+start, `startup_wait_ms` measures that wait through MCP and Chromium readiness.
+`backend_ms` measures Playwright dispatch through the relay result. It includes
+tab creation, network work, page readiness, and result construction, but does
+not separate those stages. Calls without this receipt omit `browser_timing`.
+The phases do not add up to the full SDK call duration. Install a host that
+accepts this optional receipt before you update the guest image.
 Failed admin SQL results also use `host_failure_code` to distinguish unavailable
 data, revoked access, read-only policy, multiple statements, prepare or execution
 errors, and result limits. These codes never contain SQL or SQLite error text.

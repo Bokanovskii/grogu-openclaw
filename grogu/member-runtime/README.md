@@ -136,6 +136,13 @@ instead of opening the legacy host browser too. Playwright opens Chromium when
 a tool needs it. The native worker runs headed Chromium on a private virtual
 display. The display does not listen on the network. Browser state stays
 temporary and is not shared between jobs.
+Two speed ideas were measured in December 2026 and rejected. A browser started
+at the first web search or fetch saved about 0.7 s on the first page, but about
+60% of those browsers were never used, and each needed about 400 MB. Returning
+from navigation before the load event changed the median by about 0.1 s or less
+on most of 15 public pages, and an early version returned an almost empty page.
+Reconsider them only if `browser_timing` shows that browser start or the wait
+after `DOMContentLoaded` is a large part of real navigation time.
 Default Playwright artifacts go in private session scratch outside `/work`.
 The native wrapper starts a minimal, non-compositing X11 window manager before
 MCP startup so Chromium receives frames. It reaps both processes when either

@@ -575,6 +575,7 @@ function mcpTransportHttpStatus(message) {
 
 function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
   const { name, nativeShellSession, webSearch, emptyArguments, finishReason } = call;
+  const searchTool = name === "grep" || name === "rg";
   const message = data.error?.message ?? data.result?.content;
   const safeMessage = providerDiagnostic(
     typeof message === "string" ? message.slice(0, 8192) : "",
@@ -605,12 +606,12 @@ function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
   if (
     data.error?.code === "failure" &&
     ((name === "view" && diagnostic === "Path does not exist") ||
-      (name === "grep" && diagnostic.startsWith("Search paths do not exist: ")))
+      (searchTool && diagnostic.startsWith("Search paths do not exist: ")))
   ) {
     return { errorClass: errorClass ?? "other", reason: "path_not_found" };
   }
   if (
-    (name === "grep" || name === "rg") &&
+    searchTool &&
     data.error?.code === "failure" &&
     (/^(?:Error: )?(?:rg: regex parse error:|Invalid regex pattern(?:: | '))/u.test(diagnostic) ||
       diagnostic === "Error: includePattern cannot traverse outside the working directory.")

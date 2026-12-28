@@ -68,7 +68,14 @@ are zero-based indexes into the deduplicated `topics` array, strongest first.
 Each query gets its best hit if it has one; `omitted` counts hits within the
 per-query limit that did not fit in the reply. A topic card includes its ID,
 title, revision, status, a goal or deadline when set, and a short excerpt.
-Look up the exact ID for a summary. Set `full: true` for the full brief and observations.
+Look up one `id` or up to 24 exact `ids` for the same summary. Batches report
+missing IDs in place; a missing single ID returns an error. Pass any
+`remainingIds` to the next lookup.
+Set `full: true` with one `id` for the brief, fields, and newest retained
+findings. Pass `nextFinding` fields on the next full lookup for older findings;
+`skipAtFinding` handles entries with the same timestamp. Unusually large legacy
+records may report `omittedFields` or `briefTruncated`. Consult the topic record
+in the app before replacing a truncated brief.
 The member `due` queue includes those summaries in check order. If a batch
 doesn't fit, check the returned topics and call `due` again for the rest.
 

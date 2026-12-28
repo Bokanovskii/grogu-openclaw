@@ -18,6 +18,7 @@ import {
 } from "./ledger.ts";
 import {
   type LedgerOperations,
+  researchTopicPageBytes,
   memberCheckInput,
   memberEditSchedule,
   memberMergeInput,
@@ -30,6 +31,7 @@ import {
   toolSchema,
   toolDescription,
 } from "./schema.ts";
+import { topicPreview } from "./topic-preview.ts";
 
 export default definePluginEntry({
   id: "research-topics",
@@ -219,6 +221,67 @@ function declareResearchTopicsTool(memberScoped: boolean, producer = false) {
     description: memberScoped ? memberToolDescription : toolDescription,
     parameters: producer ? producerToolSchema : memberScoped ? memberToolSchema : toolSchema,
   };
+}
+
+function fullTopicLookupPage(
+  topic: Record<string, unknown>,
+  beforeFinding?: number,
+  skipAtFinding?: number,
+) {
+  const { observations, ...fields } = topic;
+  if (
+    !Array.isArray(observations) ||
+    !observations.every(
+      (entry: unknown): entry is { atMs: number } =>
+        isRecord(entry) && typeof entry.atMs === "number",
+    )
+  ) {
+    throw new Error("Research lookup returned invalid findings.");
+  }
+  const findings = observations;
+  const identity = { id: fields.id, revision: fields.revision };
+  let base = beforeFinding === undefined ? fields : identity;
+  if (Buffer.byteLength(JSON.stringify(base)) > researchTopicPageBytes - 512) {
+    const { id, revision, title, status, brief, ...omitted } = fields;
+    const excerpt = typeof brief === "string" ? topicPreview(brief, 12_000, true) : "";
+    base = {
+      id,
+      revision,
+      title,
+      status,
+      brief: excerpt,
+      ...(excerpt !== brief && { briefTruncated: true }),
+      omittedFields: Object.keys(omitted),
+    };
+  }
+  const skip =
+    beforeFinding === undefined
+      ? 0
+      : findings.filter(({ atMs }) => atMs > beforeFinding).length +
+        (skipAtFinding ?? findings.filter(({ atMs }) => atMs === beforeFinding).length);
+  const page = findings.slice(skip);
+  while (true) {
+    const remainingFindings = findings.length - skip - page.length;
+    const boundary = page.at(-1) ?? findings[skip];
+    const reply = {
+      ...base,
+      observations: page,
+      ...(remainingFindings > 0 &&
+        boundary && {
+          remainingFindings,
+          nextFinding: {
+            beforeFinding: boundary.atMs,
+            skipAtFinding: findings
+              .slice(0, skip + page.length)
+              .filter(({ atMs }) => atMs === boundary.atMs).length,
+          },
+        }),
+    };
+    if (Buffer.byteLength(JSON.stringify(reply)) <= researchTopicPageBytes) {
+      return reply;
+    }
+    page.pop();
+  }
 }
 
 export function createResearchTopicsTool(
@@ -714,14 +777,57 @@ export function createResearchTopicsTool(
         recordMainPost?.(details.operationId);
       }
       let reply = details;
-      if (member && request.action === "lookup" && "id" in request && isRecord(details)) {
-        const { automationId: _producer, checkerId, ...topic } = details;
-        const name =
-          topic.status === "active" && typeof checkerId === "string"
-            ? await member.readCheckerName?.(checkerId)
-            : undefined;
-        assertCurrent();
-        reply = { ...topic, checkedBy: topic.status === "active" ? (name ?? "Research") : null };
+      if (request.action === "lookup" && isRecord(details)) {
+        const checkerNames = new Map<string, Promise<string | undefined>>();
+        const presentTopic = async (row: unknown) => {
+          if (!isRecord(row)) {
+            throw new Error("Research lookup returned an invalid topic.");
+          }
+          if (!member || row.status === "missing") {
+            return row;
+          }
+          const { automationId: _producer, checkerId, ...topic } = row;
+          let name: string | undefined;
+          if (
+            topic.status === "active" &&
+            typeof checkerId === "string" &&
+            member.readCheckerName
+          ) {
+            let pending = checkerNames.get(checkerId);
+            if (!pending) {
+              pending = member.readCheckerName(checkerId);
+              checkerNames.set(checkerId, pending);
+            }
+            name = await pending;
+          }
+          assertCurrent();
+          return {
+            ...topic,
+            checkedBy: topic.status === "active" ? (name ?? "Research") : null,
+          };
+        };
+        if ("id" in request) {
+          const topic = await presentTopic(details);
+          reply = request.full
+            ? fullTopicLookupPage(topic, request.beforeFinding, request.skipAtFinding)
+            : topic;
+        } else if ("ids" in request) {
+          if (!Array.isArray(details.topics)) {
+            throw new Error("Research lookup returned an invalid topic batch.");
+          }
+          const topics = await Promise.all(details.topics.map(presentTopic));
+          assertCurrent();
+          const batchReply = () =>
+            topics.length === request.ids.length
+              ? { topics }
+              : { topics, remainingIds: request.ids.slice(topics.length) };
+          let page = batchReply();
+          while (Buffer.byteLength(JSON.stringify(page)) > researchTopicPageBytes) {
+            topics.pop();
+            page = batchReply();
+          }
+          reply = page;
+        }
       }
       return { content: [{ type: "text", text: JSON.stringify(reply) }], details: reply };
     },

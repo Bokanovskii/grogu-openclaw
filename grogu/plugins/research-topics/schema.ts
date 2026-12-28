@@ -36,6 +36,7 @@ const tags = Type.Array(nonblank(80), { maxItems: 32 });
 const sessionRefs = Type.Array(sessionRef, { maxItems: 64 });
 const notesLimit = 2_000;
 export const researchBatchLimit = 20;
+export const researchTopicPageBytes = 22_000;
 const observationTarget = 1_000;
 // Accept modest overshoots of the target: rejecting a 1,07x-character check costs a full model round.
 const observationLimit = 2_000;
@@ -124,6 +125,12 @@ const exactLookup = object({
   action: Type.Literal("lookup"),
   id,
   full: Type.Optional(Type.Boolean()),
+  beforeFinding: Type.Optional(timestamp),
+  skipAtFinding: Type.Optional(Type.Integer({ minimum: 0, maximum: 8 })),
+});
+const exactLookupBatch = object({
+  action: Type.Literal("lookup"),
+  ids: Type.Array(id, { minItems: 1, maxItems: 24, uniqueItems: true }),
 });
 const lookupBrowsePage = object({
   action: Type.Literal("lookup"),
@@ -151,6 +158,7 @@ export const requestSchema = Type.Union([
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
   }),
   exactLookup,
+  exactLookupBatch,
   lookupBrowsePage,
   object({ action: Type.Literal("add"), id, ...topicFields, title: nonblank(240) }),
   object({
@@ -547,11 +555,18 @@ export function researchUpdateReceipt(
   };
 }
 
+export function missingResearchTopic(topicId: string) {
+  return { id: topicId, status: "missing" as const };
+}
+
 export function researchReadResult(request: Request, rows: readonly { id: string }[]): unknown {
   switch (request.action) {
     case "lookup":
       if ("id" in request) {
         return requireResearchTopic(rows[0]);
+      }
+      if ("ids" in request) {
+        return { topics: request.ids.map(missingResearchTopic) };
       }
       // Only reached for a ledger with no rows yet; matches the worker's empty batch shape.
       return {
@@ -955,9 +970,11 @@ export function describeInvalidRequest(
         ? checkBatch
         : action === "lookup" && input && Object.hasOwn(input, "id")
           ? exactLookup
-          : action === "lookup" && input && Object.hasOwn(input, "after")
-            ? lookupBrowsePage
-            : actionSchemas.find((candidate) => candidate.properties.action.const === action);
+          : action === "lookup" && input && Object.hasOwn(input, "ids")
+            ? exactLookupBatch
+            : action === "lookup" && input && Object.hasOwn(input, "after")
+              ? lookupBrowsePage
+              : actionSchemas.find((candidate) => candidate.properties.action.const === action);
   if (!input || !schema) {
     const names = new Set(actionSchemas.map((candidate) => candidate.properties.action.const));
     return `Invalid research_topics arguments: action must be one of ${[...names].join(", ")}.`;
@@ -1100,6 +1117,15 @@ export function parseRequest(value: unknown): Request {
   }
   if (value.action === "lookup") {
     if ("id" in value) {
+      if (
+        (value.beforeFinding !== undefined && !value.full) ||
+        (value.skipAtFinding !== undefined && value.beforeFinding === undefined)
+      ) {
+        throw new Error("Research history continuation requires full:true and beforeFinding.");
+      }
+      return value;
+    }
+    if ("ids" in value) {
       return value;
     }
     if ("after" in value) {
@@ -1283,7 +1309,7 @@ export const toolDescription =
   "No archives, source fetches, or per-topic jobs are created.";
 
 const memberEditingDescription =
-  "Lookup by id for a summary. Use full:true before replacing a brief. Query matches index topics from zero. " +
+  "Lookup by ids for summaries or by queries for matches (zero-based indexes). For missing evidence or a merge, use id and full:true; pass nextFinding fields to see older findings. " +
   "For add, give a title and a deadline or completion rule. The host sets the ID. " +
   "Read before editing or closing; the host can reuse the revision read this turn. Reread on conflict. " +
   "update: updates [{id, changes}]. Put details in brief and an optional short summary in notes. " +

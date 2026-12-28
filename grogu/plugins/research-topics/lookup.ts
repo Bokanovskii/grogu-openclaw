@@ -1,7 +1,14 @@
 import { prepareMemberFtsTerms } from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
 import { executeSqliteQuerySync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { type Records, summaryColumns } from "./records.ts";
-import type { Request, Topic } from "./schema.ts";
+import {
+  missingResearchTopic,
+  ResearchCheckRefusal,
+  researchTopicPageBytes,
+  type Request,
+  type Topic,
+} from "./schema.ts";
+import { topicPreview as preview } from "./topic-preview.ts";
 
 const memberLookupBytes = 6_000;
 const candidateColumns = [
@@ -18,23 +25,6 @@ type Candidate = Pick<
   Topic,
   "id" | "title" | "revision" | "status" | "completionRule" | "expiresAtMs" | "notes"
 > & { excerpt?: string };
-
-function preview(value: string, bytes: number, keepLayout = false) {
-  const text = (keepLayout ? value : value.replace(/\s+/gu, " ")).trim();
-  if (Buffer.byteLength(JSON.stringify(text)) <= bytes + 2) {
-    return text;
-  }
-  let head = "";
-  let remaining = bytes - 3;
-  for (const char of text) {
-    remaining -= Buffer.byteLength(JSON.stringify(char)) - 2;
-    if (remaining < 0) {
-      break;
-    }
-    head += char;
-  }
-  return `${head.trimEnd()}…`;
-}
 
 function card(row: Candidate, compact: boolean) {
   return {
@@ -100,8 +90,6 @@ export function compactTopicLookup(topic: ReturnType<Records["get"]>) {
     })),
   };
 }
-
-export const researchTopicPageBytes = 22_000;
 
 export function compactTopicPage<T>(items: readonly T[], project: (item: T) => object) {
   const topics = [];
@@ -179,6 +167,22 @@ export function lookupTopics(records: Records, request: Extract<Request, { actio
   if ("id" in request) {
     const topic = records.get(request.id);
     return records.member && !request.full ? compactTopicLookup(topic) : topic;
+  }
+  if ("ids" in request) {
+    const { topics } = compactTopicPage(request.ids, (id) => {
+      try {
+        return compactTopicLookup(records.get(id));
+      } catch (error) {
+        if (
+          !(error instanceof ResearchCheckRefusal) ||
+          error.code !== "research-check:missingTopic"
+        ) {
+          throw error;
+        }
+        return missingResearchTopic(id);
+      }
+    });
+    return { topics };
   }
   const { db, query, member } = records;
   let candidates = query.selectFrom("topics");

@@ -1185,6 +1185,127 @@ describe("encrypted MEMBER research owner", () => {
       topics: ids.map((id) => ({ id, revision: 1, status: "active" })),
     });
     expect(bytes(due) + bytes(receipt)).toBeLessThan(22_000);
+
+    const additionalIds = Array.from({ length: 16 }, (_, index) =>
+      `later-topic-${index}`.padEnd(96, "x"),
+    );
+    const longFinding = "Verified the published date with the regulator. ".repeat(18);
+    for (const id of additionalIds) {
+      await checker.execute(`add-${id}`, {
+        action: "add",
+        id,
+        title: "Future timetable publication status",
+        brief,
+        notes: longFinding,
+        completionRule: longFinding,
+        observation: longFinding,
+      });
+    }
+    const allIds = [...ids, ...additionalIds];
+    for (const operationId of ["check-fixture-history-1", "check-fixture-history-2"]) {
+      await checker.execute(operationId, {
+        action: "record_check",
+        operationId,
+        updates: additionalIds.map((id) => ({
+          id,
+          expectedRevision: 1,
+          observation: `${operationId}: ${longFinding}`,
+        })),
+      });
+    }
+    let remainingIds = allIds;
+    const readIds: string[] = [];
+    for (let call = 0; remainingIds.length && call < 3; call++) {
+      const page = await checker.execute(`read-batch-${call}`, {
+        action: "lookup",
+        ids: remainingIds,
+      });
+      expect(bytes(page)).toBeLessThanOrEqual(22_000);
+      const details = page.details as { topics: { id: string }[]; remainingIds?: string[] };
+      readIds.push(...details.topics.map(({ id }) => id));
+      remainingIds = details.remainingIds ?? [];
+    }
+    expect(readIds).toEqual(allIds);
+    const [denseId] = additionalIds;
+    const single = await checker.execute("single-summary", { action: "lookup", id: denseId });
+    await expect(
+      checker.execute("batch-summary", { action: "lookup", ids: [denseId] }),
+    ).resolves.toMatchObject({ details: { topics: [single.details] } });
+    await expect(
+      checker.execute("read-missing", { action: "lookup", ids: [ids[0], "missing"] }),
+    ).resolves.toMatchObject({
+      details: { topics: [{ id: ids[0] }, { id: "missing", status: "missing" }] },
+    });
+
+    const largeBrief = 'Archived synthetic 📰 result: "unchanged".\n'.repeat(650);
+    const largeId = "large-archived-topic";
+    const large = {
+      action: "add",
+      id: largeId,
+      title: "Large archived topic",
+      brief: "Check the registry for the latest price.",
+    } as const;
+    await checker.execute("add-large-history", large);
+    const findingAt = Date.now();
+    const texts = Array.from({ length: 5 }, (_, i) => `${i}: ${"値".repeat(1_750)}`);
+    for (const [index, text] of texts.entries()) {
+      await run(
+        {
+          action: "record_check",
+          id: largeId,
+          expectedRevision: 1,
+          operationId: `finding-${index}`,
+          observation: text,
+        },
+        admit,
+        checkOwner,
+        caller,
+        source("managed-research"),
+        findingAt,
+      );
+    }
+    const head = await checker.execute("full-with-history", {
+      action: "lookup",
+      id: largeId,
+      full: true,
+    });
+    expect(bytes(head)).toBeLessThanOrEqual(22_000);
+    const raw = await checkOwner.readTopicDetail(largeId, assertCurrent);
+    expect(raw?.observations).toEqual(
+      expect.arrayContaining(texts.map((text) => expect.objectContaining({ text }))),
+    );
+    const headDetails = head.details as {
+      observations: unknown[];
+      nextFinding: { beforeFinding: number; skipAtFinding: number };
+    };
+    expect(head.details).toMatchObject({
+      brief: large.brief,
+      nextFinding: { beforeFinding: findingAt, skipAtFinding: headDetails.observations.length },
+      remainingFindings: raw!.observations.length - headDetails.observations.length,
+    });
+    const tail = await checker.execute("older-history", {
+      action: "lookup",
+      id: largeId,
+      full: true,
+      ...headDetails.nextFinding,
+    });
+    expect(tail.details).toMatchObject({
+      id: largeId,
+      observations: raw!.observations.slice(headDetails.observations.length),
+    });
+    expect(tail.details).not.toHaveProperty("brief");
+    const legacy = { ...large, id: "legacy-brief", brief: largeBrief };
+    await checker.execute("add-legacy-brief", legacy);
+    const legacyPage = await checker.execute("read-legacy-brief", {
+      action: "lookup",
+      id: legacy.id,
+      full: true,
+    });
+    expect(bytes(legacyPage)).toBeLessThanOrEqual(22_000);
+    expect(legacyPage.details).toMatchObject({
+      briefTruncated: true,
+      brief: expect.stringMatching(/…$/u),
+    });
   });
 
   it("accepts a slightly long observation and a null monitoring reason on the first call", async () => {

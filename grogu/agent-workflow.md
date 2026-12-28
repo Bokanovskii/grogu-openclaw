@@ -196,6 +196,7 @@ Versioned documentation is the shared source of truth for coding agents:
 | Personal Gateway maintenance or cleanup                            | [Grogu maintenance](README.md)                                            |
 | Frontend setup, client behavior, or browser debugging              | Alcove's `docs/agent-workflow.md` and the relevant frontend owner         |
 | Required instruction discovery                                     | A compact link in the nearest canonical `AGENTS.md`                       |
+| Idea that was measured and rejected                                | The owning document: the idea, the numbers, and when to reconsider it     |
 | Reproduction, exact revisions, and results from one task           | The issue or PR, with sanitized evidence                                  |
 
 Use a test or check when it can enforce the lesson. Otherwise, write the

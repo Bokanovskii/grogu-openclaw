@@ -35,6 +35,14 @@ same pull request and remove the old rule.
   use warm workers.
 - Sending is never blocked while a reply runs.
 - Turns and tools have no time limit, and workers have no fixed memory limit.
+- Alcove stays fast as chats, topics, and automations grow. Give every store,
+  tool result, and prompt part a size limit. When a result leaves something
+  out, say so and tell how to get it. Do not rely on cleanup jobs.
+- The work to start and finish a reply, and to draw new text, does not grow with
+  the length of the chat. Test this by counting work, such as bytes read or
+  views drawn, on a small and a 10 times larger chat. Do not test milliseconds.
+- A speed improvement never makes a result less complete, such as a page that
+  is returned before its content loads.
 - A speed improvement never removes a tool. If an expected tool is missing, the
   reply continues and shows a small note.
 

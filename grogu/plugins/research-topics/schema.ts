@@ -728,7 +728,13 @@ export type LedgerDatabase = {
 };
 export type LedgerOperations = {
   memberCheckTopics: {
-    input: { checkerId?: string; linkedOnly?: true; includeInactive?: true; dueAtMs?: number };
+    input: {
+      checkerId?: string;
+      linkedOnly?: true;
+      includeInactive?: true;
+      dueAtMs?: number;
+      topicIds?: readonly string[];
+    };
     output: (Pick<Topic, "id" | "title" | "brief" | "revision" | "checkerId" | "createdAtMs"> & {
       due?: boolean;
       nextDueAtMs?: number | null;

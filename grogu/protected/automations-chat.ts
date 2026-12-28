@@ -8,6 +8,7 @@ import type {
 import {
   isAutomationsChatProposalPatch,
   type AutomationsChatBindings,
+  type AutomationProposalTopic,
   type AutomationProposalValidationErrors,
 } from "./automations-chat/contract.js";
 import {
@@ -72,6 +73,7 @@ export function createProtectedAutomationsChatBindings(input: {
   authority: Authority;
   revalidate: () => Promise<void>;
   present: (automation: StoredAutomationRecord) => ProtectedAutomationRecord;
+  findDraftTopics?: (name: string, instructions: string) => Promise<AutomationProposalTopic[]>;
   inspectTopicSelection?: (
     checkerId: string | undefined,
     topicIds: string[],
@@ -192,14 +194,29 @@ export function createProtectedAutomationsChatBindings(input: {
         if (!validation.valid) {
           return invalidProposal(validation.errors);
         }
-        const topicConflicts = topicIds
+        if (topicIds === undefined && validation.draft.contextAccess !== "isolated") {
+          const topics = await input.findDraftTopics?.(
+            validation.draft.name,
+            validation.draft.instructions,
+          );
+          if (topics?.length) {
+            return {
+              status: "select_topics",
+              writeApplied: false,
+              topics,
+              message:
+                "No card was shown. Call automations_propose again with the same draft. Set fields.topicIds to the IDs of topics this automation will check, or [] if none. Do not ask the member.",
+            };
+          }
+        }
+        const topicConflicts = topicIds?.length
           ? await input.inspectTopicSelection?.(undefined, topicIds, validation.draft.contextAccess)
           : undefined;
         await input.publishProposal({
           id: randomUUID(),
           kind: "create",
           draft: validation.draft,
-          ...(topicIds && { topicIds, topicConflicts }),
+          ...(topicIds?.length && { topicIds, topicConflicts }),
         });
         return { status: "proposed", writeApplied: false, draft: validation.draft };
       });

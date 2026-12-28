@@ -4840,6 +4840,13 @@ export function createProtectedHttp(options: {
       assertRun();
     };
     const runAuthority = { profileId: profile.id, assertCurrent: assertRun };
+    const researchOwner = researchStorage;
+    const researchAuthority = {
+      ...runAuthority,
+      revalidate: checkRun,
+      turnRunId: run.id,
+      chatWrite,
+    };
     const automationProposals: ProtectedAutomationProposal[] = [];
     const confinedAutomationModels = context.ownerCopilot === "test-grant";
     const proposalModelKey = sessionHash
@@ -4881,6 +4888,32 @@ export function createProtectedHttp(options: {
             authority: runAuthority,
             revalidate: checkRun,
             present: presentAutomation,
+            async findDraftTopics(name, instructions) {
+              if (!researchOwner) {
+                return [];
+              }
+              const ledger = researchOwner.ledger(researchAuthority, "member");
+              const topicIds = await ledger.lookupDraftTopicIds(
+                [name, instructions.slice(0, 500)],
+                assertRun,
+                signal,
+              );
+              if (!topicIds.length) {
+                return [];
+              }
+              const active = await ledger.checkTopics({ topicIds }, assertRun);
+              const checkers = active.some(({ checkerId }) => checkerId)
+                ? await topicCheckers(researchAuthority)
+                : undefined;
+              return active.map(({ id: topicId, title, checkerId }) => {
+                const checker = checkerId ? checkers?.get(checkerId) : undefined;
+                return {
+                  id: topicId,
+                  title,
+                  checkedBy: checker?.enabled ? checker.name : "Research",
+                };
+              });
+            },
             async inspectTopicSelection(checkerId, topicIds, contextAccess) {
               return (
                 await planAutomationTopics(
@@ -4896,13 +4929,6 @@ export function createProtectedHttp(options: {
           })
         : undefined;
     const parentSessionKey = chats.scope(runAuthority, id).sessionKey;
-    const researchOwner = researchStorage;
-    const researchAuthority = {
-      ...runAuthority,
-      revalidate: checkRun,
-      turnRunId: run.id,
-      chatWrite,
-    };
     const resolveResearchSession = async (
       destination: { sessionKey: string; sessionId: string },
       assertCurrent: () => void,

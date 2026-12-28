@@ -22,8 +22,14 @@ with the reply and shows them in order when the chat reopens. Later turns in
 that chat can see the latest proposal, so the member can revise it without
 restating it.
 A new chat proposal requires How to check. For a recurring request, the model
-can put assumptions in the card instead of asking about preferences. If it
-omits the schedule, the card defaults to a check every 24 hours. If it omits
+can put assumptions in the card instead of asking about preferences. If a new
+member draft omits topic IDs, the host looks for active Research topics that
+match its name or instructions. If the lookup finds candidates, the model
+selects the topics the run will check before the host shows the first card.
+If there are no matches or the draft is isolated, there is no selection step.
+Checked by lists the selected topics. If another automation checks a topic,
+the card shows the move for review. If the model omits the schedule, the card
+defaults to a check every 24 hours. If it omits
 the alert rule, the card asks the automation to notify only for new, useful
 results. The member can change the schedule or remove How to check before
 saving. Edits to saved automations keep fields that the model does not change.

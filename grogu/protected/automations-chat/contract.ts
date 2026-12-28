@@ -206,6 +206,7 @@ type InvalidProposal = {
   errors: AutomationProposalValidationErrors;
   message: string;
 };
+export type AutomationProposalTopic = { id: string; title: string; checkedBy: string };
 
 export type AutomationsChatBindings = {
   proposalModelIds: readonly string[];
@@ -224,10 +225,15 @@ export type AutomationsChatBindings = {
     | { status: "found"; writeApplied: false; automation: ProtectedAutomationRecord }
     | { status: "not_found"; writeApplied: false }
   >;
-  proposeCreate: (input: {
-    draft: Static<typeof AutomationsChatDraftSchema>;
-  }) => Promise<
-    { status: "proposed"; writeApplied: false; draft: ProtectedAutomationDraft } | InvalidProposal
+  proposeCreate: (input: { draft: Static<typeof AutomationsChatDraftSchema> }) => Promise<
+    | { status: "proposed"; writeApplied: false; draft: ProtectedAutomationDraft }
+    | {
+        status: "select_topics";
+        writeApplied: false;
+        topics: AutomationProposalTopic[];
+        message: string;
+      }
+    | InvalidProposal
   >;
   proposePatch: (input: Static<typeof AutomationsChatProposalEditSchema>) => Promise<
     | {

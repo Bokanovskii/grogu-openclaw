@@ -316,6 +316,16 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
   });
   assert.ok(catalog);
   const proposals: ProtectedAutomationProposal[] = [];
+  const topicConflict = {
+    topicId: "museum-holiday-hours",
+    checkedBy: { id: "another-checker", name: "Holiday watch", enabled: true, nextCheckAt: null },
+  };
+  const candidates = [
+    { id: "museum-hours", title: "Museum hours", checkedBy: "Research" },
+    { id: topicConflict.topicId, title: "Holiday hours", checkedBy: "Holiday watch" },
+  ];
+  let matches = candidates;
+  let lookups = 0;
   const tool = createProtectedAutomationsChatBindings({
     stateDir: "unused",
     proposalModelIds: automationProposalModelIds(catalog.models),
@@ -324,6 +334,18 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
     authority: { profileId: "fixture-owner", assertCurrent: () => {} },
     revalidate: async () => {},
     present: () => assert.fail("Draft validation does not load a saved automation."),
+    findDraftTopics: async (name, instructions) => {
+      assert.equal(name, "Museum hours");
+      assert.match(instructions, /Seattle Art Museum/u);
+      lookups++;
+      return matches;
+    },
+    inspectTopicSelection: async (checkerId, topicIds, contextAccess) => {
+      assert.equal(checkerId, undefined);
+      assert.equal(contextAccess, "member");
+      assert.deepEqual(topicIds, ["museum-hours", topicConflict.topicId]);
+      return [topicConflict];
+    },
     publishProposal: async (proposal) => {
       proposals.push(proposal);
     },
@@ -392,7 +414,16 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
   );
   assert.equal(proposals.length, 0);
   fixture.fields.schedule.tz = "America/Los_Angeles";
-  const corrected = await propose(defaultProposal);
+  const selection = await propose(defaultProposal);
+  assert.equal(selection.status, "select_topics");
+  assert.deepEqual(selection.topics, candidates);
+  assert.equal(proposals.length, 0);
+  assert.equal(lookups, 1);
+
+  const corrected = await propose({
+    ...defaultProposal,
+    fields: { ...defaultDraft, topicIds: ["museum-hours", topicConflict.topicId] },
+  });
   assert.equal(corrected.status, "proposed");
   assert.equal(corrected.writeApplied, false);
   assert.equal(proposals.length, 1);
@@ -402,12 +433,24 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
   assert.equal(proposals[0]?.draft.agentId, "grogu");
   assert.deepEqual(proposals[0]?.draft.model, { provider: luna.provider, id: luna.id });
   assert.equal(proposals[0]?.draft.contextAccess, "member");
+  assert.deepEqual(proposals[0]?.topicIds, ["museum-hours", topicConflict.topicId]);
+  assert.deepEqual(proposals[0]?.topicConflicts, [topicConflict]);
+  const noSelection = await propose({
+    ...defaultProposal,
+    fields: { ...defaultDraft, topicIds: [] },
+  });
+  assert.equal(noSelection.status, "proposed");
+  assert.equal(proposals.length, 2);
+  assert.equal(proposals.at(-1)?.topicIds, undefined);
+  assert.equal(lookups, 1);
 
+  matches = [];
   const noTimeZone = await propose({
     mode: "create",
     fields: { ...defaultDraft, schedule: { kind: "cron", expr: "0 8 * * *" } },
   });
   assert.equal(noTimeZone.status, "proposed");
+  assert.equal(proposals.at(-1)?.topicIds, undefined);
   assert.deepEqual(proposals.at(-1)?.draft.schedule, {
     kind: "cron",
     expr: "0 8 * * *",
@@ -420,6 +463,7 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
   });
   assert.equal(isolated.status, "proposed");
   assert.equal(proposals.at(-1)?.draft.contextAccess, "isolated");
+  assert.equal(lookups, 2);
 });
 
 void test("five-field cron validation returns schedules the protected scheduler can run", async (t) => {

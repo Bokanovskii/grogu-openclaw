@@ -273,7 +273,11 @@ class Ledger {
     linkedOnly,
     includeInactive,
     dueAtMs,
+    topicIds,
   }: LedgerOperations["memberCheckTopics"]["input"]) {
+    if (topicIds?.length === 0) {
+      return [];
+    }
     const r = this.records;
     let topics = r.query
       .selectFrom("topics")
@@ -283,6 +287,9 @@ class Ledger {
     }
     if (linkedOnly) {
       topics = topics.where("checkerId", "is not", null);
+    }
+    if (topicIds) {
+      topics = topics.where("id", "in", topicIds);
     }
     return checkerId === undefined
       ? executeSqliteQuerySync(r.db, topics.select((eb) => eb.val("").as("brief")).orderBy("id"))

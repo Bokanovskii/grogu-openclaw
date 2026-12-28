@@ -708,6 +708,39 @@ export class ResearchLedger {
     );
   }
 
+  lookupDraftTopicIds(queries: string[], assertCurrent: () => void, signal: AbortSignal) {
+    return this.readExisting(
+      assertCurrent,
+      async (scope) => {
+        const result = await scope.execute(
+          {
+            type: "request",
+            input: {
+              request: { action: "lookup", status: "active", queries, limit: 6 },
+              now: Date.now(),
+            },
+          },
+          { signal },
+        );
+        if (
+          !result ||
+          typeof result !== "object" ||
+          !("topics" in result) ||
+          !Array.isArray(result.topics)
+        ) {
+          throw new Error("Research draft lookup returned an invalid result.");
+        }
+        return result.topics.map((row: unknown) => {
+          if (!row || typeof row !== "object" || !("id" in row) || typeof row.id !== "string") {
+            throw new Error("Research draft lookup returned an invalid topic.");
+          }
+          return row.id;
+        });
+      },
+      () => [],
+    );
+  }
+
   checkTopics(input: LedgerOperations["memberCheckTopics"]["input"], assertCurrent: () => void) {
     return this.readExisting(
       assertCurrent,

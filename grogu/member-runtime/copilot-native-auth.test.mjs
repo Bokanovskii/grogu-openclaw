@@ -6840,6 +6840,12 @@ test("native web and Playwright activity crosses the socket without host wrapper
   ];
   const browserFailures = [
     [
+      "browser_find",
+      '### Error\nInvalid arguments for tool "browser_find":\n✖ Invalid regular expression\n  → at regex',
+      "invalid-arguments",
+      "other",
+    ],
+    [
       "browser_evaluate",
       "### Error\nError: page.evaluate: ReferenceError: private-browser-marker is not defined",
       "exception",

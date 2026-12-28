@@ -55,6 +55,7 @@ reader before the worker that emits these fields.
 Health groups generic browser exceptions by their recorded JavaScript class
 when it is specific. A known network, timeout, or navigation reason still
 takes precedence. This grouping uses no error text or page data.
+Playwright argument validation uses the fixed `invalid-arguments` code.
 
 Native replies replace an unfinished status for the latest script job with the
 worker's terminal receipt after workspace close. The receipt keeps the exit

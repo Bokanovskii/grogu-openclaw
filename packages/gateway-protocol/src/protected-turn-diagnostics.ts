@@ -341,6 +341,7 @@ export const ProtectedBrowserFailureEvidenceSchema = node({
     Type.Literal("mcp-timeout"),
     Type.Literal("mcp-transport-closed"),
     Type.Literal("mcp-error"),
+    Type.Literal("invalid-arguments"),
     Type.Literal("exception"),
     Type.Literal("error-result"),
     Type.Literal("sdk-error-not-reported"),

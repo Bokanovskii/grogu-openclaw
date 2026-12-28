@@ -846,6 +846,8 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         first_text_host_ms: marks.firstReplyDelta,
         first_reasoning_guest_ms: duration(sdkSend, guest?.firstPublicReasoningMs),
         first_text_guest_ms: duration(sdkSend, guest?.firstPublicTextMs),
+        sdk_model_settings_ms: guest?.modelSettingsMs,
+        sdk_tool_binding_ms: guest?.toolBindingMs,
         last_text_to_done_ms: notes.replyEndToDoneMs,
         journal_publish_ms: duration(marks.journalPublishStarted, marks.journalPublishSettled),
         journal_publish_to_result_ms: duration(marks.journalPublishSettled, marks.resultRead),

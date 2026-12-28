@@ -1632,6 +1632,7 @@ export async function createNativeCopilotSession({
       onSdkCompactionEvent,
       onFirstMessage,
       onFirstMessageSave,
+      onSetupTiming,
       github: turnGithub,
       tools = [],
       ...turn
@@ -1831,6 +1832,7 @@ export async function createNativeCopilotSession({
           if (sparkyTurn && (!sparky || model !== `sparky/${sparky.model}`)) {
             throw new Error("The selected model is not admitted to this session.");
           }
+          const started = performance.now();
           if (
             !sparkyTurn &&
             selectedModel?.id === model &&
@@ -1894,6 +1896,7 @@ export async function createNativeCopilotSession({
             contextSize,
             contextTier: effectiveTier,
           };
+          onSetupTiming?.("modelSettingsMs", performance.now() - started);
         }
         signal.throwIfAborted();
         const loads = new Map();
@@ -2019,7 +2022,9 @@ export async function createNativeCopilotSession({
             },
           });
         }
+        const toolsStarted = performance.now();
         await Promise.race([setup.promise, session.setTools(boundTools)]);
+        onSetupTiming?.("toolBindingMs", performance.now() - toolsStarted);
         const restore = new Map(installedSkills);
         for (const entry of loadedPlugins) {
           restore.set(`${entry.plugin}/${entry.skill}`, entry);

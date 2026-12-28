@@ -165,6 +165,8 @@ export async function createNativeSdkTiming(scratch) {
         firstPublicReasoningMs,
         imageCompactionStartedMs,
         imageCompactionSettledMs,
+        modelSettingsMs,
+        toolBindingMs,
         turnWindow = false,
         awaitRequestSpans = false,
       } = {},
@@ -217,6 +219,11 @@ export async function createNativeSdkTiming(scratch) {
           boundary.imageCompactionSettledMs = imageCompactionSettledMs - windowStart;
         }
       }
+      const setupDurations = Object.fromEntries(
+        Object.entries({ modelSettingsMs, toolBindingMs }).filter(
+          ([, duration]) => duration >= 0 && duration <= maxSdkTimingMs,
+        ),
+      );
       const noSpans =
         turnWindow || boundary.sdkSendMs !== undefined
           ? {
@@ -225,6 +232,7 @@ export async function createNativeSdkTiming(scratch) {
               ...Object.fromEntries(
                 Object.entries(boundary).map(([field, at]) => [field, at - sendOffset]),
               ),
+              ...setupDurations,
               spans: [],
             }
           : unavailable;
@@ -288,6 +296,7 @@ export async function createNativeSdkTiming(scratch) {
         return {
           status: spans.length > maxSdkTimingSpans ? "truncated" : "recorded",
           ...boundary,
+          ...setupDurations,
           spans: bufferedWarm
             ? bounded.map(({ phase, startMs, durationMs }) => ({
                 phase,

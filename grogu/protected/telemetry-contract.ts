@@ -184,6 +184,8 @@ const turnTimingFacts = z.strictObject({
   first_reasoning_host_ms: time.optional(),
   first_text_host_ms: time.optional(),
   first_reasoning_guest_ms: time.optional(),
+  sdk_model_settings_ms: time.optional(),
+  sdk_tool_binding_ms: time.optional(),
   first_text_guest_ms: time.optional(),
   last_text_to_done_ms: time.optional(),
   journal_publish_ms: time.optional(),

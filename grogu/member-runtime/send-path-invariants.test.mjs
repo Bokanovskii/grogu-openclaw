@@ -439,6 +439,8 @@ test("server Copilot enrollment primes a fresh worker; only interactive turns re
 
 // Simulated costs, in milliseconds, of SDK work that belongs to warm-up rather than Send.
 const costs = {
+  "session.model.switchTo": 13,
+  "session.tools.set": 7,
   "session.model.list": 300,
   "session.mcp.list": 800,
   "session.tools.initializeAndValidate": 400,
@@ -462,14 +464,17 @@ const sendMethods = new Set([
 ]);
 const sendToDispatchBudgetMs = 50;
 
-async function workerSocket(t, retainedState) {
+async function workerSocket(t, retainedState, timingScratch) {
   const { runNativeCopilotSocket } = await import("./copilot-native-session.mjs");
   const server = createServer();
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server.close());
   const connected = once(server, "connection");
-  const worker = runNativeCopilotSocket(createConnection(server.address()), { retainedState });
+  const worker = runNativeCopilotSocket(createConnection(server.address()), {
+    retainedState,
+    timingScratch,
+  });
   const [host] = await connected;
   t.after(() => host.destroy());
   const incoming = host.iterator();
@@ -601,11 +606,11 @@ for (const [reopened, label, selected] of warmClaimSends) {
       });
     }
 
-    const { send, receive, worker, disconnect } = await workerSocket(t, {
-      directory,
-      resume: reopened,
-      journal: true,
-    });
+    const { send, receive, worker, disconnect } = await workerSocket(
+      t,
+      { directory, resume: reopened, journal: true },
+      reopened ? directory : undefined,
+    );
     let opened = false;
     try {
       send({
@@ -647,11 +652,21 @@ for (const [reopened, label, selected] of warmClaimSends) {
         send({ type: "firstMessageCommitted", turnId, messageId: frame.messageId });
         frame = await receive();
       }
+      let timing;
       while (frame.type !== "complete") {
         assert.notEqual(frame.type, "requestFailed", JSON.stringify(frame));
+        if (frame.type === "sdkTiming") {
+          timing = frame.report;
+        }
         frame = await receive();
       }
       assert.equal(frame.text, "PONG");
+      if (reopened) {
+        assert.partialDeepStrictEqual(timing, {
+          modelSettingsMs: 13,
+          toolBindingMs: 7,
+        });
+      }
       assert.deepEqual(appliedSettings, {
         sessionId,
         modelId: selected,

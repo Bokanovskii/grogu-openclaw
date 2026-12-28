@@ -147,7 +147,10 @@ host, using the same clock as entry. `first_reasoning_guest_ms` and
 reasoning or text frame in the retained SDK timing window. A fallback can
 replace that window. These fields do not measure the provider's raw stream
 or the app's render time. Missing guest measurements are absent.
-Update the listener before a worker that reports the new guest reasoning mark.
+`sdk_model_settings_ms` and `sdk_tool_binding_ms` measure guest setup before
+inference. The model measurement is absent when the worker keeps its current
+settings. Neither measurement includes time inside the SDK after Send.
+Update the listener before a worker that reports new timing fields.
 `last_text_to_done_ms` measures the host finish delay.
 `journal_publish_ms` covers staged journal verification and commit.
 `journal_publish_to_result_ms` covers the work between publication and the

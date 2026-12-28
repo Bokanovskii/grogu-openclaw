@@ -2210,6 +2210,7 @@ export async function runNativeCopilotSocket(
       let firstPublicReasoningMs;
       let imageCompactionStartedMs;
       let imageCompactionSettledMs;
+      const setupTiming = {};
       let failureTiming;
       const markPublicDelta = (text, kind) => {
         if (
@@ -2229,6 +2230,7 @@ export async function runNativeCopilotSocket(
         }
       };
       const publicationTiming = () => ({
+        ...setupTiming,
         sdkSendMs,
         sdkSendStartMs,
         firstMessageSaveStartedMs,
@@ -2452,6 +2454,7 @@ export async function runNativeCopilotSocket(
               };
             },
             ...(sdkTiming && {
+              onSetupTiming: (phase, duration) => (setupTiming[phase] = Math.round(duration)),
               onSdkSend() {
                 sdkSendMs = sdkTiming.startSend();
                 if (!frame.commitFirstMessage && !frame.resumeFirstMessage) {

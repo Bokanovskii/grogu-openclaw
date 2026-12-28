@@ -74,6 +74,9 @@ are zero-based indexes into the deduplicated `topics` array, strongest first.
 Each query gets its best hit if it has one; `omitted` counts hits within the
 per-query limit that did not fit in the reply. A topic card includes its ID,
 title, revision, status, a goal or deadline when set, and a short excerpt.
+Member `list` uses a 22,000 UTF-8 byte page budget and returns only the ID, display title,
+state, and next due date or deadline. Omit `limit` to fill the page, then pass
+`nextCursor` as `after` to continue.
 Look up one `id` or up to 24 exact `ids` for the same summary. Batches report
 missing IDs in place; a missing single ID returns an error. Pass any
 `remainingIds` to the next lookup.
@@ -342,6 +345,8 @@ identity in worker input, never key bytes. Both SDK subpaths already exist; no
 new export-map subpath or generated inventory is introduced.
 
 ### Focused verification
+
+For Research tool changes, run `test/scripts/grogu-research-topics.test.ts` and at least one named managed Research case in `grogu/protected/sharing-http.test.ts` locally.
 
 The colocated MEMBER suite uses the existing tooling harness through a scoped
 config (the root project matrix otherwise excludes `grogu/**`). Run:

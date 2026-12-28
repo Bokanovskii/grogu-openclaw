@@ -93,7 +93,10 @@ export function compactTopicLookup(topic: ReturnType<Records["get"]>) {
   };
 }
 
-export function compactTopicPage<T>(items: readonly T[], project: (item: T) => object) {
+export function compactTopicPage<T, Row extends object>(
+  items: readonly T[],
+  project: (item: T) => Row,
+) {
   const topics = [];
   let bytes = 128;
   for (const item of items) {

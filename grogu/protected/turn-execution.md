@@ -258,8 +258,8 @@ turn-specific plugin catalog), SDK-attributed context tokens, and each
 catalog tool's description and JSON schema bytes. These are not provider-wire
 bytes or billed tokens. The SDK does not expose byte counts for the assembled
 system message or SDK-rendered skills list. Null fields mean unavailable, not
-zero. A diagnostic lookup can wait up to 100 ms at settlement, never before
-streaming output; if the guest cannot send a terminal frame, there is no report.
+zero. The reply does not wait for these lookups or for optional SDK timing
+spans. Ordinary turns report only measurements available at settlement.
 The private `turn-timings` reader exports the validated profile without tool
 descriptions, schemas, or transcript content. `registeredTools` lists the SDK
 dispatch catalog with deferral flags: `true` means deferred, `false` means eager,
@@ -467,8 +467,9 @@ spans can report HTTP response headers. The pinned SDK does not expose native
 WebSocket handshake or first raw frame timing; missing spans cannot be used to
 separate provider and SDK latency. An ordinary unflushed report can contain
 only worker boundaries.
-Spans can overlap. A phase that does not appear was not measured.
-If an owner-requested trace could not be collected, the report records `unavailable`.
+Spans can overlap. An absent span was not captured in this report.
+An owner-requested trace still flushes the exporter. If the trace cannot be
+collected, the report records `unavailable`.
 Install a host that accepts `firstPublicTextMs` before you activate worker media
 that sends it. The new host accepts older worker media without this field.
 `modelRequests` counts the turn's finished model requests, and the other `model`

@@ -1,7 +1,6 @@
 import { constants } from "node:fs";
 import { mkdtemp, open, rmdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 
 export const sdkTimingPhases = Object.freeze(
   /** @type {const} */ ([
@@ -70,17 +69,6 @@ const knownPhases = new Set(sdkTimingPhases);
 export const maxSdkTimingSpans = 96;
 export const maxSdkTimingMs = 120_000;
 const maxTraceBytes = 4 * 1024 * 1024;
-// The runtime exports a turn's request spans together just after the turn settles.
-const requestSpanPolls = 25;
-const requestSpanPollMs = 10;
-
-function isRequestSpan(phase) {
-  return (
-    phase.startsWith("session.timing.attempt_") ||
-    phase.startsWith("session.timing.model_http_") ||
-    phase.startsWith("session.timing.model_websocket_")
-  );
-}
 
 function timestamp(value) {
   if (
@@ -168,7 +156,6 @@ export async function createNativeSdkTiming(scratch) {
         modelSettingsMs,
         toolBindingMs,
         turnWindow = false,
-        awaitRequestSpans = false,
       } = {},
     ) {
       const windowStart = turnWindow ? sendMs : 0;
@@ -264,21 +251,7 @@ export async function createNativeSdkTiming(scratch) {
         if (!(sendMs >= 0 && sendOffset <= maxSdkTimingMs)) {
           return unavailable;
         }
-        let spans = await read();
-        // Wait only once the export has begun; an empty trace must not hold back the reply.
-        if (awaitRequestSpans && spans.length && boundary.sdkSendStartMs !== undefined) {
-          for (
-            let poll = 0;
-            poll < requestSpanPolls &&
-            !spans.some(
-              ({ phase, startMs }) => isRequestSpan(phase) && startMs >= boundary.sdkSendStartMs,
-            );
-            poll++
-          ) {
-            await delay(requestSpanPollMs);
-            spans = await read();
-          }
-        }
+        const spans = await read();
         if (!spans.length) {
           return noSpans;
         }

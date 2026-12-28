@@ -1780,7 +1780,8 @@ export async function createNativeCopilotSession({
       }, 30_000);
       const setupCancellation = addAbortListener(signal, () => setup.reject(signal.reason));
       let exposureBudget = 8;
-      let firstResponseSnapshot;
+      let firstResponseObserved = false;
+      let exposureOpen = true;
       const replyToolStarts = new Set();
       const hasAttribution = typeof session.rpc?.metadata?.getContextAttribution === "function";
       const boundTools = [];
@@ -1794,7 +1795,7 @@ export async function createNativeCopilotSession({
       const scopedPluginCatalog = formatPluginCatalog(
         [...availableSkills].filter(([, { plugin }]) => plugin.turnCatalogOnly),
       );
-      const snapshot = async (phase) => {
+      const snapshot = (phase, readMetadata = true) => {
         const firstResponse = phase === "first-response";
         if (
           !onToolExposure ||
@@ -1810,11 +1811,13 @@ export async function createNativeCopilotSession({
             ? { ...nativePromptInputBytes, pluginCatalog: Buffer.byteLength(pluginCatalog) }
             : undefined,
         );
-        let open = true;
+        if (!readMetadata) {
+          return;
+        }
         let metadata = null;
         let attribution = null;
         const publish = () => {
-          if (open && !signal.aborted) {
+          if (exposureOpen && !signal.aborted) {
             record(metadata, attribution);
           }
         };
@@ -1834,24 +1837,13 @@ export async function createNativeCopilotSession({
             }),
           );
         }
-        const settled = Promise.allSettled(reads);
-        if (!firstResponse) {
-          await settled;
-          return;
+        void Promise.allSettled(reads);
+      };
+      const finishExposure = () => {
+        if (exposureOpen && !firstResponseObserved && hasAttribution) {
+          snapshot("first-response", false);
         }
-        // Only settlement can wait for diagnostics; the model and its stream never do.
-        let timer;
-        try {
-          await Promise.race([
-            settled,
-            new Promise((resolve) => {
-              timer = setTimeout(resolve, 100);
-            }),
-          ]);
-        } finally {
-          open = false;
-          clearTimeout(timer);
-        }
+        exposureOpen = false;
       };
       const unsubscribeCompaction =
         onSdkCompactionEvent &&
@@ -2207,9 +2199,13 @@ export async function createNativeCopilotSession({
               }
               if (event.type === "assistant.turn_start" && !observedDispatch) {
                 observedDispatch = true;
-                void snapshot("dispatch");
-              } else if (event.type === "assistant.usage") {
-                firstResponseSnapshot ??= snapshot("first-response");
+                snapshot("dispatch");
+              } else if (
+                !firstResponseObserved &&
+                (event.type === "assistant.usage" || event.type === "assistant.message_delta")
+              ) {
+                firstResponseObserved = true;
+                snapshot("first-response");
               }
             }
             turn.onEvent?.(event, browserTiming);
@@ -2221,7 +2217,7 @@ export async function createNativeCopilotSession({
           replayEmptySparkyResponse: sparkyTurn,
           recoverSparkyTurn: sparkyTurn && Boolean(onRecoverSettledTurn),
         });
-        await (firstResponseSnapshot ?? (hasAttribution && snapshot("first-response")));
+        finishExposure();
         if (seatsAttached) {
           await clearSeatsTools();
         }
@@ -2230,7 +2226,7 @@ export async function createNativeCopilotSession({
       } catch (error) {
         clearTimeout(setupTimer);
         setupCancellation[Symbol.dispose]();
-        await (firstResponseSnapshot ?? (hasAttribution && snapshot("first-response")));
+        finishExposure();
         let failure =
           error instanceof NativeCopilotRequestFailure || signal.aborted
             ? error

@@ -568,9 +568,12 @@ test("the browser endpoint stays lazy and recovers from exit or page crash witho
   const aborted = assert.rejects(cancelled, { name: "AbortError" });
   await firstStartup.promise;
   const progress = Promise.withResolvers();
-  const snapshot = client.callTool({ name: "browser_snapshot" }, undefined, {
-    onprogress: progress.resolve,
-  });
+  await proxy.admitToolCall("sdk-cold");
+  const snapshot = client.callTool(
+    { name: "browser_snapshot", _meta: { "com.github.copilot/toolCallId": "sdk-cold" } },
+    undefined,
+    { onprogress: progress.resolve },
+  );
   assert.equal(
     (await post({ method: "notifications/cancelled", params: { requestId: clickId } })).status,
     202,
@@ -581,7 +584,25 @@ test("the browser endpoint stays lazy and recovers from exit or page crash witho
   const done = await snapshot;
   assert.equal((await progress.promise).progress, 1);
   assert.equal(done.content[0].text, "browser_snapshot".repeat(20000));
+  const coldTiming = proxy.finishToolCall("sdk-cold");
+  assert.ok(coldTiming?.startup_wait_ms > 0);
+  assert.ok(coldTiming.backend_ms >= 0);
+  assert.equal(proxy.finishToolCall("sdk-cold"), undefined);
   assert.equal(startups, 1);
+  await proxy.admitToolCall("sdk-unmatched");
+  await client.callTool({
+    name: "browser_snapshot",
+    _meta: { "com.github.copilot/toolCallId": "delayed-other-call" },
+  });
+  assert.equal(proxy.finishToolCall("sdk-unmatched")?.backend_ms, undefined);
+  await proxy.admitToolCall("sdk-warm");
+  await client.callTool({
+    name: "browser_snapshot",
+    _meta: { "com.github.copilot/toolCallId": "sdk-warm" },
+  });
+  const warmTiming = proxy.finishToolCall("sdk-warm");
+  assert.equal(warmTiming?.startup_wait_ms, undefined);
+  assert.ok(warmTiming.backend_ms >= 0);
   const failure = await client.callTool({ name: "browser_close" });
   assert.match(failure.content[0].text, /Playwright exited before answering \(exit 3\)/u);
   const startupFailure = await client.callTool({ name: "browser_snapshot" });

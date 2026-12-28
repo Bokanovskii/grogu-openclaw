@@ -333,6 +333,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     argumentFailure?: ToolArgumentFacts;
     messagesRead?: MessagesReadFacts;
     chatSearch?: ChatSearchFacts;
+    browserTiming?: ToolCallEvent["facts"]["browser_timing"];
     messagesReadPhases?: Partial<
       Record<Exclude<MessagesReadPhase, "messages_sudo_status_ms">, number>
     > & {
@@ -443,6 +444,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         ...(call.dispatchWaitMs !== undefined && { dispatch_wait_ms: call.dispatchWaitMs }),
         ...call.messagesReadPhases,
         ...(call.chatSearch && { chat_search: call.chatSearch }),
+        ...(call.browserTiming && { browser_timing: call.browserTiming }),
         input_bytes: evidence.inputBytes ?? null,
         output_bytes: evidence.outputBytes ?? null,
         full_output_bytes: evidence.fullOutputBytes ?? null,
@@ -589,14 +591,17 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         {
           toolFailure,
           shellExitCode,
+          browserTiming,
           ...fact
         }: Partial<Omit<ProtectedToolCall, "tool">> & {
           shellExitCode?: number;
+          browserTiming?: ToolCallEvent["facts"]["browser_timing"];
         },
       ) {
         const call = calls.get(id);
         if (call) {
           call.shellExitCode ??= shellExitCode;
+          call.browserTiming ??= browserTiming;
           Object.assign(call.evidence, fact, {
             durationMs: fact.durationMs ?? Math.round(performance.now() - call.started),
           });

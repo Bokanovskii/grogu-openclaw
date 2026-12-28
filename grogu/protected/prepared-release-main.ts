@@ -8,10 +8,17 @@ async function main() {
   }
   const args = process.argv.slice(2);
   const [action, kind, sourceCommit, sha256, ...extra] = args;
-  if (action === "entry-pin-check" && args.length === 1) {
+  if (
+    action === "entry-pin-check" &&
+    (args.length === 1 || (args.length === 2 && kind === "paired-release-v1"))
+  ) {
     return;
   }
   const release = createProtectedPreparedRelease(home);
+  if (action === "paired-preparation-clean" && args.length === 1) {
+    await release.assertPairedPreparationClean();
+    return;
+  }
   if (action === "forward") {
     const [, failedSource, failedSha256, nextSource, nextSha256, ...rest] = args;
     if (!failedSource || !failedSha256 || !nextSource || !nextSha256 || rest.length) {
@@ -20,16 +27,26 @@ async function main() {
     await release.forward(failedSource, failedSha256, nextSource, nextSha256, process.stdin);
     return;
   }
-  if (action === "resume-check" || action === "resume" || action === "resume-settle") {
+  if (
+    action === "activate-paired" ||
+    action === "resume-check" ||
+    action === "resume-paired" ||
+    action === "resume" ||
+    action === "resume-settle"
+  ) {
     // The exact generation is only the full source commit and transport SHA256.
     const [, resumeSource, resumeSha256, ...resumeExtra] = args;
     if (!resumeSource || !resumeSha256 || resumeExtra.length) {
       throw new Error("Unknown prepared release operation.");
     }
-    if (action === "resume-check") {
+    if (action === "activate-paired") {
+      await release.activatePaired(resumeSource, resumeSha256);
+    } else if (action === "resume-check") {
       await release.resumeCheck(resumeSource, resumeSha256);
     } else if (action === "resume") {
       await release.resume(resumeSource, resumeSha256);
+    } else if (action === "resume-paired") {
+      await release.resumePaired(resumeSource, resumeSha256);
     } else {
       await release.resumeSettle(resumeSource, resumeSha256);
     }

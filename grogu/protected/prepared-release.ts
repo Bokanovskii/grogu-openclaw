@@ -725,12 +725,69 @@ export function createProtectedPreparedRelease(home: string) {
       );
       process.stdout.write(`${JSON.stringify(result)}\n`);
     },
-    async activate() {
-      const installedTiming = await check("activate-installed", service);
+    async activate(previousMoved = false) {
+      const installedTiming = await check("activate-installed", previousMoved ? previous : service);
       const candidateTiming = await check("activate-candidate", candidate);
-      await promote();
+      if (previousMoved) {
+        await rename(candidate, service);
+      } else {
+        await promote();
+      }
       forwardReleaseCheckTiming("activate-installed-body", installedTiming);
       forwardReleaseCheckTiming("activate-candidate-body", candidateTiming);
+    },
+    async assertPairedPreparationClean() {
+      const state = await probe();
+      const entries = await readdir(releases).catch((error: unknown) => {
+        if (missing(error)) {
+          return [];
+        }
+        throw error;
+      });
+      if (
+        state.maintenance ||
+        !state.runtimeReady ||
+        entries.some((name) => name !== "previous" && name !== "rollback-preparation.json")
+      ) {
+        throw new Error("Preparation left an unsettled release. Inspect its deployment owner.");
+      }
+    },
+    async activatePaired(sourceCommit: string, transportSha256: string) {
+      generationPins(sourceCommit, transportSha256);
+      const state = await probe();
+      if (!state.maintenance || state.runtimeReady) {
+        throw new Error("Paired promotion requires maintenance and a stopped runtime.");
+      }
+      const installed = await installedManifest(service);
+      if (installed?.sourceCommit === sourceCommit) {
+        await verifyGeneration(sourceCommit, transportSha256);
+        return;
+      }
+      const { generation, phase } = await readGeneration(sourceCommit, transportSha256);
+      const next = await installedManifest(candidate);
+      const archive = path.join(releases, "candidate.tar");
+      await regular(archive);
+      const serviceLayout = await lstat(service).catch((error: unknown) => {
+        if (missing(error)) {
+          return undefined;
+        }
+        throw error;
+      });
+      const previousMoved = serviceLayout === undefined;
+      const predecessor = previousMoved
+        ? (await lstat(previous)).isDirectory() && (await installedManifest(previous))?.sourceCommit
+        : serviceLayout.isDirectory() && (installed?.sourceCommit ?? null);
+      if (
+        phase !== "prepared" ||
+        predecessor !== generation.predecessor ||
+        !(await lstat(candidate)).isDirectory() ||
+        next?.kind !== "backend" ||
+        next.sourceCommit !== sourceCommit ||
+        (await digest(archive)) !== transportSha256
+      ) {
+        throw new Error("Paired promotion does not match the retained candidate and predecessor.");
+      }
+      await this.activate(previousMoved);
     },
     async recover() {
       const installed = await metadata(service);
@@ -860,6 +917,29 @@ export function createProtectedPreparedRelease(home: string) {
       process.stdout.write(
         `${JSON.stringify({ ...generationRecord(generation, "retiring"), phase: "ready" })}\n`,
       );
+    },
+    async resumePaired(sourceCommit: string, transportSha256: string) {
+      generationPins(sourceCommit, transportSha256);
+      if ((await probe()).maintenance) {
+        await this.resume(sourceCommit, transportSha256);
+        return;
+      }
+      const retained = await lstat(generationFile).catch((error: unknown) => {
+        if (missing(error)) {
+          return undefined;
+        }
+        throw error;
+      });
+      if (retained) {
+        await this.resumeSettle(sourceCommit, transportSha256);
+        return;
+      }
+      // The paired lock still binds the artifact after resume retires its generation record.
+      await this.assertPairedPreparationClean();
+      const installed = await installedManifest(service);
+      if (installed?.kind !== "backend" || installed.sourceCommit !== sourceCommit) {
+        throw new Error("The settled backend does not match the paired release.");
+      }
     },
   };
 }

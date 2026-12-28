@@ -2983,13 +2983,17 @@ void test("Main proposes an edit to an enabled automation while its writes drain
   );
   assert.equal(enabled.enabled, true);
   const patch = { instructions: "Watch the hours on the museum's new website.", topicIds: [] };
+  const secondPatch = { whenToNotify: "Only when weekend hours change." };
+  const patches = [patch, secondPatch];
   let guidanceRequested = false;
-  let proposalRequested = false;
+  let proposalsRequested = 0;
   const canonical = await canonicalProtectedTurns(t, stateDir, "active", async (body, respond) => {
     assert.ok(Array.isArray(body.messages));
     const last = body.messages.at(-1);
-    if (proposalRequested && isRecord(last) && last.role === "tool") {
+    if (proposalsRequested && isRecord(last) && last.role === "tool") {
       assert.match(String(last.content), /"status":"proposed","writeApplied":false/u);
+    }
+    if (proposalsRequested === patches.length) {
       respond({ content: "Ready for review." }, true);
       return;
     }
@@ -3013,15 +3017,15 @@ void test("Main proposes an edit to an enabled automation while its writes drain
       );
       return;
     }
-    proposalRequested = true;
     entered.resolve();
     await allowProposal.promise;
+    const fields = patches[proposalsRequested++];
     respond(
       {
         tool_calls: [
           {
             index: 0,
-            id: "synthetic-main-proposal",
+            id: `synthetic-main-proposal-${proposalsRequested}`,
             type: "function",
             function: {
               name: "automations_propose",
@@ -3029,7 +3033,7 @@ void test("Main proposes an edit to an enabled automation while its writes drain
                 mode: "edit",
                 automationId: enabled.id,
                 expectedVersion: enabled.version,
-                fields: patch,
+                fields,
               }),
             },
           },
@@ -3038,6 +3042,8 @@ void test("Main proposes an edit to an enabled automation while its writes drain
       false,
     );
   });
+  assert.ok(canonical.turns.mainJournalWorker);
+  const journalEdits = t.mock.method(canonical.turns.mainJournalWorker, "openNativeCopilot");
   useCanonicalTurns(canonical.turns);
   await connectSyntheticCopilot(stateDir, target.ownerProfileId);
   const response = await call("admin", `/chats/${chatId}/turns`, {
@@ -3065,16 +3071,33 @@ void test("Main proposes an edit to an enabled automation while its writes drain
     .filter((line) => line.trim())
     .map((line) => JSON.parse(line));
   assert.equal(events.at(-1)?.type, "done", canonical.errors.join("\n"));
-  const proposal = events.find(({ type }) => type === "automation-proposal")?.receipt;
+  assert.equal(journalEdits.mock.callCount(), 0);
+  const proposals = events
+    .filter(({ type }) => type === "automation-proposal")
+    .map(({ receipt }) => receipt);
+  assert.deepEqual(
+    proposals.map((receipt) => receipt.patch),
+    patches,
+  );
+  const [proposal] = proposals;
   assert.equal(proposal?.kind, "update");
   assert.equal(proposal.automationId, enabled.id);
   assert.deepEqual(proposal.patch, patch);
   const { chat } = await ok(await call("admin", `/chats/${chatId}`, {}));
   assert.deepEqual(
-    chat.messages.find(({ automationProposal }: ProtectedMessage) => automationProposal)
-      ?.automationProposal,
-    proposal,
+    chat.messages.flatMap(({ automationProposal }: ProtectedMessage) =>
+      automationProposal ? [automationProposal] : [],
+    ),
+    proposals,
   );
+  const { chat: side } = await ok(
+    await call("admin", `/chats/${chatId}/side`, {
+      method: "POST",
+      body: { requestId: randomUUID() },
+    }),
+    201,
+  );
+  assert.deepEqual((await ok(await call("admin", `/chats/${side.id}`))).chat.messages, []);
   const { share } = await ok(await call("admin", `/chats/${chatId}/share`, { method: "POST" }));
   await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
   const shared = await ok(await call("recipient", `/shared/chats/${id("admin")}/${chatId}`));
@@ -3103,7 +3126,7 @@ void test("Main proposes an edit to an enabled automation while its writes drain
   assert.equal(saved.instructions, patch.instructions);
 
   const messages: ProtectedMessage[] = chat.messages;
-  const [user, reply, card] = messages.slice(-3);
+  const [user, reply, card] = messages.slice(-4);
   assert.ok(
     user?.role === "user" && reply?.role === "assistant",
     `Unexpected proposal turn: ${messages.map(({ role, status }) => `${role}:${status}`).join(", ")}`,
@@ -3118,7 +3141,7 @@ void test("Main proposes an edit to an enabled automation while its writes drain
     }),
     204,
   );
-  assert.deepEqual((await ok(await call("admin", chatRoute))).chat.messages, messages.slice(0, -3));
+  assert.deepEqual((await ok(await call("admin", chatRoute))).chat.messages, messages.slice(0, -4));
   assert.equal((await ok(await call("admin", route))).automation.version, saved.version);
 });
 

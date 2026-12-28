@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Value } from "typebox/value";
 import { ProtectedActivityDetailsSchema } from "../../packages/gateway-protocol/src/protected-activity.js";
+import type { ProtectedAutomationProposal } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import { isProtectedRunDetails } from "../../src/state/protected-run-details.js";
 import {
   createCopilotAssistantStream,
@@ -22,6 +23,65 @@ const project = (events: unknown[]) =>
     chatId,
     events.map((event) => ({ event })),
   );
+
+test("projects legacy and reply-owned proposal cards without changing the new tail boundary", async () => {
+  const legacy: ProtectedAutomationProposal = {
+    id: "legacy-card",
+    kind: "create",
+    draft: {
+      name: "Museum hours",
+      instructions: "Watch for changes.",
+      whenToNotify: "Only on a change.",
+      agentId: "grogu",
+      model: { provider: "sparky", id: "synthetic" },
+      schedule: { kind: "every", everyMs: 3_600_000 },
+    },
+  };
+  const card = { ...legacy, id: "new-card" };
+  const projection = await projectSdkJournal(
+    chatId,
+    [
+      { type: "assistant.message", id: "legacy-event", data: { content: "Review this." } },
+      {
+        type: "user.message",
+        id: "user-event",
+        data: { messageId: "user", clientTurnId: "request", content: "Try again." },
+      },
+      { type: "assistant.turn_start", id: "start", data: { turnId: "turn" } },
+      {
+        type: "assistant.message",
+        id: "reply",
+        data: { turnId: "turn", originatingMessageId: "user", content: "Drafted." },
+      },
+      { type: "assistant.turn_end", id: "end", data: { turnId: "turn" } },
+    ].map((event) => ({ event })),
+    new Map([
+      [
+        "legacy-event",
+        {
+          id: legacy.id,
+          role: "assistant",
+          automationProposal: legacy,
+          delivery: { operationId: `protected-automation-proposal:${legacy.id}`, completedAtMs: 1 },
+        },
+      ],
+      ["reply", { id: "reply", role: "assistant", native: true, automationProposals: [card] }],
+    ]),
+  );
+  assert.deepEqual(
+    projection.messages.map(({ id, automationProposal }) => [id, automationProposal]),
+    [
+      [legacy.id, legacy],
+      ["user", undefined],
+      ["reply", undefined],
+      [card.id, card],
+    ],
+  );
+  assert.deepEqual(sdkJournalTailBoundary(projection, "user", "reply", true), {
+    eventId: "user-event",
+    startIndex: 1,
+  });
+});
 
 test("classifies missing checkpoint image assets without exposing the SDK blob", async () => {
   for (const [blob, rejected] of [

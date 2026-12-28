@@ -17,9 +17,10 @@ session, and shared prompt as New Chat. It loads the Automations skill after
 the shared prompt. Later turns use the ordinary chat path.
 
 The model proposes changes without saving them. The stream sends an optional
-`automation-proposal` event with a `receipt`; reopening the chat restores the
-card from its `automationProposal` message. The latest proposal is available
-to later turns in that chat so the member can revise it without restating it.
+`automation-proposal` event with a `receipt` for each card. Alcove saves the cards
+with the reply and shows them in order when the chat reopens. Later turns in
+that chat can see the latest proposal, so the member can revise it without
+restating it.
 A new chat proposal requires How to check. For a recurring request, the model
 can put assumptions in the card instead of asking about preferences. If it
 omits the schedule, the card defaults to a check every 24 hours. If it omits

@@ -47,10 +47,6 @@ export type SdkJournalProjection = {
 
 export type SdkJournalImportedMessage = ProtectedSdkJournalMessage;
 
-export function sdkJournalProposalOperationId(proposalId: string): string {
-  return `protected-automation-proposal:${proposalId}`;
-}
-
 export function sdkJournalTailBoundary(
   projection: SdkJournalProjection,
   userMessageId: string,
@@ -137,6 +133,7 @@ function publicImportedMessage(
     delivery: _delivery,
     operation: _operation,
     creationIntents: _creationIntents,
+    automationProposals: _automationProposals,
     ownerTestSessionHash: _ownerTestSessionHash,
     replyUsage: _replyUsage,
     activityFileIds,
@@ -441,7 +438,7 @@ export async function projectSdkJournal(
         legacy.role === "assistant" &&
           legacy.automationProposal !== undefined &&
           legacy.delivery?.operationId ===
-            sdkJournalProposalOperationId(legacy.automationProposal.id),
+            `protected-automation-proposal:${legacy.automationProposal.id}`,
       );
       if (!isHiddenSdkJournalOperation(legacy)) {
         append(publicImportedMessage(legacy, data.content), event.timestamp);
@@ -776,9 +773,32 @@ export async function projectSdkJournal(
       });
     }
   }
+  const withProposalCards: ProtectedMessage[] = [];
+  for (const message of messages) {
+    withProposalCards.push(message);
+    const eventId = replyEventByMessageId.get(message.id);
+    const proposals = eventId && imported?.get(eventId)?.automationProposals;
+    if (message.status !== "complete" || !proposals || proposals.length === 0) {
+      continue;
+    }
+    for (const proposal of proposals) {
+      withProposalCards.push({
+        id: proposal.id,
+        role: "assistant",
+        status: "complete",
+        text: "Automation proposal ready for review.",
+        ...(message.createdAt !== undefined && { createdAt: message.createdAt }),
+        automationProposal: proposal,
+      });
+    }
+    if (lastMessageId === message.id) {
+      lastMessageId = withProposalCards.at(-1)?.id;
+      trailingProposalCount = proposals.length;
+    }
+  }
   const observedReply = observedUserId ? replyByUserId.get(observedUserId) : undefined;
   return {
-    messages,
+    messages: withProposalCards,
     userEventByMessageId,
     images,
     ...(firstMessageAttachments && { firstMessageAttachments }),

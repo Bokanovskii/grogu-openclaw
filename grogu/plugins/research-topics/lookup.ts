@@ -55,6 +55,7 @@ export function compactTopicLookup(topic: ReturnType<Records["get"]>) {
     nextDueAtMs,
     expiresAtMs,
     lastFindingAtMs,
+    sessionRefs,
   } = topic;
   return {
     id,
@@ -69,6 +70,7 @@ export function compactTopicLookup(topic: ReturnType<Records["get"]>) {
     nextDueAtMs,
     expiresAtMs,
     lastFindingAtMs,
+    ...(sessionRefs.length && { sessionRefs: sessionRefs.map(({ sessionId }) => ({ sessionId })) }),
     notes: preview(topic.notes, 240),
     briefExcerpt: preview(topic.brief, 1_000, true),
     completionRule: topic.completionRule && preview(topic.completionRule, 110),

@@ -5175,8 +5175,9 @@ void test("member automation adds a topic and records fresh evidence by name on 
           /Leave Research delivery, retirement, and due-queue selection/u,
         );
       }
-      const details = (await tool.execute("read", { action: "lookup", id: "producer-goal" }))
-        .details;
+      const details = (
+        await tool.execute("read", { action: "lookup", id: "producer-goal", full: true })
+      ).details;
       found.set("member", details);
     },
     undefined,

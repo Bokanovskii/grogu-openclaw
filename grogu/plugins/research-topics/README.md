@@ -84,6 +84,7 @@ records may report `omittedFields` or `briefTruncated`. Consult the topic record
 in the app before replacing a truncated brief.
 The member `due` queue includes those summaries in check order. If a batch
 doesn't fit, check the returned topics and call `due` again for the rest.
+Summaries must carry every field needed for a normal check or post, including linked chat IDs when present.
 
 One native storage-encryption envelope in `member_ledger` contains all relational rows, including
 source IDs, aliases, tags, session links, completion text, receipt data, and closed

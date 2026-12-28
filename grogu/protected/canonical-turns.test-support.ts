@@ -218,17 +218,16 @@ export async function canonicalProtectedTurns(
             isRecord(completeMessage) && typeof completeMessage.content === "string"
               ? JSON.parse(completeMessage.content)
               : undefined;
-          assert.ok(
-            isRecord(completed) &&
-              typeof completed.id === "string" &&
-              Array.isArray(completed.sessionRefs),
-          );
+          assert.ok(isRecord(completed) && typeof completed.id === "string");
           assert.equal("deliveryContextId" in completed, false);
-          const linked = completed.sessionRefs;
+          const linked: unknown[] = Array.isArray(completed.sessionRefs)
+            ? completed.sessionRefs
+            : [];
           const destination = linked[0];
           if (completion === "linked") {
             assert.equal(linked.length, 1);
             assert.ok(isRecord(destination) && typeof destination.sessionId === "string");
+            assert.deepEqual(topic.sessionRefs, [{ sessionId: destination.sessionId }]);
           }
           respond(
             {
@@ -313,9 +312,13 @@ export async function canonicalProtectedTurns(
                       name: "research_topics",
                       arguments: JSON.stringify({
                         action: "complete",
-                        id: "scheduled-ready",
-                        expectedRevision: 1,
-                        reason: "Synthetic evidence answers the recorded question.",
+                        completions: [
+                          {
+                            id: "scheduled-ready",
+                            expectedRevision: 1,
+                            reason: "Synthetic evidence answers the recorded question.",
+                          },
+                        ],
                       }),
                     },
                   },
@@ -329,7 +332,9 @@ export async function canonicalProtectedTurns(
             (message) => isRecord(message) && message.tool_call_id === completed.call.id,
           );
           assert.ok(isRecord(result) && typeof result.content === "string");
-          assert.deepEqual(JSON.parse(result.content), { id: "scheduled-ready", deleted: true });
+          assert.deepEqual(JSON.parse(result.content), {
+            topics: [{ id: "scheduled-ready", deleted: true }],
+          });
         }
       }
       const delta = hasToolResult

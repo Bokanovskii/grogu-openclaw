@@ -188,7 +188,7 @@ describe("encrypted MEMBER research owner", () => {
       expect(Check(producer.parameters, { action, id: target.id })).toBe(false);
     }
     await expect(producer.execute("automation-due", { action: "due" })).rejects.toThrow(
-      /Only managed Research runs can use "due"/u,
+      /Paced runs list due topics in their instructions/u,
     );
     await expect(
       producer.execute("read-unlinked", { action: "lookup", id: target.id }),

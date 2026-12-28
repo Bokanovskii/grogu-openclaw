@@ -311,7 +311,9 @@ describe("research_topics v2", () => {
           const refusal = readResearchCheckRefusal(error);
           return (
             refusal?.code === "research-check:managedDue" &&
-            /Only managed Research runs.*"lookup".*"list"/u.test(refusal.message)
+            /due topics in their instructions.*"lookup".*"list" for other topics/u.test(
+              refusal.message,
+            )
           );
         },
       );

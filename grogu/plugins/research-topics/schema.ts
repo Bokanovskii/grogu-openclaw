@@ -394,7 +394,7 @@ const researchCheckRefusals = {
     "Invalid research_topics record_check arguments. Each topic id may appear once in updates.",
   briefTooLarge: "Research brief exceeds 65536 UTF-8 bytes. Reconcile it before saving.",
   managedDue:
-    'Only managed Research runs can use "due". Use "lookup" to find topics or "list" to browse them.',
+    'Paced runs list due topics in their instructions. Use "lookup" or "list" for other topics.',
   notesTooLong:
     "Research notes must be at most 2,000 characters. Move details and history to brief.",
   revision: "Research ledger revision changed. Reread and reconcile before editing.",

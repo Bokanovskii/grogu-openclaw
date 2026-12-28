@@ -84,8 +84,10 @@ Automation push titles use `Grogu · <automation name>`. The body uses the
 one-line headline. The host logs when each push provider accepts a request.
 The service worker can POST `receiptToken`, `receivedAtMs`, and `shownAtMs` to
 `/api/protected/v1/push/receipt` after `showNotification` resolves. The host
-matches the receipt to the signed-in member and one accepted send. This records
+matches the receipt to the signed-in member and one push attempt. This records
 the service worker's acknowledgement, not when the phone displayed a banner.
+The receipt survives a host restart for the push's 24-hour delivery window.
+System telemetry shows the provider and the delay from acceptance to worker receipt.
 Runs of an automation with `doneWhen` also get the run-bound `automation_complete`
 tool, which takes only a `reason` of at most 500 characters. The call records the
 intent for the running automation only. After the run saves its result, the host

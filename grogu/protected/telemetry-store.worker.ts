@@ -14,12 +14,15 @@ import { serveOwnedWorkerTasks } from "../../src/infra/worker-task-server.js";
 import type { ProtectedFailure } from "./api-response-outcomes.js";
 import type { WriteDiagnostic } from "./telemetry-catalog.js";
 import {
+  automationPushFacts,
+  automationPushTtlSeconds,
   preparedTelemetryWrite,
   prepareTelemetryWrite,
   telemetryDatabaseName,
   telemetryRejection,
   telemetrySchemaVersion,
   telemetryWorkerCommand,
+  type AutomationPushUpdate,
   type TelemetryRejection,
   type TelemetryWorkerWrite,
   type TelemetryWrite,
@@ -458,11 +461,59 @@ function writeBatch(database: DatabaseSync, input: TelemetryWorkerWrite): Teleme
 }
 
 const retentionBatchSize = 500;
+const pushReceiptClockSkewMs = 5 * 60_000;
+
+function updateAutomationPush(database: DatabaseSync, update: AutomationPushUpdate) {
+  const queries = getNodeSqliteKysely<TelemetryDatabase>(database);
+  runSqliteImmediateTransactionSync(database, () => {
+    const row = executeSqliteQuerySync(
+      database,
+      queries
+        .selectFrom("events")
+        .select(["at_ms", "facts_json"])
+        .where("event_id", "=", update.eventId)
+        .where("type", "=", "automation.push"),
+    ).rows[0];
+    if (!row) {
+      return;
+    }
+    const facts = automationPushFacts.parse(JSON.parse(row.facts_json));
+    if (update.kind === "accepted") {
+      if (facts.accepted_at_ms !== null || update.acceptedAtMs < row.at_ms) {
+        return;
+      }
+      facts.accepted_at_ms = update.acceptedAtMs;
+    } else {
+      if (
+        facts.receipt_at_ms !== null ||
+        update.receiptAtMs - row.at_ms > automationPushTtlSeconds * 1_000 ||
+        update.receivedAtMs < row.at_ms - pushReceiptClockSkewMs ||
+        update.shownAtMs < update.receivedAtMs ||
+        update.shownAtMs > update.receiptAtMs + pushReceiptClockSkewMs
+      ) {
+        return;
+      }
+      facts.worker_received_at_ms = update.receivedAtMs;
+      facts.worker_shown_at_ms = update.shownAtMs;
+      facts.receipt_at_ms = update.receiptAtMs;
+    }
+    if (facts.accepted_at_ms !== null && facts.worker_received_at_ms !== null) {
+      facts.delivery_delay_ms = Math.max(0, facts.worker_received_at_ms - facts.accepted_at_ms);
+    }
+    executeSqliteQuerySync(
+      database,
+      queries
+        .updateTable("events")
+        .set({ facts_json: JSON.stringify(facts) })
+        .where("event_id", "=", update.eventId),
+    );
+  });
+}
 
 serveOwnedWorkerTasks<TelemetryWriteResult>(
   (input) => {
     const command = telemetryWorkerCommand.parse(input);
-    if (!("pruneBeforeMs" in command)) {
+    if ("id" in command) {
       return writeBatch((db ??= openTelemetryDatabase(directory)), command);
     }
     if (!db) {
@@ -470,6 +521,10 @@ serveOwnedWorkerTasks<TelemetryWriteResult>(
         return "committed";
       }
       db = openTelemetryDatabase(directory, false);
+    }
+    if ("pushUpdate" in command) {
+      updateAutomationPush(db, command.pushUpdate);
+      return "committed";
     }
     const queries = getNodeSqliteKysely<TelemetryDatabase>(db);
     // A chat still running from an earlier host process can no longer finish.

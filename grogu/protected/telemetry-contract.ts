@@ -97,6 +97,15 @@ const telemetrySpan = z
     path: ["parent_span_id"],
     message: "Must not reference itself",
   });
+export const automationPushTtlSeconds = 86_400;
+export const automationPushFacts = z.strictObject({
+  provider: z.enum(["apple", "fcm", "other"]),
+  accepted_at_ms: time.nullable(),
+  worker_received_at_ms: time.nullable(),
+  worker_shown_at_ms: time.nullable(),
+  receipt_at_ms: time.nullable(),
+  delivery_delay_ms: time.nullable(),
+});
 const eventIdentity = {
   event_id: id,
   trace_id: id,
@@ -395,6 +404,17 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     reason: automationDeliveryReason.or(z.literal("reason_unavailable")).nullable(),
     http_status: z.null(),
     facts: z.strictObject({ stage: automationDeliveryStage }),
+  }),
+  z.strictObject({
+    ...eventIdentity,
+    type: z
+      .literal("automation.push")
+      .describe("A push attempt and any provider and worker acknowledgments."),
+    schema_version: z.literal(1),
+    phase: z.null(),
+    reason: z.null(),
+    http_status: z.null(),
+    facts: automationPushFacts,
   }),
   z.strictObject({
     ...eventIdentity,
@@ -703,9 +723,21 @@ export type TelemetryWorkerWrite = z.infer<typeof telemetryWorkerWrite>;
 export const telemetryDatabaseName = "telemetry.sqlite";
 export const telemetrySchemaVersion = 3;
 export const protectedTelemetryRetentionMs = 90 * 86_400_000;
+const automationPushUpdate = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("accepted"), eventId: id, acceptedAtMs: time }),
+  z.strictObject({
+    kind: z.literal("shown"),
+    eventId: id,
+    receivedAtMs: time,
+    shownAtMs: time,
+    receiptAtMs: time,
+  }),
+]);
+export type AutomationPushUpdate = z.infer<typeof automationPushUpdate>;
 export const telemetryWorkerCommand = z.union([
   telemetryWorkerWrite,
   z.strictObject({ pruneBeforeMs: time, hostStartedAtMs: time }),
+  z.strictObject({ pushUpdate: automationPushUpdate }),
 ]);
 export type TelemetryWorkerCommand = z.infer<typeof telemetryWorkerCommand>;
 

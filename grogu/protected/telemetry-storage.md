@@ -209,9 +209,17 @@ Checks that skip or refuse work before admission get their own trace.
 The same model and tool recorders attach events to the run trace. A failed
 turn records its phase, reason, and any HTTP status. This slice does not record
 per-turn timing spans for these runs. Inbox writes and known delivery failures
-add separate events. These events do not prove
-delivery of a push notification. If the owner supplies no reason code, the
-event records `reason_unavailable`. Runs do not wait for these writes. The
+add separate events. They do not prove push delivery. Each `automation.push`
+event records the attempt before sending. The provider and the service worker
+update the same event, even if they report out of order or the host restarts.
+The event records the provider kind and acceptance, receipt, and display acknowledgment
+times. `delivery_delay_ms` compares the device's receipt time to the host's provider
+acceptance time, so clock skew can affect it. A missing worker receipt does not prove a
+failed delivery. Receipt tokens, device identifiers, endpoints, and post content are not stored.
+The worker accepts one acknowledgment per attempt within the push's 24-hour window.
+These events follow the run trace's retention. Push delivery waits for the attempt
+write, but the automation run does not. When a delivery failure has no reason code,
+its event records `reason_unavailable`. The
 writer does not store post text, results, commands, or tool arguments. The
 existing lifecycle and result stores still own scheduling, delivery, and
 history.

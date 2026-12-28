@@ -9396,10 +9396,7 @@ export function createProtectedHttp(options: {
               }
               const { notifyProtectedAutomationAlert } = await loadProtectedPush();
               await grant.revalidate();
-              if (!(await update("pending", automationPushClaim))) {
-                return;
-              }
-              // A recovered claim cannot tell whether the provider accepted the request.
+              let deliveryToSettle: string | null = "pending";
               let outcome = "failed";
               try {
                 await notifyProtectedAutomationAlert({
@@ -9414,6 +9411,33 @@ export function createProtectedHttp(options: {
                     automationId,
                     runId,
                     postCount: posts.length,
+                    claimDelivery: async () => {
+                      // A recovered claim cannot tell whether the provider accepted the request.
+                      deliveryToSettle = null;
+                      if (!(await update("pending", automationPushClaim))) {
+                        return false;
+                      }
+                      deliveryToSettle = automationPushClaim;
+                      return true;
+                    },
+                    telemetry: {
+                      register: (events) =>
+                        writeTraceTelemetry(() => ({ traces: [], spans: [], events })),
+                      update: async (pushUpdate) => {
+                        try {
+                          protectedTelemetry ??= createProtectedTelemetryWriter(options.stateDir);
+                          await protectedTelemetry.updateAutomationPush(
+                            pushUpdate,
+                            assertStorageHostCurrent,
+                          );
+                        } catch (error) {
+                          console.warn(
+                            "[protected-telemetry] push acceptance",
+                            publicError(error).code,
+                          );
+                        }
+                      },
+                    },
                     onOutcome: (value) => {
                       outcome = value;
                     },
@@ -9422,7 +9446,9 @@ export function createProtectedHttp(options: {
                   },
                 });
               } finally {
-                await update(automationPushClaim, `outcome:${outcome}`);
+                if (deliveryToSettle !== null) {
+                  await update(deliveryToSettle, `outcome:${outcome}`);
+                }
               }
             } catch (error) {
               recordPush(runId, "failed", publicError(error).code);
@@ -11383,12 +11409,19 @@ export function createProtectedHttp(options: {
         const push = await loadProtectedPush();
         await revalidate();
         assertCurrent();
-        push.recordProtectedAutomationPushReceipt({
-          profileId: profile.id,
-          receiptToken,
-          receivedAtMs,
-          shownAtMs,
-        });
+        if (receivedAtMs >= 0 && shownAtMs >= 0) {
+          protectedTelemetry ??= createProtectedTelemetryWriter(options.stateDir);
+          await protectedTelemetry.updateAutomationPush(
+            {
+              kind: "shown",
+              eventId: push.automationPushEventId(profile.id, receiptToken),
+              receivedAtMs,
+              shownAtMs,
+              receiptAtMs: Date.now(),
+            },
+            assertCurrent,
+          );
+        }
         return noContent();
       }
       const pushRoute = /^\/(admin\/)?push\/(key|subscribe|unsubscribe|status)$/u.exec(pathname);

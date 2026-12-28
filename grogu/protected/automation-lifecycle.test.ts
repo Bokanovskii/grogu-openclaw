@@ -4241,7 +4241,7 @@ void test("quiet decisions retain results without owner or follower notification
   });
   t.after(() => stderr.mock.restore());
   let rejection: number | undefined;
-  let beforeProviderAcceptance: (payload: string) => void = () => {};
+  let beforeProviderAcceptance: (payload: string) => Promise<void> | void = () => {};
   const mocked = mock.module("web-push", {
     exports: {
       default: {
@@ -4252,7 +4252,7 @@ void test("quiet decisions retain results without owner or follower notification
         setVapidDetails() {},
         async sendNotification(subscription: unknown, payload: string) {
           sends.push({ subscription, payload });
-          beforeProviderAcceptance(payload);
+          await beforeProviderAcceptance(payload);
           if (rejection !== undefined) {
             throw Object.assign(new Error("Private provider error with endpoint and credentials"), {
               statusCode: rejection,
@@ -4264,12 +4264,31 @@ void test("quiet decisions retain results without owner or follower notification
     },
   });
   t.after(() => mocked.restore());
-  const {
-    subscribeProtectedPush,
-    notifyProtectedAutomationAlert,
-    recordProtectedAutomationPushReceipt,
-  } = await import("./push.js");
+  const { subscribeProtectedPush, notifyProtectedAutomationAlert, automationPushEventId } =
+    await import("./push.js");
+  const { createProtectedTelemetryWriter } = await import("./telemetry-store.js");
   const r = await receiptFixture(t, "isolated");
+  const writer = createProtectedTelemetryWriter(r.f.stateDir);
+  t.after(() => writer.close());
+  const telemetry: Parameters<typeof notifyProtectedAutomationAlert>[0]["automation"]["telemetry"] =
+    {
+      register(events) {
+        return writer.write({
+          traces: events.slice(0, 1).map((event) => ({
+            trace_id: event.trace_id,
+            request_id: null,
+            feature: "automation",
+            trigger: "scheduled",
+            started_at_ms: event.at_ms,
+            ended_at_ms: event.at_ms,
+            outcome: "complete",
+          })),
+          spans: [],
+          events,
+        });
+      },
+      update: (update) => writer.updateAutomationPush(update, () => {}),
+    };
   const follower = await r.newFollower();
   await r.follow(follower, true);
   const subscription = {
@@ -4302,6 +4321,7 @@ void test("quiet decisions retain results without owner or follower notification
         automationId: r.f.automationId,
         runId,
         postCount: 1,
+        telemetry,
         assertCurrent() {},
         revalidate,
       },
@@ -4340,23 +4360,15 @@ void test("quiet decisions retain results without owner or follower notification
   assert.deepEqual(await r.inbox(r.f.ownerId), [alert.runId]);
   assert.deepEqual(await r.inbox(follower.id), [alert.runId]);
   const workerReceivedAt = Date.now();
-  beforeProviderAcceptance = (payload) => {
+  beforeProviderAcceptance = async (payload) => {
     const { receiptToken } = JSON.parse(payload);
-    recordProtectedAutomationPushReceipt({
-      profileId: follower.id,
-      receiptToken,
-      receivedAtMs: workerReceivedAt,
-      shownAtMs: workerReceivedAt,
-    });
-    recordProtectedAutomationPushReceipt({
-      profileId: r.f.ownerId,
-      receiptToken,
+    await telemetry.update({
+      kind: "shown",
+      eventId: automationPushEventId(r.f.ownerId, receiptToken),
       receivedAtMs: workerReceivedAt,
       shownAtMs: workerReceivedAt + 1,
+      receiptAtMs: Date.now(),
     });
-    assert.ok(
-      !diagnostics.some((line) => line.includes('"event":"automation-alert-push-receipt"')),
-    );
   };
   await push(alert.runId);
   beforeProviderAcceptance = () => {};
@@ -4389,27 +4401,19 @@ void test("quiet decisions retain results without owner or follower notification
   assert.equal(accepted.length, 1);
   assert.equal(accepted[0].runId, alert.runId);
   assert.equal(accepted[0].statusCode, 201);
-  const receivedAtMs = accepted[0].acceptedAtMs;
-  const shownAtMs = receivedAtMs + 1;
-  const acknowledge = (profileId: string) =>
-    recordProtectedAutomationPushReceipt({ profileId, receiptToken, receivedAtMs, shownAtMs });
-  const receipts = () =>
-    diagnostics.filter((line) => line.includes('"event":"automation-alert-push-receipt"'));
-  acknowledge(follower.id);
-  acknowledge(r.f.ownerId);
-  acknowledge(r.f.ownerId);
-  assert.equal(receipts().length, 1);
-  const [receiptLine] = receipts();
-  assert.ok(receiptLine);
-  const { serverReceivedAtMs, ...observed } = JSON.parse(receiptLine);
-  assert.ok(Number.isSafeInteger(serverReceivedAtMs));
-  assert.deepEqual(observed, {
-    event: "automation-alert-push-receipt",
-    runId: alert.runId,
+  using reader = new DatabaseSync(path.join(r.f.stateDir, "telemetry", "telemetry.sqlite"), {
+    readOnly: true,
+  });
+  const pushEvent = reader
+    .prepare("SELECT facts_json FROM events WHERE event_id = ? AND type = 'automation.push'")
+    .get(automationPushEventId(r.f.ownerId, receiptToken));
+  assert.equal(typeof pushEvent?.facts_json, "string");
+  assert.partialDeepStrictEqual(JSON.parse(String(pushEvent?.facts_json)), {
     provider: "other",
-    acceptedAtMs: receivedAtMs,
-    workerReceivedAtMs: workerReceivedAt,
-    workerShownAtMs: workerReceivedAt + 1,
+    accepted_at_ms: accepted[0].acceptedAtMs,
+    worker_received_at_ms: workerReceivedAt,
+    worker_shown_at_ms: workerReceivedAt + 1,
+    delivery_delay_ms: 0,
   });
   await notifyProtectedAutomationAlert({
     stateDir: r.f.stateDir,
@@ -4423,6 +4427,7 @@ void test("quiet decisions retain results without owner or follower notification
       automationId: r.f.automationId,
       runId: alert.runId,
       postCount: 1,
+      telemetry,
       assertCurrent() {},
       revalidate: async () => {},
     },
@@ -4447,6 +4452,7 @@ void test("quiet decisions retain results without owner or follower notification
         automationId: r.f.automationId,
         runId: alert.runId,
         postCount: 1,
+        telemetry,
         quietHours: { start: hhmm(start), end: hhmm(end), tz: "UTC" },
         assertCurrent() {},
         revalidate: async () => {},

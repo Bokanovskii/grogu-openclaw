@@ -532,6 +532,9 @@ five seconds for guest connection, five for the combined guest request/reply, an
 Client connection/custody and request writing keep their separate five-second bounds.
 This phase sum is not an exact end-to-end wall-clock guarantee; scheduling latency is not bounded here.
 These deadlines bound individual exchanges, not a Copilot turn.
+After sending `workspace.open`, the worker gives the guest reply 12 seconds
+on the same configured socket. The guest can close after writing its reply;
+the worker still reads and validates the buffered frame.
 The worker does not replay requests or keep a competing workspace or job ledger.
 An invalid guest reply or revoked boot custody still stops the worker.
 If a validated reply cannot reach its host client, the worker closes only

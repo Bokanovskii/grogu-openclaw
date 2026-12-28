@@ -983,6 +983,10 @@ struct ControlRequest {
     }
   }
 
+  func readGuestReply(from guest: FramedSocket) throws -> Data {
+    try guest.readFrame(renewingFor: op == "workspace.open" ? 12 : nil)
+  }
+
   func exchangeWithGuest(
     write: (Data) throws -> Void,
     read: () throws -> Data,
@@ -1466,7 +1470,7 @@ func chunk(_ value: Any?) throws -> Data {
 
 final class FramedSocket {
   let fd: Int32
-  let end: UInt64
+  private var end: UInt64
 
   init(_ fd: Int32, seconds: UInt64) throws {
     self.fd = fd
@@ -1528,7 +1532,11 @@ final class FramedSocket {
     }
   }
 
-  func readFrame(maximum: Int = frameLimit) throws -> Data {
+  func readFrame(maximum: Int = frameLimit, renewingFor seconds: UInt64? = nil) throws -> Data {
+    if let seconds {
+      // The peer can close after writing a complete reply. Reset only the deadline.
+      end = DispatchTime.now().uptimeNanoseconds + seconds * 1_000_000_000
+    }
     var header = [UInt8](repeating: 0, count: 4)
     try transfer(&header, writing: false, readingHeader: true)
     let size = header.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
@@ -2376,12 +2384,7 @@ final class WorkerService: VMOwner {
               try guest.finishFrame(
                 $0, prefixWritten: prefixWritten, maximum: request.requestFrameLimit)
             },
-            read: {
-              if request.op == "workspace.open" {
-                return try FramedSocket(connection.fileDescriptor, seconds: 12).readFrame()
-              }
-              return try guest.readFrame()
-            },
+            read: { try request.readGuestReply(from: guest) },
             toClient: client, bootGeneration: boot.bootId
           ) { accepted in
             try DispatchQueue.main.sync {

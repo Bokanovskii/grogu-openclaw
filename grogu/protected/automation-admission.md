@@ -215,8 +215,8 @@ If notification is allowed, stage the post before completing the topic. Isolated
 automations do not receive this intake. Producers cannot select the Research
 queue, change source budgets, or bypass confirmed member Close.
 The host binds automation origin without inventing an originating conversation.
-Member chats and runs receive the same Research tool definition. The host
-enforces each run's action limits.
+The host leaves `due` out of producer tool schemas. The run instructions
+already contain the topics to check. Chats and Managed Research keep `due`.
 
 If a draft fails settings validation, the tool returns the rejected field paths
 and reasons so it can correct the draft before proposing again. The private

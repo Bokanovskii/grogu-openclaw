@@ -341,14 +341,20 @@ test("native send diagnostics name a terminal journal mismatch without copying i
 });
 
 test("the native SDK projection separates Research edits, checks, and monitoring", () => {
-  const [tool] = projectNativeToolDefinitions([
+  const definitions = [
     {
       name: "research_topics",
       description: "Maintain Research topics",
       parameters: memberToolSchema,
     },
-  ]);
+  ];
+  const [tool] = projectNativeToolDefinitions(definitions);
+  const [producerTool] = projectNativeToolDefinitions(definitions, true);
   assert.ok(tool);
+  assert.ok(producerTool);
+  assert.equal(Check(tool.parameters, { action: "due" }), true);
+  assert.equal(Check(producerTool.parameters, { action: "due" }), false);
+  assert.equal(Check(producerTool.parameters, { action: "list" }), true);
   const id = "museum-hours";
   const edit = { id, changes: { notes: "Revised hours." } };
   for (const input of [

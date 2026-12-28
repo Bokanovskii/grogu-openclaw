@@ -257,6 +257,13 @@ const memberVariants = requestSchema.anyOf.filter(
 export const memberToolSchema = Type.Intersect([Type.Object({}), Type.Union(memberVariants)], {
   type: "object",
 });
+export const producerToolSchema = Type.Intersect(
+  [
+    Type.Object({}),
+    Type.Union(memberVariants.filter((schema) => schema.properties.action.const !== "due")),
+  ],
+  { type: "object" },
+);
 
 const memberCheckSchedule = Type.Union([
   Type.Literal("waiting"),
@@ -342,6 +349,10 @@ export const memberResearchModelParameters = Type.Union(
   ],
   { properties: { updates: memberUpdates }, additionalProperties: false },
 );
+export const producerResearchModelParameters = Type.Union(
+  memberResearchModelParameters.anyOf.filter((schema) => schema.properties.action.const !== "due"),
+  { properties: { updates: memberUpdates }, additionalProperties: false },
+);
 
 export type Request = Exclude<Static<typeof requestSchema>, Static<typeof lookupBrowsePage>>;
 const shortTitleGuidance =
@@ -393,8 +404,6 @@ const researchCheckRefusals = {
   duplicateCheck:
     "Invalid research_topics record_check arguments. Each topic id may appear once in updates.",
   briefTooLarge: "Research brief exceeds 65536 UTF-8 bytes. Reconcile it before saving.",
-  managedDue:
-    'Paced runs list due topics in their instructions. Use "lookup" or "list" for other topics.',
   notesTooLong:
     "Research notes must be at most 2,000 characters. Move details and history to brief.",
   revision: "Research ledger revision changed. Reread and reconcile before editing.",

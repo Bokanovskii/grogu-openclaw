@@ -45,7 +45,7 @@ export type Member = keyof typeof subjects;
 export async function waitForTelemetry(
   stateDir: string,
   target: string | { requestId: string },
-  event?: "turn.diagnostics" | "automation.delivery",
+  event?: "turn.timing" | "turn.diagnostics" | "automation.delivery",
 ) {
   const deadline = performance.now() + 10_000;
   const filename = path.join(stateDir, "telemetry", telemetryDatabaseName);

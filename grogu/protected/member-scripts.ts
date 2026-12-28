@@ -208,6 +208,7 @@ const HOT_MISS_LIMIT = 64;
 type HotLease = {
   key: string;
   origin?: NativeWarmOrigin;
+  hintAt?: number;
   keyParts: HotKeyParts;
   sparkyModel?: string;
   sparkyOnly: boolean;
@@ -308,6 +309,7 @@ export function createProtectedScriptBroker(options: {
     key: string;
     reason: HotMissReason;
     origin?: NativeWarmOrigin;
+    hintAt?: number;
     workerFailure?: ProtectedWorkerStartFailure;
   }>(HOT_MISS_LIMIT);
   const deferredHot = new Map<
@@ -1926,6 +1928,7 @@ export function createProtectedScriptBroker(options: {
       invocation: Omit<NativeInvocation, "signal" | "prepareChatWorkspace"> & {
         shutdownSignal?: AbortSignal;
         warmOrigin?: NativeWarmOrigin;
+        warmHintAt?: number;
         chatStillOpen?: (signal: AbortSignal) => Promise<boolean>;
         prepareChatWorkspace?: (
           chatId: string,
@@ -1943,6 +1946,7 @@ export function createProtectedScriptBroker(options: {
       refillMissing = false,
     ): Promise<void> | undefined {
       const origin = invocation.warmOrigin;
+      const hintAt = origin === "app-hint" ? invocation.warmHintAt : undefined;
       const journalGeneration = journal?.generation ?? undefined;
       const chatId =
         journalGeneration !== undefined || invocation.exactChat ? invocation.sessionId : undefined;
@@ -1957,7 +1961,13 @@ export function createProtectedScriptBroker(options: {
       const key = hotLeaseKey(keyParts);
       const noteMiss = (reason: HotMissReason, workerFailure?: ProtectedWorkerStartFailure) => {
         if (!closed) {
-          hotMisses.set(target, { key, reason, origin, ...(workerFailure && { workerFailure }) });
+          hotMisses.set(target, {
+            key,
+            reason,
+            origin,
+            hintAt,
+            ...(workerFailure && { workerFailure }),
+          });
         }
       };
       if (
@@ -1979,6 +1989,9 @@ export function createProtectedScriptBroker(options: {
           : undefined;
       if (compatible) {
         if (compatible.accountCurrent()) {
+          if (hintAt !== undefined) {
+            compatible.hintAt ??= hintAt;
+          }
           if (!prime) {
             compatible.prime = undefined;
           }
@@ -2059,6 +2072,7 @@ export function createProtectedScriptBroker(options: {
       const lease: HotLease = {
         key,
         origin,
+        hintAt,
         keyParts,
         sparkyModel: sparky?.model,
         sparkyOnly: model.startsWith("sparky/"),
@@ -2444,6 +2458,7 @@ export function createProtectedScriptBroker(options: {
             key,
             reason,
             origin: previous?.key === key ? previous.origin : undefined,
+            hintAt: previous?.key === key ? previous.hintAt : undefined,
           });
         }
         const miss = hotMisses.peek(target);
@@ -2451,7 +2466,7 @@ export function createProtectedScriptBroker(options: {
           return { outcome: "no-lease", reason: miss ? "replaced" : "not-requested" } as const;
         }
         if (miss.origin) {
-          noteOrigin?.(miss.origin);
+          noteOrigin?.(miss.origin, miss.hintAt);
         }
         return {
           outcome: "no-lease",
@@ -2500,7 +2515,7 @@ export function createProtectedScriptBroker(options: {
         return noLease();
       }
       if (lease.origin) {
-        noteOrigin?.(lease.origin);
+        noteOrigin?.(lease.origin, lease.hintAt);
       }
       const reservedForAnotherChat = (candidate: HotLease) =>
         Boolean(
@@ -2568,6 +2583,9 @@ export function createProtectedScriptBroker(options: {
         if (!lease.accountCurrent()) {
           lease.retire();
           return noLease("revoked");
+        }
+        if (lease.origin && lease.hintAt !== undefined) {
+          noteOrigin?.(lease.origin, lease.hintAt);
         }
       }
       if (!lease.session) {

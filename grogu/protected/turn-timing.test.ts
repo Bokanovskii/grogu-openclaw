@@ -130,6 +130,12 @@ test("turn facts use one entry clock and identify the attempt that emitted the f
   timing.at("nativeHotMissNoLease");
   timing.at("nativeHotMissNoLeaseCapacity");
   timing.warmOrigin("after-claim");
+  timing.warmWorkerFailure({
+    operation: "workspace.open",
+    refusalReason: "capacity",
+    errorClass: "worker_refusal",
+    workspaceOpenDiagnostic: "admission:workspace-custody",
+  });
   timing.nativeSessionOpened("reopened");
   timing.mark("providerRequestStartMs");
   timing.mark("firstProviderOutputMs", 2);
@@ -143,6 +149,7 @@ test("turn facts use one entry clock and identify the attempt that emitted the f
     warm_outcome: "miss",
     warm_miss_reason: "nativeHotMissNoLeaseCapacity",
     warm_origin: "after-claim",
+    warm_capacity_phase: "custody",
   });
   const marks = [
     facts.admission_ms,
@@ -167,6 +174,25 @@ test("turn facts use one entry clock and identify the attempt that emitted the f
     first_visible_output_ms: null,
     warm_outcome: "no_lookup",
   });
+});
+
+test("turn facts distinguish a late app hint from an earlier hint that is still opening", () => {
+  const startedAt = performance.now();
+  for (const [offset, expected] of [
+    [-1, "before_send"],
+    [1, "after_send"],
+  ] as const) {
+    const timing = createProtectedTurnTiming(startedAt);
+    timing.at("nativeHotLookupStarted", startedAt + 2);
+    timing.at("nativeHotLookupPending", startedAt + 2);
+    timing.warmOrigin("app-hint", startedAt + offset);
+    timing.at("nativeHotClaimed", startedAt + 3);
+    assert.partialDeepStrictEqual(timing.turnTiming("complete", true), {
+      warm_outcome: "join",
+      warm_origin: "app-hint",
+      warm_hint_timing: expected,
+    });
+  }
 });
 
 test("the Send trace keeps tool receipts beyond the legacy limit and records an upstream gap", () => {

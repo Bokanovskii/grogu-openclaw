@@ -58,6 +58,32 @@ type Phase =
   | "firstClientVisibleOutputMs";
 export type ProtectedTurnTiming = Record<Phase, number | null> & { completionMs: number };
 
+function warmCapacityPhase(
+  failure: ProtectedWorkerStartFailure | undefined,
+): NonNullable<TurnTimingFacts["warm_capacity_phase"]> {
+  if (
+    failure?.operation !== "workspace.open" ||
+    failure.refusalReason !== "capacity" ||
+    !("workspaceOpenDiagnostic" in failure)
+  ) {
+    return "unrecorded";
+  }
+  switch (failure.workspaceOpenDiagnostic) {
+    case "admission:image-maintenance":
+      return "maintenance";
+    case "admission:member-warm-custody":
+    case "admission:workspace-custody":
+      return "custody";
+    case "admission:memory-shrink":
+    case "admission:memory-pressure":
+    case "admission:scratch-reserve":
+    case "admission:startup-memory":
+      return "pressure";
+    default:
+      return "unrecorded";
+  }
+}
+
 /**
  * Fixed steps of a request, in the order they normally happen. A step records milliseconds
  * since the request started, so its cost is the gap to the step before it.
@@ -265,6 +291,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   let firstOutputAttempt: number | null = null;
   let sessionMode: TurnTimingFacts["session_mode"] = null;
   let warmOrigin: NativeWarmOrigin | undefined;
+  let warmHintAt: number | undefined;
   let completedAt: number | undefined;
   const entryOffset = (now: number) => Math.round(now - startedAt);
   // Insertion order is the order the steps first happened.
@@ -780,13 +807,19 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     nativeSessionOpened(mode: NonNullable<TurnTimingFacts["session_mode"]>) {
       sessionMode ??= mode;
     },
-    warmOrigin(origin: NativeWarmOrigin) {
+    warmOrigin(origin: NativeWarmOrigin, hintAt?: number) {
       warmOrigin = origin;
+      warmHintAt = hintAt;
     },
     turnTiming(ending: TurnTimingFacts["ending"], clientVisible: boolean): TurnTimingFacts {
       const warm = protectedWorkerOutcome(marks);
       const lookup = marks.nativeHotLookupStarted !== undefined;
-      const miss = lookup && warm !== "claimed" && warm !== "joined";
+      const miss =
+        lookup && warm !== "claimed" && warm !== "joined"
+          ? (nativeWarmMissMarks.find(
+              (mark) => `cold:${mark.slice("nativeHotMiss".length)}` === warm,
+            ) ?? "unrecorded")
+          : null;
       return {
         ending,
         admission_ms: entryMarks.admissionMs ?? null,
@@ -800,11 +833,15 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         session_mode: sessionMode,
         warm_outcome: !lookup ? "no_lookup" : warm === "claimed" ? "hit" : miss ? "miss" : "join",
         ...(lookup && warmOrigin && { warm_origin: warmOrigin }),
-        warm_miss_reason: miss
-          ? (nativeWarmMissMarks.find(
-              (mark) => `cold:${mark.slice("nativeHotMiss".length)}` === warm,
-            ) ?? "unrecorded")
-          : null,
+        ...(lookup &&
+          warmHintAt !== undefined &&
+          miss !== "nativeHotMissBindingMismatchOtherChat" && {
+            warm_hint_timing: warmHintAt > startedAt ? "after_send" : "before_send",
+          }),
+        ...(miss === "nativeHotMissNoLeaseCapacity" && {
+          warm_capacity_phase: warmCapacityPhase(warmWorkerFailure),
+        }),
+        warm_miss_reason: miss,
       };
     },
     at: (step: ProtectedTurnMark, observedAt = performance.now()) => {

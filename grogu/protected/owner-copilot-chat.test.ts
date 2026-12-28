@@ -3544,6 +3544,12 @@ async function prepareNativeTurns(
         timingRecords.find(({ requestId }) => requestId === freshId)?.warmWorkerFailure,
         undefined,
       );
+      await waitForTelemetry(stateDir, { requestId: freshId }, "turn.timing");
+      const freshHealth = await ok(await call("admin", `/admin/health?requestId=${freshId}`));
+      assert.partialDeepStrictEqual(
+        freshHealth.events.find((event: { type: string }) => event.type === "turn.timing")?.facts,
+        { test_traffic: true, warm_outcome: "hit", warm_hint_timing: "before_send" },
+      );
       const { chatId, opening, refill } = assertFirstSendWorkspace(freshStream, freshId);
       assert.equal(opening.alternateExpired, true, "The unused credential expired before Send.");
       assert.deepEqual(opening.alternateGithub, {
@@ -3803,6 +3809,7 @@ async function prepareNativeTurns(
       const timing = health.events.find((event: { type: string }) => event.type === "turn.timing");
       assert.equal(timing?.facts.warm_outcome, "miss");
       assert.equal(timing?.facts.warm_miss_reason, "nativeHotMissClaimPreempted");
+      assert.equal(timing?.facts.test_traffic, true);
       const recipientId = randomUUID();
       await ok(
         await call("recipient", "/chat-warm", {
@@ -3854,6 +3861,15 @@ async function prepareNativeTurns(
       });
       assert.match(await emptyTurn.text(), /"type":"done"/u);
       assert.ok(turnsOnClaimedJobs.has(emptyRequestId));
+      await waitForTelemetry(stateDir, { requestId: emptyRequestId }, "turn.timing");
+      const emptyHealth = await ok(
+        await call("admin", `/admin/health?requestId=${emptyRequestId}`),
+      );
+      assert.equal(
+        emptyHealth.events.find((event: { type: string }) => event.type === "turn.timing")?.facts
+          .test_traffic,
+        false,
+      );
       await ok(
         await call("admin", "/model-fallback", {
           method: "PUT",

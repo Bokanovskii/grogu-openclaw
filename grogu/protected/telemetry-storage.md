@@ -131,8 +131,16 @@ from listener entry for a Send and from turn entry for a background run.
 `first_output_attempt` identifies which attempt first sent text or reasoning.
 An unobserved mark is null. A background turn has no client-visible output.
 The event records whether the first native session opened fresh or reopened a
-journal. It also records warm worker hit, join, miss, or no lookup. The
-SQLite writer assigns `turn_ordinal` to recorded turns within the trace, so a
+journal. It also records warm worker hit, join, miss, or no lookup.
+`test_traffic` is true for an admitted owner-test Send, even with owner storage.
+Ordinary Sends record false. Older rows and background turns omit the field.
+`warm_miss_reason` distinguishes a worker bound to another chat from no
+matching request in the broker. The latter does not prove the app sent no hint.
+When the broker records a matching app hint, `warm_hint_timing` compares
+its listener arrival with the Send. An earlier hint does not guarantee a ready worker.
+`warm_capacity_phase` groups known workspace refusals into pressure, custody,
+or maintenance. It records `unrecorded` when the refusal gives no known phase.
+The SQLite writer assigns `turn_ordinal` to recorded turns within the trace, so a
 resumed run keeps that order across restarts. If the host exits before it sees
 the turn end, there is no timing event for that turn. The run lifecycle still
 owns its outcome.

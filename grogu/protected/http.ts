@@ -3961,6 +3961,7 @@ export function createProtectedHttp(options: {
   const recordTurnTrace = ({
     traceId,
     automationRun,
+    request,
     requestId,
     isSideChat,
     turnTiming,
@@ -3975,6 +3976,7 @@ export function createProtectedHttp(options: {
   }: {
     traceId: string;
     automationRun?: boolean;
+    request: Request;
     requestId: string | undefined;
     isSideChat: boolean;
     turnTiming: TurnTimingFacts;
@@ -4002,7 +4004,10 @@ export function createProtectedHttp(options: {
         phase: null,
         reason: null,
         http_status: null,
-        facts: turnTiming,
+        facts: {
+          ...turnTiming,
+          ...(!automationRun && { test_traffic: testRequests.has(request) }),
+        },
       });
       const observedError = runErrorCode !== undefined || turnTiming.ending !== "complete";
       if (observedError || degradedIssue || Object.keys(diagnosticFacts ?? {}).length) {
@@ -6927,6 +6932,7 @@ export function createProtectedHttp(options: {
               const recorded = recordTurnTrace({
                 traceId,
                 automationRun: context.automationRunId !== undefined,
+                request: context.request,
                 requestId: run.requestId,
                 isSideChat: Boolean(sessionEntry.protectedSideParentId),
                 turnTiming: {
@@ -7407,6 +7413,7 @@ export function createProtectedHttp(options: {
         void recordTurnTrace({
           traceId: runId,
           automationRun: context.automationRunId !== undefined,
+          request: context.request,
           requestId: replySource.requestId,
           isSideChat: Boolean(entry.protectedSideParentId),
           turnTiming,
@@ -10241,7 +10248,8 @@ export function createProtectedHttp(options: {
     const entryFenceReady = request.headers.get(kindDisclosureHeader) === entryFenceReadyKind;
     const holdAtEntry = options.proxyDisclosures?.(request);
     let automationCatalog = catalogFor();
-    const timing = createProtectedTurnTiming(performance.now());
+    const requestStartedAt = performance.now();
+    const timing = createProtectedTurnTiming(requestStartedAt);
     const path = new URL(request.url).pathname;
     const filePage = isFilePage(path);
     const isChatWarm = path === `${base}${protectedChatWarmPath}` && request.method === "POST";
@@ -15641,6 +15649,7 @@ export function createProtectedHttp(options: {
               revalidate: revalidateWarm,
               warmAlternate,
               warmOrigin,
+              ...(isChatWarm && { warmHintAt: requestStartedAt }),
               shutdownSignal: shutdown.signal,
               prepareChatWorkspace,
               ...(exactChatId && {

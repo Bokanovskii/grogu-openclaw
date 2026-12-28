@@ -717,7 +717,17 @@ export function createResearchTopicsTool(
       ) {
         recordMainPost?.();
       }
-      return { content: [{ type: "text", text: JSON.stringify(details) }], details };
+      let reply = details;
+      if (member && request.action === "lookup" && "id" in request && isRecord(details)) {
+        const { automationId: _producer, checkerId, ...topic } = details;
+        const name =
+          topic.status === "active" && typeof checkerId === "string"
+            ? await member.readCheckerName?.(checkerId)
+            : undefined;
+        assertCurrent();
+        reply = { ...topic, checkedBy: topic.status === "active" ? (name ?? "Research") : null };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(reply) }], details: reply };
     },
   };
 }

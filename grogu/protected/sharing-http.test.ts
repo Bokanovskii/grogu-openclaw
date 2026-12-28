@@ -4207,6 +4207,12 @@ void test("scheduled topic ownership survives a failed check and returns to Rese
           throw new ProtectedError(502, "synthetic_check_failure", "Synthetic check failed.");
         }
         if (checkerStep === "record") {
+          const { details } = await tool.execute("read-active-checker", {
+            action: "lookup",
+            id: topicId,
+          });
+          assert.ok(isRecord(details));
+          assert.equal(details.checkedBy, "Synthetic checker");
           checkedAgainAt = Date.now() + 2 * 86_400_000;
           await tool.execute("finish-assigned-checks", {
             action: "record_check",
@@ -4239,6 +4245,12 @@ void test("scheduled topic ownership survives a failed check and returns to Rese
           });
         }
       } else if (turn.input.text.startsWith("Automation: Research")) {
+        const { details } = await tool.execute("read-research-checker", {
+          action: "lookup",
+          id: topicId,
+        });
+        assert.ok(isRecord(details));
+        assert.equal(details.checkedBy, "Research");
         const result = await tool.execute("due-topics", { action: "due" });
         assert.ok(isRecord(result.details) && Array.isArray(result.details.topics));
         recordedDue = result.details.topics.map(({ id }: { id: string }) => id);
@@ -5671,6 +5683,9 @@ void test("scheduled Personal Connections keeps its notification decision and st
         return read.text;
       };
       if (notify) {
+        assert.equal(topic.checkedBy, "Research");
+        assert.equal(Object.hasOwn(topic, "automationId"), false);
+        assert.equal(Object.hasOwn(topic, "checkerId"), false);
         assert.match(
           JSON.stringify(result.details),
           /sessions_send.*sessionKey.*main.*before writing/u,

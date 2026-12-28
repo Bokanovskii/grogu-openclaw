@@ -1264,7 +1264,7 @@ export const toolDescription =
   "No archives, source fetches, or per-topic jobs are created.";
 
 const memberEditingDescription =
-  "lookup by id for a full brief, or batch queries; matches index topics from zero. Use list to browse. " +
+  "lookup by id for the full brief and checkedBy, or batch queries; matches index topics from zero. Use list to browse. " +
   "For add, give a title and a deadline or completion rule. The host sets the ID. " +
   "Read before editing or closing; the host can reuse the revision read this turn. Reread on conflict. " +
   "update: updates [{id, changes}]. Put details in brief and an optional short summary in notes. " +

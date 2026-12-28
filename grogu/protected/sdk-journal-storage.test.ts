@@ -13,7 +13,11 @@ import {
 import { root } from "../../src/infra/fs-safe.js";
 import { chatSdkJournalDirectory } from "./chat-files.js";
 import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
-import { projectSdkJournal, projectSdkJournalReplyAppend } from "./sdk-journal-projection.js";
+import {
+  projectSdkJournal,
+  projectSdkJournalReplyAppend,
+  type SdkJournalImportedMessage,
+} from "./sdk-journal-projection.js";
 import type { StoredSdkJournal } from "./sdk-journal-snapshot.js";
 import {
   openCommittedSdkJournal,
@@ -284,12 +288,11 @@ test("reply verification reads only new records for both short and long journals
       });
     };
     const prior = await publish(prefix);
-    const imported = new Map(
-      history.flatMap(({ records, messageId }) => [
-        [records[0]!.id, { role: "user", native: true, id: messageId }] as const,
-        [records[2]!.id, { role: "assistant", native: true, id: records[2]!.id }] as const,
-      ]),
-    );
+    const imported = new Map<string, SdkJournalImportedMessage>();
+    for (const { records, messageId } of history) {
+      imported.set(records[0]!.id, { role: "user", native: true, id: messageId });
+      imported.set(records[2]!.id, { role: "assistant", native: true, id: records[2]!.id });
+    }
     const checkpoint = await projectSdkJournal(
       chatId,
       priorRecords.map((event) => ({ event })),
@@ -371,7 +374,9 @@ test("reply verification reads only new records for both short and long journals
         next,
         async (_full, readAppend) => {
           assert.ok(readAppend);
-          await Array.fromAsync(readAppend());
+          for await (const _ of readAppend()) {
+            // Exhaust the iterator to reach the stored-prefix check.
+          }
           assert.fail("A changed staged prefix must never reach projection.");
         },
       ),

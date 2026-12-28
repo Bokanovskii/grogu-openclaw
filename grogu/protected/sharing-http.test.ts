@@ -82,7 +82,7 @@ import {
   type ProtectedAutomationLifecycleAuthority,
 } from "./automation-lifecycle-store.js";
 import { commitProtectedAutomationFinishedResult } from "./automation-results-store.js";
-import { automationRunTools } from "./automation-run-tools.js";
+import { automationReplyFinalization, automationRunTools } from "./automation-run-tools.js";
 import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
 import { createAutomationStateTool } from "./automations-chat/automation-state.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
@@ -7259,6 +7259,117 @@ void test("requested files negotiate independent ownership, exact downloads, and
   assert.equal((await call("owner", `/chats/${second.id}/widgets/${widget.id}`)).status, 404);
   await removeMember("owner");
   assert.equal((await request(`/artifacts/${saved.id}`)).status, 401);
+});
+
+void test("reworded reposts settle refused automation Main posts one at a time", async (t) => {
+  const postToMain = (text: string) => ({
+    sessionKey: "main",
+    message: `[[GROGU_NOTIFICATION]]\n${text}\n[[/GROGU_NOTIFICATION]]`,
+  });
+  const updates = ["The ferry is running again.", "The library reopens on Friday."].map(postToMain);
+  const ferryRepost = postToMain("Ferry service has resumed.");
+  const libraryRepost = postToMain("The library will open its doors again Friday.");
+  const pending: unknown[] = [];
+  let repostBoth = false;
+  const { app, call, ok } = await createSharingFixture(t, async (turn) => {
+    const decide = turn.decideNotification;
+    assert.ok(decide);
+    await withHostSessionAccess(turn.sessionAccess, async () => {
+      const send = createSessionsSendTool({ signal: turn.signal });
+      const recovery = automationReplyFinalization(turn.pendingAutomationReply, undefined, true);
+      await Promise.all(
+        updates.map(async (post, index) => {
+          const callId = `post-${index}`;
+          if (index === 1) {
+            const plan = recovery.planTool({
+              type: "tool",
+              turnId: turn.id,
+              callId,
+              name: "sessions_send",
+              arguments: post,
+            });
+            if (typeof plan === "object") {
+              return;
+            }
+          }
+          await assert.rejects(send.execute(callId, post), { code: "notification_not_requested" });
+        }),
+      );
+      decide(true);
+      pending.push(turn.pendingAutomationReply?.());
+      const staged = await send.execute("retry-first", ferryRepost);
+      assert.partialDeepStrictEqual(staged.details, { state: "pending-source-commit" });
+      assert.deepEqual((await send.execute("retry-first", ferryRepost)).details, staged.details);
+      pending.push(turn.pendingAutomationReply?.());
+      if (repostBoth) {
+        await assert.rejects(send.execute("retry-first", libraryRepost), {
+          code: "research-check:publicationOperationConflict",
+        });
+        pending.push(turn.pendingAutomationReply?.("recovery"));
+        const second = await send.execute("retry-second", libraryRepost);
+        assert.partialDeepStrictEqual(second.details, { state: "pending-source-commit" });
+        pending.push(turn.pendingAutomationReply?.(), turn.pendingAutomationReply?.("recovery"));
+      }
+    });
+    await publishSyntheticReply(turn, "Both updates were posted to Main.");
+    return true;
+  });
+  const { defaultAgentId: agentId } = await ok(await call("owner", "/automations/catalog"));
+  const { automation } = await ok(
+    await call("owner", "/automations", {
+      method: "POST",
+      body: {
+        name: "Synthetic dispatch",
+        instructions: "Report the fixture updates.",
+        whenToNotify: "Notify for a new update.",
+        contextAccess: "member",
+        agentId,
+        model: { provider: "sparky", id: "synthetic" },
+        schedule: { kind: "every", everyMs: 60_000 },
+      },
+    }),
+    201,
+  );
+  const route = `/automations/${automation.id}`;
+  const schedule = GatewayScheduler.prototype.schedule;
+  let wake: Parameters<GatewayScheduler["schedule"]>[0] | undefined;
+  t.mock.method(
+    GatewayScheduler.prototype,
+    "schedule",
+    function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (input.id !== `protected-automation:${automation.id}`) {
+        return schedule.call(this, input);
+      }
+      wake = input;
+      return { cancel() {}, async stop() {} };
+    },
+  );
+  await app.startAutomations(() => {});
+  await ok(
+    await call("owner", route, {
+      method: "PATCH",
+      headers: { "if-match": automation.version },
+      body: { enabled: true },
+    }),
+  );
+  assert.ok(wake);
+  await wake.run();
+  assert.deepEqual(pending, ["post", "post"]);
+  const history: unknown = await ok(await call("owner", `${route}/run-history`));
+  assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, history));
+  assert.partialDeepStrictEqual(history.runs[0], {
+    status: "failed",
+    errorCode: "result_failed",
+    diagnostics: { issue: { reason: "delivery_failed", toolName: "sessions_send" } },
+  });
+  repostBoth = true;
+  pending.length = 0;
+  await wake.run();
+  assert.deepEqual(pending, ["post", "post", "post_unconfirmed", undefined, undefined]);
+  const completed: unknown = await ok(await call("owner", `${route}/run-history`));
+  assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, completed));
+  assert.partialDeepStrictEqual(completed.runs[0], { status: "succeeded", errorCode: null });
+  assert.ok(completed.runs[0]?.resultId);
 });
 
 void test("one automation run delivers four topic posts and one push to the earliest post", (t) =>

@@ -13,10 +13,7 @@ import { ProtectedError } from "./errors.js";
 import type { NativeSessionEvent } from "./member-worker-contract.js";
 import type { ProtectedTurn } from "./turns.js";
 
-type RecoveredPostRefusal =
-  | "notification_not_requested"
-  | "post_outcome_unconfirmed"
-  | "post_not_due";
+type RecoveredPostRefusal = "post_outcome_unconfirmed" | "post_not_due";
 
 export class AutomationHostToolsFailed extends ProtectedError {
   constructor(summary: string) {
@@ -99,13 +96,10 @@ export function automationReplyFinalization(
         return skip(message);
       };
       switch (remaining) {
-        case "post":
-          return "execute" as const;
         case "decide":
-          return refusePost(
-            "notification_not_requested",
-            "Record the notification decision before posting to Main.",
-          );
+        case "post":
+          // The host gate records each refused post, including on a recovered run.
+          return "execute" as const;
         case "post_unconfirmed":
           return refusePost(
             "post_outcome_unconfirmed",

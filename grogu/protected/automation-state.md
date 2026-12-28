@@ -101,10 +101,12 @@ Ordinary, setup, managed Research, and follower contexts never receive the tool.
 
 Automation runs must record a positive `notification_decision` before staging
 a Main post, unless the run records completion of its watch. Research and
-Personal Connections require a staged Main post. Recovery preserves any
-remaining decision or staging step. The final run summary stays in Results
-and is never used as a fallback alert. Once the host
-admits the staging write, the run cannot withdraw that decision. A quiet run
+Personal Connections require a staged Main post. After a positive decision,
+the run must stage as many posts as were refused for lack of that decision.
+It can reword the alerts or change their topic links. An outstanding post
+fails the run instead of silently dropping the alert. Recovery preserves
+any remaining decision or staging step. Unmarked run summaries stay in Results.
+Once the host admits a staging write, the run cannot withdraw that decision. A quiet run
 keeps its final result in run history. The alert names the automation and
 explains the finding without internal scheduling or delivery details.
 

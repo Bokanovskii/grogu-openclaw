@@ -403,10 +403,7 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
             ? "request-too-deep"
             : error instanceof MemberWorkerTransportFailure
               ? error.transportReason
-              : error instanceof MemberWorkerFailure &&
-                  error.reason === "workspace-close-unconfirmed"
-                ? error.reason
-                : (failure?.refusalReason ?? memberWorkerAdmissionCode(error));
+              : (failure?.refusalReason ?? memberWorkerAdmissionCode(error));
         if (request.op === "readiness" && reason === "not-ready") {
           return;
         }

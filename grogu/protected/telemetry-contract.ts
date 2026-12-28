@@ -348,7 +348,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     type: z
       .literal("turn.diagnostics")
       .describe(
-        `Additional bounded failure evidence for a turn. worker_start and warm_worker_start name the startup stage by operation (${WorkerStartupOperationSchema.anyOf.map((op) => op.const).join(", ")}) and refusalReason (unknown when unclassified). Transport refusals include ${WorkerStartupTransportReasonSchema.anyOf.map((reason) => reason.const).join(", ")}. Control timeouts include controlPhase (${WorkerStartupControlPhaseSchema.anyOf.map((phase) => phase.const).join(", ")}).`,
+        `Additional bounded failure evidence for a turn. worker_start and warm_worker_start name the startup stage by operation (${WorkerStartupOperationSchema.anyOf.map((op) => op.const).join(", ")}) and refusalReason (unknown when unclassified). A prior workspace close can block startup with workspace-scratch-retained or workspace-close-unconfirmed. Transport refusals include ${WorkerStartupTransportReasonSchema.anyOf.map((reason) => reason.const).join(", ")}. Control timeouts include controlPhase (${WorkerStartupControlPhaseSchema.anyOf.map((phase) => phase.const).join(", ")}).`,
       ),
     schema_version: z.literal(1),
     phase: issuePhase.nullable(),

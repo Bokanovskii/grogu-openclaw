@@ -93,6 +93,21 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
     http_status: null,
     facts: { duration_ms: 13, workspace_open_diagnostic: "image-open:errno-5" },
   } satisfies TelemetryWrite["events"][number];
+  const priorWorkspaceClose = {
+    ...workspaceFailure,
+    event_id: "prior-workspace-close",
+    type: "turn.diagnostics",
+    phase: null,
+    reason: null,
+    facts: {
+      timing_event_id: "turn-timing",
+      worker_start: {
+        operation: "workspace.close",
+        refusalReason: "workspace-scratch-retained",
+        errorClass: "worker_refusal",
+      },
+    },
+  } satisfies TelemetryWrite["events"][number];
   const modelReceipt = {
     ...event,
     event_id: "valid-model-receipt",
@@ -180,6 +195,7 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
       },
       event,
       workspaceFailure,
+      priorWorkspaceClose,
     ],
   });
   const reader = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
@@ -305,6 +321,16 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
       .get(workspaceFailure.event_id);
     assert.equal(savedWorkspaceFailure?.reason, workspaceFailure.reason);
     assert.deepEqual(JSON.parse(String(savedWorkspaceFailure?.facts_json)), workspaceFailure.facts);
+    assert.deepEqual(
+      JSON.parse(
+        String(
+          reader
+            .prepare("SELECT facts_json FROM events WHERE event_id = ?")
+            .get(priorWorkspaceClose.event_id)?.facts_json,
+        ),
+      ),
+      priorWorkspaceClose.facts,
+    );
     const invalidTrace = { ...trace, trace_id: "invalid-trace", started_at_ms: -1 };
     const invalidSpan = { ...span, span_id: "invalid-span", outcome: "not-an-outcome" as never };
     const extraFields = {

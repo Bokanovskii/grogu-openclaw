@@ -12,6 +12,8 @@ import {
   MemberWorkerFailure,
   NATIVE_WORKSPACE_PUBLICATION_TOOL,
   nativeWorkerFailureCodes,
+  nativeWorkerStartFailure,
+  workerStartupOperation,
   type MemberWorkerControl,
   type MemberWorkerRequest,
 } from "./member-worker-contract.js";
@@ -6295,6 +6297,82 @@ test("an uncertain execute is not replayed and unconfirmed cleanup never becomes
   await f.broker.probeGuestReadiness(new AbortController().signal);
   assert.equal(f.broker.availability().available, false);
   await assert.rejects(f.broker.shutdown(), /did not settle/u);
+});
+
+test("a new run reports the resident close that blocked startup", async (t) => {
+  const { broker, calls } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, residentAdmission: true };
+      case "workspace.close":
+        return request.workspaceId ===
+          calls.find((call) => call.op === "workspace.open")?.workspaceId
+          ? { error: "workspace-scratch-retained" }
+          : undefined;
+      case "native.start":
+        return { accepted: true };
+      case "native.exchange": {
+        const frame = request.frame;
+        if (frame?.type === "open") {
+          return { admitted: true, frame: { type: "ready" } };
+        }
+        if (frame?.type === "turn") {
+          return { admitted: true, frame: { type: "complete", turnId: frame.turnId, text: "ok" } };
+        }
+        if (frame?.type === "park") {
+          return { admitted: true, frame: { type: "parked", turnId: frame.turnId } };
+        }
+        return { admitted: true, frame: null };
+      }
+      default:
+        return undefined;
+    }
+  });
+  t.after(() => broker.shutdown());
+  await broker.start();
+  const authority = invocation().scope;
+  const opening = {
+    type: "open",
+    sessionId: randomUUID(),
+    model: "fixture",
+    github: { kind: "member-oauth", token: "gho_synthetic" },
+    sparky: null,
+  } as const;
+  const resident = await broker.openNativeCopilot(authority, opening);
+  await resident.send({
+    authority,
+    turn: { model: "fixture", prompt: "Synthetic request.", tools: [] },
+    onEvent() {},
+    onTool: async () => assert.fail("No tool was requested."),
+  });
+  assert.equal(await resident.holdResident?.(), true);
+  const active = await broker.openNativeCopilot(invocation().scope, opening);
+  t.after(() => active.close());
+  const marks = new Set<string>();
+  const next = () =>
+    broker.openNativeCopilot(
+      { ...invocation().scope, backgroundRun: true },
+      opening,
+      undefined,
+      (mark) => marks.add(mark),
+    );
+  await assert.rejects(next(), (error: unknown) => {
+    assert.equal(publicError(error).code, "script_worker_failed");
+    assert.equal(nativeWorkerStartFailure(error), undefined);
+    assert.deepEqual(
+      nativeWorkerStartFailure(error, {
+        step: workerStartupOperation((mark) => marks.has(mark)),
+      }),
+      {
+        operation: "workspace.close",
+        refusalReason: "workspace-scratch-retained",
+        errorClass: "worker_refusal",
+      },
+    );
+    return true;
+  });
+  assert.equal(calls.filter((request) => request.op === "workspace.open").length, 2);
+  await (await next()).close();
 });
 
 test("retained scratch fails its close without fencing another script workspace", async (t) => {

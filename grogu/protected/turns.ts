@@ -175,6 +175,7 @@ export type ProtectedTurn = {
   researchTopics?: ResearchMemberBinding;
   assignedTopicRevisions?: readonly (readonly [string, number])[];
   replyContextText?: string;
+  replyToPostId?: string;
   conversationLedgerPosts?: ReturnType<
     typeof import("./automation-notification-text.js").selectConversationLedgerPosts
   >;

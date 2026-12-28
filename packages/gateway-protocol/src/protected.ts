@@ -246,6 +246,7 @@ export const ProtectedMessageSchema = node({
   // Epoch ms when the message was written; older stored messages have none.
   createdAt: Type.Optional(Type.Integer({ minimum: 0 })),
   requestId: Type.Optional(id),
+  replyToPostId: Type.Optional(id),
   attachments: Type.Optional(Type.Array(ProtectedAttachmentSchema)),
   agentId: Type.Optional(protectedAgentId),
   runId: Type.Optional(id),

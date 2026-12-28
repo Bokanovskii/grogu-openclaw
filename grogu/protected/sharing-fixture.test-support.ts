@@ -383,7 +383,10 @@ export function syntheticSparkyJournalWorker(baseUrl: string, key: string) {
 }
 
 export async function admitSyntheticReply(
-  turn: Pick<ProtectedTurn, "prepareMainJournal" | "input" | "runId" | "ownerTestSessionHash">,
+  turn: Pick<
+    ProtectedTurn,
+    "prepareMainJournal" | "input" | "runId" | "ownerTestSessionHash" | "replyToPostId"
+  >,
   journalImages?: readonly { bytes: Buffer; mimeType: string }[],
 ) {
   const journal = turn.prepareMainJournal;
@@ -407,6 +410,7 @@ export async function admitSyntheticReply(
     requestId,
     runId: turn.runId,
     userText: turn.input.text,
+    replyToPostId: turn.replyToPostId,
     attachments: turn.input.attachments?.map(({ metadata }) => metadata),
     modelImages: inputImages.map(({ bytes, mimeType }) => ({
       mimeType,

@@ -5929,12 +5929,12 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
       { errorClass: "other", reason },
       "view",
     ]),
-    [
-      "grep-missing",
+    ...["grep", "rg"].map((name) => [
+      `${name}-missing`,
       { error: { code: "failure", message: "Search paths do not exist: /synthetic-private/file" } },
       { errorClass: "other", reason: "path_not_found" },
-      "grep",
-    ],
+      name,
+    ]),
   ];
   const sdkTool = (callId, toolName, args, completion) => {
     emit({

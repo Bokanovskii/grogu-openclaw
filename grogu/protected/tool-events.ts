@@ -156,6 +156,7 @@ const browserFailureLabels = {
   "mcp-timeout": "Browser MCP request timed out",
   "mcp-transport-closed": "Browser MCP connection closed",
   "mcp-error": "Browser MCP request failed",
+  "invalid-arguments": "Invalid browser tool arguments",
   exception: "Browser step raised an exception",
   "error-result": "Browser returned an error result",
   "sdk-error-not-reported": "SDK did not report a browser error",

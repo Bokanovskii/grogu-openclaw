@@ -960,7 +960,10 @@ function mcpToolReportedReason(text) {
   return rules.find(([, pattern]) => pattern.test(head))?.[0] ?? "tool_reported_error";
 }
 
-function browserFailureCode(text, stage) {
+function browserFailureCode(text, stage, name) {
+  if (text.startsWith(`Invalid arguments for tool "${name}":\n`)) {
+    return "invalid-arguments";
+  }
   if (text.includes("No open pages available.")) {
     return "no-page";
   }
@@ -1251,7 +1254,9 @@ function observeTools(
       const failureText = !success && browserCall ? browserFailureTexts(data) : [];
       const error =
         !success && browserCall
-          ? (failureText.map((text) => browserFailureCode(text, browserCall.stage)).find(Boolean) ??
+          ? (failureText
+              .map((text) => browserFailureCode(text, browserCall.stage, call.name))
+              .find(Boolean) ??
             (failureText.length
               ? typeof data.error?.message === "string" && data.error.message.trim()
                 ? "exception"

@@ -152,6 +152,7 @@ export const automationDeliveryReason = z.enum([
 ]);
 const turnTimingFacts = z.strictObject({
   ending: z.enum(["complete", "failed", "stopped", "refused"]),
+  test_traffic: z.boolean().optional(),
   interruption_reason: z
     .enum([
       "member_stop",
@@ -172,6 +173,8 @@ const turnTimingFacts = z.strictObject({
   warm_outcome: z.enum(["hit", "join", "miss", "no_lookup"]),
   warm_miss_reason: z.enum([...nativeWarmMissMarks, "unrecorded"]).nullable(),
   warm_origin: z.enum(nativeWarmOrigins).optional(),
+  warm_hint_timing: z.enum(["before_send", "after_send"]).optional(),
+  warm_capacity_phase: z.enum(["pressure", "custody", "maintenance", "unrecorded"]).optional(),
 });
 export type TurnTimingFacts = z.infer<typeof turnTimingFacts>;
 
@@ -336,7 +339,9 @@ export const telemetryEvent = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     ...eventIdentity,
-    type: z.literal("turn.timing").describe("Host timing offsets for one observed turn ending."),
+    type: z
+      .literal("turn.timing")
+      .describe("Host timing, admitted test traffic, and warm worker facts for an observed turn."),
     schema_version: z.literal(1),
     phase: z.null(),
     reason: z.null(),

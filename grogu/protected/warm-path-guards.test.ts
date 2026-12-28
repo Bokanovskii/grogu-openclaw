@@ -245,7 +245,7 @@ test("a Send during warm-up joins that worker and never starts a second cold one
   const { broker, turns, ops } = warmWorker(t, { holdOpen: holdOpen.promise });
   const scope = member();
   turns.requestNativeChatWarm(
-    scope,
+    { ...scope, warmOrigin: "startup" },
     sharedCopilotPrime,
     LUNA,
     delegated,
@@ -254,11 +254,34 @@ test("a Send during warm-up joins that worker and never starts a second cold one
   );
   await settle();
   assert.equal(ops.filter((op) => op === "native.open").length, 1);
-  const pending = broker.takeReadyHot(scope, bindingFor(null), `sparky/${SPARKY}`, delegated);
+  let observedHintAt: number | undefined;
+  const pending = broker.takeReadyHot(
+    scope,
+    bindingFor(null),
+    `sparky/${SPARKY}`,
+    delegated,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    (_, hintAt) => {
+      observedHintAt = hintAt;
+    },
+  );
   await settle();
+  const warmHintAt = performance.now();
+  turns.requestNativeChatWarm(
+    { ...scope, warmOrigin: "app-hint", warmHintAt },
+    sharedCopilotPrime,
+    LUNA,
+    delegated,
+    undefined,
+    "github-copilot",
+  );
   holdOpen.resolve();
   const claim = await pending;
   assert.equal(claim.outcome, "ready", JSON.stringify(claim));
+  assert.equal(observedHintAt, warmHintAt);
   assert.equal(ops.filter((op) => op === "native.start").length, 1);
   assert.equal(ops.filter((op) => op === "native.open").length, 1);
   await claim.session.close();

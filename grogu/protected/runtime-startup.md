@@ -73,6 +73,11 @@ Startup also opens the profile alias reader for the approved owner if that owner
 already has a profile. No model request or session write occurs. Turns still
 read the current aliases and verify the profile before admitting a message.
 
+Chat storage warm-up prepares the exact entry read and reads the session
+inventory. This loads the inventory reader before a first message arrives.
+First messages still read the current inventory to check for duplicate requests
+and apply chat limits.
+
 The installed runtime keeps one model-context reader and one prompt-state worker
 for up to 30 minutes between requests. Extra workers still retire after one minute. Each turn reads
 its current transcript under the existing authority checks. There are no

@@ -5506,6 +5506,7 @@ export function createProtectedHttp(options: {
     let attached = true;
     let completion!: Promise<ProtectedTurnCompletion>;
     let settled!: Promise<ProtectedTurnCompletion>;
+    const completedNativeCleanup: (() => void)[] = [];
     // The client shows "Writing" from the last reply text until done arrives.
     let lastDeltaAt: number | undefined;
     const timingEventId = randomUUID();
@@ -6389,6 +6390,9 @@ export function createProtectedHttp(options: {
                     markTiming: timing.mark,
                     noteNativeSessionOpened: timing.nativeSessionOpened,
                     markStep: timing.at,
+                    deferCompletedNativeCleanup: (cleanup) => {
+                      completedNativeCleanup.push(cleanup);
+                    },
                     noteTiming: timing.note,
                     noteGithubSearchStartupTimeout: timing.noteGithubSearchStartupTimeout,
                     noteBrowserPreparationFailure: (failure) => {
@@ -6901,6 +6905,9 @@ export function createProtectedHttp(options: {
             run.terminal = true;
             send(terminalEvent);
           } finally {
+            for (const cleanup of completedNativeCleanup.splice(0)) {
+              cleanup();
+            }
             closePrivatePersonalRead();
             if (firstJournalAdmission && !firstAdmissionSettled) {
               try {

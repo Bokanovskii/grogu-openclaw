@@ -2922,6 +2922,18 @@ export async function runNativeProtectedTurn(options: {
   let result: Awaited<ReturnType<NativeSession["send"]>> | undefined;
   let sendFailed = false;
   let openingFallback: Selection | undefined;
+  const retire = (session: NativeSession, complete: boolean) =>
+    retireNativeSession(session, complete, () => turn.markStep("nativeSessionClosed"));
+  const noteCleanupFailure = (error: unknown) => {
+    process.stderr.write(
+      `Protected native session cleanup could not be confirmed (${publicError(error).code}).\n`,
+    );
+  };
+  const deferCleanup = turn.deferCompletedNativeCleanup;
+  const deferCompletedRetirement = deferCleanup
+    ? (session: NativeSession) =>
+        deferCleanup(() => void retire(session, true).catch(noteCleanupFailure))
+    : undefined;
   try {
     if (selection.accountGrantId) {
       turn.checkDelegatedModel?.(
@@ -2948,6 +2960,7 @@ export async function runNativeProtectedTurn(options: {
       !cachedFallback && (fallback || turn.prepareNativeFallback)
         ? {
             continuationOnly: turn.nativeFallbackContinuationOnly,
+            deferCompletedRetirement,
             async prepare(failure) {
               if (
                 selection.provider === "sparky" &&
@@ -3174,17 +3187,12 @@ export async function runNativeProtectedTurn(options: {
         pluginOffered: travelLoaderOffered,
       }),
     );
-    const retirement = retireNativeSession(primary.session, result?.type === "complete", () =>
-      turn.markStep("nativeSessionClosed"),
-    );
-    if (sendFailed) {
-      await retirement.catch((error: unknown) => {
-        process.stderr.write(
-          `Protected native session cleanup could not be confirmed (${publicError(error).code}).\n`,
-        );
-      });
+    if (result?.type === "complete" && deferCompletedRetirement) {
+      deferCompletedRetirement(primary.session);
+    } else if (sendFailed) {
+      await retire(primary.session, false).catch(noteCleanupFailure);
     } else {
-      await retirement;
+      await retire(primary.session, result?.type === "complete");
     }
   }
   const reply = result;

@@ -143,6 +143,19 @@ It never records raw omission details or accepts an image without a valid asset.
 The detail distinguishes a final reply that disagrees with the sealed journal
 from `no_response`, where the SDK produced no final reply at all. Both use fixed
 messages rather than saving provider output or exception text.
+
+The guest can seal the final journal after Docker reports a clean exit and
+Linux confirms that no chat process remains in the workspace control group.
+A control group is a set of processes that Linux tracks together.
+If the guest cannot prove both conditions, it removes the container before
+sealing, as before. Older hosts still wait for cleanup before reading the seal.
+
+The host commits the sealed journal before sending `done`. It starts cleanup
+after sending `done` and does not wait for cleanup before admitting another
+Send. If the host disappears, the guest resumes cleanup at its idle timeout.
+Cleanup failures stay visible and the old workspace stays charged until
+retirement succeeds.
+
 Once the journal commits, Send uses the verified reply and checks the saved
 journal generation for the chat version. It does not read the full journal
 again to confirm the reply. A reconnect still reads the committed journal.

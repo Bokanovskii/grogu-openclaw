@@ -578,6 +578,9 @@ class Job:
         self.sdk_state = None
         self.journal = None
         self.journal_ready = threading.Event()
+        self.journal_final_ready = threading.Event()
+        self.journal_writer_sealed = False
+        self.journal_cleanup_requested = threading.Event()
         self.journal_close_requested = False
         self.first_journal_turn = None
         self.first_journal_message = None
@@ -619,6 +622,8 @@ class Job:
         if self.activate is not None:
             self.activate.set()
         self.journal_ready.set()
+        self.journal_final_ready.set()
+        self.journal_cleanup_requested.set()
         if self.network is not None:
             self.network.close()
 
@@ -640,7 +645,7 @@ class Job:
             return "workspace-retired"
         if self.cancel.is_set():
             return "job-cancelled"
-        if self.settled or self.state != "running":
+        if self.settled or self.journal_writer_sealed or self.state != "running":
             return "job-settled"
         if not self.engine.available:
             return "engine-unavailable"
@@ -651,6 +656,36 @@ class Job:
     def _require_current(self, workspace, identity):
         if self.current_refusal(workspace, identity) is not None:
             raise Refused("not-ready")
+
+    def _journal_writers_exited(self):
+        group = self.workspace.group
+        try:
+            if (group / "cgroup.procs").read_text().strip():
+                return False
+            for child in group.iterdir():
+                if child.is_dir() and child != self.workspace.staging_group:
+                    try:
+                        wait_empty(child, seconds=0)
+                    except FileNotFoundError:
+                        if child.exists():
+                            return False
+            return True
+        except (OSError, Refused):
+            return False
+
+    def _seal_journal_before_cleanup(self):
+        # Docker has reported a clean exit and this single-use job cannot restart.
+        # The trusted staging helper is not part of the untrusted writer tree.
+        if not self._journal_writers_exited():
+            return
+        with self.lock:
+            if self.cancel.is_set():
+                return
+        self.journal.seal()
+        with self.lock:
+            self.journal_writer_sealed = True
+        self.journal_final_ready.set()
+        self.journal_cleanup_requested.wait(timeout=IDLE_SECONDS)
 
     def _bind_browser_profile(self, workspace, identity):
         """Trusted staged member or fixed-proof caller; never a member-selected profile."""
@@ -761,6 +796,7 @@ class Job:
         process = None
         stderr_stream = None
         failed = False
+        container_exited = False
         create_attempted = False
         event_path = None
         event_fd = None
@@ -937,7 +973,8 @@ class Job:
                     state = json.loads(command(docker("inspect", "--format={{json .State}}",
                                                        self.name),
                                                synthetic_diagnostics=self.copilot_proof))
-                    if self.copilot_proof and (state.get("Status") != "exited" or state.get("Error") != ""):
+                    container_exited = state.get("Status") == "exited" and state.get("Error") == ""
+                    if self.copilot_proof and not container_exited:
                         raise Refused("execution-failed")
                     self.exit_code = state["ExitCode"]
         except TaskBudgetRefused as error:
@@ -993,6 +1030,16 @@ class Job:
                 self.network.close()
             cleanup_stage = "job-container"
             try:
+                keep_journal = (self.journal is not None and self.journal_close_requested
+                                and not failed and not self.cancel.is_set() and self.exit_code == 0)
+                if keep_journal and container_exited:
+                    try:
+                        self._seal_journal_before_cleanup()
+                    except (OSError, Refused) as error:
+                        logging.getLogger(__name__).error("Native journal did not seal: %s", error)
+                        keep_journal = False
+                        failed = True
+                self.journal_final_ready.set()
                 # Removal owns the complete container tree, including detached descendants.
                 if create_attempted:
                     command(docker("rm", "--force", self.name))
@@ -1029,9 +1076,9 @@ class Job:
                 with self.lock:
                     self._restore_task_budget()
                 cleanup_stage = "job-sdk-cache"
-                keep_journal = (self.journal is not None and self.journal_close_requested
-                                and not failed and not self.cancel.is_set() and self.exit_code == 0)
-                if keep_journal:
+                keep_journal = keep_journal and (
+                    self.journal_writer_sealed or not self.cancel.is_set())
+                if keep_journal and not self.journal_writer_sealed:
                     try:
                         self.journal.seal()
                     except (OSError, Refused) as error:
@@ -1073,6 +1120,7 @@ class Job:
                     self.state = "failed"
                     self.cleanup_failure = workspace_diagnostic(cleanup_stage, error)
             finally:
+                self.journal_final_ready.set()
                 if event_fd is not None:
                     os.close(event_fd)
 

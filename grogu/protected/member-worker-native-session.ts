@@ -244,6 +244,7 @@ type TurnResult =
   | { type: "retired"; turnId: string; callId: string; jobId: string; workspaceId: string };
 type Fallback = {
   continuationOnly?: true;
+  deferCompletedRetirement?(session: NativeSession): void;
   prepare(
     failure: RequestFailure,
   ): Promise<{ session: NativeSession; input: TurnInput } | undefined>;
@@ -993,11 +994,13 @@ export async function openMemberWorkerNativeSession(options: {
         ),
       );
   }
-  async function closeAndWait(current: Authority, signal: AbortSignal) {
+  async function requestClose(current: Authority, signal: AbortSignal) {
     const acknowledged = await exchange({ type: "close" }, current, signal, null);
     if (!acknowledged.admitted || acknowledged.frame) {
       throw unexpected();
     }
+  }
+  async function waitForClose(current: Authority, signal: AbortSignal) {
     for (;;) {
       await current.revalidate();
       signal.throwIfAborted();
@@ -1011,6 +1014,10 @@ export async function openMemberWorkerNativeSession(options: {
       }
       await pause(25, undefined, { signal });
     }
+  }
+  async function closeAndWait(current: Authority, signal: AbortSignal) {
+    await requestClose(current, signal);
+    return await waitForClose(current, signal);
   }
   let forkSessionId: string | undefined;
   async function readSealedJournal(current: Authority) {
@@ -1029,17 +1036,30 @@ export async function openMemberWorkerNativeSession(options: {
   }
   const sealJournal = !journal
     ? undefined
-    : async () => {
+    : async (beforeCleanup = false) => {
         const current = openingAuthority;
         if (!current || active || closing || sealing) {
           throw unexpected();
         }
         sealing = true;
         const lifetimeSignal = AbortSignal.any([current.signal, lifetime.signal]);
-        const status = await closeAndWait(
-          current,
-          AbortSignal.any([lifetimeSignal, AbortSignal.timeout(30_000)]),
-        );
+        const signal = AbortSignal.any([lifetimeSignal, AbortSignal.timeout(30_000)]);
+        await requestClose(current, signal);
+        if (beforeCleanup) {
+          try {
+            const sealed = await readSealedJournal(current);
+            await current.revalidate();
+            signal.throwIfAborted();
+            current.assertCurrent();
+            return sealed;
+          } catch (error) {
+            if (!(error instanceof MemberWorkerFailure && error.reason === "not-ready")) {
+              throw error;
+            }
+            // Older workers expose the final manifest only after resource cleanup.
+          }
+        }
+        const status = await waitForClose(current, signal);
         if (status.workspaceClosed || status.sdkCacheReceipt) {
           throw unexpected();
         }
@@ -1632,7 +1652,7 @@ export async function openMemberWorkerNativeSession(options: {
               }
               if (input.commitJournal && sealJournal) {
                 active = false;
-                const sealed = await sealJournal();
+                const sealed = await sealJournal(true);
                 await continuing?.authority.revalidate();
                 continuing?.authority.assertCurrent();
                 await input.commitJournal(
@@ -2017,7 +2037,11 @@ export async function openMemberWorkerNativeSession(options: {
           } catch (fallbackError) {
             return await retireAfterError(fallbackError, () => next.session.close());
           }
-          await next.session.close();
+          if (reply.type === "complete" && fullFallback.deferCompletedRetirement) {
+            fullFallback.deferCompletedRetirement(next.session);
+          } else {
+            await next.session.close();
+          }
           return reply;
         }
       } finally {

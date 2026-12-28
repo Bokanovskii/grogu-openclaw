@@ -20,7 +20,10 @@ import {
   memberWorkerControlLane,
   type MemberWorkerControlLane,
 } from "./member-worker-control.js";
-import { NativeSparePreparationFailure } from "./member-worker-native-session.js";
+import {
+  NativeSparePreparationFailure,
+  type NativeSession,
+} from "./member-worker-native-session.js";
 import { turnErrorIssue } from "./turn-diagnostics.js";
 
 function fixture(
@@ -4361,6 +4364,104 @@ async function checkNativeSparkyLateSummary(t: TestContext, staleFrame: boolean)
   }
 }
 
+test("the next native Send can finish while the previous sealed worker retires", async (t) => {
+  const { scope } = invocation();
+  const bootGeneration = randomUUID();
+  const sdkSessionId = randomUUID();
+  const leaseId = randomUUID();
+  const closeStarted = Promise.withResolvers<void>();
+  const releaseClose = Promise.withResolvers<void>();
+  const files = ["events.jsonl", "workspace.yaml"].map((name) => ({
+    name,
+    bytes: 1,
+    sha256: createHash("sha256").update("x").digest("hex"),
+  }));
+  let firstWorkspace: string | undefined;
+  let completed = 0;
+  const { broker, errors } = fixture(async (operation) => {
+    if (operation.op === "readiness.native") {
+      return { ready: true, bootGeneration, memoryAdmission: true, warmAdmission: true };
+    }
+    if (operation.op === "readiness.nativeJournal") {
+      return { ready: true, bootGeneration, journalRouting: true };
+    }
+    if (operation.op === "native.start") {
+      firstWorkspace ??= operation.workspaceId;
+      return { accepted: true };
+    }
+    if (operation.op === "native.exchange") {
+      const { frame } = operation;
+      return {
+        admitted: true,
+        frame:
+          frame?.type === "open"
+            ? { type: "ready", retainedState: true }
+            : frame?.type === "turn"
+              ? { type: "complete", turnId: frame.turnId, text: "Finished." }
+              : null,
+      };
+    }
+    if (operation.op === "native.journal.manifest") {
+      return { leaseId, sdkSessionId, files };
+    }
+    if (operation.op === "workspace.status") {
+      assert.fail("A final manifest already proves the journal writer has exited.");
+    }
+    if (operation.op === "workspace.close" && operation.workspaceId === firstWorkspace) {
+      closeStarted.resolve();
+      await releaseClose.promise;
+      return { error: "workspace-scratch-retained" };
+    }
+    return undefined;
+  });
+  t.after(() => broker.shutdown());
+  const send = async (authority: ScriptInvocation) => {
+    const model = "gpt-6-luna";
+    const session = await broker.openNativeCopilot(
+      authority,
+      {
+        type: "open",
+        sessionId: sdkSessionId,
+        model,
+        github: { kind: "member-oauth", token: "ghu_fixture" },
+        sparky: null,
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      async () => ({ sdkSessionId, leaseId }),
+    );
+    assert.deepEqual(
+      await session.send({
+        authority,
+        turn: { model, prompt: "Reply.", tools: [] },
+        onEvent() {},
+        onTool: async () => assert.fail("Unexpected tool call."),
+        async commitJournal({ manifest }) {
+          assert.equal(manifest.sdkSessionId, sdkSessionId);
+          completed++;
+        },
+      }),
+      { type: "complete", text: "Finished." },
+    );
+    return session;
+  };
+  const first = await send(scope);
+  const retiring = first.close();
+  try {
+    await closeStarted.promise;
+    const next = await send({ ...scope, runId: randomUUID() });
+    await next.close();
+    assert.equal(completed, 2);
+    assert.equal(errors.length, 0);
+  } finally {
+    releaseClose.resolve();
+    await retiring;
+  }
+  assert.ok(errors.some((error) => error instanceof Error));
+});
+
 test("native Sparky detects worker loss while its provider is quiet", async (t) => {
   const { scope } = invocation();
   const providerWaiting = Promise.withResolvers<void>();
@@ -5307,6 +5408,7 @@ test("native backpressure retries on an independently prepared fallback only bef
               )
             : await open(primaryModel);
         const observed: unknown[] = [];
+        let retireFallback: (() => Promise<void>) | undefined;
         const callbacks = {
           authority: scope,
           onEvent(event: { type: string }) {
@@ -5359,6 +5461,11 @@ test("native backpressure retries on an independently prepared fallback only bef
               };
             },
             onAttempt: (event) => observed.push(event),
+            ...(mode === "recover" && {
+              deferCompletedRetirement(session: NativeSession) {
+                retireFallback = () => session.close();
+              },
+            }),
           },
         );
         if (unclassified) {
@@ -5390,6 +5497,12 @@ test("native backpressure retries on an independently prepared fallback only bef
           );
         } else {
           assert.deepEqual(await result, { type: "complete", text: "Recovered." });
+          if (mode === "recover") {
+            assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 1);
+            assert.ok(retireFallback, "The successful fallback must defer its own retirement.");
+            await retireFallback();
+            assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 2);
+          }
           assert.deepEqual(observed, [
             {
               reason:

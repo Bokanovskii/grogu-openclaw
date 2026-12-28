@@ -351,6 +351,7 @@ import {
   isChatModelFallbackSettings,
 } from "./chat-model-fallback.js";
 import { pageChatMessages, parseChatPageQuery, type ChatPageRequest } from "./chat-pages.js";
+import { prewarmProtectedChatProjection } from "./chat-session-store.js";
 import {
   chatTitleFromFirstInput,
   createProtectedChats,
@@ -2987,6 +2988,7 @@ export function createProtectedHttp(options: {
     return work;
   };
   let warmingChatStorage: Promise<void> | undefined;
+  const warmChatProjection = () => track(prewarmProtectedChatProjection(options.stateDir));
   const warmChatStorage = (profileId: string, id: string, assertCurrent: () => void) => {
     warmingChatStorage ??= track(
       chats.prewarmEntryCreation(
@@ -15434,6 +15436,7 @@ export function createProtectedHttp(options: {
           ? (entry.protectedSdkJournal?.generation ?? null)
           : undefined;
         await Promise.all([
+          warmChatProjection(),
           warmChatStorage(
             profile.id,
             id ?? protectedConversationId(profile.id, "main"),
@@ -17817,6 +17820,7 @@ export function createProtectedHttp(options: {
   }
   return {
     seedDelegatedUsage,
+    warmChatProjection,
     recordWarmWorkspaceMissing(): void {
       if (shutdown.signal.aborted) {
         return;

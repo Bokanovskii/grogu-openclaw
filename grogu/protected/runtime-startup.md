@@ -39,12 +39,16 @@ their selected provider. It does not grant Gateway subagent binding or share a
 member's account credentials. Private turns keep their existing isolated path.
 The build uses the static catalog and does not wait for provider endpoints.
 If the shared generation is unavailable, turns prepare the selected model on demand.
-Warm-up overlaps chat recovery and loading the native turn dependencies. The
-runtime waits for all three before starting the scheduler or opening the
-listener. `protected.model-warmup-and-recovery` measures their combined wall time.
+Warm-up overlaps chat recovery, loading the native turn dependencies, and
+opening the chat session projection reader. The runtime waits for these tasks
+before it starts the scheduler or opens the listener.
+`protected.model-warmup-and-recovery` measures their combined wall time.
 Its breakdown reports overlapping durations, not a sum. Loading the native
 turn dependencies does not admit a chat turn, construct tools, or resolve a
 member's authority.
+The authenticated `/chat-warm` hint also opens the projection reader if it
+retired. The reader uses its usual 30-minute idle timeout. Warming it neither
+reads a member's chat nor extends the idle timeout of an already warm reader.
 The private runtime stdout logs `protected-startup` timings for each stage and a final
 `ready` mark. The totals start at process launch and include source loading. Model
 runtime publication also logs build counts and timings. These records contain fixed

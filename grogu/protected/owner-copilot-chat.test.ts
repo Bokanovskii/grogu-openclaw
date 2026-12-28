@@ -18,6 +18,11 @@ import type {
 } from "@openclaw/gateway-protocol/protected";
 import * as copilotApi from "../../extensions/github-copilot/api.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../../src/agents/prepared-model-runtime.js";
+import {
+  projectionLane,
+  rotateDatabaseWorkers,
+} from "../../src/config/sessions/session-transcript-worker-resources.js";
+import { isSessionHistoryWorkerCold } from "../../src/config/sessions/session-transcript-worker-runtime.js";
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
@@ -3481,6 +3486,7 @@ async function prepareNativeTurns(
       expireNextWarmAlternateAfterDispatch = true;
       await ok(await call("admin", "/me", { headers: ownerStorageHeaders }));
       await firstPreparedOpen.promise;
+      await rotateDatabaseWorkers(projectionLane);
       const missingChatId = randomUUID();
       for (const [chatId, status] of [
         ["not-a-chat-id", 400],
@@ -3496,6 +3502,7 @@ async function prepareNativeTurns(
           status,
         );
       }
+      assert.ok(isSessionHistoryWorkerCold(projectionLane), "Invalid hints must not prewarm.");
       const freshId = randomUUID();
       await ok(
         await call("admin", "/chat-warm", {
@@ -3505,6 +3512,7 @@ async function prepareNativeTurns(
         }),
         204,
       );
+      assert.ok(!isSessionHistoryWorkerCold(projectionLane), "An admitted hint must prewarm.");
       assert.deepEqual(
         warmFailures.map(({ reason, status, chatId }) => ({ reason, status, chatId })),
         [

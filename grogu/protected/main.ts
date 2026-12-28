@@ -595,7 +595,7 @@ async function startProtectedRuntimeWithEntries({
   });
   startupTrace.mark("protected.runtime-composition");
   stateOwner.assertCurrent();
-  const [warmupMs, recoveryMs, nativeDependenciesMs] = await Promise.all([
+  const [warmupMs, recoveryMs, nativeDependenciesMs, chatProjectionMs] = await Promise.all([
     (async () => {
       const started = performance.now();
       await sharedTurnRuntime.warm("protected").catch((error: unknown) => {
@@ -629,12 +629,18 @@ async function startProtectedRuntimeWithEntries({
       });
       return performance.now() - started;
     })(),
+    (async () => {
+      const started = performance.now();
+      await app.warmChatProjection();
+      return performance.now() - started;
+    })(),
   ]);
   startupTrace.mark("protected.model-warmup-and-recovery");
   startupTrace.detail("protected.model-warmup-and-recovery-breakdown", [
     ["warmupMs", warmupMs],
     ["recoveryMs", recoveryMs],
     ["nativeDependenciesMs", nativeDependenciesMs],
+    ["chatProjectionMs", chatProjectionMs],
   ]);
   const scheduler = startPhaseBreakdown();
   const schedulerStartedAt = performance.now();

@@ -1,5 +1,7 @@
 import path from "node:path";
 import { sessionCreatorProfileId } from "../../src/config/sessions/session-entry-provenance.js";
+import { projectionLane } from "../../src/config/sessions/session-transcript-worker-resources.js";
+import { prewarmSessionHistoryWorker } from "../../src/config/sessions/session-transcript-worker-runtime.js";
 import type { inspectTransientSessionEntries } from "../../src/config/sessions/session-transient-recovery.js";
 import { PROTECTED_STORAGE_KEY_FILE_ENV } from "../../src/storage/sqlite-encryption.js";
 
@@ -39,4 +41,12 @@ export function protectedChatSessionStore(stateDir: string) {
     prefix,
     ownsTransient,
   };
+}
+
+export function prewarmProtectedChatProjection(stateDir: string): Promise<void> {
+  const { store } = protectedChatSessionStore(stateDir);
+  return prewarmSessionHistoryWorker(
+    { agentId: store.agentId, path: store.storePath, env: store.env },
+    projectionLane,
+  );
 }

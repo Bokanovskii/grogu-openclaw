@@ -1,3 +1,5 @@
+import { plainReplyOptions } from "./reply-options.js";
+
 // Policy for "Send to main chat": how chosen side-chat replies become one parent message.
 // The route schema owns the reply count and note length; this module owns the text size.
 export const sideReturnTextLimit = 12_000;
@@ -23,7 +25,7 @@ export function composeSideReturnText(
   widgetTitles: readonly string[],
 ) {
   const copied = replies
-    .map((reply) => reply.trim())
+    .map((reply) => plainReplyOptions(reply).trim())
     .filter(Boolean)
     .join("\n\n");
   const body =

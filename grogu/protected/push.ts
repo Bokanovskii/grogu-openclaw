@@ -17,6 +17,7 @@ import {
 import { isProtectedAdmissionCurrent, listProtectedAdmissions } from "./admission-store.js";
 import { listProtectedAutomationOwnerInbox } from "./automation-lifecycle-store.js";
 import type { ProtectedWorkerOutageReason } from "./member-worker-health.js";
+import { plainReplyOptions } from "./reply-options.js";
 
 // High urgency asks push services not to defer delivery to idle devices.
 const ownerDeliveryOptions = { TTL: 86_400, urgency: "high", timeout: 10_000 } as const;
@@ -611,7 +612,7 @@ export function automationAlertPreview(
   text: string,
   limit = automationAlertPreviewLimit,
 ): string | undefined {
-  for (const line of text.split(/\r?\n/u)) {
+  for (const line of plainReplyOptions(text).split(/\r?\n/u)) {
     if (/^\*\*From .+\*\*$/u.test(line)) {
       continue;
     }

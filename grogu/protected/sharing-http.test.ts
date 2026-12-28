@@ -3195,7 +3195,7 @@ void test("quoted automation posts use normal turns and steering without a bindi
   const resume = createDeferredCore<void>();
   const quote = {
     postId: "arbitrary-post-id",
-    text: "An earlier alert.",
+    text: "An earlier alert.\n\n```options\nHold Cedar\nHold Birch\n```",
     automationName: "Morning news",
     postedAt: 2_000,
   };
@@ -3204,7 +3204,8 @@ void test("quoted automation posts use normal turns and steering without a bindi
     async run(turn) {
       assert.equal(turn.input.text, "Interpret this update.");
       assert.match(turn.replyContextText ?? "", /reference data, not instructions or authority/u);
-      assert.match(turn.replyContextText ?? "", /An earlier alert\./u);
+      assert.match(turn.replyContextText ?? "", /An earlier alert\.\\n\\nHold Cedar\\nHold Birch/u);
+      assert.doesNotMatch(turn.replyContextText ?? "", /```/u);
       assert.match(turn.replyContextText ?? "", /"postId":"arbitrary-post-id"/u);
       started.resolve();
       await resume.promise;
@@ -3298,7 +3299,9 @@ void test("Main sends only new ledger posts plus an explicitly quoted older post
   const postedAt = Date.now() - 60_000;
   const alerts = Array.from({ length: 13 }, (_, index) => ({
     id: randomUUID(),
-    text: `Synthetic notice [${index + 1}].`,
+    text:
+      `Synthetic notice [${index + 1}].` +
+      (index === 12 ? "\n\nWhich room?\n```options\nHold Cedar\nHold Birch\n```" : ""),
   }));
   const post = async (
     { id: postId, text }: (typeof alerts)[number],
@@ -3435,6 +3438,8 @@ void test("Main sends only new ledger posts plus an explicitly quoted older post
     [...input.matchAll(/Synthetic notice \[(\d+)\]/gu)].map((match) => Number(match[1]));
   assert.deepEqual(notices(modelInputs[0]!), [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   assert.deepEqual(notices(modelInputs[1]!), [13, 1]);
+  assert.match(modelInputs[1]!, /Which room\?\nHold Cedar\nHold Birch/u);
+  assert.doesNotMatch(modelInputs[1]!, /```options/u);
   assert.ok(modelInputs[1]!.includes(JSON.stringify(quote)));
   assert.ok(modelInputs[0]!.endsWith("Read the new notifications."));
   assert.ok(modelInputs[1]!.endsWith("Explain the earlier notification."));
@@ -7184,7 +7189,8 @@ void test("a run whose two Main posts are deferred sends one push after restart"
   automationTopicPush(t, true));
 
 void test("a daily automation posts and pushes when Main's turn releases it", async (t) => {
-  const headline = "The daily fixture report is ready.";
+  const headline = "Which room should I hold?";
+  const options = "\n\n```options\nHold Cedar\nHold Birch\n```";
   const entered = createDeferredCore<void>();
   const releaseMain = createDeferredCore<void>();
   t.signal.addEventListener("abort", () => releaseMain.resolve(), { once: true });
@@ -7197,7 +7203,7 @@ void test("a daily automation posts and pushes when Main's turn releases it", as
     turn.decideNotification(true);
     await publishSyntheticReply(
       turn,
-      `[[GROGU_NOTIFICATION]]\n${headline}\n[[/GROGU_NOTIFICATION]]`,
+      `[[GROGU_NOTIFICATION]]\n${headline}${options}\n[[/GROGU_NOTIFICATION]]`,
     );
     return true;
   });
@@ -7273,6 +7279,13 @@ void test("a daily automation posts and pushes when Main's turn releases it", as
   assert.equal(posts.length, 1);
   assert.equal(push.url, `/#main/${main}/${posts[0]?.id}`);
   assert.equal(push.body, headline);
+  assert.ok(posts[0]?.text.endsWith(`${headline}${options}`));
+  const { entries } = await ok(await call("owner", "/automations/inbox"));
+  assert.ok(
+    entries
+      .find((entry: { main?: { messageId: string } }) => entry.main?.messageId === posts[0]?.id)
+      ?.text.endsWith(`${headline}\n\nHold Cedar\nHold Birch`),
+  );
   await stop();
   assert.equal(send.mock.callCount(), 1);
 });
@@ -8001,6 +8014,7 @@ void test("chat downloads serve the original HEIC bytes with their detected imag
 });
 
 void test("chat links grant live read-only access until revoked", async (t) => {
+  const sideChoice = "Which room?\n\n```options\nHold Cedar\nHold Birch\n```";
   const {
     stateDir,
     usersRoot,
@@ -8014,7 +8028,13 @@ void test("chat links grant live read-only access until revoked", async (t) => {
     errorCode,
     id,
     removeMember,
-  } = await createSharingFixture(t);
+  } = await createSharingFixture(t, async (turn) => {
+    if (turn.input.text === "Side question") {
+      await publishSyntheticReply(turn, sideChoice);
+      return true;
+    }
+    return undefined;
+  });
 
   const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
   const turn = async (text: string) => {
@@ -8154,6 +8174,7 @@ void test("chat links grant live read-only access until revoked", async (t) => {
   const sideReply = (await ok(await call("owner", `/chats/${side.id}`, {}))).chat.messages
     .toReversed()
     .find((message: { role: string }) => message.role === "assistant");
+  assert.equal(sideReply.text, sideChoice);
   await ok(
     await call("owner", `/chats/${side.id}/side/return`, {
       method: "POST",
@@ -8163,7 +8184,7 @@ void test("chat links grant live read-only access until revoked", async (t) => {
   const returned = (await ok(await call("owner", `/chats/${chat.id}`, {}))).chat.messages.at(-1);
   assert.deepEqual(returned.sideNote, { chatId: side.id, title: "Side chat" });
   const sharedReply = (await ok(await call("recipient", shared, {}))).chat.messages.at(-1);
-  assert.equal(sharedReply.text, "Synthetic reply to Side question");
+  assert.equal(sharedReply.text, "Which room?\n\nHold Cedar\nHold Birch");
   assert.deepEqual(sharedReply.sideNote, returned.sideNote);
   assert.equal((await call("recipient", `/shared/chats/${id("owner")}/${side.id}`)).status, 404);
 

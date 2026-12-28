@@ -924,16 +924,20 @@ function nativeGithubCredentialToken(github) {
     : undefined;
 }
 
-function createToolResultBudget() {
+export function createToolResultBudget() {
   const shortReceiptBytes = 1024;
-  const defaultBatchBytes = 24 * 1024;
-  const maximumBatchBytes = 48 * 1024;
-  const omission = "[Tool output shortened. Request a smaller read. Do not repeat writes.]";
-  const suffix = `\n\n${omission}`;
+  const replyReserveTokens = 4096;
   const actors = new Map();
   return {
     observe({ type, data, checkpoint, agentId }) {
-      if (checkpoint || (type !== "session.usage_info" && type !== "assistant.message")) {
+      if (checkpoint) {
+        return;
+      }
+      if (type === "tool.execution_complete") {
+        actors.get(agentId)?.batch?.delete(data.toolCallId);
+        return;
+      }
+      if (type !== "session.usage_info" && type !== "assistant.message") {
         return;
       }
       if (type === "assistant.message" && !data.toolRequests?.length) {
@@ -941,41 +945,57 @@ function createToolResultBudget() {
       }
       let actor = actors.get(agentId);
       if (!actor) {
-        actor = { batchBytes: defaultBatchBytes };
+        actor = {};
         actors.set(agentId, actor);
       }
       if (type === "session.usage_info") {
-        const remaining = data.tokenLimit - data.currentTokens;
-        if (Number.isFinite(remaining)) {
-          actor.batchBytes = Math.min(maximumBatchBytes, Math.max(0, Math.floor(remaining / 2)));
-        }
+        // The pinned SDK blocks at 95% of its prompt allowance by default.
+        actor.batchBytes =
+          Number.isFinite(data.tokenLimit) &&
+          data.tokenLimit > 0 &&
+          Number.isFinite(data.currentTokens) &&
+          data.currentTokens >= 0
+            ? Math.max(
+                0,
+                Math.floor(data.tokenLimit * 0.95 - data.currentTokens - replyReserveTokens),
+              ) * 3
+            : undefined;
       } else {
         actor.batch = new Set(data.toolRequests.map(({ toolCallId }) => toolCallId));
-        actor.resultBytes = Math.floor(actor.batchBytes / actor.batch.size);
+        actor.remaining = actor.batchBytes;
       }
     },
     limit({ agentId, toolCallId, toolResult }) {
       const { textResultForLlm } = toolResult;
       const actor = actors.get(agentId);
-      const limit = actor?.batch?.has(toolCallId) ? actor.resultBytes : shortReceiptBytes;
-      if (
-        typeof textResultForLlm !== "string" ||
-        Buffer.byteLength(textResultForLlm) <= Math.max(shortReceiptBytes, limit)
-      ) {
+      if (!actor?.batch?.has(toolCallId) || actor.remaining === undefined) {
         return;
       }
-      let end = limit - Buffer.byteLength(suffix);
-      if (end <= 0) {
-        return { ...toolResult, textResultForLlm: omission };
+      const limit = Math.floor(actor.remaining / actor.batch.size);
+      actor.batch.delete(toolCallId);
+      if (typeof textResultForLlm !== "string") {
+        return;
       }
+      const size = Buffer.byteLength(textResultForLlm);
+      if (size <= Math.max(shortReceiptBytes, limit)) {
+        actor.remaining = Math.max(0, actor.remaining - size);
+        return;
+      }
+      const notice = (omitted) =>
+        `[Tool output shortened: ${omitted} bytes omitted. Request a smaller read. Do not repeat writes.]`;
       const bytes = Buffer.from(textResultForLlm);
+      let end = Math.max(0, limit - Buffer.byteLength(`\n\n${notice(size)}`));
       // Do not split a UTF-8 character at the end of the preview.
       while ((bytes[end] & 0xc0) === 0x80) {
         end--;
       }
+      const text = end
+        ? `${bytes.toString("utf8", 0, end)}\n\n${notice(size - end)}`
+        : notice(size);
+      actor.remaining = Math.max(0, actor.remaining - Buffer.byteLength(text));
       return {
         ...toolResult,
-        textResultForLlm: bytes.toString("utf8", 0, end) + suffix,
+        textResultForLlm: text,
       };
     },
   };

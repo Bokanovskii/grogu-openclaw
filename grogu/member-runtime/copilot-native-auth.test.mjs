@@ -2623,6 +2623,37 @@ test("Copilot warms the inference catalog for new and reopened chats without req
   assert.equal(requests.length, 3);
 });
 
+test("the tool allowance leaves room for large reads until context is nearly full", async () => {
+  const { createToolResultBudget } = await import("./copilot-turn.mjs");
+  function apply(currentTokens, inputs) {
+    const budget = createToolResultBudget();
+    budget.observe({ type: "session.usage_info", data: { currentTokens, tokenLimit: 200_000 } });
+    budget.observe({
+      type: "assistant.message",
+      data: { toolRequests: inputs.map((_, toolCallId) => ({ toolCallId })) },
+    });
+    return inputs.map((textResultForLlm, toolCallId) => {
+      const toolResult = { textResultForLlm };
+      return budget.limit({ toolCallId, toolResult })?.textResultForLlm ?? textResultForLlm;
+    });
+  }
+  const snapshot = "S".repeat(82_551);
+  const fetches = Array(5).fill("F".repeat(17_000));
+  assert.deepEqual(apply(110_000, [snapshot]), [snapshot]);
+  assert.deepEqual(apply(110_000, fetches), fetches);
+  assert.deepEqual(apply(undefined, [snapshot, ...fetches]), [snapshot, ...fetches]);
+
+  const read = "R".repeat(20_000);
+  const receipt = "Saved the update.";
+  const results = apply(158_000, [receipt, ...Array(24).fill(read)]);
+  assert.equal(results[0], receipt);
+  const bytes = results.reduce((sum, text) => sum + Buffer.byteLength(text), 0);
+  assert.ok(bytes <= (190_000 - 158_000 - 4096) * 3);
+  assert.ok(results[1].length > ((190_000 - 158_000 - 4096) * 3) / results.length);
+  const preview = results[1].split("\n\n")[0];
+  assert.match(results[1], new RegExp(`${read.length - preview.length} bytes omitted`));
+});
+
 test("the model receives a shared allowance for a parallel batch of host and MCP results", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "native-tool-batch-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -2772,7 +2803,7 @@ test("the model receives a shared allowance for a parallel batch of host and MCP
       assert.doesNotMatch(text, /\uFFFD/u);
     }
     const bytes = [...outputs.values()].reduce((sum, text) => sum + Buffer.byteLength(text), 0);
-    assert.ok(bytes <= 8 * 1024, `the model received ${bytes} bytes`);
+    assert.ok(bytes < 24_000 * 3, `the model received ${bytes} bytes`);
   } finally {
     await session.close();
   }

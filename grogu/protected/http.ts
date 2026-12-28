@@ -365,6 +365,7 @@ import {
   mainJournalPost,
   protectedConversationId,
   tracksProtectedChatAdmission,
+  type CommittedSdkReply,
   type ProtectedChatAuthority,
 } from "./chats.js";
 import { publishProtectedChatPost, retireProtectedChatPosts } from "./conversation-post-store.js";
@@ -5971,6 +5972,7 @@ export function createProtectedHttp(options: {
                 message.sideNote ? [] : (message.widgets ?? []),
               ),
             );
+            let committedReply: CommittedSdkReply | undefined;
             await files(
               async (owned) => {
                 let nativeChatWorkspace = firstNativeChatWorkspace;
@@ -6138,6 +6140,9 @@ export function createProtectedHttp(options: {
                           chatId: id,
                           expectedGeneration: resumedFirstGeneration ?? journalGeneration,
                           automationProposals,
+                          onReplyCommitted(reply) {
+                            committedReply = reply;
+                          },
                           ...(resumedFirstGeneration
                             ? { resumeFirstRequestId: input.requestId ?? run.id }
                             : firstJournalAdmission && { firstEntry: sessionEntry }),
@@ -6577,47 +6582,26 @@ export function createProtectedHttp(options: {
             );
             phase = "persistence";
             storage?.assertResult();
-            const saved = await chats.readWithUsage(runAuthority, id);
-            const { chat, usage } = saved;
-            timing.at("resultRead");
-            await checkRun();
-            if (!context.first && !context.automationId && sessionEntry.protectedTitlePending) {
-              const firstUserMessage = chat.messages.find((message) => message.role === "user");
-              if (firstUserMessage) {
-                await chats.nameFromFirstInput(runAuthority, sessionEntry, firstUserMessage.text);
-              }
-            }
-            const newMessages = chat.messages.slice(before.messages.length);
-            const savedProposals = newMessages.flatMap(({ automationProposal }) =>
-              automationProposal ? [automationProposal] : [],
-            );
-            messageCount = newMessages.length - savedProposals.length;
-            const latestMessage = newMessages.findLast(
-              ({ automationProposal }) => !automationProposal,
-            );
-            responseId =
-              latestMessage?.role === "assistant" && latestMessage.status === "complete"
-                ? latestMessage.id
-                : null;
-            if (responseId === null) {
+            if (!committedReply) {
               producedFiles = [];
-            }
-            if (
-              !newMessages.some(
-                (message) => message.role === "user" && message.text === input.text,
-              ) ||
-              latestMessage?.role !== "assistant" ||
-              latestMessage.status !== "complete" ||
-              savedProposals.length !== automationProposals.length
-            ) {
               throw new ProtectedError(
                 500,
                 "save_failed",
                 "The reply could not be confirmed as saved.",
               );
             }
+            const { generation, usage, proposals, userCreatedAt, createdAt } = committedReply;
+            const chatVersion = await chats.readCommittedReplyVersion(runAuthority, id, generation);
+            timing.at("resultRead");
+            await checkRun();
+            if (!context.first && !context.automationId && sessionEntry.protectedTitlePending) {
+              const first = before.messages.find((message) => message.role === "user");
+              await chats.nameFromFirstInput(runAuthority, sessionEntry, first?.text ?? input.text);
+            }
+            responseId = committedReply.responseId;
+            messageCount = 2;
             const usageProvider = answeringModel?.provider ?? input.provider;
-            for (const receipt of savedProposals) {
+            for (const receipt of proposals) {
               send({ type: "automation-proposal", receipt });
             }
             const usageModel = answeringModel?.id ?? input.model;
@@ -6646,18 +6630,14 @@ export function createProtectedHttp(options: {
             run.terminal = true;
             // The reply is committed. Close Stop before saving the outcome that done exposes.
             await saveLatestOutcome();
-            const generation = saved.entry.protectedSdkJournal?.generation;
-            if (generation && !saved.entry.protectedAutomationRunId) {
+            if (!sessionEntry.protectedAutomationRunId) {
               context.onCommittedSdkJournal?.(generation);
             }
-            const userCreatedAt = newMessages.findLast(
-              (message) => message.role === "user",
-            )?.createdAt;
             send({
               type: "done",
-              chatVersion: chat.version,
+              chatVersion,
               ...(userCreatedAt !== undefined && { userCreatedAt }),
-              ...(latestMessage?.createdAt !== undefined && { createdAt: latestMessage.createdAt }),
+              ...(createdAt !== undefined && { createdAt }),
               ...(diagnostics && { diagnostics }),
               ...(modelFallback && { modelFallback }),
               ...(answeringModel

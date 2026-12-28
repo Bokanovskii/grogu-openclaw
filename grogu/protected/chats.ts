@@ -387,6 +387,15 @@ function sdkJournalReplyUsage(journal: StoredSdkJournal, retainedIds?: ReadonlyS
   );
 }
 
+export type CommittedSdkReply = {
+  generation: string;
+  responseId: string;
+  userCreatedAt: number | undefined;
+  createdAt: number | undefined;
+  proposals: readonly ProtectedAutomationProposal[];
+  usage: ReturnType<typeof sdkJournalReplyUsage>;
+};
+
 function summarizeChat(entry: SessionEntry, selectedAgentId: string): ProtectedChatSummary {
   const side = sideOf(entry);
   const conversation = conversationOf(entry);
@@ -1474,6 +1483,17 @@ export function createProtectedChats(options: {
     read: async (authority: ProtectedChatAuthority, id: string) =>
       (await readWithUsage(authority, id)).chat,
     readWithUsage: (authority: ProtectedChatAuthority, id: string) => readWithUsage(authority, id),
+    async readCommittedReplyVersion(
+      authority: ProtectedChatAuthority,
+      id: string,
+      generation: string,
+    ) {
+      const entry = await readEntry(authority, id);
+      if (entry.protectedSdkJournal?.generation !== generation) {
+        throw new ProtectedError(409, "chat_conflict", "The saved reply's chat changed.");
+      }
+      return String(entry.updatedAt);
+    },
     async readCommittedToolTranscript(
       authority: ProtectedChatAuthority,
       sessionKey: string,
@@ -1598,6 +1618,7 @@ export function createProtectedChats(options: {
       chatId: string;
       expectedGeneration: string | null;
       automationProposals?: readonly ProtectedAutomationProposal[];
+      onReplyCommitted?(reply: CommittedSdkReply): void;
       resumeFirstRequestId?: string;
       firstEntry?: SessionEntry;
       worker: SdkJournalWorkerFence;
@@ -1833,6 +1854,7 @@ export function createProtectedChats(options: {
               expected.mark?.("journalCheckpointRead");
             }
             let replyRepeatEvidence: SdkJournalProjection["replyRepeatEvidence"];
+            let reply: Omit<CommittedSdkReply, "generation"> | undefined;
             const verify: NonNullable<
               Parameters<typeof publishSdkJournalSnapshot>[0]["verify"]
             > = async (records) => {
@@ -1909,6 +1931,13 @@ export function createProtectedChats(options: {
               await expected.continuation?.authority.revalidate();
               expected.mark?.("journalVerified");
               replyRepeatEvidence = projected.replyRepeatEvidence;
+              reply = {
+                responseId: assistant.id,
+                userCreatedAt: user.createdAt,
+                createdAt: assistant.createdAt,
+                proposals: [...(input.automationProposals ?? [])],
+                usage: expected.replyUsage ?? undefined,
+              };
               const receivedPostSequence = hasAdmittedFirstMessage
                 ? (previous?.importedIdentities ?? []).find(([key]) => key === nativeUser)?.[1]
                     .mainPostSequence
@@ -1973,6 +2002,9 @@ export function createProtectedChats(options: {
             );
             if (replyRepeatEvidence) {
               expected.noteReplyRepeat?.(replyRepeatEvidence);
+            }
+            if (reply) {
+              input.onReplyCommitted?.({ ...reply, generation: committed.generation });
             }
             return committed;
           } finally {

@@ -280,6 +280,18 @@ test("chat search ranks visible matches and only refreshes changed journals", as
   assert.deepEqual((await run([edited, weak], "flights")).hits, []);
   assert.deepEqual(reads, ["weak"], "deletion removes the indexed revision, not just its excerpt");
   assert.deepEqual((await run([edited], "unlisted")).hits, []);
+  const choice = candidate("choice");
+  journals.set(choice.sessionId, [
+    {
+      ...message("choice", "Which room?\n\n```options\nHold Cedar\nHold Birch\n```"),
+      role: "assistant",
+    },
+  ]);
+  assert.equal(
+    (await run([choice], "cedar")).hits[0]?.snippet,
+    "Which room?\n\nHold Cedar\nHold Birch",
+  );
+  assert.deepEqual((await run([choice], "options")).hits, []);
   await search.clear("member", assertCurrent);
   assert.deepEqual(await readdir(memberDirectory), []);
 });

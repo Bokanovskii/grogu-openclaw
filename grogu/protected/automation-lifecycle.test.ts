@@ -4580,6 +4580,10 @@ void test("alert push previews show the plain headline of the Main alert", async
     "Train 42 is delayed.",
   );
   assert.equal(automationAlertPreview("✅ Result ready."), undefined);
+  assert.equal(
+    automationAlertPreview("Result ready.\r\n```options\r\nHold Cedar\r\nHold Birch\r\n```"),
+    "Hold Cedar",
+  );
 });
 
 void test("follower results require a current grant and an isolated finished run", async (t) => {

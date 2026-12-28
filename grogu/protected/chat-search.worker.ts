@@ -7,6 +7,7 @@ import { requireNodeSqlite } from "../../src/infra/node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../../src/infra/sqlite-transaction.js";
 import { serveWorkerTasks, type WorkerTaskChannel } from "../../src/infra/worker-task-server.js";
 import type { ChatSearchResult, ChatSearchTask } from "./chat-search.js";
+import { plainReplyOptions } from "./reply-options.js";
 
 const indexes = new Map<string, DatabaseSync>();
 const dirty = new WeakSet<DatabaseSync>();
@@ -93,8 +94,8 @@ serveWorkerTasks<ChatSearchResult>(async (input, channel) => {
     }
     try {
       const insert = excerpts.prepare("INSERT INTO snippets VALUES (?, ?)");
-      for (const { id, text } of task.messages) {
-        insert.run(id, text);
+      for (const { id, role, text } of task.messages) {
+        insert.run(id, role === "assistant" ? plainReplyOptions(text) : text);
       }
       const rows = excerpts
         .prepare(

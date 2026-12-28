@@ -1,4 +1,5 @@
 import { wrapExternalContent } from "../../src/security/external-content.js";
+import { plainReplyOptions } from "./reply-options.js";
 
 export const automationNoticeOpen = "[[GROGU_NOTIFICATION]]";
 export const automationNoticeClose = "[[/GROGU_NOTIFICATION]]";
@@ -52,7 +53,10 @@ export function renderConversationPostContext(
   return posts.length
     ? `Recent posts to this chat for reference:\n${wrapExternalContent(
         posts
-          .map(({ from, text }) => (from === undefined ? text : `From ${from}:\n${text}`))
+          .map(
+            ({ from, text }) =>
+              `${from === undefined ? "" : `From ${from}:\n`}${plainReplyOptions(text)}`,
+          )
           .join("\n\n"),
         { source: "api" },
       )}`

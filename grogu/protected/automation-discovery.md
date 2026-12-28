@@ -283,6 +283,10 @@ same target from projection until the native send settles, even if delivery
 fails. It still rechecks membership and inbox access before sending. Closing
 admission rejects new copies without blocking another member's Main.
 
+Saved messages keep the `options` code fence for clickable replies. Short
+text copies, such as inbox previews and quotes, keep the answer lines without
+the fence.
+
 Create-and-start holds exact Main admission from the intent read through the
 native automation save, activation, and Main receipt.
 Send accepts `replyTo` with `postId`, up to

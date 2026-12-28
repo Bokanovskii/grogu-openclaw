@@ -1,6 +1,5 @@
 import type { Generated } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Type, type Static, type TObject, type TSchema } from "typebox";
-import { Guard } from "typebox/guard";
 import { Check, Errors } from "typebox/value";
 import type { HostResultPost } from "./member-publication.schema.ts";
 import { id, nonblank, object, revision, session, timestamp } from "./schema-fields.ts";
@@ -37,6 +36,8 @@ const sessionRefs = Type.Array(sessionRef, { maxItems: 64 });
 const notesLimit = 2_000;
 export const researchBatchLimit = 20;
 export const researchTopicPageBytes = 22_000;
+const memberBriefWriteBytes = 3_072;
+const memberFindingWriteBytes = 1_200;
 const observationTarget = 1_000;
 // Accept modest overshoots of the target: rejecting a 1,07x-character check costs a full model round.
 const observationLimit = 2_000;
@@ -335,7 +336,7 @@ const memberChecks = Type.Array(
     observation: Type.Optional(
       Type.String({
         ...observation,
-        description: `${observationDescription} Aim for ${observationTarget} characters; maximum ${observationLimit}.`,
+        description: `${observationDescription} Maximum ${memberFindingWriteBytes} UTF-8 bytes.`,
       }),
     ),
     newInformation: newInformationField,
@@ -427,6 +428,8 @@ const researchCheckRefusals = {
   duplicateCheck:
     "Invalid research_topics record_check arguments. Each topic id may appear once in updates.",
   briefTooLarge: "Research brief exceeds 65536 UTF-8 bytes. Reconcile it before saving.",
+  memberBriefTooLarge: `Shorten brief to ${memberBriefWriteBytes} UTF-8 bytes or less. Keep the current state and how to check.`,
+  memberObservationTooLarge: `Shorten observation to ${memberFindingWriteBytes} UTF-8 bytes or less. Keep one finding, its strongest evidence, and the next step.`,
   notesTooLong:
     "Research notes must be at most 2,000 characters. Move details and history to brief.",
   revision: "Research ledger revision changed. Reread and reconcile before editing.",
@@ -464,6 +467,18 @@ export class ResearchCheckRefusal extends Error {
   constructor(reason: keyof typeof researchCheckRefusals, message = researchCheckRefusals[reason]) {
     super(message);
     this.code = `research-check:${reason}`;
+  }
+}
+
+export function requireMemberResearchWriteSize(fields: { brief?: string; observation?: string }) {
+  if (fields.brief !== undefined && Buffer.byteLength(fields.brief) > memberBriefWriteBytes) {
+    throw new ResearchCheckRefusal("memberBriefTooLarge");
+  }
+  if (
+    fields.observation !== undefined &&
+    Buffer.byteLength(fields.observation.trim()) > memberFindingWriteBytes
+  ) {
+    throw new ResearchCheckRefusal("memberObservationTooLarge");
   }
 }
 
@@ -1010,6 +1025,7 @@ export function describeInvalidRequest(
   const join = (...parts: string[]) => parts.filter(Boolean).join(".");
   const isObservation = (field: string) =>
     field === "observation" || field.endsWith(".observation");
+  const isBrief = (field: string) => field === "brief" || field.endsWith(".brief");
   const addUnknown = (where: string, names: string[]) => {
     const visible =
       audience === "request"
@@ -1045,9 +1061,9 @@ export function describeInvalidRequest(
         const message =
           audience === "member-reply" &&
           error.keyword === "maxLength" &&
-          isObservation(at) &&
+          (isObservation(at) || isBrief(at)) &&
           typeof fieldValue === "string"
-            ? `was ${Guard.CodePointCount(fieldValue)} characters; shorten it to at most ${error.params.limit} characters and retry`
+            ? `was ${Buffer.byteLength(fieldValue)} UTF-8 bytes; shorten it to at most ${isObservation(at) ? memberFindingWriteBytes : memberBriefWriteBytes} UTF-8 bytes and retry`
             : error.message;
         invalid.set(at, [...(invalid.get(at) ?? []), message]);
       }
@@ -1120,7 +1136,11 @@ export function describeInvalidRequest(
     parts.push(`Invalid: ${problems.join("; ")}.`);
   }
   if ([...invalid.keys()].some(isObservation)) {
-    parts.push(observationGuidance);
+    parts.push(
+      audience === "member-reply"
+        ? `Use one nonblank observation of at most ${memberFindingWriteBytes} UTF-8 bytes, or omit it.`
+        : observationGuidance,
+    );
     if (action === "record_check") {
       parts.push(checkObservationGuidance);
     }
@@ -1134,9 +1154,9 @@ export function describeInvalidRequest(
   return parts.join(" ");
 }
 
-export function parseResearchRequestShape(value: unknown) {
+export function parseResearchRequestShape(value: unknown, member = false) {
   if (!Check(requestSchema, value)) {
-    throw new Error(describeInvalidRequest(value));
+    throw new Error(describeInvalidRequest(value, member ? "member-reply" : "request"));
   }
   return value;
 }
@@ -1150,8 +1170,8 @@ export function requireUniqueResearchUpdates(
   }
 }
 
-export function parseRequest(input: unknown): Request {
-  const value = parseResearchRequestShape(input);
+export function parseRequest(input: unknown, member = false): Request {
+  const value = parseResearchRequestShape(input, member);
   if (value.action === "lookup") {
     if ("id" in value) {
       if (
@@ -1188,7 +1208,7 @@ export function parseRequest(input: unknown): Request {
           : [];
   for (const [field, { brief, notes }] of fields) {
     if (brief !== undefined && Buffer.byteLength(brief, "utf8") > 65_536) {
-      throw new ResearchCheckRefusal("briefTooLarge");
+      throw new ResearchCheckRefusal(member ? "memberBriefTooLarge" : "briefTooLarge");
     }
     const notesLength = notes !== undefined && notes.length > notesLimit ? [...notes].length : 0;
     if (notesLength > notesLimit) {
@@ -1345,7 +1365,7 @@ const memberEditingDescription =
   "For add, give a title and a deadline or completion rule. The host sets the ID. " +
   "Read before editing or closing; the host can reuse the revision read this turn. Reread on conflict. " +
   "Batch update with updates [{id, changes}], merge with merges [{id, sourceId, changes}], and complete with completions [{id, reason}]. Check each receipt. " +
-  "Put details in brief and a short summary in notes. " +
+  `Keep brief current (max ${memberBriefWriteBytes} UTF-8 bytes) and notes short. ` +
   "Set expiresAtMs to the natural deadline, or now if the topic is obsolete. ";
 const memberCheckDescription =
   "record_check: checks [{id, observation}]. Set newInformation only for a new finding. " +

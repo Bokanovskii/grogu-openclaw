@@ -2596,7 +2596,7 @@ void test("protected Research pages encrypted member lanes with quota and retire
         id: "synthetic-goal",
         expectedRevision: 1,
         operationId: "synthetic-check",
-        observation: "R".repeat(1_500),
+        observation: "R".repeat(1_100),
       },
       "member",
       activityTime + 3,

@@ -42,13 +42,19 @@ deadline, so use the matching plugin for forward recovery. An expired topic
 stays available by ID with its evidence, but no longer takes work or sends a
 completion notice.
 
-Version 4 adds bounded topic observations. Pass one nonblank `observation`
-string of at most 1,000 characters, or omit it. In an `update`, put it inside
+Version 4 adds bounded topic observations. For member writes, pass one nonblank
+`observation` of at most 1,200 UTF-8 bytes, or omit it. In an `update`, put it inside
 `updates[].changes`. For `record_check`, summarize the result and next step in
 `observation`; use `update` for changes to the topic itself. The host stamps
 the source identity and time. Each
 topic keeps its eight most recent observations. Research reads the topic,
 not the automation list, when deciding what to check next.
+
+A member `brief` is the current state and how to check it, not a history log.
+New or replaced briefs must fit in 3,072 UTF-8 bytes. The tool refuses
+oversized writes without truncating them. Existing briefs and retained findings
+remain readable; routine checks and edits that leave a legacy brief unchanged
+can continue until its next explicit replacement.
 
 Version 6 adds an optional `shortTitle` of up to 40 characters. Set it with
 `add` or `update`. It does not replace the full `title`.

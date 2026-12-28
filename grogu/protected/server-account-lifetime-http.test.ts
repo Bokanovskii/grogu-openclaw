@@ -424,6 +424,10 @@ test("invalid research arguments name the failing field of the requested action"
   assert.match(detail, /updates\.0\.changes\.observation.{0,55}2000/u);
   assert.match(detail, /Unknown: 1 unexpected field\./u);
   assert.doesNotMatch(detail, /\breason\b|Synthetic rejected value|topic-1|x{100}/u);
+  assert.match(
+    describeInvalidRequest(update, "member-reply"),
+    /updates\.0\.changes\.observation was 2001 UTF-8 bytes; shorten it to at most 1200 UTF-8 bytes/u,
+  );
   assert.deepEqual(
     describeHostToolValidation(memberToolSchema, { action: "lookup", queries: [] }),
     {

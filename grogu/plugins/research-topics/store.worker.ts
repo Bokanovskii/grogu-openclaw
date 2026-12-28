@@ -31,6 +31,7 @@ import {
   researchUpdateReceipt,
   readTopicObservations,
   recordTopicObservations,
+  requireMemberResearchWriteSize,
   requireTopicEnd,
   readResearchAutomationEndId,
   researchDeadlineRule,
@@ -547,6 +548,9 @@ class Ledger {
     r.active(topic);
     const { aliases, tags, sourceIds, sessionRefs, observation, newInformation, ...changes } =
       request.changes;
+    if (r.member) {
+      requireMemberResearchWriteSize({ brief: changes.brief, observation });
+    }
     if (changes.shortTitle !== undefined) {
       changes.shortTitle = changes.shortTitle.trim();
     }
@@ -772,6 +776,9 @@ class Ledger {
         );
       }
       case "add": {
+        if (r.member) {
+          requireMemberResearchWriteSize(request);
+        }
         if (
           r.member &&
           executeSqliteQuerySync(
@@ -1026,6 +1033,9 @@ class Ledger {
               lastCheckOperationId: request.operationId,
               lastCheckFingerprint: signature,
             });
+          }
+          if (r.member) {
+            requireMemberResearchWriteSize(check);
           }
           const fallback = routineRecheck(now);
           const checkSchedule =

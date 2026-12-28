@@ -2175,7 +2175,7 @@ async function prepareNativeTurns(
                   assert.ok(
                     "description" in observation && typeof observation.description === "string",
                   );
-                  assert.match(observation.description, /1000 characters; maximum 2000/u);
+                  assert.match(observation.description, /Maximum 1200 UTF-8 bytes/u);
                   scheduledWorkspace = request.workspaceId;
                   return {
                     ...base,
@@ -2589,7 +2589,7 @@ async function prepareNativeTurns(
               ) {
                 assert.match(
                   frame.text,
-                  /checks\.0\.observation was 2001 characters; shorten it to at most 2000 characters and retry/u,
+                  /checks\.0\.observation was 8004 UTF-8 bytes; shorten it to at most 1200 UTF-8 bytes and retry/u,
                 );
                 assert.doesNotMatch(frame.text, /🔎/u);
                 assert.match(frame.text, /Unknown: checks\.0\.reason, 1 unexpected field/u);

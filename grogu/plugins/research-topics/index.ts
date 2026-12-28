@@ -375,7 +375,7 @@ export function createResearchTopicsTool(
       Array.isArray(value.updates) &&
       value.updates.length > 1
     ) {
-      const request = parseResearchRequestShape(value);
+      const request = parseResearchRequestShape(value, true);
       if (request.action === "update") {
         requireUniqueResearchUpdates(request.action, request.updates);
         return request.updates.map((item) => ({
@@ -576,7 +576,7 @@ export function createResearchTopicsTool(
       const group = member && groupWrites(value);
       const inputs = group?.map(({ id, ...item }) => ({
         id,
-        request: parseResearchRequestShape(item.action === "update" ? item : { id, ...item }),
+        request: parseResearchRequestShape(item.action === "update" ? item : { id, ...item }, true),
       }));
       const reply =
         member && inputs
@@ -625,7 +625,7 @@ export function createResearchTopicsTool(
     admission?: Parameters<Parameters<ResearchMemberBinding["withMutationAdmission"]>[0]>,
   ) {
     assertCurrent();
-    let request = parseRequest(value);
+    let request = parseRequest(value, Boolean(member));
     if (
       member &&
       ["prepare_text", "confirm_completion", "finalize", "forget"].includes(request.action)

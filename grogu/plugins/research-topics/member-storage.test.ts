@@ -268,7 +268,7 @@ describe("encrypted MEMBER research owner", () => {
     await expect(producer.execute("batch-update", updateBatch)).resolves.toMatchObject({
       details: {
         topics: [
-          { id: oversizedId, status: "refused", code: "research-check:briefTooLarge" },
+          { id: oversizedId, status: "refused", code: "research-check:memberBriefTooLarge" },
           { id: target.id, status: "refused", code: "research-check:revision" },
           { id: "open-registration", revision: 2 },
         ],
@@ -1243,7 +1243,7 @@ describe("encrypted MEMBER research owner", () => {
     const checkOwner = open(path.join(path.dirname(databasePath), "due-summaries.sqlite"));
     const checker = tool(checkOwner, { observationSource: source("managed-research") });
     const savedSteps = "Read the provider timetable and compare the latest date.";
-    const brief = `${"Keep this working summary current. ".repeat(19)}\n\n${savedSteps}\n\n${"Older evidence. ".repeat(320)}`;
+    const brief = `${"Keep this working summary current. ".repeat(19)}\n\n${savedSteps}\n\n${"Older evidence. ".repeat(140)}`;
     const ids = Array.from({ length: 8 }, (_, index) => `check-topic-${index}`);
     for (const id of ids) {
       await checker.execute(`add-${id}`, {
@@ -1334,32 +1334,60 @@ describe("encrypted MEMBER research owner", () => {
       title: "Large archived topic",
       brief: "Check the registry for the latest price.",
     } as const;
-    await checker.execute("add-large-history", large);
+    const archivePath = path.join(path.dirname(databasePath), "legacy-research-text.sqlite");
+    const archive = open(archivePath);
+    const legacyId = "legacy-brief";
+    await run(large, admit, archive);
+    await run({ ...large, id: legacyId }, admit, archive);
+    await archive.close();
     const findingAt = Date.now();
     const texts = Array.from({ length: 5 }, (_, i) => `${i}: ${"値".repeat(1_750)}`);
-    for (const [index, text] of texts.entries()) {
-      await run(
-        {
-          action: "record_check",
-          id: largeId,
-          expectedRevision: 1,
-          operationId: `finding-${index}`,
-          observation: text,
-        },
-        admit,
-        checkOwner,
-        caller,
-        source("managed-research"),
-        findingAt,
+    const database = openNodeSqliteDatabase(archivePath, undefined, {
+      version: 1,
+      encryption: "required",
+      environment: workerContext.stateContext.environment,
+    });
+    try {
+      const aad = JSON.stringify(["research-member-storage-v1", "synthetic-member", "research"]);
+      const payload = database
+        .prepare("SELECT payload FROM member_ledger WHERE singleton=1")
+        .get()?.payload;
+      if (!(payload instanceof Uint8Array)) {
+        throw new Error("Expected an encrypted legacy fixture.");
+      }
+      const state: unknown = JSON.parse(openSqliteStorageBytes(database, payload, aad).toString());
+      const rows: unknown = Array.isArray(state) && state[1];
+      if (!Array.isArray(rows) || !rows.every(Array.isArray)) {
+        throw new Error("Expected archived topic rows.");
+      }
+      const historyRow = rows.find((row) => row[0] === largeId);
+      const briefRow = rows.find((row) => row[0] === legacyId);
+      if (!historyRow || !briefRow) {
+        throw new Error("Expected a topic for each legacy text case.");
+      }
+      historyRow[29] = JSON.stringify(
+        texts.toReversed().map((text) => ({
+          atMs: findingAt,
+          source: source("managed-research"),
+          text,
+        })),
       );
+      briefRow[2] = largeBrief;
+      database
+        .prepare("UPDATE member_ledger SET payload=? WHERE singleton=1")
+        .run(sealSqliteStorageBytes(database, Buffer.from(JSON.stringify(state)), aad));
+    } finally {
+      database.close();
     }
-    const head = await checker.execute("full-with-history", {
+    const archived = open(archivePath);
+    const archiveChecker = tool(archived, { observationSource: source("managed-research") });
+    const head = await archiveChecker.execute("full-with-history", {
       action: "lookup",
       id: largeId,
       full: true,
     });
     expect(bytes(head)).toBeLessThanOrEqual(22_000);
-    const raw = await checkOwner.readTopicDetail(largeId, assertCurrent);
+    const raw = await archived.readTopicDetail(largeId, assertCurrent);
     expect(raw?.observations).toEqual(
       expect.arrayContaining(texts.map((text) => expect.objectContaining({ text }))),
     );
@@ -1372,7 +1400,7 @@ describe("encrypted MEMBER research owner", () => {
       nextFinding: { beforeFinding: findingAt, skipAtFinding: headDetails.observations.length },
       remainingFindings: raw!.observations.length - headDetails.observations.length,
     });
-    const tail = await checker.execute("older-history", {
+    const tail = await archiveChecker.execute("older-history", {
       action: "lookup",
       id: largeId,
       full: true,
@@ -1383,17 +1411,47 @@ describe("encrypted MEMBER research owner", () => {
       observations: raw!.observations.slice(headDetails.observations.length),
     });
     expect(tail.details).not.toHaveProperty("brief");
-    const legacy = { ...large, id: "legacy-brief", brief: largeBrief };
-    await checker.execute("add-legacy-brief", legacy);
-    const legacyPage = await checker.execute("read-legacy-brief", {
+    const legacyPage = await archiveChecker.execute("read-legacy-brief", {
       action: "lookup",
-      id: legacy.id,
+      id: legacyId,
       full: true,
     });
     expect(bytes(legacyPage)).toBeLessThanOrEqual(22_000);
     expect(legacyPage.details).toMatchObject({
       briefTruncated: true,
       brief: expect.stringMatching(/…$/u),
+    });
+    const legacyCheck = {
+      action: "record_check",
+      id: legacyId,
+      expectedRevision: 1,
+      operationId: "check-legacy-brief",
+    };
+    await expect(
+      archiveChecker.execute("oversized-finding", {
+        ...legacyCheck,
+        observation: "値".repeat(401),
+      }),
+    ).rejects.toThrow(/Shorten observation to 1200 UTF-8 bytes/u);
+    await archiveChecker.execute("normal-legacy-check", {
+      ...legacyCheck,
+      observation: "No new finding.",
+    });
+    expect(await archived.readTopicDetail(legacyId, assertCurrent)).toMatchObject({
+      brief: largeBrief,
+      revision: 1,
+    });
+    const replace = (replacement: string) => ({
+      action: "update",
+      updates: [{ id: legacyId, expectedRevision: 1, changes: { brief: replacement } }],
+    });
+    await expect(
+      archiveChecker.execute("oversized-rewrite", replace("値".repeat(1025))),
+    ).rejects.toThrow(/Shorten brief to 3072 UTF-8 bytes/u);
+    await archiveChecker.execute("reconcile-legacy-brief", replace(large.brief));
+    expect(await archived.readTopicDetail(legacyId, assertCurrent)).toMatchObject({
+      brief: large.brief,
+      revision: 2,
     });
   });
 
@@ -2250,7 +2308,7 @@ describe("encrypted MEMBER research owner", () => {
   });
 
   it("admits projected bytes before commit, rolls back denial/revocation, and retains retry-safe Close tombstones", async () => {
-    await run({ action: "add", id: "quota", title: "Original", brief: "x".repeat(4_000) });
+    await run({ action: "add", id: "quota", title: "Original", brief: "x".repeat(2_000) });
     const before = projections.at(-1);
     if (!before) {
       throw new Error("Expected quota projection");
@@ -2271,7 +2329,7 @@ describe("encrypted MEMBER research owner", () => {
       run(
         {
           action: "update",
-          updates: [{ id: "quota", expectedRevision: 1, changes: { brief: "y".repeat(8_000) } }],
+          updates: [{ id: "quota", expectedRevision: 1, changes: { brief: "y".repeat(3_000) } }],
         },
         {
           ...admit,

@@ -45,6 +45,7 @@ import {
   type Topic,
 } from "./schema.ts";
 import { initializeLedgerDatabase } from "./storage.ts";
+import { topicPreview } from "./topic-preview.ts";
 
 type Schedule = Pick<Topic, "workState" | "monitoringReason" | "nextDueAtMs">;
 
@@ -684,13 +685,46 @@ class Ledger {
       case "lookup":
         return lookupTopics(r, request);
       case "list": {
-        const limit = request.limit ?? 20;
         let listing = this.listing(request);
         if (r.member && evidence.overflowCheckerId && !request.status) {
           listing = listing
             .where("status", "=", "active")
             .where("checkerId", "=", evidence.overflowCheckerId);
         }
+        if (r.member) {
+          const limit = request.limit ?? 200;
+          const rows = executeSqliteQuerySync(
+            db,
+            listing
+              .select([
+                "id",
+                "title",
+                "shortTitle",
+                "status",
+                "workState",
+                "nextDueAtMs",
+                "expiresAtMs",
+              ])
+              .limit(limit + 1),
+          ).rows;
+          const page = compactTopicPage(rows.slice(0, limit), (row) => ({
+            id: row.id,
+            title: topicPreview(row.shortTitle ?? row.title, 96),
+            status: row.status,
+            workState: row.workState,
+            ...(row.expiresAtMs !== null &&
+            (row.nextDueAtMs === null || row.expiresAtMs <= row.nextDueAtMs)
+              ? { expiresAtMs: row.expiresAtMs }
+              : row.nextDueAtMs !== null
+                ? { nextDueAtMs: row.nextDueAtMs }
+                : {}),
+          }));
+          return {
+            topics: page.topics,
+            nextCursor: rows.length > page.topics.length ? page.topics.at(-1)!.id : null,
+          };
+        }
+        const limit = request.limit ?? 20;
         const rows = executeSqliteQuerySync(
           db,
           listing.select(summaryColumns).limit(limit + 1),

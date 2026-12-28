@@ -25,6 +25,7 @@ import {
 import type { HostResultPost } from "./member-publication.schema.js";
 import {
   parseRequest,
+  researchTopicPageBytes,
   type MemberMutationProjection,
   type MemberCommittedBytes,
   type TopicObservation,
@@ -893,6 +894,85 @@ describe("encrypted MEMBER research owner", () => {
       ],
     });
     expect(() => parseRequest({ ...input, observationSource: automation })).toThrow();
+  });
+
+  it("lists 173 active topics within two pages without dropping or repeating IDs", async () => {
+    const owner = open(path.join(path.dirname(databasePath), "topic-list-pages.sqlite"));
+    const tool = createResearchTopicsTool(
+      { ...caller, assertInvocationCurrent: assertCurrent },
+      assertCurrent,
+      {
+        member: {
+          ledger: owner,
+          assertCurrent,
+          withMutationAdmission: (operation) => operation(assertCurrent, admit),
+        },
+      },
+    );
+    const ids = Array.from(
+      { length: 173 },
+      (_, index) => `topic-${index.toString(16).padStart(24, "0")}`,
+    );
+    for (const [index, id] of ids.entries()) {
+      await run(
+        {
+          action: "add",
+          id,
+          title: `Fixtureproject${index} enrollment dates and published application details`,
+          ...(index % 2 === 0 && { shortTitle: `Fixtureproject${index} enrollment` }),
+          notes: "Compare the next registration window with the official schedule.",
+          expiresAtMs: now + 86_400_000,
+        },
+        admit,
+        owner,
+      );
+    }
+
+    const queryPage = await tool.execute("connector-page", {
+      action: "lookup",
+      status: "active",
+      queries: Array.from({ length: 20 }, (_, index) => `Fixtureproject${index}`),
+    });
+    expect(queryPage.details).toMatchObject({
+      topics: ids.slice(0, 20).map((id) => ({ id, excerpt: expect.any(String) })),
+      results: ids.slice(0, 20).map((_, index) => ({ matches: [index] })),
+    });
+    expect(Buffer.byteLength(JSON.stringify(queryPage.details))).toBeLessThanOrEqual(6_000);
+
+    const seen: string[] = [];
+    let after: string | null = null;
+    for (let call = 0; call < 2; call++) {
+      const { details } = await tool.execute(`list-${call}`, {
+        action: "list",
+        status: "active",
+        ...(after && { after }),
+      });
+      expect(Buffer.byteLength(JSON.stringify(details))).toBeLessThanOrEqual(
+        researchTopicPageBytes,
+      );
+      const page = details as {
+        topics: Array<{ id: string }>;
+        nextCursor: string | null;
+      };
+      if (call === 0) {
+        expect(page.topics[0]).toEqual({
+          id: ids[0],
+          title: "Fixtureproject0 enrollment",
+          status: "active",
+          workState: "ready",
+          expiresAtMs: now + 86_400_000,
+        });
+      }
+      for (const topic of page.topics) {
+        seen.push(topic.id);
+      }
+      after = page.nextCursor;
+      if (!after) {
+        break;
+      }
+    }
+    expect(seen).toEqual(ids);
+    expect(after).toBeNull();
   });
 
   it("batches lookups and updates and finds the topics a producer automation owns", async () => {

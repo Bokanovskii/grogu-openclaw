@@ -2623,6 +2623,161 @@ test("Copilot warms the inference catalog for new and reopened chats without req
   assert.equal(requests.length, 3);
 });
 
+test("the model receives a shared allowance for a parallel batch of host and MCP results", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-tool-batch-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
+  const schema = { type: "object", properties: {}, additionalProperties: false };
+  const large = "報告 🚆 ".repeat(1700);
+  const receipt = "Saved the update.";
+  const failureMessage = "The fixture read failed.";
+  const remoteName = "fixture_remote";
+  const remoteCallName = `batch_fixture-${remoteName}`;
+  const names = [
+    ...Array.from({ length: 22 }, (_, index) => (index % 2 ? remoteCallName : "fixture_read")),
+    "fixture_write",
+    "fixture_failure",
+  ];
+  let modelCalls = 0;
+  let modelResults;
+  const compactions = [];
+  const server = createServer(async (req, res) => {
+    if (req.method !== "POST") {
+      res.writeHead(405).end();
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of req) {
+      chunks.push(chunk);
+    }
+    const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (req.url === "/mcp") {
+      if (input.id === undefined) {
+        res.writeHead(202).end();
+        return;
+      }
+      const result =
+        input.method === "initialize"
+          ? {
+              protocolVersion: input.params.protocolVersion,
+              capabilities: { tools: {} },
+              serverInfo: { name: "fixture", version: "1.0.0" },
+            }
+          : input.method === "tools/list"
+            ? {
+                tools: [{ name: remoteName, description: "Read a fixture.", inputSchema: schema }],
+              }
+            : { content: [{ type: "text", text: large }] };
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: input.id, result }));
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    const emit = (delta, finish_reason) => {
+      res.write(
+        `data: ${JSON.stringify({
+          id: "fixture",
+          object: "chat.completion.chunk",
+          created: 1,
+          model: input.model,
+          choices: [{ index: 0, delta, finish_reason }],
+        })}\n\n`,
+      );
+    };
+    if (modelCalls++ === 0) {
+      emit(
+        {
+          tool_calls: names.map((name, index) => ({
+            index,
+            id: `toolu_fixture_${index}`,
+            type: "function",
+            function: { name, arguments: "{}" },
+          })),
+        },
+        null,
+      );
+      emit({}, "tool_calls");
+    } else {
+      modelResults = input.messages.filter(({ role }) => role === "tool");
+      emit({ content: "PONG" }, null);
+      emit({}, "stop");
+    }
+    res.end("data: [DONE]\n\n");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const create = CopilotClient.prototype.createSession;
+  t.mock.method(CopilotClient.prototype, "createSession", async function (options) {
+    options.mcp.servers.batch_fixture = { type: "http", url: `${baseUrl}/mcp`, tools: ["*"] };
+    options.tools.availableTools.push(`mcp:${remoteCallName}`);
+    const session = await create.call(this, options);
+    await session.rpc.mcp.startServer({ serverName: "batch_fixture" });
+    await session.rpc.tools.initializeAndValidate();
+    return session;
+  });
+  const signal = new AbortController().signal;
+  const model = "sparky/fixture";
+  const session = await createNativeCopilotSession({
+    directory,
+    sessionId: randomUUID(),
+    model,
+    signal,
+    sparky: { baseUrl, model: "fixture", key: "synthetic" },
+  });
+  const tool = (name, handler) => ({
+    name,
+    description: "Run the fixture.",
+    parameters: schema,
+    handler,
+  });
+  try {
+    assert.equal(
+      await session.send({
+        model,
+        signal,
+        contextSize: 24_000,
+        prompt: "Run the fixture tools and then reply PONG.",
+        clientTurnId: randomUUID(),
+        onEvent(event) {
+          if (event.type === "session.compaction_start") {
+            compactions.push(event.data.execution);
+          }
+        },
+        tools: [
+          tool("fixture_read", () => large),
+          tool("fixture_write", () => receipt),
+          tool("fixture_failure", () => ({
+            resultType: "failure",
+            error: failureMessage,
+            textResultForLlm: failureMessage,
+          })),
+        ],
+      }),
+      "PONG",
+    );
+    assert.deepEqual(compactions, []);
+    assert.equal(modelCalls, 2);
+    const outputs = new Map(
+      modelResults.map(({ tool_call_id, content }) => [tool_call_id, content]),
+    );
+    assert.equal(outputs.size, names.length);
+    assert.equal(outputs.get("toolu_fixture_22"), receipt);
+    assert.equal(outputs.get("toolu_fixture_23"), failureMessage);
+    const reads = Array.from({ length: 22 }, (_, index) => outputs.get(`toolu_fixture_${index}`));
+    for (const text of reads) {
+      assert.match(text, /^報告/u);
+      assert.match(text, /Tool output shortened/u);
+      assert.doesNotMatch(text, /\uFFFD/u);
+    }
+    const bytes = [...outputs.values()].reduce((sum, text) => sum + Buffer.byteLength(text), 0);
+    assert.ok(bytes <= 8 * 1024, `the model received ${bytes} bytes`);
+  } finally {
+    await session.close();
+  }
+});
+
 test("native grep reports a rejected pattern in a bounded diagnostic", async (t) => {
   const workspace = await mkdtemp(join(tmpdir(), "native-grep-"));
   const previousDirectory = process.cwd();

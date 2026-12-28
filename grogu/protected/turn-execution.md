@@ -53,6 +53,14 @@ not in Sparky's cache can need several minutes before the first streamed event,
 so Sparky requests wait up to 300 seconds for each event instead of the default
 120 seconds.
 
+Parallel tool calls share a text allowance before the SDK sends their results
+back to the model. The allowance uses the remaining context, up to 48 KiB.
+The SDK keeps results of 1 KiB or less intact, including short write receipts.
+It gives each longer result an equal share for a preview. When even the notice
+does not fit, the model receives only the notice. This rule preserves success
+and attachments. It does not shorten failure text because the SDK does not let
+the result hook replace it.
+
 If a journaled Sparky reply reaches its response limit during a tool call,
 Alcove drops the unfinished batch before the SDK can save or run it. When a
 reply stops this way or contains only reasoning, authorized Luna fallback can

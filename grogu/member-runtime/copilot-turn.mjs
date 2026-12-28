@@ -924,6 +924,63 @@ function nativeGithubCredentialToken(github) {
     : undefined;
 }
 
+function createToolResultBudget() {
+  const shortReceiptBytes = 1024;
+  const defaultBatchBytes = 24 * 1024;
+  const maximumBatchBytes = 48 * 1024;
+  const omission = "[Tool output shortened. Request a smaller read. Do not repeat writes.]";
+  const suffix = `\n\n${omission}`;
+  const actors = new Map();
+  return {
+    observe({ type, data, checkpoint, agentId }) {
+      if (checkpoint || (type !== "session.usage_info" && type !== "assistant.message")) {
+        return;
+      }
+      if (type === "assistant.message" && !data.toolRequests?.length) {
+        return;
+      }
+      let actor = actors.get(agentId);
+      if (!actor) {
+        actor = { batchBytes: defaultBatchBytes };
+        actors.set(agentId, actor);
+      }
+      if (type === "session.usage_info") {
+        const remaining = data.tokenLimit - data.currentTokens;
+        if (Number.isFinite(remaining)) {
+          actor.batchBytes = Math.min(maximumBatchBytes, Math.max(0, Math.floor(remaining / 2)));
+        }
+      } else {
+        actor.batch = new Set(data.toolRequests.map(({ toolCallId }) => toolCallId));
+        actor.resultBytes = Math.floor(actor.batchBytes / actor.batch.size);
+      }
+    },
+    limit({ agentId, toolCallId, toolResult }) {
+      const { textResultForLlm } = toolResult;
+      const actor = actors.get(agentId);
+      const limit = actor?.batch?.has(toolCallId) ? actor.resultBytes : shortReceiptBytes;
+      if (
+        typeof textResultForLlm !== "string" ||
+        Buffer.byteLength(textResultForLlm) <= Math.max(shortReceiptBytes, limit)
+      ) {
+        return;
+      }
+      let end = limit - Buffer.byteLength(suffix);
+      if (end <= 0) {
+        return { ...toolResult, textResultForLlm: omission };
+      }
+      const bytes = Buffer.from(textResultForLlm);
+      // Do not split a UTF-8 character at the end of the preview.
+      while ((bytes[end] & 0xc0) === 0x80) {
+        end--;
+      }
+      return {
+        ...toolResult,
+        textResultForLlm: bytes.toString("utf8", 0, end) + suffix,
+      };
+    },
+  };
+}
+
 async function warmCopilotInferenceCatalog(session) {
   try {
     // The pinned SDK's public model list does not fill the catalog used by inference.
@@ -1013,6 +1070,7 @@ export async function createNativeCopilotSession({
     throw new Error("Native Copilot requires an admitted Sparky provider and model.");
   }
   const allowCopilotInference = Boolean(github) && (!sparky || dualProvider);
+  let toolResultBudget;
   async function installInferenceToken(session, nextToken) {
     const installed = await session.rpc.gitHubAuth.setCredentials({
       credentials: { type: "token", host: "https://github.com", token: nextToken },
@@ -1298,14 +1356,27 @@ export async function createNativeCopilotSession({
                 await browser?.admitToolCall(toolCallId);
               }
             },
-            onPostToolUse({ toolName, toolResult }) {
-              if (toolName === nativeImageTool && toolResult.resultType === "success") {
-                return publishGeneratedImages?.(toolResult);
+            onPostToolUse(input) {
+              const { toolName, toolResult } = input;
+              const modifiedResult = toolResultBudget?.limit(input);
+              if (
+                toolName === nativeImageTool &&
+                toolResult.resultType === "success" &&
+                publishGeneratedImages
+              ) {
+                const guidance = publishGeneratedImages(toolResult);
+                return modifiedResult
+                  ? Promise.resolve(guidance).then((value) => ({ ...value, modifiedResult }))
+                  : guidance;
               }
-              if (toolName !== "web_fetch") {
-                return;
+              const guidance =
+                toolName === "web_fetch"
+                  ? nativeFetchGuidance(toolResult.textResultForLlm)
+                  : undefined;
+              if (modifiedResult) {
+                return { ...guidance, modifiedResult };
               }
-              return nativeFetchGuidance(toolResult.textResultForLlm);
+              return guidance;
             },
             onPostToolUseFailure({ toolName, toolArgs, error }) {
               // The SDK clears malformed JSON before this hook. An empty object cannot
@@ -1663,6 +1734,7 @@ export async function createNativeCopilotSession({
         throw new Error("Copilot already has an active turn.");
       }
       active = true;
+      toolResultBudget = createToolResultBudget();
       browser?.setTurnSignal(signal);
       const finishBrowserCall = (event) => {
         if (!event.checkpoint && event.type === "tool.execution_complete") {
@@ -2096,6 +2168,7 @@ export async function createNativeCopilotSession({
           }),
           onEvent(event) {
             const browserTiming = finishBrowserCall(event);
+            toolResultBudget.observe(event);
             if (!event.checkpoint && !event.agentId) {
               if (
                 event.type === "session.compaction_start" &&
@@ -2247,6 +2320,7 @@ export async function createNativeCopilotSession({
                 onOrderEvent: turn.onOrderEvent,
                 onEvent(event) {
                   const browserTiming = finishBrowserCall(event);
+                  toolResultBudget.observe(event);
                   if (resumeAutomation) {
                     turn.onEvent?.(event, browserTiming);
                   }
@@ -2282,6 +2356,7 @@ export async function createNativeCopilotSession({
       } finally {
         unsubscribeCompaction?.();
         publishGeneratedImages = undefined;
+        toolResultBudget = undefined;
         currentTurn.abort();
         active = false;
       }

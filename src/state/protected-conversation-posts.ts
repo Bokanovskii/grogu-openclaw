@@ -118,12 +118,14 @@ export function readProtectedConversationPosts(
     postId?: string;
     resultId?: string;
     resultIds?: readonly string[];
+    automationId?: string;
     after?: number;
     before?: number;
     limit: number;
   },
 ) {
-  const { profileId, chatId, postId, resultId, resultIds, after, before, limit } = input;
+  const { profileId, chatId, postId, resultId, resultIds, automationId, after, before, limit } =
+    input;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
     throw new Error("Conversation post page limit is outside its admitted range.");
   }
@@ -144,6 +146,17 @@ export function readProtectedConversationPosts(
   }
   if (resultId !== undefined) {
     query = query.where("result_id", "=", resultId);
+  }
+  if (automationId !== undefined) {
+    query = query.where(
+      "result_id",
+      "in",
+      k
+        .selectFrom("protected_automation_runs")
+        .select("id")
+        .where("central_owner_profile_id", "=", profileId)
+        .where("automation_id", "=", automationId),
+    );
   }
   if (resultIds !== undefined) {
     query = query.where(
@@ -170,7 +183,10 @@ export function readProtectedConversationPosts(
         post_id,
         message_ciphertext,
       );
-      if ((message.automationAlert?.resultId ?? null) !== result_id) {
+      if (
+        (message.automationAlert?.resultId ?? null) !== result_id ||
+        (automationId !== undefined && message.automationAlert?.automationId !== automationId)
+      ) {
         throw new Error("Conversation post result does not match its ledger identity.");
       }
       return { sequence, postedAt: posted_at_ms, message };

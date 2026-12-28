@@ -183,6 +183,7 @@ import {
   protectedStorageValueContext,
 } from "../../src/storage/sqlite-encryption.js";
 import { runTasksWithConcurrency } from "../../src/utils/run-with-concurrency.js";
+import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
 import type { HostResultPost } from "../plugins/research-topics/member-publication.schema.js";
 import { id as researchTopicId } from "../plugins/research-topics/schema-fields.js";
 import {
@@ -7829,6 +7830,29 @@ export function createProtectedHttp(options: {
         : Intl.DateTimeFormat().resolvedOptions().timeZone;
     const startedAt = formatTimestamp(new Date(startedAtMs), { style: "long", timeZone });
     prompt += `\n\nRun started at ${startedAt} (${startedAtMs} Unix milliseconds).`;
+    if (!notificationsDisabled) {
+      const posts = await listProtectedMainPosts(
+        options.stateDir,
+        { ...authority.authority, revalidate: authority.revalidate },
+        {
+          chatId: mainInboxTarget(member.profileId).chatId,
+          automationId: automation.id,
+          limit: conversationPostLimit,
+        },
+      );
+      if (posts.length) {
+        const { automationAlertPreview } = await loadProtectedPush();
+        const headlines = posts.flatMap(({ postedAt, message }) => {
+          const headline = automationAlertPreview(message.text);
+          return headline
+            ? [`${new Date(postedAt).toISOString()} ${truncateUtf8Prefix(headline, 160)}`]
+            : [];
+        });
+        if (headlines.length) {
+          prompt += `\n\nYour recent alerts posted to Main:\n${wrapExternalContent(headlines.join("\n"), { source: "api", includeWarning: false })}`;
+        }
+      }
+    }
     const savedEntries = Object.entries(savedState);
     const savedNotes =
       savedEntries.length === 1 && typeof savedState.notes === "string"

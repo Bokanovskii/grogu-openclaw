@@ -16,6 +16,9 @@ Automation definitions record `contextAccess` as `isolated` or `member`.
 New automations default to member access. Choose isolated access explicitly
 to create an automation that can be published. Stored definitions without
 the field retain member access and do not qualify for publication.
+Before deciding whether to notify, each run sees up to ten headlines and times
+from its own recent Main alerts with retained results. It does not see posts from
+other automations or regular chat messages through this context.
 An isolated run may list and read only this
 member's other isolated automation run chats, identified by their recorded
 automation lifecycle origin. It cannot access ordinary chats, member

@@ -204,6 +204,9 @@ It does not create a chat, send a provider turn, or start Playwright. Ordinary
 spares do not load a transcript. Before reporting ready, a warm worker checks the
 model catalog, authenticates the SDK's GitHub MCP connection, and prepares the
 eager `web_search` catalog. Send binds the tools authorized for the current turn.
+For the opening account, the worker fills the separate Copilot inference
+catalog in the background without delaying readiness. If the catalog is not
+ready at Send, the SDK loads it when needed.
 If the owner has both a personal Copilot connection and a configured delegation,
 an empty spare warms both model catalogs in one worker. The alternate catalog
 warms in a temporary SDK session with no tools. The primary session keeps its

@@ -924,6 +924,92 @@ function nativeGithubCredentialToken(github) {
     : undefined;
 }
 
+export function createToolResultBudget() {
+  const shortReceiptBytes = 1024;
+  const replyReserveTokens = 4096;
+  const actors = new Map();
+  return {
+    observe({ type, data, checkpoint, agentId }) {
+      if (checkpoint) {
+        return;
+      }
+      if (type === "tool.execution_complete") {
+        actors.get(agentId)?.batch?.delete(data.toolCallId);
+        return;
+      }
+      if (type !== "session.usage_info" && type !== "assistant.message") {
+        return;
+      }
+      if (type === "assistant.message" && !data.toolRequests?.length) {
+        return;
+      }
+      let actor = actors.get(agentId);
+      if (!actor) {
+        actor = {};
+        actors.set(agentId, actor);
+      }
+      if (type === "session.usage_info") {
+        // The pinned SDK blocks at 95% of its prompt allowance by default.
+        actor.batchBytes =
+          Number.isFinite(data.tokenLimit) &&
+          data.tokenLimit > 0 &&
+          Number.isFinite(data.currentTokens) &&
+          data.currentTokens >= 0
+            ? Math.max(
+                0,
+                Math.floor(data.tokenLimit * 0.95 - data.currentTokens - replyReserveTokens),
+              ) * 3
+            : undefined;
+      } else {
+        actor.batch = new Set(data.toolRequests.map(({ toolCallId }) => toolCallId));
+        actor.remaining = actor.batchBytes;
+      }
+    },
+    limit({ agentId, toolCallId, toolResult }) {
+      const { textResultForLlm } = toolResult;
+      const actor = actors.get(agentId);
+      if (!actor?.batch?.has(toolCallId) || actor.remaining === undefined) {
+        return;
+      }
+      const limit = Math.floor(actor.remaining / actor.batch.size);
+      actor.batch.delete(toolCallId);
+      if (typeof textResultForLlm !== "string") {
+        return;
+      }
+      const size = Buffer.byteLength(textResultForLlm);
+      if (size <= Math.max(shortReceiptBytes, limit)) {
+        actor.remaining = Math.max(0, actor.remaining - size);
+        return;
+      }
+      const notice = (omitted) =>
+        `[Tool output shortened: ${omitted} bytes omitted. Request a smaller read. Do not repeat writes.]`;
+      const bytes = Buffer.from(textResultForLlm);
+      let end = Math.max(0, limit - Buffer.byteLength(`\n\n${notice(size)}`));
+      // Do not split a UTF-8 character at the end of the preview.
+      while ((bytes[end] & 0xc0) === 0x80) {
+        end--;
+      }
+      const text = end
+        ? `${bytes.toString("utf8", 0, end)}\n\n${notice(size - end)}`
+        : notice(size);
+      actor.remaining = Math.max(0, actor.remaining - Buffer.byteLength(text));
+      return {
+        ...toolResult,
+        textResultForLlm: text,
+      };
+    },
+  };
+}
+
+async function warmCopilotInferenceCatalog(session) {
+  try {
+    // The pinned SDK's public model list does not fill the catalog used by inference.
+    await session.internalRpc?.model?.describeClientCatalog?.({});
+  } catch {
+    process.stderr.write("Copilot inference catalog warm-up failed; Send can still load it.\n");
+  }
+}
+
 function nativeClient(directory, telemetry, mode, journalDirectory) {
   return new CopilotClient({
     mode: mode ?? "coding-agent",
@@ -1004,6 +1090,7 @@ export async function createNativeCopilotSession({
     throw new Error("Native Copilot requires an admitted Sparky provider and model.");
   }
   const allowCopilotInference = Boolean(github) && (!sparky || dualProvider);
+  let toolResultBudget;
   async function installInferenceToken(session, nextToken) {
     const installed = await session.rpc.gitHubAuth.setCredentials({
       credentials: { type: "token", host: "https://github.com", token: nextToken },
@@ -1114,6 +1201,7 @@ export async function createNativeCopilotSession({
       });
       phase = "catalog";
       await alternateSession.rpc.model.list();
+      await warmCopilotInferenceCatalog(alternateSession);
     } catch {
       failure = phase;
     } finally {
@@ -1288,14 +1376,27 @@ export async function createNativeCopilotSession({
                 await browser?.admitToolCall(toolCallId);
               }
             },
-            onPostToolUse({ toolName, toolResult }) {
-              if (toolName === nativeImageTool && toolResult.resultType === "success") {
-                return publishGeneratedImages?.(toolResult);
+            onPostToolUse(input) {
+              const { toolName, toolResult } = input;
+              const modifiedResult = toolResultBudget?.limit(input);
+              if (
+                toolName === nativeImageTool &&
+                toolResult.resultType === "success" &&
+                publishGeneratedImages
+              ) {
+                const guidance = publishGeneratedImages(toolResult);
+                return modifiedResult
+                  ? Promise.resolve(guidance).then((value) => ({ ...value, modifiedResult }))
+                  : guidance;
               }
-              if (toolName !== "web_fetch") {
-                return;
+              const guidance =
+                toolName === "web_fetch"
+                  ? nativeFetchGuidance(toolResult.textResultForLlm)
+                  : undefined;
+              if (modifiedResult) {
+                return { ...guidance, modifiedResult };
               }
-              return nativeFetchGuidance(toolResult.textResultForLlm);
+              return guidance;
             },
             onPostToolUseFailure({ toolName, toolArgs, error }) {
               // The SDK clears malformed JSON before this hook. An empty object cannot
@@ -1420,6 +1521,9 @@ export async function createNativeCopilotSession({
             (dualProvider && !list.some((model) => model?.id === `sparky/${sparky.model}`))
           ) {
             throw new Error("The admitted model is not in the session catalog.");
+          }
+          if (allowCopilotInference) {
+            void warmCopilotInferenceCatalog(session);
           }
         });
         const prepareTools = async () => {
@@ -1632,6 +1736,7 @@ export async function createNativeCopilotSession({
       onSdkCompactionEvent,
       onFirstMessage,
       onFirstMessageSave,
+      onSetupTiming,
       github: turnGithub,
       tools = [],
       ...turn
@@ -1649,6 +1754,7 @@ export async function createNativeCopilotSession({
         throw new Error("Copilot already has an active turn.");
       }
       active = true;
+      toolResultBudget = createToolResultBudget();
       browser?.setTurnSignal(signal);
       const finishBrowserCall = (event) => {
         if (!event.checkpoint && event.type === "tool.execution_complete") {
@@ -1831,6 +1937,7 @@ export async function createNativeCopilotSession({
           if (sparkyTurn && (!sparky || model !== `sparky/${sparky.model}`)) {
             throw new Error("The selected model is not admitted to this session.");
           }
+          const started = performance.now();
           if (
             !sparkyTurn &&
             selectedModel?.id === model &&
@@ -1894,6 +2001,7 @@ export async function createNativeCopilotSession({
             contextSize,
             contextTier: effectiveTier,
           };
+          onSetupTiming?.("modelSettingsMs", performance.now() - started);
         }
         signal.throwIfAborted();
         const loads = new Map();
@@ -2019,7 +2127,9 @@ export async function createNativeCopilotSession({
             },
           });
         }
+        const toolsStarted = performance.now();
         await Promise.race([setup.promise, session.setTools(boundTools)]);
+        onSetupTiming?.("toolBindingMs", performance.now() - toolsStarted);
         const restore = new Map(installedSkills);
         for (const entry of loadedPlugins) {
           restore.set(`${entry.plugin}/${entry.skill}`, entry);
@@ -2078,6 +2188,7 @@ export async function createNativeCopilotSession({
           }),
           onEvent(event) {
             const browserTiming = finishBrowserCall(event);
+            toolResultBudget.observe(event);
             if (!event.checkpoint && !event.agentId) {
               if (
                 event.type === "session.compaction_start" &&
@@ -2229,6 +2340,7 @@ export async function createNativeCopilotSession({
                 onOrderEvent: turn.onOrderEvent,
                 onEvent(event) {
                   const browserTiming = finishBrowserCall(event);
+                  toolResultBudget.observe(event);
                   if (resumeAutomation) {
                     turn.onEvent?.(event, browserTiming);
                   }
@@ -2264,6 +2376,7 @@ export async function createNativeCopilotSession({
       } finally {
         unsubscribeCompaction?.();
         publishGeneratedImages = undefined;
+        toolResultBudget = undefined;
         currentTurn.abort();
         active = false;
       }

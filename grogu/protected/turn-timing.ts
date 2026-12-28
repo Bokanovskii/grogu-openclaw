@@ -156,6 +156,7 @@ export const protectedTurnMarks = [
   "childGatewaySchedulerSettled",
   "resultRead",
   "firstReasoning",
+  "firstReplyDelta",
   "nativeFirstMessageCommitStarted",
   "nativeFirstMessageJournalPublishStarted",
   "nativeFirstMessageJournalPublishSettled",
@@ -244,6 +245,8 @@ export const protectedTurnNotes = [
   "toolMs",
   "searchMs",
   "fetchMs",
+  "finishArtifactScanMs",
+  "outcomeSaveMs",
   "replyEndToDoneMs",
   "sdkCompactionMs",
   ...processLoadNotes,
@@ -825,6 +828,11 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
               (mark) => `cold:${mark.slice("nativeHotMiss".length)}` === warm,
             ) ?? "unrecorded")
           : null;
+      // Guest offsets share a clock with the SDK send, not with the host's Send.
+      const guest = nativeSdk?.status !== "unavailable" ? nativeSdk : undefined;
+      const sdkSend = guest?.sdkSendStartMs ?? guest?.sdkSendMs;
+      const duration = (start: number | undefined, end: number | undefined) =>
+        start !== undefined && end !== undefined && end >= start ? end - start : undefined;
       return {
         ending,
         admission_ms: entryMarks.admissionMs ?? null,
@@ -834,6 +842,18 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         first_visible_output_ms: clientVisible
           ? (entryMarks.firstClientVisibleOutputMs ?? null)
           : null,
+        first_reasoning_host_ms: marks.firstReasoning,
+        first_text_host_ms: marks.firstReplyDelta,
+        first_reasoning_guest_ms: duration(sdkSend, guest?.firstPublicReasoningMs),
+        first_text_guest_ms: duration(sdkSend, guest?.firstPublicTextMs),
+        sdk_model_settings_ms: guest?.modelSettingsMs,
+        sdk_tool_binding_ms: guest?.toolBindingMs,
+        last_text_to_done_ms: notes.replyEndToDoneMs,
+        journal_publish_ms: duration(marks.journalPublishStarted, marks.journalPublishSettled),
+        journal_publish_to_result_ms: duration(marks.journalPublishSettled, marks.resultRead),
+        finish_artifact_scan_ms: notes.finishArtifactScanMs,
+        outcome_save_ms: notes.outcomeSaveMs,
+        result_to_done_ms: duration(marks.resultRead, marks.doneSent),
         completion_ms: entryOffset(completedAt ?? performance.now()),
         session_mode: sessionMode,
         warm_outcome: !lookup ? "no_lookup" : warm === "claimed" ? "hit" : miss ? "miss" : "join",

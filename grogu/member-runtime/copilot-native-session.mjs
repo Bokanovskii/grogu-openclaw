@@ -2207,23 +2207,30 @@ export async function runNativeCopilotSocket(
       let firstMessageContinuationMs;
       let firstPublicDeltaMs;
       let firstPublicTextMs;
+      let firstPublicReasoningMs;
       let imageCompactionStartedMs;
       let imageCompactionSettledMs;
+      const setupTiming = {};
       let failureTiming;
-      const markPublicDelta = (text, answer = false) => {
+      const markPublicDelta = (text, kind) => {
         if (
           sdkTiming &&
-          (firstPublicDeltaMs === undefined || (answer && firstPublicTextMs === undefined)) &&
+          (firstPublicDeltaMs === undefined ||
+            (kind === "text" && firstPublicTextMs === undefined) ||
+            (kind === "reasoning" && firstPublicReasoningMs === undefined)) &&
           text.trim()
         ) {
           const now = sdkTiming.startSend();
           firstPublicDeltaMs ??= now;
-          if (answer) {
+          if (kind === "text") {
             firstPublicTextMs ??= now;
+          } else if (kind === "reasoning") {
+            firstPublicReasoningMs ??= now;
           }
         }
       };
       const publicationTiming = () => ({
+        ...setupTiming,
         sdkSendMs,
         sdkSendStartMs,
         firstMessageSaveStartedMs,
@@ -2232,6 +2239,7 @@ export async function runNativeCopilotSocket(
         firstMessageContinuationMs,
         firstPublicDeltaMs,
         firstPublicTextMs,
+        firstPublicReasoningMs,
         imageCompactionStartedMs,
         imageCompactionSettledMs,
       });
@@ -2446,6 +2454,7 @@ export async function runNativeCopilotSocket(
               };
             },
             ...(sdkTiming && {
+              onSetupTiming: (phase, duration) => (setupTiming[phase] = Math.round(duration)),
               onSdkSend() {
                 sdkSendMs = sdkTiming.startSend();
                 if (!frame.commitFirstMessage && !frame.resumeFirstMessage) {
@@ -2467,7 +2476,7 @@ export async function runNativeCopilotSocket(
               },
             }),
             onDelta: (text, sdkFirstTextMs) => {
-              markPublicDelta(text, true);
+              markPublicDelta(text, "text");
               writeFrame(socket, { type: "delta", turnId: accepted.id, text, sdkFirstTextMs });
             },
             onNarration: (text) => {
@@ -2481,7 +2490,7 @@ export async function runNativeCopilotSocket(
               );
             },
             onReasoning: (text) => {
-              markPublicDelta(text);
+              markPublicDelta(text, "reasoning");
               writeFrame(socket, { type: "reasoning", turnId: accepted.id, text });
             },
             onUsage: (usage) =>

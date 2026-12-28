@@ -45,7 +45,11 @@ export function sdkJournalStoredChunkBytes(maxFileBytes: number | null) {
 type JournalName = SdkJournalSnapshotManifest["files"][number]["name"];
 type VerifyJournal = (
   records: AsyncIterable<SdkJournalRecord>,
-) => Promise<StoredSdkJournal["importedIdentities"]>;
+  readAppend?: () => AsyncIterable<SdkJournalRecord>,
+) => Promise<
+  | StoredSdkJournal["importedIdentities"]
+  | { append: NonNullable<StoredSdkJournal["importedIdentities"]> }
+>;
 
 function journalDirectory(chatId: string, generation: string) {
   if (!validProtectedChatId(chatId) || !validProtectedChatId(generation)) {
@@ -117,6 +121,9 @@ export async function publishSdkJournalSnapshot(options: {
   const readCommitted =
     prior && openCommittedSdkJournal({ chatId: lease.chatId, journal: prior, files });
   const transfer = { reusedBytes: 0, workerBytes: 0, prefixMismatches: 0 };
+  let eventAppend:
+    | { offset: number; sha256: string; verifyPrefix: (() => Promise<void>)[] }
+    | undefined;
   try {
     for (const file of manifest.files) {
       const priorFile = prior?.files.find((entry) => entry.name === file.name);
@@ -131,6 +138,19 @@ export async function publishSdkJournalSnapshot(options: {
         let pending: Uint8Array[] = [];
         let pendingBytes = 0;
         let reused = 0;
+        const appendOffset =
+          options.verify &&
+          file.name === "events.jsonl" &&
+          priorFile &&
+          priorFile.bytes > 0 &&
+          priorFile.bytes < file.bytes
+            ? priorFile.bytes
+            : undefined;
+        const prefixHash = appendOffset === undefined ? undefined : createHash("sha256");
+        const appendHash = appendOffset === undefined ? undefined : createHash("sha256");
+        let appendOnRecordBoundary = false;
+        const verifyPrefix: (() => Promise<void>)[] = [];
+        let prefixChunks = 0;
         const reusing = reuse;
         const fileSource: SnapshotSource = {
           assertCurrent: source.assertCurrent,
@@ -147,7 +167,15 @@ export async function publishSdkJournalSnapshot(options: {
         };
         try {
           // The worker's whole-file checksum still binds any reused prefix.
-          await stageSdkJournalSnapshotFile(file, fileSource, async (chunk, _offset, eof) => {
+          await stageSdkJournalSnapshotFile(file, fileSource, async (chunk, offset, eof) => {
+            if (appendOffset !== undefined) {
+              const split = Math.max(0, Math.min(chunk.byteLength, appendOffset - offset));
+              prefixHash?.update(chunk.subarray(0, split));
+              appendHash?.update(chunk.subarray(split));
+              if (split > 0 && offset + split === appendOffset) {
+                appendOnRecordBoundary = chunk[split - 1] === 10;
+              }
+            }
             pending.push(chunk);
             pendingBytes += chunk.byteLength;
             if (pendingBytes < chunkBytes && !eof) {
@@ -162,8 +190,28 @@ export async function publishSdkJournalSnapshot(options: {
             staged.push(name);
             // Durability comes from one async flush below; a synchronous fsync per
             // file would stall every member's requests on the shared event loop.
-            await files.create(name, data, { durable: false });
+            const coversPrefix =
+              appendOffset !== undefined &&
+              offset + chunk.byteLength - data.byteLength < appendOffset;
+            if (coversPrefix) {
+              prefixChunks++;
+            }
+            await files.create(name, data, {
+              durable: false,
+              ...(coversPrefix && {
+                onStored: (verify) => verifyPrefix.push(verify),
+              }),
+            });
           });
+          if (
+            appendOffset !== undefined &&
+            appendHash &&
+            appendOnRecordBoundary &&
+            prefixChunks === verifyPrefix.length &&
+            prefixHash?.digest("hex") === priorFile?.sha256
+          ) {
+            eventAppend = { offset: appendOffset, sha256: appendHash.digest("hex"), verifyPrefix };
+          }
           transfer.reusedBytes += reused;
           break;
         } catch (error) {
@@ -185,9 +233,24 @@ export async function publishSdkJournalSnapshot(options: {
 
     if (options.verify) {
       source.assertCurrent();
-      const identities = await options.verify(
-        readCommittedSdkJournalRecords({ chatId: lease.chatId, journal: next, files }),
+      const read = openCommittedSdkJournal({ chatId: lease.chatId, journal: next, files });
+      const append = eventAppend;
+      const verified = await options.verify(
+        readSdkJournalRecords(next, read),
+        append &&
+          async function* () {
+            yield* readSdkJournalRecords(next, read, append);
+            // Staging copied this prefix. Check the stored ciphertext before
+            // relying on the previous generation's projection.
+            for (const verify of append.verifyPrefix) {
+              await verify();
+            }
+          },
       );
+      const identities =
+        verified && "append" in verified
+          ? [...(prior?.importedIdentities ?? []), ...verified.append]
+          : verified;
       next = { ...next, ...(identities && { importedIdentities: identities }) };
     }
     source.assertCurrent();
@@ -279,6 +342,7 @@ export function readCommittedSdkJournalRecords(options: {
 async function* readSdkJournalRecords(
   journal: StoredSdkJournal,
   read: SnapshotSource["read"],
+  append?: { offset: number; sha256: string },
 ): AsyncGenerator<SdkJournalRecord> {
   const file = journal.files.find(({ name }) => name === "events.jsonl");
   if (!file) {
@@ -287,8 +351,11 @@ async function* readSdkJournalRecords(
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const hash = createHash("sha256");
   let pending = "";
-  let recordOffset = 0;
-  for (let offset = 0; offset < file.bytes;) {
+  let recordOffset = append?.offset ?? 0;
+  for (
+    let offset = recordOffset - (recordOffset % MEMBER_WORKER_CHUNK_BYTES);
+    offset < file.bytes;
+  ) {
     const limit = Math.min(MEMBER_WORKER_CHUNK_BYTES, file.bytes - offset);
     const chunk = await read(file.name, offset, limit);
     if (
@@ -298,9 +365,10 @@ async function* readSdkJournalRecords(
     ) {
       throw new Error("The SDK journal changed during record verification.");
     }
-    hash.update(chunk.data);
+    const data = chunk.data.subarray(Math.max(0, (append?.offset ?? 0) - offset));
+    hash.update(data);
     offset += chunk.data.byteLength;
-    const lines = (pending + decoder.decode(chunk.data, { stream: !chunk.eof })).split("\n");
+    const lines = (pending + decoder.decode(data, { stream: !chunk.eof })).split("\n");
     pending = lines.pop() ?? "";
     for (const line of lines) {
       const bytes = Buffer.byteLength(line);
@@ -315,7 +383,7 @@ async function* readSdkJournalRecords(
     const event: unknown = JSON.parse(pending);
     yield { event, range: { offset: recordOffset, bytes: Buffer.byteLength(pending) } };
   }
-  if (hash.digest("hex") !== file.sha256) {
+  if (hash.digest("hex") !== (append?.sha256 ?? file.sha256)) {
     throw new Error("The committed SDK journal events failed checksum verification.");
   }
 }

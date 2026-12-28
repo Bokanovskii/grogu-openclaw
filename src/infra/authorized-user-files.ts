@@ -23,8 +23,15 @@ export type AuthorizedUserFiles = {
   stat(name: string): Promise<Awaited<ReturnType<FsRoot["stat"]>> & { storedSize: number }>;
   storedSize(plaintextBytes: number): number;
   mkdir(name: string): Promise<void>;
-  /** Pass `durable: false` to defer fsync to {@link AuthorizedUserFiles.sync}. */
-  create(name: string, data: string | Buffer, options?: { durable?: boolean }): Promise<void>;
+  /**
+   * Pass `durable: false` to defer fsync to {@link AuthorizedUserFiles.sync}.
+   * The optional `onStored` receipt checks the stored bytes without decrypting them.
+   */
+  create(
+    name: string,
+    data: string | Buffer,
+    options?: { durable?: boolean; onStored?: (verify: () => Promise<void>) => void },
+  ): Promise<void>;
   /** Flush files and their parent directories with async fsync, off the event loop. */
   sync(names: string[]): Promise<void>;
   write(name: string, data: string | Buffer): Promise<void>;
@@ -206,14 +213,31 @@ async function createAuthorizedUserFilesOwner(options: {
     storedSize,
     mkdir: (name) => run(() => root.mkdir(relativeName(name), { private: true })),
     create: (name, data, createOptions) =>
-      run(() =>
-        root.create(relativeName(name), boundedData(data), {
+      run(async () => {
+        const relative = relativeName(name);
+        const stored = boundedData(data);
+        const onStored = createOptions?.onStored;
+        const hash = onStored && createHash("sha256").update(stored).digest("hex");
+        await root.create(relative, stored, {
           atomic: true,
           private: true,
           mkdir: true,
           ...(createOptions?.durable === false && { durable: false }),
-        }),
-      ),
+        });
+        if (onStored && hash) {
+          onStored(() =>
+            run(async () => {
+              const actual = createHash("sha256")
+                .update(await root.readBytes(relative))
+                .digest("hex");
+              assertDirectory();
+              if (actual !== hash) {
+                throw new Error("Stored file bytes did not match the write.");
+              }
+            }),
+          );
+        }
+      }),
     sync: (names) =>
       run(async () => {
         const directories = new Set<string>();

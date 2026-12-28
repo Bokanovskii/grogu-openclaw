@@ -295,12 +295,15 @@ export type NativeGithubSearchTimeout = Static<typeof nativeGithubSearchTimeoutS
 const nativeSdkBoundaries = {
   sdkSendMs: Type.Optional(nativeSdkTimingMs),
   sdkSendStartMs: Type.Optional(nativeSdkTimingMs),
+  modelSettingsMs: Type.Optional(nativeSdkTimingMs),
+  toolBindingMs: Type.Optional(nativeSdkTimingMs),
   firstMessageSaveStartedMs: Type.Optional(nativeSdkTimingMs),
   firstMessageSavedMs: Type.Optional(nativeSdkTimingMs),
   firstMessageAcknowledgedMs: Type.Optional(nativeSdkTimingMs),
   firstMessageContinuationMs: Type.Optional(nativeSdkTimingMs),
   firstPublicDeltaMs: Type.Optional(nativeSdkTimingMs),
   firstPublicTextMs: Type.Optional(nativeSdkTimingMs),
+  firstPublicReasoningMs: Type.Optional(nativeSdkTimingMs),
   imageCompactionStartedMs: Type.Optional(nativeSdkTimingMs),
   imageCompactionSettledMs: Type.Optional(nativeSdkTimingMs),
 };

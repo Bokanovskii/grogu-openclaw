@@ -53,6 +53,17 @@ not in Sparky's cache can need several minutes before the first streamed event,
 so Sparky requests wait up to 300 seconds for each event instead of the default
 120 seconds.
 
+Tool calls share the space left before the SDK blocks to compact the chat.
+Alcove uses the SDK's 95% threshold, reserves 4,096 tokens for the next reply,
+and allows three bytes of result text per remaining token. Without a usage
+measurement, Alcove leaves results alone.
+
+Each result gets a share of the space left for unfinished calls. Unused space
+goes to the remaining calls. Alcove keeps results of 1 KiB or less intact,
+including short write receipts. A longer result that exceeds its share lists
+the number of bytes omitted. If a preview does not fit, Alcove sends only the
+notice. Success, attachments, and failure text stay intact.
+
 If a journaled Sparky reply reaches its response limit during a tool call,
 Alcove drops the unfinished batch before the SDK can save or run it. When a
 reply stops this way or contains only reasoning, authorized Luna fallback can
@@ -135,6 +146,13 @@ messages rather than saving provider output or exception text.
 Once the journal commits, Send uses the verified reply and checks the saved
 journal generation for the chat version. It does not read the full journal
 again to confirm the reply. A reconnect still reads the committed journal.
+For a new text turn, publication can project only the new records. The staged
+journal must start with the exact bytes of the committed history and end that
+prefix at a record boundary. The host checks the new records and compares the
+stored ciphertext for the old prefix with what it wrote. It does not decrypt
+the old prefix again for verification. Rewrites, continuations, images in the new
+turn, and records that refer to older replies use full verification. Staging
+still copies the old bytes into the new generation.
 The timing log remains usable after chat deletion.
 The host checks ready warm workers every five seconds until Send takes them or
 they expire. When a status check finds a missing workspace, the broker records

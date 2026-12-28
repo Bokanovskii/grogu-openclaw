@@ -10,6 +10,7 @@ import {
   readFile,
   readdir,
   realpath,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -558,7 +559,7 @@ async function backendSource(home: string) {
   return { service, node, predecessor, sourceCommit, bytes, sha256 };
 }
 
-async function promotedGeneration(t: TestContext, legacyEntry = false) {
+async function promotedGeneration(t: TestContext, legacyEntry = false, promote = true) {
   const home = await realpath(await fixture(t));
   const releases = path.join(home, "releases");
   const { service, node, predecessor, sourceCommit, bytes, sha256 } = await backendSource(home);
@@ -594,7 +595,9 @@ async function promotedGeneration(t: TestContext, legacyEntry = false) {
   t.after(() => control.close());
   const release = createProtectedPreparedRelease(home);
   await release.prepare("backend", sourceCommit, sha256, Readable.from([bytes]));
-  await release.activate();
+  if (promote) {
+    await release.activate();
+  }
   const calls = path.join(home, "calls");
   await writeFile(calls, "");
   const record = (phase: string, overrides: Record<string, unknown> = {}) => ({
@@ -678,6 +681,39 @@ void test("backend preparation runs the candidate release-check on the installer
     "candidate.tar",
     "generation.json",
   ]);
+});
+
+void test("paired recovery promotes only the exact prepared predecessor and candidate", async (t) => {
+  const { home, release, sourceCommit, sha256, generationFile, record, archive, bytes } =
+    await promotedGeneration(t, false, false);
+  const manifest = (directory: string) =>
+    readFile(path.join(home, directory, "grogu-release.json"), "utf8").then(
+      (value) => JSON.parse(value).sourceCommit,
+    );
+  const predecessor = await manifest("service");
+  await writeFile(
+    generationFile,
+    JSON.stringify(record("prepared", { predecessor: "c".repeat(40) })),
+  );
+  await assert.rejects(
+    release.activatePaired(sourceCommit, sha256),
+    /retained candidate and predecessor/u,
+  );
+  assert.equal(await manifest("service"), predecessor);
+  await writeFile(generationFile, JSON.stringify(record("prepared")));
+  await writeFile(archive, "different archive");
+  await assert.rejects(
+    release.activatePaired(sourceCommit, sha256),
+    /retained candidate and predecessor/u,
+  );
+  assert.equal(await manifest("service"), predecessor);
+  await writeFile(archive, bytes);
+  await rename(path.join(home, "service"), path.join(home, "releases/previous"));
+  await release.activatePaired(sourceCommit, sha256);
+  await release.activatePaired(sourceCommit, sha256);
+  assert.equal(await manifest("service"), sourceCommit);
+  assert.equal(await manifest("releases/previous"), predecessor);
+  await release.resumeCheck(sourceCommit, sha256);
 });
 
 void test("resume binds the generation that preparation recorded and retires only its archive", async (t) => {

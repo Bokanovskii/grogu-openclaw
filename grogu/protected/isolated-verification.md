@@ -44,6 +44,11 @@ Use `setup`, `steps`, and `expect`; `{"$ref":"savedName.field"}` reads a saved r
 
 ### Isolated verification
 
+For an isolated guest qualification, require at least 50% free host memory
+before each boot. Record swap use at the start of that run. Stop if free
+memory falls below 40% or swap grows by more than 500 MiB from that start.
+Do not compare against an earlier run or change the production guard.
+
 The focused HTTP boundary fixture uses loopback HTTP, synthetic identities, and
 real profile and chat storage. On macOS, run it from the checkout with Node
 26.12.1:

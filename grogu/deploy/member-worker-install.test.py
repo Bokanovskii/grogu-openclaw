@@ -520,6 +520,86 @@ class WorkerCustodyTest(unittest.TestCase):
                 host.assert_not_called()
                 guest.assert_not_called()
 
+    def test_paired_release_rejects_bad_installer_mode_before_maintenance(self):
+        installer = self.file(SOURCE.name, SOURCE.read_bytes())
+        self.file("backend.tgz")
+        media = self.path / "payload"
+        media.mkdir(mode=0o700)
+        previous, pins = worker.MEDIA_REPLACEMENT_FROM_PINS, worker.PRODUCTION_PINS.copy()
+        for name in ("control.iso", "seed.iso"):
+            data = name.encode()
+            (media / name).write_bytes(data)
+            (media / name).chmod(0o600)
+            pins[name] = hashlib.sha256(data).hexdigest()
+
+        @contextlib.contextmanager
+        def fixture_directory(directory):
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                yield fd
+            finally:
+                os.close(fd)
+
+        installer.chmod(0o644)
+        args = ("a" * 40, "b" * 64, hashlib.sha256(installer.read_bytes()).hexdigest())
+        with patch.object(worker, "__file__", str(installer)), \
+                patch.object(worker, "BASE", str(self.path)), \
+                patch.object(worker, "PRODUCTION_PINS", pins), \
+                patch.object(worker, "MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256", previous["worker"]), \
+                patch.object(worker, "directory", fixture_directory), \
+                patch.object(worker, "paired_release_lock", return_value=contextlib.nullcontext([False])), \
+                patch.object(worker, "locked", return_value=contextlib.nullcontext()), \
+                patch.object(worker, "admission"), \
+                patch.object(worker, "protected_release_phase") as host, \
+                patch.object(worker, "checked", side_effect=worker.Refused("synthetic runtime stop")):
+            with self.assertRaisesRegex(worker.Refused, "file custody"):
+                worker.paired_release(*args)
+            host.assert_not_called()
+            installer.chmod(0o600)
+            lock = [False]
+            with patch.object(worker, "paired_release_lock",
+                              return_value=contextlib.nullcontext(lock)):
+                def refuse_archive(*phase, **options):
+                    if phase[0] == "prepare-checked":
+                        raise subprocess.CalledProcessError(1, phase)
+
+                host.side_effect = refuse_archive
+                with self.assertRaises(subprocess.CalledProcessError):
+                    worker.paired_release(*args)
+                self.assertFalse(lock[0])
+                self.assertEqual([call.args[0] for call in host.call_args_list],
+                                 ["entry-pin-check", "prepare-checked", "paired-preparation-clean"])
+            host.reset_mock(side_effect=True)
+            with self.assertRaisesRegex(worker.Refused, "synthetic runtime stop"):
+                worker.paired_release(*args)
+            self.assertEqual([call.args[0] for call in host.call_args_list],
+                             ["entry-pin-check", "prepare-checked", "begin"])
+
+    def test_paired_recovery_keeps_an_already_started_candidate_worker(self):
+        installer = self.file(SOURCE.name)
+        args = ("a" * 40, "b" * 64, hashlib.sha256(installer.read_bytes()).hexdigest())
+        retained = [True]
+        with patch.object(worker, "__file__", str(installer)), \
+                patch.object(worker, "directory", return_value=contextlib.nullcontext(self.fd)), \
+                patch.object(worker, "paired_release_lock",
+                             return_value=contextlib.nullcontext(retained)), \
+                patch.object(worker, "locked", return_value=contextlib.nullcontext()), \
+                patch.object(worker, "preflight_paired_stage"), \
+                patch.object(worker, "require_paired_maintenance"), \
+                patch.object(worker, "loaded", return_value=True), \
+                patch.object(worker, "admission") as admission, \
+                patch.object(worker, "lifecycle") as lifecycle, \
+                patch.object(worker, "checked") as native, \
+                patch.object(worker, "protected_release_phase") as host:
+            worker.paired_release(*args, recover=True)
+            admission.assert_called_once_with(worker.PRODUCTION_PINS)
+            lifecycle.assert_not_called()
+            native.assert_called_once_with([worker.PROTECTED_CONTROL, "start", "runtime"],
+                                           timeout=180)
+            self.assertEqual([call.args for call in host.call_args_list],
+                             [("resume-check", *args[:2]), ("resume", *args[:2])])
+            self.assertFalse(retained[0])
+
     def release_receipt(self, disk, boot):
         info = disk.stat()
         sec, ns = divmod(info.st_mtime_ns, 10**9)
@@ -1402,14 +1482,23 @@ class WorkerCustodyTest(unittest.TestCase):
                 with patch.object(worker, "stopped_release_disk",
                                   return_value=contextlib.nullcontext()), \
                         patch.object(worker, "require_paired_maintenance"), \
+                        patch.object(worker, "protected_release_phase") as phase:
+                    with self.assertRaisesRegex(worker.Refused, "does not belong"):
+                        worker.resume_paired_media(expected_pair=(pair[0], "0" * 64))
+                    phase.assert_not_called()
+                with patch.object(worker, "stopped_release_disk",
+                                  return_value=contextlib.nullcontext()), \
+                        patch.object(worker, "require_paired_maintenance"), \
                         patch.object(worker, "protected_release_phase",
                                      side_effect=worker.Refused("host was not promoted")) as phase:
                     with self.assertRaisesRegex(worker.Refused, "host was not promoted"):
                         worker.resume_paired_media()
                     self.assertEqual(worker.admission(repaired)["pins"], repaired)
                     phase.side_effect = None
-                    worker.resume_paired_media()
-                    phase.assert_called_with("resume-check", *pair)
+                    phase.reset_mock()
+                    worker.resume_paired_media(expected_pair=pair)
+                    self.assertEqual([call.args for call in phase.call_args_list],
+                                     [("activate-paired", *pair), ("resume-check", *pair)])
                 self.assertEqual(worker.admission(candidate)["pins"], candidate)
                 self.assertFalse(service_loaded)
                 self.assertTrue(service_disabled)

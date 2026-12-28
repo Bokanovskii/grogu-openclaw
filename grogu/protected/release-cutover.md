@@ -92,11 +92,38 @@ confirm neither `openclaw.sqlite-wal` nor `openclaw.sqlite-shm` exists. Open
 with `sqlite3 -readonly`. Do not use `immutable=1` while a writer or WAL exists
 or create sidecar files to make the snapshot work.
 
-For paired media activation, compare the reviewed predecessor and candidate
-installer pins. Stage only the files whose pins change in the installer's
-input directory. For example, if only seed and control change, supply only
-`seed.iso` and `control.iso`; the installer copies the unchanged signed worker
-from the installed payload. Extra files cause a refusal before activation.
+### Paired backend and guest releases
+
+Use the reviewed installer from the paired candidate source. Keep the same backend
+preflight and entry synchronization steps. Replace the final backend command with:
+
+```sh
+sudo -n /usr/bin/python3 -B -I -S "$HOLD/member-worker-install.py" \
+  release-paired "$BACKEND_COMMIT" "$ARCHIVE_SHA256" "$INSTALLER_SHA256"
+```
+
+Create a new hold directory under a root-owned path. Set `HOLD` to its absolute
+path. Stage the reviewed files with explicit modes. Use `install -d -o root -g
+wheel -m 700` for the hold and its `payload/` directory. Use `install -o root
+-g wheel -m 600` for `member-worker-install.py`, `backend.tgz`, and every media
+file. Do not copy the mode from a Git checkout or tar archive.
+
+Put only the files whose installer pins change in `payload/`. If only seed and
+control change, supply only `seed.iso` and `control.iso`. The installer copies
+the unchanged signed worker from its installed location. It rejects bad modes,
+links, extra files, or incorrect digests before it starts maintenance. The
+backend preparation step also verifies the archive digest before maintenance.
+
+The controller does not exchange the fixed input directory. It records the
+staged guest and host generation before the host switch. If it stops after
+the record persists and the runtime is stopped, keep the same hold and pins.
+Make sure no process from the first command still runs a deployment phase.
+Run the same command with `recover-paired` in place of `release-paired`.
+The controller verifies both generations before it finishes the release. It
+does not switch the host again if it already installed the exact candidate.
+If the records disagree or the runtime already runs, leave the lock in place.
+Ask the deployment owner to inspect the recorded phase. After the release
+reports ready, remove only the staging files for that release.
 
 Only code moves between `service/` and `releases/previous/`.
 State, secrets, configuration, and the independent client tree never move.

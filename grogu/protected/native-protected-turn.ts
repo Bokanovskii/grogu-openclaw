@@ -1371,8 +1371,17 @@ export async function runNativeProtectedTurn(options: {
             ? "unavailable"
             : code === "proposal_input" || code === "invalid_arguments" || status === "invalid"
               ? "invalid_arguments"
-              : "error_result",
+              : status === "version_mismatch"
+                ? "tool_reported_error"
+                : "error_result",
         );
+        if (status === "version_mismatch") {
+          toolEvidence?.noteHostFailure(evidenceId, {
+            operation: event.name,
+            errorClass: "Error",
+            code: status,
+          });
+        }
         const proposal = event.name === "automations_propose";
         const [failureReason, label] =
           code === "tool_unavailable"

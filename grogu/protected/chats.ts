@@ -1298,11 +1298,13 @@ export function createProtectedChats(options: {
     agentId,
     storePath,
     scope,
-    prewarmEntryCreation(authority: ProtectedChatAuthority, id: string) {
-      return prewarmSessionEntryCreation(
+    async prewarmEntryCreation(authority: ProtectedChatAuthority, id: string) {
+      await prewarmSessionEntryCreation(
         { ...scope(authority, id), path: storePath },
         authority.assertCurrent,
       );
+      // The exact-key projection does not load the inventory needed to admit a first turn.
+      await ownedEntries(authority);
     },
     async prepareFirstTurnEntry(
       authority: ProtectedChatAuthority,

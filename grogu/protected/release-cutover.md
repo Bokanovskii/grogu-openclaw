@@ -111,17 +111,17 @@ file. Do not copy the mode from a Git checkout or tar archive.
 Put only the files whose installer pins change in `payload/`. If only seed and
 control change, supply only `seed.iso` and `control.iso`. The installer copies
 the unchanged signed worker from its installed location. It rejects bad modes,
-links, extra files, or incorrect digests before it starts maintenance. The
-backend preparation step also verifies the archive digest before maintenance.
+links, extra files, or incorrect digests before it calls the entry.
+Backend preparation verifies the archive again before maintenance.
 
 The controller does not exchange the fixed input directory. It records the
-staged guest and host generation before the host switch. If it stops after
-the record persists and the runtime is stopped, keep the same hold and pins.
+guest generation before it copies the media into the worker stage.
+If the controller stops after backend preparation, keep the same hold and pins.
 Make sure no process from the first command still runs a deployment phase.
 Run the same command with `recover-paired` in place of `release-paired`.
-The controller verifies both generations before it finishes the release. It
-does not switch the host again if it already installed the exact candidate.
-If the records disagree or the runtime already runs, leave the lock in place.
+The controller can rebuild an incomplete media stage while the predecessor still owns the payload.
+It does not restart a candidate worker or runtime that already runs.
+If the records disagree or preparation did not finish, leave the lock in place.
 Ask the deployment owner to inspect the recorded phase. After the release
 reports ready, remove only the staging files for that release.
 

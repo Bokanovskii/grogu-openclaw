@@ -522,7 +522,7 @@ class WorkerCustodyTest(unittest.TestCase):
 
     def test_paired_release_rejects_bad_installer_mode_before_maintenance(self):
         installer = self.file(SOURCE.name, SOURCE.read_bytes())
-        self.file("backend.tgz")
+        archive = self.file("backend.tgz")
         media = self.path / "payload"
         media.mkdir(mode=0o700)
         previous, pins = worker.MEDIA_REPLACEMENT_FROM_PINS, worker.PRODUCTION_PINS.copy()
@@ -541,7 +541,9 @@ class WorkerCustodyTest(unittest.TestCase):
                 os.close(fd)
 
         installer.chmod(0o644)
-        args = ("a" * 40, "b" * 64, hashlib.sha256(installer.read_bytes()).hexdigest())
+        self.file("receipt.plist", plistlib.dumps({"pins": previous}))
+        args = ("a" * 40, hashlib.sha256(archive.read_bytes()).hexdigest(),
+                hashlib.sha256(installer.read_bytes()).hexdigest())
         with patch.object(worker, "__file__", str(installer)), \
                 patch.object(worker, "BASE", str(self.path)), \
                 patch.object(worker, "PRODUCTION_PINS", pins), \
@@ -550,12 +552,22 @@ class WorkerCustodyTest(unittest.TestCase):
                 patch.object(worker, "paired_release_lock", return_value=contextlib.nullcontext([False])), \
                 patch.object(worker, "locked", return_value=contextlib.nullcontext()), \
                 patch.object(worker, "admission"), \
+                patch.object(worker, "protected_runtime_loaded", return_value=True), \
+                patch.object(worker, "protected_entry_in_maintenance", return_value=False), \
+                patch.object(worker, "read_prepared_pair", return_value=args[:2]), \
                 patch.object(worker, "protected_release_phase") as host, \
                 patch.object(worker, "checked", side_effect=worker.Refused("synthetic runtime stop")):
             with self.assertRaisesRegex(worker.Refused, "file custody"):
                 worker.paired_release(*args)
             host.assert_not_called()
             installer.chmod(0o600)
+            archive.chmod(0o644)
+            with self.assertRaisesRegex(worker.Refused, "file custody"):
+                worker.paired_release(*args)
+            archive.chmod(0o600)
+            with self.assertRaisesRegex(worker.Refused, "backend archive does not match"):
+                worker.paired_release(args[0], "b" * 64, args[2])
+            host.assert_not_called()
             lock = [False]
             with patch.object(worker, "paired_release_lock",
                               return_value=contextlib.nullcontext(lock)):
@@ -575,30 +587,176 @@ class WorkerCustodyTest(unittest.TestCase):
             self.assertEqual([call.args[0] for call in host.call_args_list],
                              ["entry-pin-check", "prepare-checked", "begin"])
 
-    def test_paired_recovery_keeps_an_already_started_candidate_worker(self):
-        installer = self.file(SOURCE.name)
-        args = ("a" * 40, "b" * 64, hashlib.sha256(installer.read_bytes()).hexdigest())
-        retained = [True]
-        with patch.object(worker, "__file__", str(installer)), \
-                patch.object(worker, "directory", return_value=contextlib.nullcontext(self.fd)), \
-                patch.object(worker, "paired_release_lock",
-                             return_value=contextlib.nullcontext(retained)), \
-                patch.object(worker, "locked", return_value=contextlib.nullcontext()), \
-                patch.object(worker, "preflight_paired_stage"), \
-                patch.object(worker, "require_paired_maintenance"), \
-                patch.object(worker, "loaded", return_value=True), \
-                patch.object(worker, "admission") as admission, \
-                patch.object(worker, "lifecycle") as lifecycle, \
-                patch.object(worker, "checked") as native, \
-                patch.object(worker, "protected_release_phase") as host:
+    @unittest.skipUnless(sys.platform == "darwin", "Native directory exchange contract")
+    def test_paired_release_recovers_after_each_cutover_step_with_its_real_lock(self):
+        class Interrupted(BaseException):
+            pass
+
+        for interruption in ("prepare-checked", "begin", "runtime-stop", "worker-stop-timeout",
+                             "worker-stop", "stage-record", "copy", "activate-paired", "swap",
+                             "worker-receipt", "start-marker", "resume-check", "enable",
+                             "worker-start", "runtime-start", "entry-ready", "resume-paired"):
+            with self.subTest(interruption=interruption):
+                with tempfile.TemporaryDirectory(dir=self.path) as temporary:
+                    root = Path(temporary)
+                    self.exercise_paired_interruption(root, interruption, Interrupted)
+
+    def exercise_paired_interruption(self, root, interruption, interrupted):
+        hold, db, helpers, daemons, run = [root / name for name in
+                                          ("hold", "db", "helpers", "daemons", "run")]
+        base = db / worker.LABEL
+        for directory in (hold / "payload", base / "payload", helpers, daemons, run):
+            directory.mkdir(parents=True, mode=0o700)
+        hold.chmod(0o700)
+        run.chmod(0o775)
+        (base / "payload").chmod(0o750)
+        installer_name = worker.LABEL + "-install.py"
+        installer = hold / installer_name
+        installer.write_bytes(b"candidate installer")
+        installed_installer = helpers / installer_name
+        installed_installer.write_bytes(b"predecessor installer")
+        installed_installer.chmod(0o644)
+        archive = hold / "backend.tgz"
+        archive.write_bytes(b"candidate transport")
+        for path in (installer, archive):
+            path.chmod(0o600)
+        previous, candidate = {}, {}
+        for name in worker.LIMITS:
+            data = name.encode()
+            previous[name] = candidate[name] = hashlib.sha256(data).hexdigest()
+            if name != "root.img":
+                path = base / "payload" / name
+                path.write_bytes(data)
+                path.chmod(0o550 if name == "worker" else 0o440)
+        changed = hold / "payload/control.iso"
+        changed.write_bytes(b"candidate control.iso")
+        changed.chmod(0o600)
+        candidate["control.iso"] = hashlib.sha256(changed.read_bytes()).hexdigest()
+        receipt = base / "receipt.plist"
+        receipt.write_bytes(plistlib.dumps({
+            "contract": worker.CONTRACT, "pins": previous, "protectedPeer": self.peer,
+            "installerSHA256": hashlib.sha256(installed_installer.read_bytes()).hexdigest(),
+        }))
+        receipt.chmod(0o600)
+        pair = ("a" * 40, hashlib.sha256(archive.read_bytes()).hexdigest())
+        args = (*pair, hashlib.sha256(installer.read_bytes()).hexdigest())
+        state = {"runtime": True, "worker": True, "disabled": False, "maintenance": False}
+        prepared = promoted = settled = False
+        starts = []
+        fired = False
+        write, copy, swap = worker.write_replacement, worker.copy_payload, worker.swap_media_payload
+
+        def checkpoint(name):
+            nonlocal fired
+            if name == interruption and not fired:
+                fired = True
+                raise interrupted(name)
+
+        @contextlib.contextmanager
+        def fixture_directory(path):
+            target = {"/private/var": root, "/private/var/db": db,
+                      "/Library/PrivilegedHelperTools": helpers, "/Library/LaunchDaemons": daemons
+                      }.get(path, path)
+            fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                yield fd
+            finally:
+                os.close(fd)
+
+        def host(phase, *values, **kwargs):
+            nonlocal prepared, promoted, settled
+            if phase == "prepare-checked":
+                prepared = True
+            elif phase == "begin":
+                state["maintenance"] = True
+            elif phase == "activate-paired":
+                self.assertTrue(prepared and not state["runtime"])
+                self.assertEqual(values, pair)
+                promoted = True
+            elif phase == "resume-check":
+                self.assertTrue(promoted and not state["runtime"])
+                self.assertEqual(values, pair)
+            elif phase == "resume-paired":
+                self.assertTrue(promoted and state["runtime"] and state["worker"])
+                self.assertEqual(values, pair)
+                state["maintenance"] = False
+                checkpoint("entry-ready")
+                settled = True
+            checkpoint(phase)
+
+        def stop_worker():
+            checkpoint("worker-stop-timeout")
+            state["worker"] = False
+            checkpoint("worker-stop")
+
+        def set_disabled(value):
+            state["disabled"] = value
+            if not value:
+                checkpoint("enable")
+
+        def native(command, timeout=15):
+            if command[0] == worker.PROTECTED_CONTROL:
+                state["runtime"] = command[1] == "start"
+                if state["runtime"]:
+                    starts.append("runtime")
+                checkpoint("runtime-" + command[1])
+            elif command[1] == "bootstrap":
+                self.assertFalse(state["worker"] or state["disabled"])
+                state["worker"] = True
+                starts.append("worker")
+                checkpoint("worker-start")
+            return b""
+
+        def admitted(pins=None, **kwargs):
+            installed = plistlib.loads(receipt.read_bytes())
+            expected = candidate if pins is None else pins
+            self.assertEqual(installed["pins"], expected)
+            with fixture_directory(str(base / "payload")) as payload:
+                self.assertEqual(worker.payload_hashes(payload), worker.payload_pins(expected))
+            return installed
+
+        def interrupted_write(parent, name, data, mode):
+            write(parent, name, data, mode)
+            milestone = {worker.PAIRED_STAGE: "stage-record", worker.MEDIA_START: "start-marker",
+                         "receipt.plist": "worker-receipt"}.get(name)
+            if milestone:
+                checkpoint(milestone)
+
+        def interrupted_copy(*values, **options):
+            copy(*values, **options)
+            checkpoint("copy")
+
+        def interrupted_swap(parent):
+            swap(parent)
+            checkpoint("swap")
+
+        with patch.multiple(
+                worker, __file__=str(installer), BASE=str(base), RELEASE_GROUP=os.getgid(),
+                PRODUCTION_PINS=candidate, MEDIA_REPLACEMENT_FROM_PINS=previous,
+                MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256=previous["worker"],
+                directory=fixture_directory, protected_runtime_loaded=lambda: state["runtime"],
+                protected_entry_in_maintenance=lambda: state["maintenance"],
+                read_prepared_pair=lambda: pair, protected_release_phase=host,
+                loaded=lambda: state["worker"], worker_disabled=lambda: state["disabled"],
+                set_worker_disabled=set_disabled, stop_for_release=stop_worker,
+                stopped_release_disk=contextlib.nullcontext, checked=native, admission=admitted,
+                verify_identities=lambda _receipt: None, write_replacement=interrupted_write,
+                copy_payload=interrupted_copy, swap_media_payload=interrupted_swap):
+            definition = daemons / (worker.LABEL + ".plist")
+            definition.write_bytes(worker.daemon(self.peer))
+            definition.chmod(0o644)
+            with self.assertRaisesRegex(interrupted, interruption):
+                worker.paired_release(*args)
+            lock = run / worker.RELEASE_LOCK
+            self.assertTrue(lock.is_dir())
+            self.assertEqual((lock / worker.RELEASE_OWNER).read_text(), " ".join(args) + "\n")
             worker.paired_release(*args, recover=True)
-            admission.assert_called_once_with(worker.PRODUCTION_PINS)
-            lifecycle.assert_not_called()
-            native.assert_called_once_with([worker.PROTECTED_CONTROL, "start", "runtime"],
-                                           timeout=180)
-            self.assertEqual([call.args for call in host.call_args_list],
-                             [("resume-check", *args[:2]), ("resume", *args[:2])])
-            self.assertFalse(retained[0])
+            self.assertFalse(lock.exists())
+            self.assertTrue(settled and state["runtime"] and state["worker"])
+            self.assertFalse(state["maintenance"] or state["disabled"])
+            self.assertEqual(starts, ["worker", "runtime"])
+            self.assertEqual(admitted()["pins"], candidate)
+            self.assertEqual(set(os.listdir(base)), {"payload", "receipt.plist"})
 
     def release_receipt(self, disk, boot):
         info = disk.stat()

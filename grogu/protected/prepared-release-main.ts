@@ -30,6 +30,7 @@ async function main() {
   if (
     action === "activate-paired" ||
     action === "resume-check" ||
+    action === "resume-paired" ||
     action === "resume" ||
     action === "resume-settle"
   ) {
@@ -44,6 +45,8 @@ async function main() {
       await release.resumeCheck(resumeSource, resumeSha256);
     } else if (action === "resume") {
       await release.resume(resumeSource, resumeSha256);
+    } else if (action === "resume-paired") {
+      await release.resumePaired(resumeSource, resumeSha256);
     } else {
       await release.resumeSettle(resumeSource, resumeSha256);
     }

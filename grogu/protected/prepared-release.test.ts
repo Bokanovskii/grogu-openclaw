@@ -878,7 +878,7 @@ void test("an interrupted resume continues by phase and settles a healthy runtim
   );
   generation.runtime.ready = true;
   await assert.rejects(release.resumeSettle(sourceCommit, sha256), /cleared maintenance/u);
-  await release.resume(sourceCommit, sha256);
+  await release.resumePaired(sourceCommit, sha256);
   await assert.rejects(lstat(generation.generationFile), { code: "ENOENT" });
   assert.deepEqual(await generation.entry("status"), { status: "ready" });
 
@@ -896,7 +896,9 @@ void test("an interrupted resume continues by phase and settles a healthy runtim
   await assert.rejects(release.resumeSettle(sourceCommit, sha256), /Only a retired generation/u);
   await rm(generation.archive);
   await writeFile(generation.generationFile, JSON.stringify(generation.record("retiring")));
-  await release.resumeSettle(sourceCommit, sha256);
+  await release.resumePaired(sourceCommit, sha256);
+  await release.resumePaired(sourceCommit, sha256);
+  await assert.rejects(release.resumePaired("c".repeat(40), sha256), /settled backend/u);
   assert.deepEqual((await readdir(generation.releases)).toSorted(), ["previous"]);
   assert.equal(await readFile(generation.calls, "utf8"), "");
   assert.deepEqual(await generation.entry("status"), { status: "ready" });

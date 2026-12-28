@@ -918,5 +918,28 @@ export function createProtectedPreparedRelease(home: string) {
         `${JSON.stringify({ ...generationRecord(generation, "retiring"), phase: "ready" })}\n`,
       );
     },
+    async resumePaired(sourceCommit: string, transportSha256: string) {
+      generationPins(sourceCommit, transportSha256);
+      if ((await probe()).maintenance) {
+        await this.resume(sourceCommit, transportSha256);
+        return;
+      }
+      const retained = await lstat(generationFile).catch((error: unknown) => {
+        if (missing(error)) {
+          return undefined;
+        }
+        throw error;
+      });
+      if (retained) {
+        await this.resumeSettle(sourceCommit, transportSha256);
+        return;
+      }
+      // The paired lock still binds the artifact after resume retires its generation record.
+      await this.assertPairedPreparationClean();
+      const installed = await installedManifest(service);
+      if (installed?.kind !== "backend" || installed.sourceCommit !== sourceCommit) {
+        throw new Error("The settled backend does not match the paired release.");
+      }
+    },
   };
 }

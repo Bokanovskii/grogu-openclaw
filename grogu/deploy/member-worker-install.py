@@ -39,6 +39,7 @@ PROTECTED_RUNTIME = "ai.grogu.protected.runtime"
 PROTECTED_CONTROL = "/Library/PrivilegedHelperTools/ai.grogu.protected-control"
 RELEASE_LOCK = "ai.grogu.protected.release"
 RELEASE_OWNER = "paired-controller"
+RELEASE_GROUP = 1
 OWNER_XATTR = b"com.grogu.member-worker.vm-owner"
 CLEAN_STOP_XATTR = b"com.grogu.member-worker.clean-stop"
 FSCK_PATH = "/Library/PrivilegedHelperTools/" + LABEL + "-e2fsck"
@@ -834,7 +835,7 @@ def release_run_directory(var):
         info = os.fstat(run)
         # macOS can grant the system daemon group write access to this fixed runtime directory.
         require(info.st_uid == ROOT and
-                (info.st_gid, stat.S_IMODE(info.st_mode)) in ((0, 0o755), (1, 0o775)),
+                (info.st_gid, stat.S_IMODE(info.st_mode)) in ((0, 0o755), (RELEASE_GROUP, 0o775)),
                 "Unexpected system runtime directory custody.")
         no_acl(run)
         yield run
@@ -855,27 +856,40 @@ def require_release_lock_at(var):
 def release_lock_info(fd, *, require_daemon):
     info = os.fstat(fd)
     require(info.st_uid == ROOT and stat.S_IMODE(info.st_mode) == 0o700
-            and (not require_daemon or info.st_gid == 1),
+            and (not require_daemon or info.st_gid == RELEASE_GROUP),
             "Paired release requires the protected release lock.")
     no_acl(fd)
     return info
 
 
+def protected_runtime_loaded():
+    control = command([PROTECTED_CONTROL, "status", "runtime"])
+    require(control.returncode in (0, 113), "Cannot determine protected runtime custody.")
+    if control.returncode == 0:
+        return True
+    require(not os.path.lexists(PROTECTED_HOME + "/config/runtime-control.sock"),
+            "Paired release requires the protected runtime to be stopped.")
+    return False
+
+
+def protected_entry_in_maintenance():
+    entry = checked(["/usr/bin/curl", "-fsS", "--max-time", "10",
+                     "http://127.0.0.1:19789/api/protected/v1/service-status"])
+    status = json.loads(entry)
+    require(status in ({"status": "maintenance"}, {"status": "ready"}),
+            "Cannot determine protected entry custody.")
+    return status == {"status": "maintenance"}
+
+
 def require_paired_maintenance():
     with directory("/private/var") as var:
         require_release_lock_at(var)
-    control = command([PROTECTED_CONTROL, "status", "runtime"])
-    require(control.returncode == 113
-            and not os.path.lexists(PROTECTED_HOME + "/config/runtime-control.sock"),
+    require(not protected_runtime_loaded(),
             "Paired release requires the protected runtime to be stopped.")
-    entry = checked(["/usr/bin/curl", "-fsS", "--max-time", "10",
-                     "http://127.0.0.1:19789/api/protected/v1/service-status"])
-    require(json.loads(entry) == {"status": "maintenance"},
-            "Paired release requires entry maintenance.")
+    require(protected_entry_in_maintenance(), "Paired release requires entry maintenance.")
 
 
-def prepared_pair():
-    require_paired_maintenance()
+def read_prepared_pair():
     generation = json.loads(checked(["/usr/bin/sudo", "-n", "-u", PROTECTED_ACCOUNT,
                                      "/bin/cat", PROTECTED_HOME + "/releases/generation.json"]))
     host, transport = generation["sourceCommit"], generation["transportSha256"]
@@ -883,6 +897,11 @@ def prepared_pair():
             and re.fullmatch("[a-f0-9]{64}", transport),
             "Paired release needs an exact prepared host generation.")
     return host, transport
+
+
+def prepared_pair():
+    require_paired_maintenance()
+    return read_prepared_pair()
 
 
 def activate_paired_release(*, input_path=None, expected_pair=None):
@@ -1087,15 +1106,16 @@ def activate_cold_paired_release():
             finish_cold_pair(base)
 
 
-def resume_paired_media(*, expected_pair=None):
-    previous, pins, _ = media_replacement_contract()
+def resume_paired_media(*, expected_pair=None, input_path=None):
+    previous, pins, changed = media_replacement_contract()
     code = installer_source()
     pin = hashlib.sha256(code).hexdigest()
     installer = LABEL + "-install.py"
     with directory(BASE) as base, directory(BASE + "/payload") as payload, \
             directory("/Library/PrivilegedHelperTools") as helpers, contextlib.ExitStack() as disk:
         require_paired_maintenance()
-        require(worker_disabled(), "Paired recovery requires a stopped, disabled worker.")
+        if input_path is None:
+            require(worker_disabled(), "Paired recovery requires a stopped, disabled worker.")
         cold = COLD_PAIR in os.listdir(base)
         if cold:
             old_boot, identity, pair, replacement = read_cold_pair(base)
@@ -1132,12 +1152,32 @@ def resume_paired_media(*, expected_pair=None):
             require(read_small(base, MEDIA_START, 0o600) == b"start\n" and admission(pins),
                     "Committed guest media must still match the exact release.")
         else:
+            if input_path is not None and active_media == payload_pins(previous):
+                if staged:
+                    with directory(BASE + "/" + MEDIA_STAGE) as stage:
+                        incomplete = stat.S_IMODE(os.fstat(stage).st_mode) == 0o700
+                        if incomplete:
+                            inspect(stage, ROOT, 0o700, True)
+                            require(set(os.listdir(stage)) <= payload_pins(pins).keys(),
+                                    "Unrelated files exist in the incomplete worker stage.")
+                    if incomplete:
+                        discard_media_stage(base, pins)
+                        staged = False
+                if not staged:
+                    admission(previous, disk_headroom=MEDIA_METADATA_HEADROOM)
+                    with directory(input_path) as source:
+                        require(set(os.listdir(source)) == changed,
+                                "Unexpected staged guest-media inputs.")
+                        stage_media_payload(base, source, payload, pins, changed)
+                    staged = True
             require(staged, "Uncommitted guest media requires its retained stage.")
             with directory(BASE + "/" + MEDIA_STAGE) as stage:
                 staged_media = payload_hashes(stage)
             require((active_media, staged_media) in ((payload_pins(previous), payload_pins(pins)),
                                                     (payload_pins(pins), payload_pins(previous))),
                     "Retained media is not the exact reviewed pair.")
+        if input_path is not None and not worker_disabled():
+            set_worker_disabled(True)
         if expected_pair is not None:
             protected_release_phase("activate-paired", host, archive)
         protected_release_phase("resume-check", host, archive)
@@ -1149,7 +1189,7 @@ def resume_paired_media(*, expected_pair=None):
         write_replacement(base, "receipt.plist", plistlib.dumps(installed, sort_keys=True), 0o600)
         admission(pins)
         if MEDIA_START not in entries:
-            write_new(base, MEDIA_START, b"start\n")
+            write_replacement(base, MEDIA_START, b"start\n", 0o600)
         require(read_small(base, MEDIA_START, 0o600) == b"start\n",
                 "Pending guest-media start marker is invalid.")
         if staged:
@@ -1469,6 +1509,22 @@ def discard_media_stage(base, pins, *, keep_marker=False):
         os.fsync(base)
 
 
+def stage_media_payload(base, source, installed, pins, changed):
+    inspect(source, ROOT, 0o700, True)
+    os.mkdir(MEDIA_STAGE, 0o700, dir_fd=base)
+    with directory(BASE + "/" + MEDIA_STAGE) as stage:
+        for name in pins.keys() - {"root.img"}:
+            mode = 0o550 if name == "worker" else 0o440
+            if name in changed:
+                copy_payload(source, stage, name, pins[name], mode)
+            else:
+                copy_payload(installed, stage, name, pins[name], mode, source_mode=mode)
+        os.fchown(stage, ROOT, GROUP_ID)
+        os.fchmod(stage, 0o750)
+        os.fsync(stage)
+    os.fsync(base)
+
+
 def replace_guest_media(reverse=False, *, activate_host=None, pair=None, cold=False, input_path=None):
     previous, pins, changed = media_replacement_contract(reverse)
     receipt = admission(previous)
@@ -1515,21 +1571,16 @@ def replace_guest_media(reverse=False, *, activate_host=None, pair=None, cold=Fa
         was_disabled = worker_disabled()
         require(was_disabled if cold else not was_disabled or pending_start,
                 "Worker is already disabled by another operation.")
-        os.mkdir(MEDIA_STAGE, 0o700, dir_fd=base)
-        retain = False
+        controller_stage = activate_host is not None and input_path is not None
+        if activate_host is not None:
+            host, archive = pair
+            pair_record = f"{host} {archive} {hashlib.sha256(code).hexdigest()}\n".encode("ascii")
+            if controller_stage:
+                # The record owns even an empty or partially copied media stage.
+                write_replacement(base, PAIRED_STAGE, pair_record, 0o600)
+        retain = controller_stage
         try:
-            with directory(BASE + "/" + MEDIA_STAGE) as stage:
-                # Stage and hash all candidate bytes while the old service still owns its payload.
-                for name in pins.keys() - {"root.img"}:
-                    mode = 0o550 if name == "worker" else 0o440
-                    if name in changed:
-                        copy_payload(source, stage, name, pins[name], mode)
-                    else:
-                        copy_payload(installed, stage, name, pins[name], mode, source_mode=mode)
-                os.fchown(stage, ROOT, GROUP_ID)
-                os.fchmod(stage, 0o750)
-                os.fsync(stage)
-            os.fsync(base)
+            stage_media_payload(base, source, installed, pins, changed)
             admission(previous, disk_headroom=MEDIA_METADATA_HEADROOM)
             was_loaded = loaded()
             if activate_host is not None:
@@ -1542,10 +1593,8 @@ def replace_guest_media(reverse=False, *, activate_host=None, pair=None, cold=Fa
                 set_worker_disabled(True)
                 lifecycle("stop")
             if activate_host is not None:
-                host, archive = pair
-                write_new(base, PAIRED_STAGE,
-                          f"{host} {archive} {hashlib.sha256(code).hexdigest()}\n".encode("ascii"))
-                os.fsync(base)
+                if not controller_stage:
+                    write_new(base, PAIRED_STAGE, pair_record)
                 activate_host()
             swapped = False
             try:
@@ -1556,7 +1605,7 @@ def replace_guest_media(reverse=False, *, activate_host=None, pair=None, cold=Fa
                 write_replacement(base, "receipt.plist", new_receipt, 0o600)
                 admission(pins)
                 if not pending_start:
-                    write_new(base, MEDIA_START, b"start\n")
+                    write_replacement(base, MEDIA_START, b"start\n", 0o600)
             except (Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
                 if activate_host is not None:
                     raise Refused("Paired guest switch did not settle. Keep maintenance and "
@@ -1583,7 +1632,8 @@ def replace_guest_media(reverse=False, *, activate_host=None, pair=None, cold=Fa
             retain = False
         finally:
             if not retain:
-                discard_media_stage(base, pins)
+                if MEDIA_STAGE in os.listdir(base):
+                    discard_media_stage(base, pins)
                 if pair is not None:
                     discard(base, PAIRED_STAGE)
                     os.fsync(base)
@@ -1672,11 +1722,12 @@ def lifecycle(action):
             if MEDIA_START not in os.listdir(base):
                 start_worker()
             else:
-                require(read_small(base, MEDIA_START, 0o600) == b"start\n"
-                        and worker_disabled() and not loaded(),
-                        "Pending guest-media start requires its stopped, disabled worker.")
-                set_worker_disabled(False)
-                start_worker()
+                require(read_small(base, MEDIA_START, 0o600) == b"start\n",
+                        "Pending guest-media start marker is invalid.")
+                if not loaded():
+                    if worker_disabled():
+                        set_worker_disabled(False)
+                    start_worker()
                 discard(base, MEDIA_START)
                 os.fsync(base)
     elif action == "stop":
@@ -1747,7 +1798,7 @@ def paired_release_lock(owner, recover):
             info = release_lock_info(fd, require_daemon=recover)
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if not recover:
-                os.fchown(fd, ROOT, 1)
+                os.fchown(fd, ROOT, RELEASE_GROUP)
                 write_new(fd, RELEASE_OWNER, owner)
             require(read_small(fd, RELEASE_OWNER, 0o600) == owner,
                     "The native deployment lock belongs to a different release.")
@@ -1769,10 +1820,13 @@ def paired_release_lock(owner, recover):
             os.close(fd)
 
 
-def preflight_paired_stage(hold, installer_sha, pins, changed):
+def preflight_paired_stage(hold, archive, archive_sha, installer_sha, pins, changed):
     code = installer_source()
     require(hashlib.sha256(code).hexdigest() == installer_sha,
             "The staged installer does not match the reviewed SHA256.")
+    require(digest(archive.fileno(), os.fstat(archive.fileno()).st_size) == archive_sha,
+            "The staged backend archive does not match the reviewed SHA256.")
+    archive.seek(0)
     source_path = hold + "/payload"
     with directory(source_path) as source:
         inspect(source, ROOT, 0o700, True)
@@ -1801,31 +1855,15 @@ def paired_release(host, archive_sha, installer_sha, *, recover=False):
     with directory(hold) as stage:
         inspect(stage, ROOT, 0o700, True)
         with paired_release_lock(release_id, recover) as retain, locked(), directory(BASE) as base:
-            preflight_paired_stage(hold, installer_sha, pins, changed)
-            entries = set(os.listdir(base))
-            require(COLD_PAIR not in entries, "A cold release already owns the worker.")
-            resume_checked = False
-            worker_started = False
-            if recover:
-                require_paired_maintenance()
-                if PAIRED_STAGE in entries:
-                    resume_paired_media(expected_pair=pair)
-                    resume_checked = True
-                else:
-                    require(MEDIA_STAGE not in entries,
-                            "An unrecorded worker stage requires inspection before recovery.")
-                    if MEDIA_START not in entries:
-                        if loaded():
-                            admission(pins)
-                            worker_started = True
-                        else:
-                            activate_paired_release(input_path=hold + "/payload", expected_pair=pair)
-            else:
-                require(not entries.intersection({PAIRED_STAGE, MEDIA_STAGE, MEDIA_START}),
-                        "Another worker release needs recovery.")
-                admission(previous, disk_headroom=MEDIA_METADATA_HEADROOM)
-                protected_release_phase("entry-pin-check", "paired-release-v1")
-                with os.fdopen(open_file(stage, "backend.tgz", ROOT, 0o600), "rb") as archive:
+            with os.fdopen(open_file(stage, "backend.tgz", ROOT, 0o600), "rb") as archive:
+                preflight_paired_stage(hold, archive, archive_sha, installer_sha, pins, changed)
+                entries = set(os.listdir(base))
+                require(COLD_PAIR not in entries, "A cold release already owns the worker.")
+                if not recover:
+                    require(not entries.intersection({PAIRED_STAGE, MEDIA_STAGE, MEDIA_START}),
+                            "Another worker release needs recovery.")
+                    admission(previous, disk_headroom=MEDIA_METADATA_HEADROOM)
+                    protected_release_phase("entry-pin-check", "paired-release-v1")
                     retain[0] = True
                     try:
                         protected_release_phase("prepare-checked", "backend", *pair,
@@ -1835,17 +1873,41 @@ def paired_release(host, archive_sha, installer_sha, *, recover=False):
                             protected_release_phase("paired-preparation-clean")
                             retain[0] = False
                         raise
-                protected_release_phase("begin")
-                checked([PROTECTED_CONTROL, "stop", "runtime"], timeout=180)
-                stop_for_release()
-                activate_paired_release(input_path=hold + "/payload", expected_pair=pair)
 
-            if not resume_checked:
+            source_path = hold + "/payload"
+            runtime_loaded = protected_runtime_loaded()
+            resume_checked = False
+            if PAIRED_STAGE in entries:
+                resume_paired_media(expected_pair=pair, input_path=source_path)
+                resume_checked = True
+            else:
+                require(MEDIA_STAGE not in entries,
+                        "An unrecorded worker stage requires inspection before recovery.")
+                installed = plistlib.loads(read_small(base, "receipt.plist", 0o600))["pins"]
+                if installed == previous and MEDIA_START not in entries:
+                    admission(previous)
+                    require(read_prepared_pair() == pair,
+                            "The prepared host generation does not belong to this release.")
+                    if runtime_loaded:
+                        protected_release_phase("drain" if protected_entry_in_maintenance() else "begin")
+                        checked([PROTECTED_CONTROL, "stop", "runtime"], timeout=180)
+                        runtime_loaded = False
+                    require_paired_maintenance()
+                    if loaded():
+                        stop_for_release()
+                    activate_paired_release(input_path=source_path, expected_pair=pair)
+                else:
+                    admission(pins)
+
+            if not runtime_loaded and not resume_checked:
                 protected_release_phase("resume-check", *pair)
-            if not worker_started:
+            if runtime_loaded:
+                require(loaded(), "The promoted runtime has no candidate worker.")
+            if not loaded() or MEDIA_START in os.listdir(base):
                 lifecycle("start")
-            checked([PROTECTED_CONTROL, "start", "runtime"], timeout=180)
-            protected_release_phase("resume", *pair, timeout=1250)
+            if not runtime_loaded:
+                checked([PROTECTED_CONTROL, "start", "runtime"], timeout=180)
+            protected_release_phase("resume-paired", *pair, timeout=1250)
             retain[0] = False
 
 

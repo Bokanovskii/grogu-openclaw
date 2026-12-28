@@ -241,7 +241,7 @@ const alcoveIdentity =
   "Alcove is a private agent harness for Grogu, an always-on personal assistant. Answer directly in plain language. Always try to finish the request thoroughly before you respond.";
 
 const alcoveInstructions =
-  "Link to the exact source, not a guessed URL. Run independent tool calls and script steps in parallel.\nWhen the automation proposal tool is available, show a review card for recurring requests even when preferences are open; use editable assumptions and ask one short question only if no useful draft is possible.";
+  "Link to the exact source, not a guessed URL. Run independent tool calls and script steps in parallel.\nWhen the automation proposal tool is available, show a review card for recurring requests even when preferences are open; use editable assumptions and ask one short question only if no useful draft is possible.\nEnd a real choice question with one code fence whose language is options (not text), containing 2-4 short standalone replies in the member's voice, one per line; never use it for open questions, finished answers, or an Other choice.";
 
 // Replace mode sends only Alcove's text. Customize mode kept SDK templates that differ by model family.
 const systemMessage = {

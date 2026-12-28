@@ -570,6 +570,17 @@ test("publishes an SDK journal only under the current chat and worker lease", as
     lifecycleRevision: entry.lifecycleRevision,
   });
   assert.ok(journal);
+  assert.deepEqual(
+    (await chats.listCommittedSearchEntries(authority)).map((candidate) => [
+      candidate.sessionId,
+      candidate.protectedSdkJournal?.generation,
+    ]),
+    [[chat.id, journal.generation]],
+  );
+  assert.deepEqual(
+    await chats.listCommittedSearchEntries({ ...authority, profileId: randomUUID() }),
+    [],
+  );
   await assert.rejects(
     publish(worker, next, false, async (records) => {
       const staged: unknown[] = [];

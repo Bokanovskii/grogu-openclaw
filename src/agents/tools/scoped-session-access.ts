@@ -63,6 +63,10 @@ export type HostSessionAccess = {
   ) => Promise<readonly HostSessionTranscriptMessage[] | undefined>;
   /** Search the host-owned committed transcripts of already admitted sessions. */
   readonly searchTranscripts?: HostSessionSearch;
+  /** Admit unscoped search candidates from one read of the host-owned store. */
+  readonly listSearchCandidates?: (
+    requesterSessionKey: string,
+  ) => Promise<HostSessionSearchCandidate[]>;
   postResult?: (request: {
     reference: string;
     message: string;

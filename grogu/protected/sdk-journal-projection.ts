@@ -32,6 +32,7 @@ export const sdkJournalImageFilename = /^sdk-image-[a-f0-9-]{36}-[0-9]+$/u;
 export type SdkJournalProjection = {
   messages: ProtectedMessage[];
   userEventByMessageId: ReadonlyMap<string, string>;
+  reservedEventIds: ReadonlySet<string>;
   images: ReadonlyMap<string, SdkJournalImage>;
   firstMessageAttachments?: Pick<
     JournalCheckpointAttachmentShape,
@@ -46,6 +47,70 @@ export type SdkJournalProjection = {
 };
 
 export type SdkJournalImportedMessage = ProtectedSdkJournalMessage;
+
+// The pinned SDK can record these before the new user message on reopen.
+const replyAppendPrelude = new Set([
+  "session.resume",
+  "session.model_change",
+  "hook.start",
+  "hook.end",
+]);
+
+/** A new, text-only turn can be projected apart from a byte-verified prefix. */
+export async function projectSdkJournalReplyAppend(
+  chatId: string,
+  records: AsyncIterable<SdkJournalRecord>,
+  previous: SdkJournalProjection,
+  requestId: string,
+  options?: Parameters<typeof projectSdkJournal>[4],
+): Promise<SdkJournalProjection | undefined> {
+  const append: SdkJournalRecord[] = [];
+  let newUser = false;
+  for await (const record of records) {
+    const { event } = record;
+    if (!isRecord(event) || !isRecord(event.data) || typeof event.id !== "string") {
+      return undefined;
+    }
+    const { data } = event;
+    if (
+      previous.reservedEventIds.has(event.id) ||
+      event.type === "session.binary_asset" ||
+      (typeof data.originatingMessageId === "string" &&
+        previous.userEventByMessageId.has(data.originatingMessageId))
+    ) {
+      return undefined;
+    }
+    if (event.type === "user.message") {
+      if (
+        previous.userEventByMessageId.has(
+          typeof data.messageId === "string" ? data.messageId : event.id,
+        ) ||
+        (Array.isArray(data.attachments) && data.attachments.length > 0) ||
+        event.agentId !== undefined ||
+        event.checkpoint === true ||
+        event.ephemeral === true ||
+        data.delivery === "steering" ||
+        data.isAutopilotContinuation === true ||
+        data.source === "system" ||
+        (typeof data.source === "string" &&
+          (data.source.startsWith("skill-") || data.source.startsWith("agent-"))) ||
+        isRecord(data.fusion) ||
+        typeof data.content !== "string" ||
+        data.clientTurnId !== requestId
+      ) {
+        return undefined;
+      }
+      newUser = true;
+    } else if (
+      !newUser &&
+      (typeof event.type !== "string" || !replyAppendPrelude.has(event.type))
+    ) {
+      return undefined;
+    }
+    append.push(record);
+  }
+  return newUser ? projectSdkJournal(chatId, append, undefined, undefined, options) : undefined;
+}
 
 export function sdkJournalTailBoundary(
   projection: SdkJournalProjection,
@@ -797,9 +862,13 @@ export async function projectSdkJournal(
     }
   }
   const observedReply = observedUserId ? replyByUserId.get(observedUserId) : undefined;
+  for (const id of imported?.keys() ?? []) {
+    seen.add(id);
+  }
   return {
     messages: withProposalCards,
     userEventByMessageId,
+    reservedEventIds: seen,
     images,
     ...(firstMessageAttachments && { firstMessageAttachments }),
     ...(firstMessageCheckpointErrorId && { firstMessageCheckpointErrorId }),

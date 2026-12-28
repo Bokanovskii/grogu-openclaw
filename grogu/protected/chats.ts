@@ -74,6 +74,7 @@ import {
   createSdkJournalProjectionCache,
   isHiddenSdkJournalOperation,
   projectSdkJournal,
+  projectSdkJournalReplyAppend,
   type SdkJournalImportedMessage,
   type SdkJournalProjection,
   sdkJournalTailBoundary,
@@ -1857,27 +1858,44 @@ export function createProtectedChats(options: {
             let reply: Omit<CommittedSdkReply, "generation"> | undefined;
             const verify: NonNullable<
               Parameters<typeof publishSdkJournalSnapshot>[0]["verify"]
-            > = async (records) => {
+            > = async (records, readAppend) => {
               expected.mark?.("journalStaged");
               const continuationId = expected.continuation?.replyEventId;
-              const identities = new Map(previous?.importedIdentities);
-              const continuation: SdkJournalImportedMessage | undefined = continuationId
-                ? {
+              const projectionOptions = {
+                observeReplyRequestId: expected.noteReplyRepeat ? expected.requestId : undefined,
+              };
+              const appended =
+                readAppend && before && !hasAdmittedFirstMessage && !continuationId
+                  ? await projectSdkJournalReplyAppend(
+                      chatId,
+                      readAppend(),
+                      before,
+                      expected.requestId,
+                      projectionOptions,
+                    )
+                  : undefined;
+              let projected = appended;
+              if (!projected) {
+                const identities = new Map(previous?.importedIdentities);
+                if (continuationId) {
+                  if (identities.has(continuationId)) {
+                    throw new JournalProjectionMismatch("tail");
+                  }
+                  identities.set(continuationId, {
                     id: continuationId,
                     role: "assistant",
                     native: true,
                     continuationOfRequestId: expected.requestId,
-                  }
-                : undefined;
-              if (continuationId && continuation) {
-                if (identities.has(continuationId)) {
-                  throw new JournalProjectionMismatch("tail");
+                  });
                 }
-                identities.set(continuationId, continuation);
+                projected = await projectSdkJournal(
+                  chatId,
+                  records,
+                  identities,
+                  undefined,
+                  projectionOptions,
+                );
               }
-              const projected = await projectSdkJournal(chatId, records, identities, undefined, {
-                observeReplyRequestId: expected.noteReplyRepeat ? expected.requestId : undefined,
-              });
               const [user, assistant] = projected.messages.slice(-2);
               const nativeUser = user && projected.userEventByMessageId.get(user.id);
               const nativeReply = assistant && projected.replyEventByMessageId.get(assistant.id);
@@ -1885,7 +1903,7 @@ export function createProtectedChats(options: {
                 0,
                 hasAdmittedFirstMessage ? -1 : -2,
               );
-              if (!isDeepStrictEqual(projectedHistory, before?.messages ?? [])) {
+              if (!isDeepStrictEqual(projectedHistory, appended ? [] : (before?.messages ?? []))) {
                 throw new JournalProjectionMismatch(
                   "history",
                   journalHistoryMismatch(before?.messages ?? [], projected.messages),
@@ -1942,57 +1960,60 @@ export function createProtectedChats(options: {
                 ? (previous?.importedIdentities ?? []).find(([key]) => key === nativeUser)?.[1]
                     .mainPostSequence
                 : expected.mainPostSequence;
-              return [
-                ...(previous?.importedIdentities ?? []),
-                ...(!hasAdmittedFirstMessage
-                  ? [
-                      [
-                        nativeUser,
-                        {
-                          id: user.id,
-                          role: "user",
-                          native: true,
-                          runId: expected.runId,
-                          ...(expected.replyToPostId && { replyToPostId: expected.replyToPostId }),
-                          attachments: expected.attachments,
-                          ...(expected.ownerTestSessionHash && {
-                            ownerTestSessionHash: expected.ownerTestSessionHash,
-                          }),
-                        },
-                      ] as const,
-                    ]
-                  : []),
-                [
-                  nativeReply,
-                  {
-                    id: assistant.id,
-                    role: "assistant",
-                    native: true,
-                    ...(continuationId === nativeReply && {
-                      continuationOfRequestId: expected.requestId,
-                    }),
-                    runId: expected.runId,
-                    ...(receivedPostSequence !== undefined && {
-                      mainPostSequence: receivedPostSequence,
-                    }),
-                    ...(expected.loadedPlugins && { loadedPlugins: expected.loadedPlugins }),
-                    ...(expected.ownerTestSessionHash && {
-                      ownerTestSessionHash: expected.ownerTestSessionHash,
-                    }),
-                    ...(expected.creationIntents?.length && {
-                      creationIntents: expected.creationIntents,
-                    }),
-                    ...(input.automationProposals?.length && {
-                      automationProposals: [...input.automationProposals],
-                    }),
-                    replyUsage: expected.replyUsage,
-                    ...(expected.activityFileIds?.length && {
-                      activityFileIds: expected.activityFileIds,
-                    }),
-                    ...expected.reply,
-                  },
+              return {
+                append: [
+                  ...(!hasAdmittedFirstMessage
+                    ? [
+                        [
+                          nativeUser,
+                          {
+                            id: user.id,
+                            role: "user",
+                            native: true,
+                            runId: expected.runId,
+                            ...(expected.replyToPostId && {
+                              replyToPostId: expected.replyToPostId,
+                            }),
+                            attachments: expected.attachments,
+                            ...(expected.ownerTestSessionHash && {
+                              ownerTestSessionHash: expected.ownerTestSessionHash,
+                            }),
+                          },
+                        ] as const,
+                      ]
+                    : []),
+                  [
+                    nativeReply,
+                    {
+                      id: assistant.id,
+                      role: "assistant",
+                      native: true,
+                      ...(continuationId === nativeReply && {
+                        continuationOfRequestId: expected.requestId,
+                      }),
+                      runId: expected.runId,
+                      ...(receivedPostSequence !== undefined && {
+                        mainPostSequence: receivedPostSequence,
+                      }),
+                      ...(expected.loadedPlugins && { loadedPlugins: expected.loadedPlugins }),
+                      ...(expected.ownerTestSessionHash && {
+                        ownerTestSessionHash: expected.ownerTestSessionHash,
+                      }),
+                      ...(expected.creationIntents?.length && {
+                        creationIntents: expected.creationIntents,
+                      }),
+                      ...(input.automationProposals?.length && {
+                        automationProposals: [...input.automationProposals],
+                      }),
+                      replyUsage: expected.replyUsage,
+                      ...(expected.activityFileIds?.length && {
+                        activityFileIds: expected.activityFileIds,
+                      }),
+                      ...expected.reply,
+                    },
+                  ],
                 ],
-              ];
+              };
             };
             const committed = await custody.publish(
               manifest,

@@ -6,10 +6,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import test from "node:test";
-import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
+import {
+  createAuthorizedUserFiles,
+  type AuthorizedUserFiles,
+} from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { chatSdkJournalDirectory } from "./chat-files.js";
 import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
+import { projectSdkJournal, projectSdkJournalReplyAppend } from "./sdk-journal-projection.js";
 import type { StoredSdkJournal } from "./sdk-journal-snapshot.js";
 import {
   openCommittedSdkJournal,
@@ -26,9 +30,20 @@ function memoryFiles() {
     stored,
     files: {
       assertCurrent,
-      async create(name: string, data: string | Buffer) {
+      async create(
+        name: string,
+        data: string | Buffer,
+        options?: Parameters<AuthorizedUserFiles["create"]>[2],
+      ) {
         assert.equal(stored.has(name), false);
-        stored.set(name, Buffer.from(data));
+        const written = Buffer.from(data);
+        stored.set(name, Buffer.from(written));
+        options?.onStored?.(async () => {
+          assert.ok(
+            stored.get(name)?.equals(written),
+            "Stored file bytes did not match the write.",
+          );
+        });
       },
       async sync(names: string[]) {
         for (const name of names) {
@@ -166,6 +181,7 @@ test("a later publish copies only the appended journal tail from the worker", as
       maxFileBytes: null,
       retainForRecovery: (_generation, error) => assert.fail(String(error)),
     });
+
     if (expected) {
       await files.remove(`${chatSdkJournalDirectory(chatId)}/${expected.generation}`);
     }
@@ -194,6 +210,175 @@ test("a later publish copies only the appended journal tail from the worker", as
   assert.equal(third.transfer?.reusedBytes, 0);
   const files3 = [...stored.keys()].filter((key) => key.includes(third.journal.generation));
   assert.equal(files3.length, Math.ceil(rewritten.length / SDK_JOURNAL_STORED_CHUNK_BYTES) + 1);
+});
+
+test("reply verification reads only new records for both short and long journals", async () => {
+  const completedTurn = () => {
+    const requestId = randomUUID();
+    const messageId = randomUUID();
+    const turnId = randomUUID();
+    const record = (type: string, data: object) => ({ id: randomUUID(), type, data });
+    const records = [
+      record("user.message", { clientTurnId: requestId, messageId, content: "Question" }),
+      record("assistant.turn_start", { turnId }),
+      record("assistant.message", { turnId, originatingMessageId: messageId, content: "Answer" }),
+      record("assistant.turn_end", { turnId }),
+    ];
+    return { records, requestId, messageId };
+  };
+  const encode = (records: object[]) =>
+    Buffer.from(records.map((event) => `${JSON.stringify(event)}\n`).join(""));
+  const reply = completedTurn();
+  for (const turns of [2, 20]) {
+    const chatId = randomUUID();
+    const sdkSessionId = randomUUID();
+    const { files, stored } = memoryFiles();
+    const history = Array.from({ length: turns }, completedTurn);
+    const priorRecords = history.flatMap((turn) => turn.records);
+    // Align the fixture so stored files read for verification do not overlap the old prefix.
+    const prefix = Buffer.alloc(turns * MEMBER_WORKER_CHUNK_BYTES, 10);
+    encode(priorRecords).copy(prefix);
+    const publish = (
+      log: Buffer,
+      committed?: StoredSdkJournal,
+      verify?: Parameters<typeof publishSdkJournalSnapshot>[0]["verify"],
+    ) => {
+      const leaseId = randomUUID();
+      const sources = { "events.jsonl": log, "workspace.yaml": workspace };
+      return publishSdkJournalSnapshot({
+        files,
+        lease: {
+          leaseId,
+          profileId: "member",
+          chatId,
+          lifecycleRevision: randomUUID(),
+          bootGeneration: randomUUID(),
+          workspaceId: randomUUID(),
+          jobId: randomUUID(),
+          expected: committed ?? null,
+        },
+        manifest: {
+          leaseId,
+          sdkSessionId,
+          files: Object.entries(sources).map(([name, data]) => ({
+            name,
+            bytes: data.length,
+            sha256: createHash("sha256").update(data).digest("hex"),
+          })),
+        },
+        committed,
+        verify,
+        source: {
+          assertCurrent,
+          async read(name, offset, limit) {
+            const raw = sources[name];
+            const data = raw.subarray(offset, offset + limit);
+            return { data, totalBytes: raw.length, eof: offset + data.length === raw.length };
+          },
+        },
+        maxFileBytes: MEMBER_WORKER_CHUNK_BYTES,
+        async commit(_next, acknowledge) {
+          acknowledge();
+        },
+        retainForRecovery: (_generation, error) => assert.fail(String(error)),
+      });
+    };
+    const prior = await publish(prefix);
+    const imported = new Map(
+      history.flatMap(({ records, messageId }) => [
+        [records[0]!.id, { role: "user", native: true, id: messageId }] as const,
+        [records[2]!.id, { role: "assistant", native: true, id: records[2]!.id }] as const,
+      ]),
+    );
+    const checkpoint = await projectSdkJournal(
+      chatId,
+      priorRecords.map((event) => ({ event })),
+      imported,
+    );
+    let verifying = false;
+    let verifiedBytes = 0;
+    const read = files.read;
+    files.read = async (name) => {
+      const data = await read(name);
+      if (verifying) {
+        verifiedBytes += data.length;
+      }
+      return data;
+    };
+    // The pinned SDK appends resume, model, and hook records before the next saved prompt.
+    const tail = encode([
+      ...["session.resume", "session.model_change", "hook.start", "hook.end"].map((type) => ({
+        id: randomUUID(),
+        type,
+        data: {},
+      })),
+      ...reply.records,
+    ]);
+    const next = await publish(Buffer.concat([prefix, tail]), prior, async (_full, readAppend) => {
+      assert.ok(readAppend);
+      verifying = true;
+      const appended = await projectSdkJournalReplyAppend(
+        chatId,
+        readAppend(),
+        checkpoint,
+        reply.requestId,
+      );
+      verifying = false;
+      assert.deepEqual(
+        appended?.messages.map(({ text }) => text),
+        ["Question", "Answer"],
+      );
+      assert.equal(verifiedBytes, tail.length);
+      return undefined;
+    });
+
+    const historicalReply = {
+      ...reply.records[2],
+      id: randomUUID(),
+      data: {
+        turnId: randomUUID(),
+        originatingMessageId: history[0]!.messageId,
+        content: "Edit an older answer",
+      },
+    };
+    await assert.rejects(
+      publish(
+        Buffer.concat([prefix, tail, encode([historicalReply])]),
+        next,
+        async (full, readAppend) => {
+          assert.ok(readAppend);
+          assert.equal(
+            await projectSdkJournalReplyAppend(chatId, readAppend(), checkpoint, reply.requestId),
+            undefined,
+          );
+          const projected = await projectSdkJournal(chatId, full);
+          assert.match(projected.messages[1]!.text, /Edit an older answer/u);
+          throw new Error("Historical reply changed.");
+        },
+      ),
+      /Historical reply changed/u,
+    );
+    const sync = files.sync;
+    files.sync = async (names) => {
+      const stagedPrefix = names.find((name) => name.endsWith("/events.jsonl/0"));
+      assert.ok(stagedPrefix);
+      stored.get(stagedPrefix)!.fill(0);
+      await sync(names);
+    };
+    await assert.rejects(
+      publish(
+        Buffer.concat([prefix, tail, encode([historicalReply])]),
+        next,
+        async (_full, readAppend) => {
+          assert.ok(readAppend);
+          await Array.fromAsync(readAppend());
+          assert.fail("A changed staged prefix must never reach projection.");
+        },
+      ),
+      /Stored file bytes did not match the write/u,
+    );
+    assert.ok([...stored.keys()].some((name) => name.includes(next.generation)));
+  }
 });
 
 test("a generation stored one worker chunk per file still reads back", async () => {

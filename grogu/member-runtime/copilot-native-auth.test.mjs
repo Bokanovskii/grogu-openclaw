@@ -2535,6 +2535,94 @@ async function captureLunaResponses(
   return lunaRequests;
 }
 
+test("Copilot warms the inference catalog for new and reopened chats without requiring it", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-warm-inference-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
+  const model = "gpt-6-luna";
+  const sessionId = randomUUID();
+  const credentialRequests = [];
+  const failingToken = "gho_syntheticFailure";
+  const pendingCatalog = Promise.withResolvers();
+  const outstandingCatalogs = new Map();
+  t.after(() => pendingCatalog.resolve());
+  const requests = await captureLunaResponses(t, "PONG", [], {
+    model,
+    credentialRequests,
+    onSession(session, token) {
+      t.mock.method(session.rpc.mcp, "list", async () => ({
+        servers: [{ name: "github-mcp-server", status: "connected" }],
+      }));
+      t.mock.method(session.rpc.tools, "initializeAndValidate", async () => ({}));
+      t.mock.method(session.rpc.tools, "getCurrentMetadata", async () => ({
+        tools: [
+          { mcpServerName: "github-mcp-server", mcpToolName: "web_search", deferLoading: false },
+        ],
+      }));
+      const { model: catalog } = session.internalRpc;
+      const describe = catalog.describeClientCatalog.bind(catalog);
+      t.mock.method(catalog, "describeClientCatalog", (params) => {
+        const request =
+          token === failingToken
+            ? pendingCatalog.promise.then(() => {
+                throw new Error("Synthetic inference catalog failure.");
+              })
+            : describe(params);
+        outstandingCatalogs.set(token, request);
+        return request;
+      });
+    },
+  });
+  const signal = new AbortController().signal;
+  for (const [resume, token] of [
+    [false, "gho_syntheticnew"],
+    [true, "gho_syntheticreopen"],
+    [true, failingToken],
+  ]) {
+    const beforeOpen = credentialRequests.length;
+    const session = await createNativeCopilotSession({
+      directory,
+      sessionId,
+      model,
+      signal,
+      prepareSdk: true,
+      github: { kind: "member-oauth", token },
+      retainedState: { directory, resume, journal: true },
+    });
+    try {
+      const warmed = outstandingCatalogs.get(token);
+      assert.ok(warmed);
+      if (token !== failingToken) {
+        await warmed;
+      }
+      const beforeSend = credentialRequests.length;
+      assert.equal(
+        await session.send({
+          model,
+          signal,
+          prompt: "Reply PONG.",
+          tools: [],
+          clientTurnId: randomUUID(),
+        }),
+        "PONG",
+      );
+      assert.deepEqual(
+        credentialRequests.slice(beforeSend),
+        token === failingToken ? ["/models"] : [],
+      );
+      if (token !== failingToken) {
+        assert.ok(credentialRequests.slice(beforeOpen, beforeSend).includes("/models"));
+      } else {
+        pendingCatalog.resolve();
+        await assert.rejects(warmed, /Synthetic inference catalog failure/);
+      }
+    } finally {
+      await session.close();
+    }
+  }
+  assert.equal(requests.length, 3);
+});
+
 test("native grep reports a rejected pattern in a bounded diagnostic", async (t) => {
   const workspace = await mkdtemp(join(tmpdir(), "native-grep-"));
   const previousDirectory = process.cwd();

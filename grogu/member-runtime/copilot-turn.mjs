@@ -924,6 +924,15 @@ function nativeGithubCredentialToken(github) {
     : undefined;
 }
 
+async function warmCopilotInferenceCatalog(session) {
+  try {
+    // The pinned SDK's public model list does not fill the catalog used by inference.
+    await session.internalRpc?.model?.describeClientCatalog?.({});
+  } catch {
+    process.stderr.write("Copilot inference catalog warm-up failed; Send can still load it.\n");
+  }
+}
+
 function nativeClient(directory, telemetry, mode, journalDirectory) {
   return new CopilotClient({
     mode: mode ?? "coding-agent",
@@ -1114,6 +1123,7 @@ export async function createNativeCopilotSession({
       });
       phase = "catalog";
       await alternateSession.rpc.model.list();
+      await warmCopilotInferenceCatalog(alternateSession);
     } catch {
       failure = phase;
     } finally {
@@ -1420,6 +1430,9 @@ export async function createNativeCopilotSession({
             (dualProvider && !list.some((model) => model?.id === `sparky/${sparky.model}`))
           ) {
             throw new Error("The admitted model is not in the session catalog.");
+          }
+          if (allowCopilotInference) {
+            void warmCopilotInferenceCatalog(session);
           }
         });
         const prepareTools = async () => {

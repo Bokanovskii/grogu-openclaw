@@ -5104,6 +5104,30 @@ export function createProtectedHttp(options: {
       signal,
       readTranscript: (sessionKey, expectedSessionId) =>
         chats.readCommittedToolTranscript(runAuthority, sessionKey, expectedSessionId),
+      async listSearchCandidates(requesterSessionKey) {
+        await checkRun();
+        if (
+          requesterSessionKey !== parentSessionKey ||
+          context.automationContextAccess === "isolated"
+        ) {
+          return [];
+        }
+        const entries = await chats.listCommittedSearchEntries(runAuthority);
+        await checkRun();
+        const candidates = [];
+        for (const entry of entries) {
+          const grant = await resolveTurnSessionEntry("search", entry, false);
+          if (grant?.transcriptRevision) {
+            candidates.push({
+              sessionKey: grant.sessionKey,
+              sessionId: grant.sessionId,
+              revision: grant.transcriptRevision,
+            });
+          }
+        }
+        assertRun();
+        return candidates;
+      },
       searchTranscripts: (search) =>
         chats.searchCommittedToolTranscripts(runAuthority, search, () => {
           // A finished index belongs to the member, even if the requesting turn stops.
@@ -5381,9 +5405,25 @@ export function createProtectedHttp(options: {
       if (requesterSessionKey !== parentSessionKey) {
         return undefined;
       }
-      let release: (() => void) | undefined;
       try {
         const entry = await chats.readEntry(runAuthority, targetId);
+        return await resolveTurnSessionEntry(action, entry, true);
+      } catch (error) {
+        if (error instanceof ProtectedError && error.status === 404) {
+          await checkRun();
+          return undefined;
+        }
+        throw error;
+      }
+    };
+    const resolveTurnSessionEntry = async (
+      action: Parameters<ProtectedTurn["sessionAccess"]["resolve"]>[0]["action"],
+      entry: Awaited<ReturnType<typeof chats.readEntry>>,
+      revalidateEntryGrant: boolean,
+    ) => {
+      const targetId = entry.sessionId;
+      let release: (() => void) | undefined;
+      try {
         const targetAutomationId = entry.protectedAutomationRunId;
         if (
           targetId !== id &&
@@ -5425,10 +5465,12 @@ export function createProtectedHttp(options: {
             return undefined;
           }
         }
-        await checkRun();
+        if (revalidateEntryGrant) {
+          await checkRun();
+        }
+        assertRun();
         // A tool's grant outlives this resolver and its result can feed the rest of the turn.
         if (release && !toolAccessReleases.has(targetId)) {
-          assertRun();
           toolAccessReleases.set(targetId, release);
           release = undefined;
         }
@@ -5439,12 +5481,6 @@ export function createProtectedHttp(options: {
           transcriptRevision:
             entry.archivedAt === undefined ? entry.protectedSdkJournal?.generation : undefined,
         };
-      } catch (error) {
-        if (error instanceof ProtectedError && error.status === 404) {
-          await checkRun();
-          return undefined;
-        }
-        throw error;
       } finally {
         release?.();
       }

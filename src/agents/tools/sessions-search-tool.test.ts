@@ -603,4 +603,52 @@ describe("sessions_search tool", () => {
       warning: expect.stringContaining("results may be incomplete"),
     });
   });
+
+  it("uses the host's batch without listing or individually resolving candidates", async () => {
+    const requester = "agent:main:family:member:current";
+    const match = "agent:main:family:member:past";
+    const candidate = { sessionKey: match, sessionId: "past", revision: "saved" };
+    const tool = createSessionsSearchTool({
+      agentSessionKey: requester,
+      config: { agents: { entries: { main: {} } } } as OpenClawConfig,
+      callGateway: async () => {
+        throw new Error("Unexpected gateway list.");
+      },
+    });
+    const result = await withHostSessionAccess(
+      {
+        creatorProfileId: "member",
+        assertCurrent() {},
+        async revalidate() {},
+        async resolve() {
+          throw new Error("Unexpected individual grant.");
+        },
+        async listSearchCandidates(requesterSessionKey) {
+          expect(requesterSessionKey).toBe(requester);
+          return [candidate];
+        },
+        async searchTranscripts({ candidates }) {
+          expect(candidates).toEqual([candidate]);
+          return {
+            hits: [
+              {
+                sessionKey: match,
+                sessionId: candidate.sessionId,
+                messageId: "message",
+                role: "user",
+                timestamp: 123,
+                score: 1,
+                snippet: "Synthetic search hit.",
+              },
+            ],
+            incomplete: false,
+          };
+        },
+      },
+      () => tool.execute("batch-search", { query: "search" }),
+    );
+    expect(result.details).toMatchObject({
+      results: [{ sessionId: candidate.sessionId, snippet: "Synthetic search hit." }],
+    });
+  });
 });

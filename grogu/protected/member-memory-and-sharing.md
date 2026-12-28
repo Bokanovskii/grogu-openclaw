@@ -21,9 +21,11 @@ how many query terms they match, then by BM25. `minScore` sets the minimum share
 of terms that a chunk must match. Existing chats are not backfilled.
 
 `sessions_search` matches word forms in permitted user and assistant messages.
-It ranks matches by query terms found, then by BM25. Search refreshes changed
-chats and opens matching chats for excerpts. It restores an encrypted index
-after restart. Deleting a chat removes it from the index.
+It ranks matches by query terms found, then by BM25. An unscoped search admits
+the member's eligible chats from one read of the chat store. Search refreshes
+changed chats and checks matching chats again before it reads excerpts. It
+restores an encrypted index after restart. Deleting a chat removes it from the
+index.
 The next search repairs stale postings from the committed journal. Native tool
 telemetry records stale counts, phase durations, and fixed index-write failure
 codes. It does not record query text or excerpts.

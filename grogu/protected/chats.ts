@@ -1453,6 +1453,11 @@ export function createProtectedChats(options: {
       });
     },
     list,
+    async listCommittedSearchEntries(authority: ProtectedChatAuthority) {
+      return (await ownedEntries(authority)).filter(
+        (entry) => entry.archivedAt === undefined && entry.protectedSdkJournal?.generation,
+      );
+    },
     async automationRunChats(authority: ProtectedChatAuthority, automationId: string) {
       return (await ownedEntries(authority))
         .filter(

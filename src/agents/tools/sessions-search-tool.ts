@@ -501,6 +501,10 @@ export function createSessionsSearchTool(opts?: {
         }
       }
       const hostScope = getHostSessionAccess();
+      const batchCandidates =
+        !sessionTarget && !restrictToSpawned && hostScope?.searchTranscripts
+          ? await hostScope.listSearchCandidates?.(effectiveRequesterKey)
+          : undefined;
       const searchSessions = (
         sessionTarget
           ? [
@@ -515,15 +519,17 @@ export function createSessionsSearchTool(opts?: {
                   : {}),
               },
             ]
-          : await listVisibleSearchSessions({
-              unscopedAgentId: requesterAgentId,
-              effectiveRequesterAgentId: opts?.agentId,
-              effectiveRequesterKey,
-              gatewayCall,
-              rowGuard,
-              restrictToSpawned,
-              ...(hostScope ? { hostScope } : {}),
-            })
+          : batchCandidates
+            ? []
+            : await listVisibleSearchSessions({
+                unscopedAgentId: requesterAgentId,
+                effectiveRequesterAgentId: opts?.agentId,
+                effectiveRequesterKey,
+                gatewayCall,
+                rowGuard,
+                restrictToSpawned,
+                ...(hostScope ? { hostScope } : {}),
+              })
       )
         // Search excerpts are re-persisted in the caller transcript; incognito
         // sessions therefore stay absent even when the caller could otherwise see them.
@@ -532,11 +538,19 @@ export function createSessionsSearchTool(opts?: {
         const { hits, incomplete } = await hostScope.searchTranscripts({
           query,
           limit: limit + 1,
-          candidates: searchSessions.flatMap(({ key, expectedSessionId, transcriptRevision }) =>
-            expectedSessionId && transcriptRevision
-              ? [{ sessionKey: key, sessionId: expectedSessionId, revision: transcriptRevision }]
-              : [],
-          ),
+          candidates: batchCandidates
+            ? batchCandidates.filter(({ sessionKey }) => !isIncognitoSessionKey(sessionKey))
+            : searchSessions.flatMap(({ key, expectedSessionId, transcriptRevision }) =>
+                expectedSessionId && transcriptRevision
+                  ? [
+                      {
+                        sessionKey: key,
+                        sessionId: expectedSessionId,
+                        revision: transcriptRevision,
+                      },
+                    ]
+                  : [],
+              ),
           withSession: ({ sessionKey, sessionId }, run) =>
             runWithScopedSessionAccess({
               cfg,

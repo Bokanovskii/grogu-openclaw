@@ -91,6 +91,7 @@ export type ResearchLedgerStorage = {
 
 export type ResearchMemberBinding = {
   enabledCheckerIds?: () => Promise<readonly string[]>;
+  readCheckerName?: (id: string) => Promise<string | undefined>;
   overflowCheckerId?: string;
   observedRevisions?: ReadonlyMap<string, number>;
   ledger: ResearchLedger;
@@ -150,6 +151,9 @@ export function isResearchMemberBinding(value: unknown): value is ResearchMember
     ("onTopicUpdated" in value &&
       value.onTopicUpdated !== undefined &&
       typeof value.onTopicUpdated !== "function") ||
+    ("readCheckerName" in value &&
+      value.readCheckerName !== undefined &&
+      typeof value.readCheckerName !== "function") ||
     !("close" in value.ledger) ||
     typeof value.ledger.close !== "function" ||
     !("storageMode" in value.ledger) ||

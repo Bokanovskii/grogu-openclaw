@@ -427,6 +427,9 @@ the ledger's `close()` before deleting that member's ledger. The default mode
 continues to use the personal ledger and configured Main delivery.
 Member tool instructions follow the host's delivery policy. For inbox-only
 hosts, they do not direct the agent to send texts or conversation updates.
+An exact member lookup names the enabled checker in `checkedBy`. An active
+topic with no enabled checker shows `Research`. Other topics show `null`.
+Observation sources name who supplied a finding, not who checks the topic.
 Member completion saves the reason in History and closes the topic without
 waiting for delivery. Stage any permitted posts before calling `complete`.
 

@@ -4942,6 +4942,16 @@ export function createProtectedHttp(options: {
         ? {
             ledger: researchOwner.ledger(researchAuthority, researchLane),
             checkRunId: run.id,
+            async readCheckerName(automationId) {
+              const checker = await readProtectedAutomationRecord(
+                options.stateDir,
+                { profileId: researchAuthority.profileId, automationId },
+                researchAuthority,
+              );
+              return checker?.enabled && canCheckTopics(researchAuthority.profileId, checker)
+                ? checker.name
+                : undefined;
+            },
             ...(context.automationId &&
               isManagedResearchAutomation(researchAuthority.profileId, context.automationId) && {
                 enabledCheckerIds: () => enabledTopicCheckers(researchAuthority),

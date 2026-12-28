@@ -7347,6 +7347,8 @@ async function automationTopicPush(t: TestContext, deferMain: boolean) {
   const report = stories.map(({ headline }) => headline).join("\n");
   const marked = (text: string) => `[[GROGU_NOTIFICATION]]\n${text}\n[[/GROGU_NOTIFICATION]]`;
   const factory = memberResearchFactory();
+  let followingRun = false;
+  const nextRunPrompt = createDeferredCore<string>();
   const busyEntered = createDeferredCore<void>();
   const releaseBusy = createDeferredCore<void>();
   t.signal.addEventListener("abort", () => releaseBusy.resolve(), { once: true });
@@ -7374,6 +7376,12 @@ async function automationTopicPush(t: TestContext, deferMain: boolean) {
         assert.equal(details.id, topicId);
       }
       return;
+    }
+    if (followingRun) {
+      nextRunPrompt.resolve(turn.input.text);
+      turn.decideNotification(false);
+      await publishSyntheticReply(turn, "No material change.");
+      return true;
     }
     turn.decideNotification(true);
     await withHostSessionAccess(turn.sessionAccess, async () => {
@@ -7543,6 +7551,14 @@ async function automationTopicPush(t: TestContext, deferMain: boolean) {
   if (deferMain) {
     await stop();
     assert.equal(notifications.length, 1, "Replaying recovery cannot send the run twice.");
+  } else {
+    followingRun = true;
+    await ok(await call("owner", `/automations/${automation.id}/run`, { method: "POST" }), 202);
+    const followingPrompt = await nextRunPrompt.promise;
+    for (const { headline } of stories) {
+      assert.ok(followingPrompt.includes(headline), `Missing prior Main headline: ${headline}`);
+    }
+    assert.doesNotMatch(followingPrompt, /Save four fixture topics\./u);
   }
 }
 

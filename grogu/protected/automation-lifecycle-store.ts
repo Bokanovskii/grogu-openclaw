@@ -668,6 +668,7 @@ export async function listProtectedMainPosts(
     postId?: string;
     resultId?: string;
     resultIds?: readonly string[];
+    automationId?: string;
     after?: number;
     before?: number;
     limit: number;

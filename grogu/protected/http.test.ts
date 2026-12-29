@@ -45,6 +45,7 @@ import {
   createAuthorizedUserFiles,
 } from "../../src/infra/authorized-user-files.js";
 import { root, walkDirectory } from "../../src/infra/fs-safe.js";
+import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
 import { bindGithubCopilotToken } from "../../src/plugin-sdk/github-copilot-domain.js";
 import {
   getCanonicalUserPreferences,
@@ -2728,6 +2729,286 @@ void test("a new turn hides the previous issue before it publishes a successful 
     }
   }
   assert.fail("The successful turn did not publish done.");
+});
+
+void test("same-chat Sends wait in order for reply saves", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-save-wait-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  await prepareProtectedSharedState(stateDir, () => {});
+  const issuer = "https://identity.example";
+  await addProtectedSubject(stateDir, { issuer, subject: "alice" });
+  const origin = "https://family.example";
+  const expiresAt = Date.now() + 120_000;
+  const saving = new Map(
+    ["Hold save", "Fail save", "Reject settlement", "Unknown save"].map((text) => [
+      text,
+      {
+        generating: Promise.withResolvers<void>(),
+        finishAnswer: Promise.withResolvers<void>(),
+        entered: Promise.withResolvers<void>(),
+        settle: Promise.withResolvers<void>(),
+      },
+    ]),
+  );
+  const dispatched: string[] = [];
+  const routed = new Map<string, PromiseWithResolvers<void>>();
+  const admitting = Promise.withResolvers<void>();
+  const releaseAdmission = Promise.withResolvers<void>();
+  const heldRequestId = randomUUID();
+  const photoRequestId = randomUUID();
+  const releasePhotoRoute = Promise.withResolvers<void>();
+  let heldChecks = 0;
+  let photoChecks = 0;
+  const photo = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const app = createProtectedHttp({
+    origin,
+    accessIssuer: issuer,
+    stateDir,
+    usersRoot: await root(stateDir),
+    directory: { issuer, allowedSubjects: ["alice"] },
+    verifyIdentity: async (request) => ({
+      issuer,
+      subject: "alice",
+      kind: "human",
+      sessionId: createHash("sha256").update("alice").digest("hex"),
+      expiresAt,
+      assertCurrent() {},
+      async revalidate() {
+        const label = request.headers.get("x-fixture-send");
+        if (label === photoRequestId && ++photoChecks === 1) {
+          routed.get(label)?.resolve();
+          await releasePhotoRoute.promise;
+        }
+        if (label === heldRequestId && ++heldChecks === 2) {
+          admitting.resolve();
+          await releaseAdmission.promise;
+        }
+        routed.get(label ?? "")?.resolve();
+      },
+    }),
+    maxChatsPerUser: 4,
+    maxFileBytes: 60_000,
+    storageLimits: { globalBytes: 2_000_000, userBytes: 1_000_000, freeFloorBytes: 1 },
+    turns: {
+      mainJournalWorker: syntheticHistoryWorker,
+      models: [
+        {
+          provider: "anthropic",
+          id: "synthetic",
+          label: "Synthetic",
+          attachments: { inputs: ["text", "image"], maxImages: 1 },
+        },
+      ],
+      async run(turn) {
+        const { text } = turn.input;
+        dispatched.push(text);
+        const hold = saving.get(text);
+        hold?.generating.resolve();
+        await hold?.finishAnswer.promise;
+        await turn.delta("Synthetic reply.");
+        const publish = await admitSyntheticReply(turn);
+        if (hold) {
+          turn.onReplyReadyToSave?.();
+          hold.entered.resolve();
+          await hold.settle.promise;
+        }
+        if (text === "Fail save") {
+          throw new ProtectedError(500, "save_failed", "The reply could not be saved.");
+        }
+        if (text === "Unknown save") {
+          throw new SqliteWorkerError("Synthetic lost write receipt.", "outcome-unknown");
+        }
+        if (text === "Reject settlement") {
+          turn.deferCompletedNativeCleanup?.(() => {
+            throw new Error("Synthetic settlement rejection.");
+          });
+        }
+        if (text === "Photo follow-up") {
+          assert.equal(turn.input.attachments?.[0]?.metadata.name, "photo.png");
+          assert.deepEqual(turn.input.attachments?.[0]?.bytes, photo);
+        }
+        await publish("Synthetic reply.");
+      },
+      async steer() {
+        assert.fail("This fixture does not steer replies.");
+      },
+    },
+  });
+  t.after(async () => {
+    releaseAdmission.resolve();
+    releasePhotoRoute.resolve();
+    for (const hold of saving.values()) {
+      hold.finishAnswer.resolve();
+      hold.settle.resolve();
+    }
+    await app.shutdown();
+  });
+  const client: { profileId?: string } = {};
+  const call = (route: string, data?: object, label?: string, signal?: AbortSignal) =>
+    app.fetch(
+      new Request(`${origin}/api/protected/v1${route}`, {
+        ...(data && {
+          method: "POST",
+          body: data instanceof FormData ? data : JSON.stringify(data),
+        }),
+        headers: {
+          origin,
+          cookie: "alice",
+          ...(!(data instanceof FormData) && { "content-type": "application/json" }),
+          ...(client.profileId && { "x-grogu-profile": client.profileId }),
+          ...(label && { "x-fixture-send": label }),
+        },
+        signal,
+      }),
+    );
+  client.profileId = (await (await call("/me")).json()).user.id;
+  const created = await call("/chats", {});
+  assert.equal(created.status, 200);
+  const route = `/chats/${(await created.json()).chat.id}`;
+  const send = (
+    chat: string,
+    text: string,
+    {
+      withPhoto = false,
+      signal,
+      requestId = randomUUID(),
+    }: { withPhoto?: boolean; signal?: AbortSignal; requestId?: string } = {},
+  ) => {
+    const input = {
+      provider: "anthropic",
+      text,
+      credential: { accessToken: "synthetic-only" },
+      requestId,
+    };
+    const form = new FormData();
+    form.set("turn", JSON.stringify(input));
+    form.set("file", new File([new Uint8Array(photo)], "photo.png", { type: "image/png" }));
+    const entered = Promise.withResolvers<void>();
+    routed.set(requestId, entered);
+    return {
+      requestId,
+      entered: entered.promise,
+      response: call(`${chat}/turns`, withPhoto ? form : input, requestId, signal),
+    };
+  };
+  const done = async (response: Promise<Response>) => {
+    const reply = await response;
+    const body = await reply.text();
+    assert.equal(reply.status, 200, body);
+    assert.match(body, /"type":"done"/u);
+  };
+  await done(send(route, "Seed parent").response);
+  const first = saving.get("Hold save")!;
+  const playing = await send(route, "Hold save").response;
+  await first.generating.promise;
+  const generatingRefusal = await send(route, "Still generating").response;
+  assert.equal(generatingRefusal.status, 409);
+  assert.equal((await generatingRefusal.json()).error.code, "busy");
+  first.finishAnswer.resolve();
+  await first.entered.promise;
+  const openHeartbeat = Promise.withResolvers<() => void>();
+  const schedule = globalThis.setTimeout;
+  const timeoutMock = t.mock.method(
+    globalThis,
+    "setTimeout",
+    (...args: Parameters<typeof setTimeout>) => {
+      if (args[1] === 15_000) {
+        openHeartbeat.resolve(() => args[0]());
+      }
+      return schedule(...args);
+    },
+  );
+  const photoSend = send(route, "Photo follow-up", { withPhoto: true, requestId: photoRequestId });
+  await photoSend.entered;
+  (await openHeartbeat.promise)();
+  timeoutMock.mock.restore();
+  const early = await photoSend.response;
+  const witness = early.clone().body!.getReader();
+  assert.equal(new TextDecoder().decode((await witness.read()).value), "\n");
+  void witness.cancel();
+  const abort = new AbortController();
+  const canceled = send(route, "Disconnected follow-up", { signal: abort.signal });
+  await canceled.entered;
+  abort.abort();
+  const next = send(route, "Second follow-up");
+  await next.entered;
+  await canceled.response.then(
+    (response) => response.body?.cancel(),
+    () => undefined,
+  );
+  assert.deepEqual(dispatched, ["Seed parent", "Hold save"]);
+  first.settle.resolve();
+  releasePhotoRoute.resolve();
+  await Promise.all([
+    done(Promise.resolve(playing)),
+    done(photoSend.response),
+    done(next.response),
+  ]);
+  assert.deepEqual(dispatched, ["Seed parent", "Hold save", "Photo follow-up", "Second follow-up"]);
+  const saved = (await (await call(route)).json()).chat.messages as ProtectedMessage[];
+  const attached = saved.find((message) => message.requestId === photoSend.requestId);
+  assert.equal(attached?.attachments?.[0]?.size, photo.length);
+  assert.ok(saved.some((message) => message.requestId === next.requestId));
+  const receipt = await call(`${route}/turns/${canceled.requestId}`);
+  assert.equal((await receipt.json()).state, "not-admitted");
+
+  const fork = await call(`${route}/side`, { requestId: randomUUID() });
+  assert.equal(fork.status, 201, await fork.clone().text());
+  const side = `/chats/${(await fork.json()).chat.id}`;
+  const failing = saving.get("Fail save")!;
+  const failingSend = send(side, "Fail save", { requestId: heldRequestId });
+  await admitting.promise;
+  const duringAdmission = send(side, "Admitting follow-up");
+  await duringAdmission.entered;
+  releaseAdmission.resolve();
+  const failedReply = await failingSend.response;
+  failing.finishAnswer.resolve();
+  await failing.entered.promise;
+  const surviving = send(side, "Side follow-up");
+  await surviving.entered;
+  failing.settle.resolve();
+  assert.match(await failedReply.text(), /"code":"save_failed"/u);
+  await Promise.all([done(duringAdmission.response), done(surviving.response)]);
+  assert.deepEqual(dispatched.slice(-3), ["Fail save", "Admitting follow-up", "Side follow-up"]);
+  const sideMessages = (await (await call(side)).json()).chat.messages as ProtectedMessage[];
+  assert.ok(sideMessages.some((message) => message.requestId === surviving.requestId));
+
+  const rejecting = saving.get("Reject settlement")!;
+  const rejected = await send(side, "Reject settlement").response;
+  rejecting.finishAnswer.resolve();
+  await rejecting.entered.promise;
+  const afterRejection = send(side, "After settlement rejection");
+  await afterRejection.entered;
+  rejecting.settle.resolve();
+  await Promise.all([done(Promise.resolve(rejected)), done(afterRejection.response)]);
+  assert.deepEqual(dispatched.slice(-2), ["Reject settlement", "After settlement rejection"]);
+
+  const unknown = saving.get("Unknown save")!;
+  const unknownSend = send(side, "Unknown save");
+  const unknownReply = await unknownSend.response;
+  unknown.finishAnswer.resolve();
+  await unknown.entered.promise;
+  const waitingOnUnknown = send(side, "Waiting on unknown save");
+  await waitingOnUnknown.entered;
+  unknown.settle.resolve();
+  assert.match(await unknownReply.text(), /"type":"error"/u);
+  for (const response of [
+    waitingOnUnknown.response,
+    send(side, "Later Send after unknown save").response,
+  ]) {
+    const refused = await response;
+    assert.equal(refused.status, 503);
+    assert.equal((await refused.json()).error.code, "unavailable");
+  }
+  assert.equal(dispatched.at(-1), "Unknown save");
+  const unknownReceipt = await call(`${side}/turns/${unknownSend.requestId}`);
+  assert.equal(unknownReceipt.status, 503);
+  assert.equal((await unknownReceipt.json()).error.code, "unavailable");
+  assert.equal((await (await call(side)).json()).activeRun, undefined);
 });
 
 void test("the widget stream event names the earlier widget of the same title in its chat", async (t) => {

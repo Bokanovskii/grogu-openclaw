@@ -227,6 +227,7 @@ type TurnInput = {
   onSparkyRequestOutcome?: Parameters<typeof exchangeNativeSparkyResponse>[8];
   onSparkyGuestClose?: ProtectedTurnTimer["noteSparkyGuestClose"];
   onEvent(event: Output): void | Promise<void>;
+  onReplyReadyToSave?(): void;
   commitFirstMessage?(sealed: SealedSdkJournal, messageId: string): Promise<void>;
   commitJournal?(
     sealed: SealedSdkJournal,
@@ -1646,6 +1647,7 @@ export async function openMemberWorkerNativeSession(options: {
                 }
                 throw error;
               }
+              input.onReplyReadyToSave?.();
               if (sparkyInput || sparkyOutput) {
                 // The guest has finished the turn. Do not send it any more provider frames.
                 sparkyExchange?.abort.abort();

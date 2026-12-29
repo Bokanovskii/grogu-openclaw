@@ -211,6 +211,7 @@ export type ProtectedTurn = {
     modelOutputAttempt?: number,
   ) => void;
   markStep: ProtectedTurnTimer["at"];
+  onReplyReadyToSave?(): void;
   deferCompletedNativeCleanup?: (cleanup: () => void) => void;
   noteNativeSessionOpened?: ProtectedTurnTimer["nativeSessionOpened"];
   noteTiming?: ProtectedTurnTimer["note"];

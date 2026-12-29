@@ -633,6 +633,76 @@ import { buildProtectedWidgetMeasurementDocument } from "./widget-measurement.js
 
 const base = "/api/protected/v1";
 const commonHeaders = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
+const turnKeepaliveMs = 15_000;
+
+function pendingSendStream(response: Promise<Response>, detach: () => void): Response {
+  const encoder = new TextEncoder();
+  const blank = encoder.encode("\n");
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let canceled = false;
+  let timer: ReturnType<typeof setInterval>;
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(blank);
+        timer = setInterval(() => {
+          if ((controller.desiredSize ?? 0) > 0) {
+            controller.enqueue(blank);
+          }
+        }, turnKeepaliveMs);
+        timer.unref();
+      },
+      async pull(controller) {
+        if (!reader) {
+          const admitted = await response.finally(() => clearInterval(timer));
+          if (canceled) {
+            await admitted.body?.cancel();
+            return;
+          }
+          if (!admitted.ok || !admitted.body) {
+            const payload: unknown = admitted.body ? await admitted.json() : undefined;
+            const issue = isRecord(payload) && isRecord(payload.error) ? payload.error : undefined;
+            if (!canceled) {
+              controller.enqueue(
+                encoder.encode(
+                  `${JSON.stringify({
+                    ...issue,
+                    type: "error",
+                    code: typeof issue?.code === "string" ? issue.code : "unavailable",
+                    message:
+                      typeof issue?.message === "string"
+                        ? issue.message
+                        : "The service could not admit the message.",
+                  })}\n`,
+                ),
+              );
+              controller.close();
+            }
+            return;
+          }
+          reader = admitted.body.getReader();
+        }
+        const chunk = await reader.read();
+        if (canceled) {
+          return;
+        }
+        if (chunk.done) {
+          reader.releaseLock();
+          controller.close();
+        } else {
+          controller.enqueue(chunk.value);
+        }
+      },
+      async cancel() {
+        canceled = true;
+        clearInterval(timer);
+        detach();
+        await reader?.cancel();
+      },
+    }),
+    { headers: { ...commonHeaders, "content-type": "application/x-ndjson; charset=utf-8" } },
+  );
+}
 const maxBodyBytes = 48_000;
 const maxAutomationBodyBytes = maxBodyBytes + 6 * PROTECTED_AUTOMATION_HOW_TO_CHECK_LIMIT;
 const maxTurnMetadataBytes = 112 * 1024;
@@ -659,7 +729,10 @@ function assertRunChatWritable(
 }
 type Run = {
   id: string;
+  savingReply?: true;
   terminal?: true;
+  writeUncertain?: true;
+  released: PromiseWithResolvers<boolean>;
   requestId?: string;
   profileId: string;
   sessionHash?: string;
@@ -1655,7 +1728,46 @@ export function createProtectedHttp(options: {
     }
   }
   const mutations = new Set<string>();
+  const sendAdmissions = new Map<
+    string,
+    { pool: ReturnType<typeof createPermitPool>; users: number }
+  >();
   const shutdown = new AbortController();
+  const reserveSendAdmission = (
+    scope: DisposableStack,
+    profileId: string,
+    id: string,
+    signal: AbortSignal,
+  ) => {
+    const active = runs.get(id);
+    if (active?.profileId === profileId && !active.savingReply && !active.terminal) {
+      return { generating: true } as const;
+    }
+    const key = `${profileId}:${id}`;
+    const lane = sendAdmissions.get(key) ?? { pool: createPermitPool(1), users: 0 };
+    sendAdmissions.set(key, lane);
+    lane.users += 1;
+    const immediate = lane.pool.tryAcquire();
+    const canceled = new AbortController();
+    const permit =
+      immediate ?? lane.pool.acquire({ signal: AbortSignal.any([signal, canceled.signal]) });
+    scope.defer(() => {
+      if (immediate) {
+        immediate();
+      } else {
+        canceled.abort();
+        void Promise.resolve(permit).then((release) => release?.());
+      }
+      if (--lane.users === 0) {
+        sendAdmissions.delete(key);
+      }
+    });
+    return {
+      generating: false,
+      wait: !immediate || active?.profileId === profileId,
+      permit,
+    } as const;
+  };
   const memberStop = new DOMException("The member stopped the turn.", "AbortError");
   const accessLost = new DOMException("The turn lost access.", "AbortError");
   const accessCheckFailed = new DOMException("The turn could not check access.", "AbortError");
@@ -4204,6 +4316,7 @@ export function createProtectedHttp(options: {
       signal?: AbortSignal,
     ) => Promise<T>;
     timing: ProtectedTurnTimer;
+    generatingAtSend?: true;
     automationInput?: ProtectedTurnRequest;
     automationId?: string;
     automationRunId?: string;
@@ -4606,7 +4719,7 @@ export function createProtectedHttp(options: {
       };
     }
     context.assertCurrent();
-    if (runs.has(id) || mutations.has(id)) {
+    if (context.generatingAtSend || runs.has(id) || mutations.has(id)) {
       throw new ProtectedError(409, "busy", "A turn is already running in this chat.");
     }
     // Reserve the chat while its persisted selection and turn storage are admitted.
@@ -4817,6 +4930,7 @@ export function createProtectedHttp(options: {
         }
         const run: Run = {
           id: runId,
+          released: Promise.withResolvers<boolean>(),
           ...(data.requestId ? { requestId: data.requestId } : {}),
           profileId: profile.id,
           ...(sessionHash === undefined ? {} : { sessionHash }),
@@ -5667,7 +5781,7 @@ export function createProtectedHttp(options: {
         };
         // Silent reasoning can last minutes. A blank NDJSON line keeps the Cloudflare tunnel
         // from closing an idle response; clients skip blank lines.
-        const keepalive = setInterval(() => write("\n"), 15_000);
+        const keepalive = setInterval(() => write("\n"), turnKeepaliveMs);
         keepalive.unref();
         let flightProofBytes = 0;
         const complete = async (): Promise<ProtectedTurnCompletion> => {
@@ -6525,6 +6639,9 @@ export function createProtectedHttp(options: {
                     markTiming: timing.mark,
                     noteNativeSessionOpened: timing.nativeSessionOpened,
                     markStep: timing.at,
+                    onReplyReadyToSave() {
+                      run.savingReply = true;
+                    },
                     deferCompletedNativeCleanup: (cleanup) => {
                       completedNativeCleanup.push(cleanup);
                     },
@@ -7404,8 +7521,6 @@ export function createProtectedHttp(options: {
             clearInterval(keepalive);
             storage?.release();
             clearInterval(liveCheck);
-            runs.delete(id);
-            run.releaseUserDrain();
             for (const queued of run.steering.values()) {
               queued.abort();
             }
@@ -7521,13 +7636,6 @@ export function createProtectedHttp(options: {
             .finally(async () => {
               chatWrite?.release();
               if (
-                chatWrite &&
-                deferredMainPushes.has(profile.id) &&
-                id === mainInboxTarget(profile.id).chatId
-              ) {
-                scheduleIdleMainRecovery(profile.id);
-              }
-              if (
                 (context.automationRunId || toolAccessReleases.size) &&
                 pendingSourceWrites.size
               ) {
@@ -7540,7 +7648,54 @@ export function createProtectedHttp(options: {
             }),
           context.automationRunId ? automationTurnSettlements : undefined,
         );
-        void settled.catch(() => {});
+        const releaseSettledRun = () => {
+          if (sourceWriteUncertain) {
+            run.writeUncertain = true;
+          } else {
+            runs.delete(id);
+          }
+          run.released.resolve(!sourceWriteUncertain);
+          run.releaseUserDrain();
+        };
+        void settled.then(
+          () => {
+            releaseSettledRun();
+            if (
+              !sourceWriteUncertain &&
+              chatWrite &&
+              deferredMainPushes.has(profile.id) &&
+              id === mainInboxTarget(profile.id).chatId
+            ) {
+              scheduleIdleMainRecovery(profile.id);
+            }
+          },
+          (error: unknown) => {
+            recordWriteFailure(error);
+            clearInterval(keepalive);
+            clearInterval(liveCheck);
+            storage?.release();
+            for (const queued of run.steering.values()) {
+              queued.abort();
+            }
+            process.stderr.write(
+              `Protected turn settlement failed (${publicError(error).code}).\n`,
+            );
+            releaseSettledRun();
+            if (attached) {
+              if (!run.terminal) {
+                send({
+                  type: "error",
+                  code: "unavailable",
+                  message:
+                    "The service could not confirm the finished reply. Reopen this chat to check what was saved.",
+                });
+              }
+              attached = false;
+              controller.close();
+            }
+            run.terminal = true;
+          },
+        );
       },
       cancel() {
         // Stop is an explicit route. A closed connection only detaches the reader.
@@ -10537,6 +10692,7 @@ export function createProtectedHttp(options: {
     request: Request,
     onSettled?: OnProtectedResponseSettled,
     withClosedAdmission?: WithClosedProtectedChatAdmission,
+    pendingSend?: { signal: AbortSignal; wait: () => void },
   ): Promise<Response> => {
     const entryFenceReady = request.headers.get(kindDisclosureHeader) === entryFenceReadyKind;
     const holdAtEntry = options.proxyDisclosures?.(request);
@@ -16143,11 +16299,55 @@ export function createProtectedHttp(options: {
         first?: Parameters<typeof startProtectedTurn>[0]["first"],
       ) => {
         requireProfile();
+        const sendSignal = AbortSignal.any([
+          request.signal,
+          shutdown.signal,
+          ...(pendingSend ? [pendingSend.signal] : []),
+        ]);
+        using local = new DisposableStack();
+        const ticket = reserveSendAdmission(local, profile.id, id, sendSignal);
+        const validateRoute = async () => {
+          if (!first) {
+            const entry = await chats.readEntry(authority, id);
+            timing.at("chatEntryRead");
+            await revalidate();
+            timing.at("routeGrantChecked");
+            assertRunChatWritable(entry);
+          }
+        };
+        if (!ticket.generating) {
+          if (ticket.wait) {
+            pendingSend?.wait();
+          }
+          await validateRoute();
+          if (!(await ticket.permit)) {
+            sendSignal.throwIfAborted();
+            throw new ProtectedError(503, "unavailable", "Message admission was interrupted.");
+          }
+          // A preceding Send can move from admission into a run while this request waits.
+          const preceding = runs.get(id);
+          if (
+            preceding?.profileId === profile.id &&
+            !(await racePromiseWithAbortSignal(preceding.released.promise, sendSignal))
+          ) {
+            throw new ProtectedError(503, "unavailable", "The previous message did not settle.");
+          }
+          if (ticket.wait || preceding) {
+            await revalidate();
+          }
+          sendSignal.throwIfAborted();
+          if (releaseMaintenance.active) {
+            return protectedMaintenanceResponse();
+          }
+        } else {
+          await validateRoute();
+        }
         const turn = await startProtectedTurn({
           request,
           id,
           first,
           profile,
+          ...(ticket.generating && { generatingAtSend: true as const }),
           ...(isOwner && identity.kind === "human" ? { interactiveOwner: true as const } : {}),
           ...(isOwner && ordinaryHuman
             ? { adminTelemetry: "owner" as const }
@@ -17140,12 +17340,14 @@ export function createProtectedHttp(options: {
         return notFound();
       }
       const [, id, rest] = match;
+      if (rest === "turns" && method === "POST") {
+        return await postTurn(id);
+      }
       const chatEntry = await chats.readEntry(authority, id);
       timing.at("chatEntryRead");
       await revalidate();
       timing.at("routeGrantChecked");
       if (
-        (rest === "turns" && method === "POST") ||
         (/^runs\/[^/]+\/(?:steer|stop)$/u.test(rest ?? "") && method === "POST") ||
         (/^runs\/[^/]+\/steer\/[^/]+$/u.test(rest ?? "") && method === "DELETE")
       ) {
@@ -17191,7 +17393,9 @@ export function createProtectedHttp(options: {
               : null,
           ...(page ? { page } : {}),
           ...(usage ? { usage } : {}),
-          ...(active?.profileId === profile.id && active.sessionHash === identity.sessionId
+          ...(active?.profileId === profile.id &&
+          !active.writeUncertain &&
+          active.sessionHash === identity.sessionId
             ? { activeRun: { id: active.id } }
             : {}),
         });
@@ -17788,9 +17992,6 @@ export function createProtectedHttp(options: {
           mutations.delete(id);
         }
       }
-      if (rest === "turns" && method === "POST") {
-        return await postTurn(id);
-      }
       const receipt =
         /^turns\/([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/u.exec(
           rest ?? "",
@@ -17805,14 +18006,28 @@ export function createProtectedHttp(options: {
             "Admission is in progress. Read the receipt again.",
           );
         }
+        const assertReceiptKnown = (run: Run) => {
+          if (run.writeUncertain) {
+            throw new ProtectedError(
+              503,
+              "unavailable",
+              "The service could not confirm what was saved for this message.",
+            );
+          }
+        };
         const active = runs.get(id);
         if (active?.requestId === requestId && active.profileId === profile.id) {
           await revalidate();
+          assertReceiptKnown(active);
           return json({ requestId, state: "running", runId: active.id });
         }
         const chat = await chats.read(authority, id);
         await revalidate();
-        if (mutations.has(id) || runs.get(id)?.requestId === requestId) {
+        const current = runs.get(id);
+        if (current?.requestId === requestId && current.profileId === profile.id) {
+          assertReceiptKnown(current);
+        }
+        if (mutations.has(id) || current?.requestId === requestId) {
           throw new ProtectedError(409, "busy", "Admission changed. Read the receipt again.");
         }
         const message = chat.messages.find((item) => item.requestId === requestId);
@@ -18030,8 +18245,29 @@ export function createProtectedHttp(options: {
       !releaseMaintenance.active && isProtectedUserMutation(request, pathname)
         ? releaseMaintenance.trackUser()
         : () => {};
-    return track(
-      handle(request, onSettled, withClosedAdmission)
+    const savedSend =
+      request.method === "POST" && /^\/api\/protected\/v1\/chats\/[^/]+\/turns$/u.test(pathname);
+    const deferred = savedSend ? Promise.withResolvers<Response>() : undefined;
+    const detach = deferred ? new AbortController() : undefined;
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+    const response = track(
+      handle(
+        request,
+        onSettled,
+        withClosedAdmission,
+        deferred && detach
+          ? {
+              signal: detach.signal,
+              wait() {
+                // Preserve admission statuses for short waits; long waits need a response heartbeat.
+                waitTimer ??= setTimeout(() => {
+                  deferred.resolve(pendingSendStream(response, () => detach.abort()));
+                }, turnKeepaliveMs);
+                waitTimer.unref();
+              },
+            }
+          : undefined,
+      )
         .finally(release)
         .then((value) => {
           if (
@@ -18053,8 +18289,10 @@ export function createProtectedHttp(options: {
             value.headers.set(protectedApiTestHeader, "1");
           }
           return value;
-        }),
+        })
+        .finally(() => clearTimeout(waitTimer)),
     );
+    return deferred ? Promise.race([response, deferred.promise]) : response;
   };
   const mainPrivacyAuthority = (
     authority: ExistingChatPrivacyAuthority,

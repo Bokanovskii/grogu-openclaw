@@ -17,6 +17,17 @@ valid. No retry applies to HTTP 4xx, manual runs, interactive turns, or journal
 resumes. Run Health records the lookup failure even if the retry succeeds.
 
 Alcove accepts one active turn per chat. Independent chats can run together.
+If the chat is still admitting a Send or the previous reply is saving, the
+host holds the next Send. Waiting Sends enter in the order they reach the chat
+route after identity verification. The host checks access and reads the saved
+chat before it admits each message with its original request ID and files.
+A disconnect before admission cancels the wait. If a
+reply is still generating, the app keeps its existing follow-up queue.
+For a long wait, the host sends blank lines to keep the stream open. This does
+not mean that the Send was accepted. A confirmed save failure frees the next
+Send. If the host cannot confirm that a write ended, it reports the uncertainty
+and blocks new writes. The chat does not show the ended turn as running.
+
 Alcove does not limit concurrent model requests or hold an execution slot while
 a provider responds. The host still controls local work such as storage writes,
 and each provider controls which model requests it accepts.

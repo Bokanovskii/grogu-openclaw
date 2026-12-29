@@ -51,6 +51,10 @@ above 1 second, so slow automation compaction is visible.
 
 Pass a report ID to read its description and retained evidence. New reports
 show the saved chat up to submission time, even for the owner's own chat.
+Reports, descriptions, and chat copies stop being available 90 days after
+submission, even before the cleanup job deletes them. Deleting a chat removes
+the chat copy at once, but the description stays until the report expires. Removing a member
+deletes that member's reports at once. Daily usage counts do not expire.
 The owner can read a linked automation result for their own reports.
 For a saved automation post in Main, the owner reader returns the exact
 `mainPost` from Main's delivery ledger. It does not need the run chat.

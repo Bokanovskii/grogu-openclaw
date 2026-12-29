@@ -66,11 +66,11 @@ the recorded cutover and count terminal outcomes, including skips. No history
 is reconstructed. Routine telemetry excludes prompts, replies, files, private
 automation instructions, credentials, and hidden reasoning.
 
-The existing state worker keeps usage metadata and report records without
-automatic expiry. Report evidence expires after 90 days, even if the chat
-still exists. Chat deletion or member removal revokes access sooner and removes
-ratings. The owner can still read the report description and its review status.
-Member removal clears turn references and replaces the stored member label.
+Usage metadata does not expire. Reports and their evidence expire 90 days
+after submission. Deleting a chat removes its copy in a report and its ratings
+at once. The report description and review status stay until the report expires.
+Removing a member deletes their reports and ratings at once. It also clears
+turn references and replaces the stored member label.
 It moves automation counts into an unattributed total. Deleting an automation
 does not change its aggregate counts or extend the native retention of its
 results. Detailed telemetry and reports count toward existing storage limits.

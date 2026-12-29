@@ -17,6 +17,10 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import {
+  protectedReportRequestFailureBytes,
+  protectedReportRequestPrefix,
+} from "./protected-feedback-contract.js";
+import {
   clearedProtectedRunEvidence,
   ensureProtectedFeedbackSchema,
   protectedFeedbackRetentionMs,
@@ -167,6 +171,23 @@ export function protectedFeedbackRunStorageEntry(
   return { id: `run:${row.id}`, profileId: row.profile_id, bytes: overheadBytes + row.bytes };
 }
 
+export const protectedReportStorageColumns = [
+  "id",
+  "profile_id",
+  sql<number>`length(CAST(description AS BLOB)) + length(CAST(category AS BLOB)) + max(
+    coalesce(length(CAST(failure_json AS BLOB)), 0),
+    case when substr(response_id, 1, ${protectedReportRequestPrefix.length}) = ${protectedReportRequestPrefix}
+      then ${protectedReportRequestFailureBytes} else 0 end
+  ) + 160`.as("bytes"),
+] as const;
+
+export function protectedReportStorageEntry(
+  row: { id: string; profile_id: string; bytes: number },
+  overheadBytes: number,
+): ProtectedStoredDataEntry {
+  return { id: `report:${row.id}`, profileId: row.profile_id, bytes: overheadBytes + row.bytes };
+}
+
 function reportChatStorageQuery(db: DatabaseSync) {
   return getNodeSqliteKysely<FeedbackDatabase>(db)
     .selectFrom("protected_report_chat_evidence as c")
@@ -212,6 +233,52 @@ export function readProtectedReportChatStoredData(
   return executeSqliteQuerySync(db, query).rows.map((row) =>
     reportChatStorageEntry(row, overheadBytes),
   );
+}
+
+export function retireProtectedReports(
+  db: DatabaseSync,
+  overheadBytes: number,
+  target: { cutoff: number } | { profileId: string },
+): ProtectedStoredDataRetirement[] {
+  const queries = getNodeSqliteKysely<FeedbackDatabase>(db);
+  const ids = queries.selectFrom("protected_feedback_reports").select("id");
+  const selected =
+    "cutoff" in target
+      ? ids.where("created_at", "<=", target.cutoff).orderBy("created_at").orderBy("id").limit(128)
+      : ids.where("profile_id", "=", target.profileId);
+  const chats = executeSqliteQuerySync(
+    db,
+    reportChatStorageQuery(db).where("r.id", "in", selected),
+  ).rows;
+  // A cleared rating can remain only while it links to a report.
+  const emptyRatings = executeSqliteQuerySync(
+    db,
+    queries
+      .deleteFrom("protected_response_feedback")
+      .where("report_id", "in", selected)
+      .where("rating", "is", null)
+      .returning(["profile_id", "chat_id", "response_id"]),
+  ).rows;
+  const reports = executeSqliteQuerySync(
+    db,
+    queries
+      .deleteFrom("protected_feedback_reports")
+      .where("id", "in", selected)
+      .returning(protectedReportStorageColumns),
+  ).rows;
+  return [
+    ...reports.map((row) => ({ removed: protectedReportStorageEntry(row, overheadBytes) })),
+    ...chats.map((row) => ({ removed: reportChatStorageEntry(row, overheadBytes) })),
+    ...emptyRatings.map((row) => ({
+      removed: protectedRatingStorageEntry({
+        profileId: row.profile_id,
+        chatId: row.chat_id,
+        responseId: row.response_id,
+        storageOverheadBytes: overheadBytes,
+      }),
+      reusable: true as const,
+    })),
+  ];
 }
 
 function shrunkEvidence(
@@ -293,10 +360,7 @@ export function openReportChatReference(
   };
 }
 
-export function clearReportChatReferences(
-  db: DatabaseSync,
-  input: { profileId: string; chatId?: string },
-) {
+function clearReportChatReferences(db: DatabaseSync, input: { profileId: string; chatId: string }) {
   const schema = getAdmittedSqliteSchemaFacts(db);
   if (!schema) {
     throw new Error("Protected report cleanup requires an admitted database.");
@@ -305,13 +369,11 @@ export function clearReportChatReferences(
     return;
   }
   const queries = getNodeSqliteKysely<FeedbackDatabase>(db);
-  let reports = queries
+  const reports = queries
     .selectFrom("protected_feedback_reports")
     .select("id")
-    .where("profile_id", "=", input.profileId);
-  if (input.chatId !== undefined) {
-    reports = reports.where("chat_id", "=", input.chatId);
-  }
+    .where("profile_id", "=", input.profileId)
+    .where("chat_id", "=", input.chatId);
   executeSqliteQuerySync(
     db,
     queries
@@ -426,20 +488,7 @@ export function expireProtectedReportEvidence(
     ({ db }) => {
       const queries = getNodeSqliteKysely<FeedbackDatabase>(db);
       const cutoff = now - protectedFeedbackRetentionMs;
-      const reports = executeSqliteQuerySync(
-        db,
-        reportChatStorageQuery(db).where("r.created_at", "<=", cutoff).limit(128),
-      ).rows;
-      if (reports.length > 0) {
-        executeSqliteQuerySync(
-          db,
-          queries.deleteFrom("protected_report_chat_evidence").where(
-            "report_id",
-            "in",
-            reports.map((report) => report.report_id),
-          ),
-        );
-      }
+      const changes = retireProtectedReports(db, overheadBytes, { cutoff });
       const runs = executeSqliteQuerySync(
         db,
         queries
@@ -457,9 +506,6 @@ export function expireProtectedReportEvidence(
               )`)
           .limit(128),
       ).rows;
-      const changes = reports.map((row): ProtectedStoredDataRetirement => ({
-        removed: reportChatStorageEntry(row, overheadBytes),
-      }));
       if (runs.length > 0) {
         const retained = executeSqliteQuerySync(
           db,

@@ -554,12 +554,12 @@ export function notifyProtectedWorkerOutage({
 
 async function notifyProtectedStorage(
   owner: { stateDir: string; issuer: string; ownerSubject?: string; assertCurrent?: () => void },
-  tag: string,
+  payload: Parameters<typeof notifyProtectedOwner>[0]["payload"],
 ) {
   let accepted = 0;
   await notifyProtectedOwner({
     ...owner,
-    payload: { tag },
+    payload,
     onStorageDelivery: (count) => {
       accepted = count;
     },
@@ -573,8 +573,17 @@ export function notifyProtectedHostStorage(params: {
   ownerSubject?: string;
   assertCurrent?: () => void;
   thresholdGiB: 20 | 30;
+  quarantined?: boolean;
 }) {
-  return notifyProtectedStorage(params, `host-storage-low:${params.thresholdGiB}`);
+  return notifyProtectedStorage(params, {
+    tag: `host-storage-low:${params.thresholdGiB}`,
+    ...(params.quarantined
+      ? {
+          title: "Grogubot host storage is low",
+          body: `Grogubot has less than ${params.thresholdGiB} GiB free. A quarantined worker disk is retained at /private/var/db/ai.grogu.member-worker/.quarantined-disk.`,
+        }
+      : {}),
+  });
 }
 
 export function notifyProtectedWorkerStorage(params: {
@@ -584,7 +593,7 @@ export function notifyProtectedWorkerStorage(params: {
   assertCurrent?: () => void;
   pressure: "warning" | "critical";
 }) {
-  return notifyProtectedStorage(params, `worker-storage-low:${params.pressure}`);
+  return notifyProtectedStorage(params, { tag: `worker-storage-low:${params.pressure}` });
 }
 
 export function notifyProtectedCopilotTokenExpiry(params: {

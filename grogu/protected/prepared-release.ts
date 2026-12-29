@@ -809,21 +809,26 @@ export function createProtectedPreparedRelease(
           await regular(path.join(candidate, file));
         }
         await metadata(candidate);
-        await execute(
-          node,
-          [
-            path.join(home, "runtime/pnpm/lib/node_modules/pnpm/bin/pnpm.mjs"),
-            "install",
-            "--frozen-lockfile",
-            "--ignore-scripts",
-          ],
-          {
-            cwd: candidate,
-            env: { HOME: home, PATH: environment.PATH },
-            timeout: 30 * 60_000,
-            maxBuffer: 4 * 1024 * 1024,
-          },
-        );
+        const pnpm = path.join(home, "runtime/pnpm/lib/node_modules/pnpm/bin/pnpm.mjs");
+        const packageContext = {
+          cwd: candidate,
+          env: { HOME: home, PATH: environment.PATH },
+          maxBuffer: 4 * 1024 * 1024,
+        };
+        await execute(node, [pnpm, "install", "--frozen-lockfile", "--ignore-scripts"], {
+          ...packageContext,
+          timeout: 30 * 60_000,
+        });
+        try {
+          await execute(node, [pnpm, "store", "prune"], {
+            ...packageContext,
+            timeout: 5 * 60_000,
+          });
+        } catch {
+          process.stderr.write(
+            "Protected pnpm store prune failed or timed out; continuing release preparation.\n",
+          );
+        }
         const preflightHome = path.join(releases, "preflight-home");
         await mkdir(preflightHome, { mode: 0o700 });
         try {

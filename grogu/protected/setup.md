@@ -99,7 +99,7 @@ before adoption. It changes the service home's group and permissions.
 
 Install the reviewed member worker using the
 [member worker installation guide](member-worker-installation.md). Install
-the [host storage job](../README.md#cleanup-telemetry) before operating
+the [host storage helper and sampler](../README.md#install-the-storage-helper-and-sampler) before operating
 release and proof workloads.
 
 Make sure the entry answers `/healthz` on port 19789 and the tunnel answers

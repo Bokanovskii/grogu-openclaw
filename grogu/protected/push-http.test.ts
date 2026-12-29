@@ -269,6 +269,7 @@ void test("members manage their own push devices and only the owner receives req
     await import("./push.js");
   const hostAlert = { stateDir, issuer, ownerSubject, thresholdGiB: 30 } as const;
   assert.equal(await notifyProtectedHostStorage(hostAlert), true);
+  assert.equal(await notifyProtectedHostStorage({ ...hostAlert, quarantined: true }), true);
   assert.equal(
     await notifyProtectedWorkerStorage({ stateDir, issuer, ownerSubject, pressure: "critical" }),
     true,
@@ -283,6 +284,14 @@ void test("members manage their own push devices and only the owner receives req
     ]),
     [
       [subscription.endpoint, { tag: "host-storage-low:30" }],
+      [
+        subscription.endpoint,
+        {
+          title: "Grogubot host storage is low",
+          body: "Grogubot has less than 30 GiB free. A quarantined worker disk is retained at /private/var/db/ai.grogu.member-worker/.quarantined-disk.",
+          tag: "host-storage-low:30",
+        },
+      ],
       [subscription.endpoint, { tag: "worker-storage-low:critical" }],
       [
         subscription.endpoint,

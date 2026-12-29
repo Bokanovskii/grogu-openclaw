@@ -466,7 +466,14 @@ void test("host-only backend preparation refuses different guest pins before run
   const guestPins = { worker: "a".repeat(64), "control.iso": "b".repeat(64) };
   const { node, sourceCommit, bytes, sha256 } = await backendSource(home, guestPins);
   const checks = path.join(home, "checks");
-  await writeFile(node, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${checks}\n`, { mode: 0o700 });
+  await writeFile(
+    node,
+    `#!/bin/sh
+printf '%s\\n' "$*" >> '${checks}'
+if [ "$2" = store ] && [ "$3" = prune ]; then exit 29; fi
+`,
+    { mode: 0o700 },
+  );
   const release = createProtectedPreparedRelease(home);
   const prepare = (installedGuestPins: typeof guestPins) =>
     release.prepare("backend", sourceCommit, sha256, Readable.from([bytes]), {
@@ -478,7 +485,9 @@ void test("host-only backend preparation refuses different guest pins before run
     assert.deepEqual(await readdir(path.join(home, "releases")), []);
   }
   await prepare(guestPins);
-  assert.match(await readFile(checks, "utf8"), /release-check/u);
+  const commands = await readFile(checks, "utf8");
+  assert.match(commands, /pnpm\.mjs install .*?\n.*?pnpm\.mjs store prune\n/su);
+  assert.match(commands, /release-check/u);
 });
 
 void test("preparation retires the legacy release only while the installed backend is ready", async (t) => {

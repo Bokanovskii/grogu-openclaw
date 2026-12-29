@@ -159,7 +159,7 @@ The receipt does not include rejected output or timestamps.
 Build each backend archive from one clean, reviewed source revision.
 Build from that checkout with the target runtime's Node version and platform.
 On the build Mac, provision the pinned cache tools and install the reviewed
-storage helper as described in [GroguBot host scratch cleanup](../README.md#grogubot-host-scratch-cleanup).
+storage helper as described in [Install the storage helper and sampler](../README.md#install-the-storage-helper-and-sampler).
 The command needs the installed helper, not the scheduled cleanup job.
 This command builds the Alcove host and both protected startup artifacts. The
 host build includes the admitted workers, maintenance entry, plugin SDK and

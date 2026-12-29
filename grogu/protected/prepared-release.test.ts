@@ -495,7 +495,7 @@ void test("declared rollback preparation runs the fixed installed command before
 // generation, previous is its predecessor, candidate.tar is the exact transport archive, the
 // runtime is stopped and the restarted entry holds maintenance.
 // A synthetic installed backend and a reviewed successor archive that preparation admits.
-async function backendSource(home: string) {
+async function backendSource(home: string, guestPins?: Record<string, string>) {
   const service = path.join(home, "service");
   const source = path.join(home, "source");
   const node = path.join(home, "runtime/node/bin/node");
@@ -526,6 +526,7 @@ async function backendSource(home: string) {
       kind: "backend",
       sourceCommit,
       entry: { entrySha256: entryDigest, releaseSha256: entryDigest },
+      guestPins,
     }),
   );
   await writeFile(
@@ -558,6 +559,26 @@ async function backendSource(home: string) {
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   return { service, node, predecessor, sourceCommit, bytes, sha256 };
 }
+
+void test("host-only backend preparation refuses different guest pins before running release checks", async (t) => {
+  const home = await realpath(await fixture(t));
+  const guestPins = { worker: "a".repeat(64), "control.iso": "b".repeat(64) };
+  const { node, sourceCommit, bytes, sha256 } = await backendSource(home, guestPins);
+  const checks = path.join(home, "checks");
+  await writeFile(node, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${checks}\n`, { mode: 0o700 });
+  const release = createProtectedPreparedRelease(home);
+  const prepare = (installedGuestPins: typeof guestPins) =>
+    release.prepare("backend", sourceCommit, sha256, Readable.from([bytes]), {
+      installedGuestPins,
+    });
+  for (const name of ["worker", "control.iso"] as const) {
+    await assert.rejects(prepare({ ...guestPins, [name]: "c".repeat(64) }), /paired release/u);
+    await assert.rejects(lstat(checks), { code: "ENOENT" });
+    assert.deepEqual(await readdir(path.join(home, "releases")), []);
+  }
+  await prepare(guestPins);
+  assert.match(await readFile(checks, "utf8"), /release-check/u);
+});
 
 async function promotedGeneration(t: TestContext, legacyEntry = false, promote = true) {
   const home = await realpath(await fixture(t));

@@ -75,6 +75,10 @@ on a package-installed native launcher.
 
 The backend command extracts and checks the exact archive, installs frozen
 dependencies, and runs synthetic candidate tests while the installed runtime runs.
+For a host-only release, the publisher compares the candidate's worker and
+media digests with the installed guest receipt before it runs release checks.
+If the digests differ, use a paired release. The publisher leaves the
+installed runtime running.
 The candidate also runs its own `release-check` in a disposable home that copies
 the modes and group of the real service home, `state/` and `state/member-files/`
 (the worker installer shares them). A candidate that refuses that layout fails

@@ -212,7 +212,15 @@ case "${1-}" in
       prepared prepare frontend "$2" "$3"
       exit 0
     fi
-    prepared prepare-checked backend "$2" "$3"
+    guest=/private/var/db/ai.grogu.member-worker
+    receipt="$guest/receipt.plist"
+    if [ ! -d "$guest" ] || [ -L "$guest" ] || [ "$(stat -f '%u:%Lp' "$guest")" != 0:750 ] ||
+      [ ! -f "$receipt" ] || [ -L "$receipt" ] || [ "$(stat -f '%u:%Lp:%l' "$receipt")" != 0:600:1 ] ||
+      ! guest_pins="$(/usr/bin/plutil -extract pins json -o - "$receipt")"; then
+      echo "The installed guest pins could not be read. Ask the deployment owner to inspect the guest." >&2
+      exit 77
+    fi
+    prepared prepare-host-only backend "$2" "$3" "$guest_pins"
     prepared begin
     "$HELPERS/$LABEL-control" stop runtime
     if ! prepared activate; then
@@ -385,6 +393,7 @@ try:
                 "dddec3a0c4e39f7fc359bc7ef6f639eccc35fa9c0a63c37a3ffd77d96597016e",  # Pre-timing publisher.
                 "785fd783990dd0970d05383ea02cf027eaddb60b43fa12c5970b762381492be5",  # Pre-entry-pin publisher.
                 "e1c22e0b94f2c66091ab6c73527425f69126707e9669653381bfea348b56e58b",  # Pre-legacy1668-removal publisher.
+                "6ac743e6a89d7b521dcd7fa62e911d22d074163cbb86febc13efc161f7c7e426",  # Pre-host-only guest pin publisher.
             }
         ):
             raise ValueError("Installed entry helpers differ from reviewed predecessors.")

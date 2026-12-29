@@ -657,9 +657,13 @@ function assertRunChatWritable(
     );
   }
 }
+class ProtectedSendWaitError extends ProtectedError {}
+
 type Run = {
   id: string;
+  savingReply?: true;
   terminal?: true;
+  released: PromiseWithResolvers<void>;
   requestId?: string;
   profileId: string;
   sessionHash?: string;
@@ -1664,6 +1668,7 @@ export function createProtectedHttp(options: {
     }
   }
   const mutations = new Set<string>();
+  const waitingSends = new Set<string>();
   const shutdown = new AbortController();
   const memberStop = new DOMException("The member stopped the turn.", "AbortError");
   const accessLost = new DOMException("The turn lost access.", "AbortError");
@@ -4615,8 +4620,41 @@ export function createProtectedHttp(options: {
       };
     }
     context.assertCurrent();
-    if (runs.has(id) || mutations.has(id)) {
-      throw new ProtectedError(409, "busy", "A turn is already running in this chat.");
+    const busy = "A turn is already running in this chat.";
+    const preceding = runs.get(id);
+    if (
+      !context.automationId &&
+      !context.first &&
+      preceding?.profileId === profile.id &&
+      (preceding.savingReply || preceding.terminal) &&
+      !waitingSends.has(id)
+    ) {
+      waitingSends.add(id);
+      try {
+        const timeout = AbortSignal.timeout(10_000);
+        const signal = AbortSignal.any([request.signal, shutdown.signal, timeout]);
+        await racePromiseWithAbortSignal(
+          async () => {
+            await preceding.released.promise;
+            signal.throwIfAborted();
+            await revalidate();
+          },
+          signal,
+          () =>
+            timeout.aborted
+              ? new ProtectedSendWaitError(409, "busy", busy)
+              : new ProtectedSendWaitError(503, "unavailable", "Send was interrupted."),
+        );
+        context.assertCurrent();
+        if (releaseMaintenance.active) {
+          throw new ProtectedSendWaitError(503, "service_maintenance", "The service is updating.");
+        }
+      } finally {
+        waitingSends.delete(id);
+      }
+    }
+    if (runs.has(id) || mutations.has(id) || waitingSends.has(id)) {
+      throw new ProtectedError(409, "busy", busy);
     }
     // Reserve the chat while its persisted selection and turn storage are admitted.
     mutations.add(id);
@@ -4826,6 +4864,7 @@ export function createProtectedHttp(options: {
         }
         const run: Run = {
           id: runId,
+          released: Promise.withResolvers<void>(),
           ...(data.requestId ? { requestId: data.requestId } : {}),
           profileId: profile.id,
           ...(sessionHash === undefined ? {} : { sessionHash }),
@@ -6537,6 +6576,9 @@ export function createProtectedHttp(options: {
                     markTiming: timing.mark,
                     noteNativeSessionOpened: timing.nativeSessionOpened,
                     markStep: timing.at,
+                    onReplyReadyToSave() {
+                      run.savingReply = true;
+                    },
                     deferCompletedNativeCleanup: (cleanup) => {
                       completedNativeCleanup.push(cleanup);
                     },
@@ -7417,6 +7459,7 @@ export function createProtectedHttp(options: {
             storage?.release();
             clearInterval(liveCheck);
             runs.delete(id);
+            run.released.resolve();
             run.releaseUserDrain();
             for (const queued of run.steering.values()) {
               queued.abort();
@@ -7552,7 +7595,7 @@ export function createProtectedHttp(options: {
             }),
           context.automationRunId ? automationTurnSettlements : undefined,
         );
-        void settled.catch(() => {});
+        void settled.catch(() => run.released.resolve());
       },
       cancel() {
         // Stop is an explicit route. A closed connection only detaches the reader.
@@ -7590,6 +7633,10 @@ export function createProtectedHttp(options: {
     try {
       return await prepareProtectedTurn({ ...context, replySource, runId });
     } catch (error) {
+      if (error instanceof ProtectedSendWaitError) {
+        // Admission diagnostics would recheck access outside the wait budget.
+        throw error;
+      }
       const issue = publicError(error);
       const hasAdmissionDiagnostics =
         issue.status !== 401 &&
@@ -17810,7 +17857,7 @@ export function createProtectedHttp(options: {
       if (receipt && method === "GET") {
         requireProfile();
         const requestId = receipt[1]!;
-        if (mutations.has(id)) {
+        if (mutations.has(id) || waitingSends.has(id)) {
           throw new ProtectedError(
             409,
             "busy",
@@ -17824,7 +17871,7 @@ export function createProtectedHttp(options: {
         }
         const chat = await chats.read(authority, id);
         await revalidate();
-        if (mutations.has(id) || runs.get(id)?.requestId === requestId) {
+        if (mutations.has(id) || waitingSends.has(id) || runs.get(id)?.requestId === requestId) {
           throw new ProtectedError(409, "busy", "Admission changed. Read the receipt again.");
         }
         const message = chat.messages.find((item) => item.requestId === requestId);
@@ -17984,6 +18031,9 @@ export function createProtectedHttp(options: {
       }
       logChatWarmFailure(issue.code, issue.status);
       finishReport(issue.code, issue.status);
+      if (issue.code === "service_maintenance") {
+        return protectedMaintenanceResponse();
+      }
       if (request.headers.get("content-type")?.startsWith("multipart/form-data")) {
         process.stderr.write(
           `${JSON.stringify({ event: "protected_attachment_upload_rejected", code: issue.code, status: issue.status })}\n`,

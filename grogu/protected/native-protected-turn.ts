@@ -2366,6 +2366,7 @@ export async function runNativeProtectedTurn(options: {
     let searchFailure: "github_search_startup_timeout" | "github_search_startup_failed" | undefined;
     const input: Send = {
       onSdkCompaction: turn.sdkCompactionTelemetry,
+      onReplyReadyToSave: turn.onReplyReadyToSave,
       turn: request,
       traceSdk,
       images,

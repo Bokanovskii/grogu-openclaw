@@ -41,14 +41,15 @@ An automation fails if every host tool call fails inside Alcove. Run history
 shows the reason. If any call succeeds, tool failures appear only in Activity.
 Correctable refusals and empty results do not count as Alcove failures.
 Every new run gets the run-bound `notification_decision` tool.
-Managed runs that still owe a Main post receive that next step in the decision
-tool's reply. The positive decision alone does not stage the post.
+An eligible Main post records a positive decision if the run has not decided.
+A positive decision alone does not stage a post.
 A successful scheduled user automation alerts by default, including when it omits that
 decision. It may decline when the member's notification rule says to stay
-quiet. Manual runs follow the member's notification rule and require a positive
-decision. An explicit request to report every run applies even when the result
-is routine or could not be verified. The encrypted result retains the decision
-and the full report. Quiet runs do not create inbox entries.
+quiet. Manual runs also follow the member's notification rule. An eligible Main
+post or a positive decision can notify. An explicit request to report every run
+applies even when the result is routine or could not be verified. The encrypted
+result retains the decision and the full report. Quiet runs do not create inbox
+entries.
 Older results without a decision are unclassified and excluded from
 Notifications, but remain readable in Results. No historical prose is interpreted
 as a decision and no retroactive phone pushes are sent. Empty results and exact
@@ -73,13 +74,12 @@ Full-objective recovery requires the paired host worker helper and guest relay
 to accept Luna's continuation request. The host rejects a response that does
 not match its request and records `invalid-native-reply`.
 An automation stages one Main post per story or topic with `sessions_send`.
-Each post has a headline that names its story and wraps its
-message in `[[GROGU_NOTIFICATION]]` and `[[/GROGU_NOTIFICATION]]`, one marker
-per line. An ordinary automation with one alert and no staged Main post can
-mark that alert in its final answer instead. Once a Main post is staged, the
-final answer stays in run history and does not create another Main post.
-Missing, empty, or duplicate markers prevent a new Main post. The markers
-do not appear in visible posts or run history.
+Each post starts with a headline that names its story. If a post has one valid
+`[[GROGU_NOTIFICATION]]` block, Alcove uses that block. Otherwise Alcove uses
+the post text and strips any marker tokens. Markers do not affect whether
+Alcove accepts a post. An ordinary automation can still mark a single alert
+in its final answer. Once the run stages a Main post, the final answer stays in
+run history and does not create another post.
 Automation push titles use `Grogu · <automation name>`. The body uses the
 one-line headline. The host logs when each push provider accepts a request.
 The service worker can POST `receiptToken`, `receivedAtMs`, and `shownAtMs` to
@@ -99,16 +99,18 @@ A run that fails or is interrupted after the call does not pause;
 the automation keeps its schedule and shows the failed run. Repeat calls in a run are idempotent.
 Ordinary, setup, managed Research, and follower contexts never receive the tool.
 
-Automation runs must record a positive `notification_decision` before staging
-a Main post, unless the run records completion of its watch. Research and
-Personal Connections require a staged Main post. After a positive decision,
-the run must stage as many posts as were refused for lack of that decision.
-It can reword the alerts or change their topic links. An outstanding post
-fails the run instead of silently dropping the alert. Recovery preserves
-any remaining decision or staging step. Unmarked run summaries stay in Results.
-Once the host admits a staging write, the run cannot withdraw that decision. A quiet run
-keeps its final result in run history. The alert names the automation and
-explains the finding without internal scheduling or delivery details.
+Alcove refuses Main posts if the run chose to stay quiet or the automation
+disables notifications. An unset decision does not block an eligible post.
+If a Main post is refused, the attempt still records intent to notify unless
+the post had no useful finding.
+Research and Personal Connections still require a staged Main post.
+If a run chose to notify and ends without an accepted alert, Alcove gives it
+one follow-up in the same chat with the same tools. It names the missing post
+and its last known refusal. The run can post or decide to stay quiet.
+If it does neither, the run fails and Activity shows the reason.
+If the host cannot confirm a staging write, it does not ask the model to repeat it.
+Quiet runs keep their results in run history. Quiet hours still apply to push
+delivery and to the run checks that already enforce them.
 
 A Personal Connections topic alert in private Main must cite a successful Gmail
 thread or single-message read bound to that topic in the current run. Gmail
@@ -130,8 +132,8 @@ alert post:
 }
 ```
 
-`body` names the automation and includes the first meaningful line of the Main
-post with Markdown removed and emoji kept, cut to 120 characters with `…`.
+`body` names the automation and includes the first meaningful line of the
+Main post, with Markdown removed and emoji kept, cut to 120 characters with `…`.
 A post without a meaningful headline does not send a push. `url` opens the
 exact post in Main. Each post has its own tag. Delivery
 rechecks current membership and inbox access before starting the send. Web Push

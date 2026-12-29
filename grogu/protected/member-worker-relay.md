@@ -248,7 +248,9 @@ The guest bootstrap owns engine package pins, private engine sockets, and aggreg
 The relay consumes admitted facts. It does not launch another engine or import member-selected images.
 The production pin must name the exact image digest and reviewed seccomp bytes.
 
-Each workspace has an allocated ext4 filesystem inside the 8 GiB guest disk.
+Each workspace has an allocated ext4 filesystem inside one shared 64 GiB guest disk.
+If the Mac has less than 10 GiB free, the guest reclaims idle workspaces before it refuses a new Send with a retryable result.
+Above that floor, admission uses guest free space only. The guest keeps the last known value if a Mac sample is missing.
 Non-journal workspaces keep a fixed 256 MiB image.
 For a native journal, the host sends the size of the admitted saved generation.
 The guest reserves at least 256 MiB, or more if the journal needs it.
@@ -270,6 +272,10 @@ That test did not establish that two 450 MiB journals can run at once.
 The guest applies one free-space floor and one workspace count across all members.
 If other workspaces hold the space, the host can wait and the guest can retire idle workspaces.
 If the request cannot fit after those workspaces release space, the guest reports `storage_full`.
+The space check still uses actual free blocks. The owner alert can also count allocated blocks in idle warm workspaces that the guest can retire.
+The owner gets at most one alert until space recovers. A stretch of low free space or a foreground Send blocked by space can start an alert.
+The guest keeps the previous runtime image through admission. After readiness, it removes obsolete image references without waiting for warm workspaces to close.
+It protects the active image and images that existing containers still use.
 If restore or seal runs out of space, the host reports `storage_full`.
 A native SDK close that reports disk exhaustion exits with status 74.
 The relay records that status as a failed journal write, not a sealed reply.

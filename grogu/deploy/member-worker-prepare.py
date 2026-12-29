@@ -31,7 +31,8 @@ ROOT_CHECK_PACKAGE = (
 ROOT_CHECK_PACKAGE_SHA256 = "0a3d402fd7c7c07f63b8104d84a47378f57022e7c816190e6cc99950492d8cae"
 PREMOUNT_ORDER = "scripts/local-premount/ORDER"
 ROOT_CHECK_HOOK = "scripts/local-premount/grogu-root-check"
-DISK_BYTES = 8 * 1024**3
+PROTOTYPE_ROOT_ARCHIVE_LIMIT = 8 * 1024**3
+WORKER_DISK_BYTES = 64 * 1024**3
 RELAY_FILES = (
     "member_worker_relay.py", "member_worker_relay_protocol.py",
     "member_worker_relay_files.py", "member_worker_relay_file_worker.py",
@@ -195,7 +196,7 @@ def add_root_check(raw, package, output, limit):
         destination.write(overlay)
 
 
-def extract_root(archive_path, destination, limit=DISK_BYTES):
+def extract_root(archive_path, destination, limit=PROTOTYPE_ROOT_ARCHIVE_LIMIT):
     with tarfile.open(archive_path, "r:gz") as archive:
         entries = archive.getmembers()
         if len(entries) != 2 or {entry.name for entry in entries} != {
@@ -438,7 +439,7 @@ def prepare(stage, production=False):
         download(name, stage / f"download-{index}")
     limits = service_limits() if production else None
     extract_root(stage / "download-0", stage / "root.img",
-                 limits["root.img"] if production else DISK_BYTES)
+                 limits["root.img"] if production else PROTOTYPE_ROOT_ARCHIVE_LIMIT)
     with gzip.open(stage / "download-1", "rb") as source:
         with (stage / "kernel").open("xb") as output:
             copy_bounded(source, output, limits["kernel"] if production else 128 * 1024**2)

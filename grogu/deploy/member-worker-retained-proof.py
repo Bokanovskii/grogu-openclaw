@@ -1039,12 +1039,18 @@ def main(stage, inputs, pin, native_mode=None, host_send=None, serve_member_file
         share.mkdir(mode=0o700)
         share.chmod(0o750)
     run_boot(stage, launcher, "old", native_mode, host_send=host_send)
-    old = disk_identity(disk)
+    old = private(disk, stat.S_IFREG, 0o600)
     result = run_boot(stage, launcher, "next", native_mode, host_send=host_send,
                       mount_member_files=mount_member_files)
-    require(disk_identity(disk) == old,
-            "The replacement did not boot on the original disposable disk.")
-    receipt = {"oldBoot": True, "sameDisk": True, "diskRemoved": True}
+    new = private(disk, stat.S_IFREG, 0o600)
+    require((old.st_dev, old.st_ino, old.st_size) == (new.st_dev, new.st_ino, 8 * 1024**3)
+            and new.st_size == 64 * 1024**3,
+            "The replacement did not grow the original disposable disk.")
+    receipt = {
+        "oldBoot": True, "sameDisk": True, "diskRemoved": True,
+        "diskBefore": {"logicalBytes": old.st_size, "hostAllocatedBytes": old.st_blocks * 512},
+        "diskAfter": {"logicalBytes": new.st_size, "hostAllocatedBytes": new.st_blocks * 512},
+    }
     if host_send == SERVE:
         receipt["candidateServe"] = {**result, "workerMediaSeal": pin}
         if serve_member_files:

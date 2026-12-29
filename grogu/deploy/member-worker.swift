@@ -5,7 +5,8 @@ import Foundation
 import Virtualization
 import os
 
-let diskBytes: Int64 = 8 * 1024 * 1024 * 1024
+let legacyDiskBytes: Int64 = 8 * 1024 * 1024 * 1024
+let diskBytes: Int64 = 64 * 1024 * 1024 * 1024
 let workerLog = Logger(subsystem: "ai.grogu.member-worker", category: "worker")
 let request = Data("grogu-prototype-health-v1\n".utf8)
 let response = Data("noble-arm64-networkless-v1\n".utf8)
@@ -37,23 +38,20 @@ func inspectPrivate(_ url: URL, directory: Bool) throws {
   )
 }
 
-func reserveDisk(rootImage: URL, at url: URL) throws {
+func reserveDisk(rootImage: URL, at url: URL, capacity: Int64 = diskBytes) throws {
   let fd = open(url.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
   try require(fd >= 0, "Cannot create the exclusive prototype disk.")
   defer { close(fd) }
-  // F_ALLOCATEALL refuses partial reservation. No truncate-only or sparse fallback is allowed.
-  var allocation = fstore_t(
-    fst_flags: UInt32(F_ALLOCATEALL), fst_posmode: F_PEOFPOSMODE,
-    fst_offset: 0, fst_length: diskBytes, fst_bytesalloc: 0
-  )
-  try require(fcntl(fd, F_PREALLOCATE, &allocation) == 0, "Cannot reserve all 8 GiB on the host.")
-  try require(ftruncate(fd, diskBytes) == 0, "Cannot set the fixed disk capacity.")
   let input = try FileHandle(forReadingFrom: rootImage)
   defer { try? input.close() }
+  let rootBytes = try input.seekToEnd()
+  try require(rootBytes <= capacity && (try hostDiskAvailableBytes(fd)) >= Int64(rootBytes) + diskFreeFloorBytes,
+              "The host lacks space for the worker root image.")
+  try input.seek(toOffset: 0)
   var copied: Int64 = 0
   while let data = try input.read(upToCount: 1024 * 1024), !data.isEmpty {
     copied += Int64(data.count)
-    try require(copied <= diskBytes, "The root image exceeds 8 GiB.")
+    try require(copied <= capacity, "The root image exceeds the worker disk capacity.")
     try data.withUnsafeBytes { bytes in
       var offset = 0
       while offset < bytes.count {
@@ -63,11 +61,10 @@ func reserveDisk(rootImage: URL, at url: URL) throws {
       }
     }
   }
+  try require(ftruncate(fd, capacity) == 0, "Cannot set the worker disk capacity.")
   var info = stat()
   try require(fsync(fd) == 0 && fstat(fd, &info) == 0, "Cannot settle the disk reservation.")
-  try require(
-    info.st_size == diskBytes && Int64(info.st_blocks) * 512 >= diskBytes,
-    "The host did not retain the complete 8 GiB reservation.")
+  try require(info.st_size == capacity, "The host did not retain the worker disk capacity.")
 }
 
 enum WorkerMemoryEnvelope {
@@ -840,7 +837,7 @@ func exchangeHealth(fd: Int32) -> Bool {
           let configuration = try makeConfiguration(
             stage: stage, disk: disk, console: console, control: operation != nil)
           print(
-            "configuration: cpu=2 memory=2147483648 disk=8589934592 reserved=true nic=0 shares=0 vsock=1 seed=read-only snapshots=0"
+            "configuration: cpu=2 memory=2147483648 disk=\(diskBytes) sparse=true nic=0 shares=0 vsock=1 seed=read-only snapshots=0"
           )
           fflush(stdout)
           let prototype = Prototype(

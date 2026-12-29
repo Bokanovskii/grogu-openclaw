@@ -592,11 +592,12 @@ def bootstrap():
         EVIDENCE["operatorEpoch"] = OPERATOR_EPOCH
     require(execute(["findmnt", "-n", "-o", "SOURCE", "/"])[1].strip() == b"/dev/vda",
             "The fixed raw ext4 device is not the root.")
-    require(execute(["blockdev", "--getsize64", "/dev/vda"])[1].strip() == b"8589934592",
-            "The root device is not fixed at 8 GiB.")
+    device_bytes = int(execute(["blockdev", "--getsize64", "/dev/vda"])[1].strip())
+    require(device_bytes > 0, "The root device has no capacity.")
     execute(["resize2fs", "/dev/vda"])
     EVIDENCE["filesystemBytes"] = os.statvfs("/").f_blocks * os.statvfs("/").f_frsize
-    require(EVIDENCE["filesystemBytes"] > 7 * 1024**3, "ext4 did not fill the fixed device.")
+    require(device_bytes * 7 // 8 < EVIDENCE["filesystemBytes"] <= device_bytes,
+            "ext4 did not fill the admitted root device.")
     require(Path("/sys/fs/cgroup/cgroup.controllers").is_file(), "Unified cgroup v2 is required.")
     live_image = verify_media()
     EVIDENCE["mediaManifestSHA256"] = MANIFEST_SHA
@@ -866,10 +867,6 @@ def import_runtime(archive, image_digest, inventory=True):
 
 
 def prune_service_images(retained):
-    # An interrupted boot can leave stored containers referencing an older image.
-    if (execute(docker("ps", "--all", "--quiet"))[1].strip()
-            or execute(ctr("containers", "list", "--quiet"))[1].strip()):
-        return False
     pattern = re.escape(RUNTIME_IMAGE_NAME.encode()) + rb"@sha256:[0-9a-f]{64}"
     retained_bytes = {ref.encode("ascii") for ref in retained}
     obsolete = [
@@ -877,9 +874,29 @@ def prune_service_images(retained):
         for ref in execute(ctr("images", "list", "--quiet"))[1].splitlines()
         if re.fullmatch(pattern, ref) and ref not in retained_bytes
     ]
-    if obsolete:
-        execute(ctr("images", "rm", "--sync", *obsolete), seconds=30)
-    return True
+    if not obsolete:
+        return True
+    used = set()
+    # The admitted engine can only create containers on the active image.
+    # Check stored containers too, since an interrupted boot can leave one behind.
+    for identity in execute(ctr("containers", "list", "--quiet"))[1].splitlines():
+        code, data = execute(ctr("containers", "info", identity.decode("ascii")), check=False)
+        if code != 0:
+            if identity not in execute(ctr("containers", "list", "--quiet"))[1].splitlines():
+                continue
+            return False
+        record = json.loads(data)
+        image = record.get("Image") if isinstance(record, dict) else None
+        require(isinstance(image, str) and image, "Stored container image ownership is unknown.")
+        used.add(image)
+    removable = [
+        ref for ref in obsolete
+        if ref not in used
+        and not execute(docker("ps", "--all", "--quiet", "--filter", f"ancestor={ref}"))[1].strip()
+    ]
+    if removable:
+        execute(ctr("images", "rm", "--sync", *removable), seconds=30)
+    return len(removable) == len(obsolete)
 
 
 def job(image, command, browser=False):
@@ -1272,9 +1289,13 @@ class GuestBoot:
             except (OSError, ValueError, subprocess.SubprocessError):
                 result = "failed"
         try:
-            if not self.relay.prune_idle_images(lambda: prune_service_images(self.retained_images)):
+            if not prune_service_images(self.retained_images):
                 if result == "ok":
                     result = "busy"
+        except (OSError, ValueError, subprocess.SubprocessError):
+            result = "failed"
+        try:
+            execute(["fstrim", "/"], seconds=20)
         except (OSError, ValueError, subprocess.SubprocessError):
             result = "failed"
         with self.lock:
@@ -1349,7 +1370,8 @@ class GuestBoot:
                 self.require_boot(self.phase == "hello" and self.boot_id is None,
                                   "hello-consumed", "Guest hello was already consumed.")
                 self.boot_id = request["bootId"]
-                return {**request, "guestBootId": self.guest_id}
+                return {**request, "guestBootId": self.guest_id,
+                        **({"hostDiskPressure": True} if self.pins.get("ownerCopilot") is True else {})}
             self.require_boot(request["bootId"] == self.boot_id and request["guestBootId"] == self.guest_id,
                               "generation-mismatch", "Guest boot generation changed.")
             if self.phase == "failed":
@@ -1397,8 +1419,17 @@ class GuestBoot:
             result = {**request, "ready": self.phase == "ready",
                       "sampledUnixTimeNs": self.sample, "readbackUnixTimeNs": readback}
             if result["ready"] and not request["control"]:
-                result["maintenance"] = {"sequence": self.cleanup_sequence, "result": self.cleanup_result,
-                                         "freeBytes": shutil.disk_usage("/").free}
+                if self.pins.get("ownerCopilot") is True and "hostDiskLow" in request:
+                    self.relay.set_host_disk_low(request["hostDiskLow"])
+                try:
+                    # Previously admitted media can still carry the prior relay closure.
+                    disk = (self.relay.disk_status() if hasattr(self.relay, "disk_status")
+                            else {"freeBytes": shutil.disk_usage("/").free})
+                    if disk is not None:
+                        result["maintenance"] = {"sequence": self.cleanup_sequence,
+                                                 "result": self.cleanup_result, **disk}
+                except OSError:
+                    print("Guest disk pressure sample unavailable.", file=sys.stderr)
                 if request.get("sampleMemory") is True:
                     from member_worker_relay_engine import guest_memory, memory_stalled
                     try:
@@ -1540,7 +1571,8 @@ class GuestBoot:
                 if death is not None:
                     death.stage = "ready"
                 END = float("inf")
-                self.retained_images = retained_images
+                self.retained_images = frozenset({image})
+                self.cleanup_due = True
                 self.phase = "ready"
                 engine = None
         except (OSError, ValueError, RuntimeError, Refused, subprocess.SubprocessError,

@@ -3,9 +3,11 @@
 import base64
 from collections import OrderedDict
 from dataclasses import dataclass
+import errno
 import logging
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -29,7 +31,9 @@ from member_worker_relay_protocol import (
     handle, integer, receive, response, send, validate_boot_request, validate_boot_response,
     validate_request,
 )
-from member_worker_resources import MAX_ADMITTED_JOURNAL_BYTES, SCRATCH_BYTES, native_journal_scratch_bytes
+from member_worker_resources import (
+    GUEST_ROOT, MAX_ADMITTED_JOURNAL_BYTES, SCRATCH_BYTES, native_journal_scratch_bytes,
+)
 
 
 # Legacy startup stays disabled. The trusted bootstrap adapter owns production admission.
@@ -81,6 +85,9 @@ class Relay:
         self.memory_admission = memory_admission
         self.workspace_receipt = workspace_open_receipt
         self.next_memory_sample = 0
+        self.disk_blocked_until = 0
+        self.host_disk_low = False
+        self.disk_pressure_lock = threading.Lock()
         self.memory_sample_failed = False
         self.workspaces = {}
         self.closed = OrderedDict()
@@ -90,7 +97,6 @@ class Relay:
         self.lock = threading.RLock()
         self.capacity_changed = threading.Condition(self.lock)
         self.stopping = False
-        self.maintaining_images = False
 
     def dispatch(self, request):
         validate_request(request)
@@ -105,6 +111,9 @@ class Relay:
             if request["op"] == "workspace.open" and "journalBytes" in request and error.code == "storage-full":
                 workspace_open["scratchBytes"] = native_journal_scratch_bytes(
                     request["journalBytes"], request.get("journalFork", False))
+            if (request["op"] == "workspace.open" and "journalBytes" in request
+                    and "priority" not in request and isinstance(error, WorkspaceOpenRefused)):
+                self.note_disk_block(error.diagnostic)
             return response(request, error=external_error(error), **termination, **workspace_open)
         except FileNotFoundError:
             return response(request, error="not-found")
@@ -299,7 +308,8 @@ class Relay:
                     if "sessionId" not in request["journal"] and warm is None:
                         raise Refused("not-ready")
                     job.journal = NativeJournalTransfer(
-                        workspace.mount / "stage" / "sdk", request["journal"], workspace.journal_limit)
+                        workspace.mount / "stage" / "sdk", request["journal"], workspace.journal_limit,
+                        on_disk_exhausted=self.mark_disk_blocked if warm is None else None)
                     if job.journal.ready():
                         job.journal_ready.set()
                 job.warm_sdk_timing = warm is not None and request.get("traceSdk") is True
@@ -395,6 +405,8 @@ class Relay:
                 job.sdk_parked = False
             else:
                 del self.warm[identity]
+                if job.journal is not None:
+                    job.journal.on_disk_exhausted = self.mark_disk_blocked
             workspace.last_used = now
             return None
 
@@ -665,17 +677,60 @@ class Relay:
             if self.workspace_receipt is not None:
                 self.workspace_receipt(receipt)
 
+    def note_disk_block(self, diagnostic):
+        if diagnostic and (diagnostic == "admission:scratch-reserve"
+                           or diagnostic.endswith((f":errno-{errno.ENOSPC}", f":errno-{errno.EDQUOT}"))):
+            self.mark_disk_blocked()
+
+    def mark_disk_blocked(self):
+        with self.disk_pressure_lock:
+            # Keep short stalls visible to the existing five-minute host sweep.
+            self.disk_blocked_until = time.monotonic() + 600
+
+    def disk_status(self):
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
+            reclaimable = 0
+            for identity, warm in self.warm.items():
+                workspace = self.workspaces.get(identity)
+                if (workspace is None or identity in self.opening or warm.preempted
+                        or warm.opening_sdk or workspace.closing or workspace.file_busy
+                        or workspace.scratch_released or workspace.scratch_retirement_failure is not None
+                        or workspace.job is not None
+                        and (not warm.sdk_ready or workspace.job.cleanup_failure is not None)):
+                    continue
+                try:
+                    reclaimable += workspace.image_path.stat().st_blocks * 512
+                except FileNotFoundError:
+                    continue
+            free = shutil.disk_usage(GUEST_ROOT).free
+            with self.disk_pressure_lock:
+                blocked = time.monotonic() < self.disk_blocked_until
+            return {"freeBytes": free, "reclaimableWarmBytes": reclaimable,
+                    "spaceBlocked": blocked}
+        finally:
+            self.lock.release()
+
+    def set_host_disk_low(self, low):
+        with self.capacity_changed:
+            if self.host_disk_low != low:
+                self.host_disk_low = low
+                self.capacity_changed.notify_all()
+
     def _reserve_workspace(self, identity, priority, scratch_bytes=SCRATCH_BYTES, journal=False):
         warm = priority is not None
         if self.stopping or not self.engine.available:
             raise Refused("not-ready")
-        if self.maintaining_images:
-            raise WorkspaceOpenRefused("capacity", "admission:image-maintenance")
         if identity in self.workspaces or identity in self.closed or identity in self.opening:
             raise Refused("conflict")
         if warm:
             if self.memory_admission is None or not self.engine.native_network:
                 raise Refused("not-ready")
+        if self.host_disk_low:
+            if not warm:
+                self.reclaim_idle()
+            raise WorkspaceOpenRefused("capacity", "admission:scratch-reserve")
         held = self.workspaces.keys() | self.opening.keys()
         custody = MAX_WORKSPACE_CUSTODY if self.memory_admission is not None else 2
         custody_full = len(held) + int(warm) >= custody
@@ -834,17 +889,6 @@ class Relay:
                            or workspace.job.status()["settled"]
                            or workspace.job.sdk_park_resident and workspace.job.sdk_parked)):
                     self.begin_close(workspace)
-
-    def prune_idle_images(self, prune):
-        with self.lock:
-            if self.stopping or self.maintaining_images or self.workspaces or self.opening:
-                return False
-            self.maintaining_images = True
-        try:
-            return prune()
-        finally:
-            with self.lock:
-                self.maintaining_images = False
 
     def shutdown(self):
         with self.capacity_changed:

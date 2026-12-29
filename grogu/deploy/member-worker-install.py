@@ -55,7 +55,8 @@ RENAME_SWAP = 0x00000002
 RENAME_EXCL = 0x00000004
 # A reviewed media transition must pin a predecessor that issues clean-stop receipts.
 MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "b7ace4196f120089c6dc3e38e00bc4561c963c8f275bcf12fc564194c8eb2f00"
-DISK_BYTES = 8 * 1024**3
+LEGACY_DISK_BYTES = 8 * 1024**3
+DISK_BYTES = 64 * 1024**3
 DISK_FREE_FLOOR = 1024**3
 CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
@@ -83,6 +84,7 @@ MEDIA_ROLLBACK_INSTALLER_SHA256 = None
 MEDIA_STAGE = ".payload-media-next"
 MEDIA_START = ".guest-media-start"
 MEDIA_METADATA_HEADROOM = 1024**2
+MEDIA_IMPORT_HEADROOM = 3 * 1024**3
 ROOT_CHECK_INITRD_TRANSITION = (
     "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
     "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
@@ -665,10 +667,22 @@ def available_disk_bytes(fd):
 
 def require_disk_reservation_space(fd, *, extra=0):
     available = available_disk_bytes(fd)
-    required = DISK_BYTES + DISK_FREE_FLOOR + extra
+    required = DISK_FREE_FLOOR + extra
     require(available >= required,
-            f"Not enough free host space for a fresh worker disk. "
+            f"Not enough free host space for the worker disk operation. "
             f"The worker volume needs {required:,} free bytes but has {available:,}.")
+
+
+def recovery_root_size(source, *, retained=False):
+    root = open_file(source, RECOVERY_ROOT if retained else "root.img",
+                     ROOT, 0o400 if retained else 0o600)
+    try:
+        size = os.fstat(root).st_size
+        require(0 < size <= min(LIMITS["root.img"], DISK_BYTES),
+                "Root image is empty or exceeds its fixed limit.")
+        return size
+    finally:
+        os.close(root)
 
 
 def reserve_disk(state, source, pin, *, retained=False):
@@ -678,26 +692,14 @@ def reserve_disk(state, source, pin, *, retained=False):
     try:
         require(digest(root, LIMITS["root.img"]) == pin, "Root image failed its source pin.")
         os.lseek(root, 0, os.SEEK_SET)
-        require_disk_reservation_space(state)
+        require_disk_reservation_space(state, extra=os.fstat(root).st_size)
         disk = os.open("disk.img", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                        0o600, dir_fd=state)
-        class Allocation(ctypes.Structure):
-            _fields_ = [("flags", ctypes.c_uint32), ("position", ctypes.c_int),
-                        ("offset", ctypes.c_int64), ("length", ctypes.c_int64),
-                        ("allocated", ctypes.c_int64)]
-        allocation = Allocation(4, 3, 0, DISK_BYTES, 0)  # F_ALLOCATEALL, F_PEOFPOSMODE.
-        native = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
-        # Darwin arm64 places variadic arguments differently from fixed arguments.
-        native.fcntl.argtypes = [ctypes.c_int, ctypes.c_int]
-        native.fcntl.restype = ctypes.c_int
-        require(native.fcntl(disk, 42, ctypes.byref(allocation)) == 0,
-                "Cannot reserve all 8 GiB. No sparse fallback is permitted.")
-        os.ftruncate(disk, DISK_BYTES)
         total = 0
         copied = hashlib.sha256()
         while chunk := os.read(root, 1024 * 1024):
             total += len(chunk)
-            require(total <= LIMITS["root.img"], "Root image exceeds its fixed limit.")
+            require(total <= min(LIMITS["root.img"], DISK_BYTES), "Root image exceeds its fixed limit.")
             copied.update(chunk)
             view = memoryview(chunk)
             while view:
@@ -705,6 +707,7 @@ def reserve_disk(state, source, pin, *, retained=False):
                 require(written > 0, "Cannot initialize the reserved disk.")
                 view = view[written:]
         require(copied.hexdigest() == pin, "Root image changed during disk initialization.")
+        os.ftruncate(disk, DISK_BYTES)
         os.fchown(disk, IDENTITY, GROUP_ID)
         os.fsync(disk)
         verify_disk(disk)
@@ -716,12 +719,11 @@ def reserve_disk(state, source, pin, *, retained=False):
 
 
 def verify_disk(fd, headroom=0):
-    # Guest discards release host blocks; require host space to back every missing byte.
     info = inspect(fd, IDENTITY, 0o600)
     available = available_disk_bytes(fd)
-    require(info.st_size == DISK_BYTES
-            and available - DISK_FREE_FLOOR - headroom >= max(0, DISK_BYTES - info.st_blocks * 512),
-            "The worker disk lost its fixed 8 GiB capacity or host space to back it.")
+    require(info.st_size in (LEGACY_DISK_BYTES, DISK_BYTES)
+            and available >= DISK_FREE_FLOOR + headroom,
+            "The worker disk has an unexpected size or lacks host space for the operating floor.")
 
 
 def disk_xattr(fd, name):
@@ -959,7 +961,7 @@ def checkpoint_cold_pair(fd, boot, pair):
                 and disk_xattr(fd, OWNER_XATTR) == b"v2:" + boot,
                 "The timed-out predecessor no longer owns the admitted disk.")
         host, archive = pair
-        line = f"{boot.decode('ascii')} {disk_volume_uuid(fd)} {info.st_ino} {host} {archive} "
+        line = f"{boot.decode('ascii')} {disk_volume_uuid(fd)} {info.st_ino} {info.st_size} {host} {archive} "
         write_replacement(
             base, COLD_PAIR, (line + hashlib.sha256(installer_source()).hexdigest() + "\n").encode("ascii"), 0o600)
         set_worker_disabled(True)
@@ -971,7 +973,7 @@ def checkpoint_cold_pair(fd, boot, pair):
 def prepare_cold_paired_release():
     previous, pins, changed = media_replacement_contract()
     require(MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST, "Cold cutover requires a paired release.")
-    admission(previous)
+    admission(previous, disk_headroom=MEDIA_IMPORT_HEADROOM)
     pair = prepared_pair()
     with directory(INPUT) as source, directory(BASE) as base:
         inspect(source, ROOT, 0o700, True)
@@ -990,21 +992,22 @@ def prepare_cold_paired_release():
 
 def read_cold_pair(base):
     value = read_small(base, COLD_PAIR, 0o600, limit=512).decode("ascii").split()
-    require(len(value) in (6, 7), "Invalid cold release checkpoint.")
-    boot, volume_text, inode, host, archive, installer = value[:6]
+    require(len(value) in (7, 8), "Invalid cold release checkpoint.")
+    boot, volume_text, inode, size, host, archive, installer = value[:7]
     volume = uuid.UUID(volume_text)
     require(str(uuid.UUID(boot)).upper() == boot and str(volume) == volume_text and volume.int != 0
             and re.fullmatch(r"[1-9][0-9]*", inode)
+            and size in (str(LEGACY_DISK_BYTES), str(DISK_BYTES))
             and re.fullmatch(r"[a-f0-9]{40}", host) and re.fullmatch(r"[a-f0-9]{64}", archive)
             and installer == hashlib.sha256(installer_source()).hexdigest(),
             "Cold release checkpoint differs from the reviewed transition.")
     require(current_host_boot() != boot.encode("ascii") and worker_disabled() and not loaded(),
             "Cold release needs a new host boot and an unloaded, inhibited predecessor.")
-    if len(value) == 7:
-        require(re.fullmatch(r"[1-9][0-9]*", value[6]) and value[6] != inode,
+    if len(value) == 8:
+        require(re.fullmatch(r"[1-9][0-9]*", value[7]) and value[7] != inode,
                 "The cold replacement disk has no valid identity.")
-    replacement = (volume, int(value[6]), DISK_BYTES) if len(value) == 7 else None
-    return boot.encode("ascii"), (volume, int(inode), DISK_BYTES), (host, archive), replacement
+    replacement = (volume, int(value[7]), DISK_BYTES) if len(value) == 8 else None
+    return boot.encode("ascii"), (volume, int(inode), int(size)), (host, archive), replacement
 
 
 def clear_rebooted_owner(fd, old_boot):
@@ -1061,14 +1064,15 @@ def cold_release_disk(base, pins, old_boot, old_identity, replacement, *, recove
                     "The replacement disk failed its cold filesystem check. Keep maintenance.")
             require(disk_identity(verify_cold_disk(state, fd, identity)) == disk_identity(before),
                     "The old disk changed during the filesystem check.")
-            clear_rebooted_owner(fd, old_boot)
-            cleared = verify_cold_disk(state, fd, old_identity)
-            archive_disk_quarantine(base, cleared)
-            os.mkdir(DISK_QUARANTINE, 0o700, dir_fd=base)
-            os.fsync(base)
-            with directory(INPUT) as source, directory(BASE + "/" + DISK_QUARANTINE) as quarantine:
+            with directory(INPUT) as source:
                 inspect(source, ROOT, 0o700, True)
-                require_disk_reservation_space(state)
+                require_disk_reservation_space(state, extra=recovery_root_size(source))
+                clear_rebooted_owner(fd, old_boot)
+                cleared = verify_cold_disk(state, fd, old_identity)
+                archive_disk_quarantine(base, cleared)
+                os.mkdir(DISK_QUARANTINE, 0o700, dir_fd=base)
+                os.fsync(base)
+                quarantine = held.enter_context(directory(BASE + "/" + DISK_QUARANTINE))
                 reserve_disk(quarantine, source, pins["root.img"])
                 fresh = open_file(quarantine, "disk.img", IDENTITY, 0o600)
                 held.callback(os.close, fresh)
@@ -1426,7 +1430,8 @@ def archive_disk_quarantine(base, live_disk):
         try:
             previous = os.fstat(retained)
             require(previous.st_dev == live_disk.st_dev and previous.st_ino != live_disk.st_ino
-                    and previous.st_size == DISK_BYTES and disk_xattr(retained, OWNER_XATTR) is None,
+                    and previous.st_size in (LEGACY_DISK_BYTES, DISK_BYTES)
+                    and disk_xattr(retained, OWNER_XATTR) is None,
                     "Unsettled disk quarantine needs administrator inspection.")
             timestamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
             archived = f"{DISK_QUARANTINE}-{timestamp}-{previous.st_ino}"
@@ -1446,13 +1451,13 @@ def recover_disk(expected, pins):
     with directory(BASE) as base, directory(BASE + "/state") as state:
         require(not {COLD_PAIR, MEDIA_STAGE, PAIRED_STAGE, MEDIA_START} & set(os.listdir(base)),
                 "Existing disk or release recovery needs administrator inspection.")
-        require_disk_reservation_space(state)
         fd = open_file(state, "disk.img", IDENTITY, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             before = os.fstat(fd)
             owner = disk_xattr(fd, OWNER_XATTR)
-            require(f"{before.st_dev}:{before.st_ino}" == expected and before.st_size == DISK_BYTES,
+            require(f"{before.st_dev}:{before.st_ino}" == expected
+                    and before.st_size in (LEGACY_DISK_BYTES, DISK_BYTES),
                     "The named disk is not the stopped, settled worker disk.")
             if inhibited:
                 require(owner is not None
@@ -1466,14 +1471,15 @@ def recover_disk(expected, pins):
             except FileNotFoundError:
                 with directory(INPUT) as source:
                     inspect(source, ROOT, 0o700, True)
+                    require_disk_reservation_space(state, extra=2 * recovery_root_size(source))
                     retain_recovery_root(base, source, pins["root.img"])
             else:
                 try:
                     require(digest(root, LIMITS["root.img"]) == pins["root.img"],
                             "Retained recovery root failed its installed pin.")
+                    require_disk_reservation_space(state, extra=os.fstat(root).st_size)
                 finally:
                     os.close(root)
-            require_disk_reservation_space(state)
             require(not loaded() and worker_disabled() == inhibited
                     and disk_xattr(fd, OWNER_XATTR) == owner,
                     "Worker startup state changed during recovery.")
@@ -1608,7 +1614,7 @@ def replace_guest_media(reverse=False, *, activate_host=None, pair=None, cold=Fa
         retain = controller_stage
         try:
             stage_media_payload(base, source, installed, pins, changed)
-            admission(previous, disk_headroom=MEDIA_METADATA_HEADROOM)
+            admission(previous, disk_headroom=MEDIA_IMPORT_HEADROOM)
             was_loaded = loaded()
             if activate_host is not None:
                 require(not was_loaded, "The paired worker must remain unloaded.")
@@ -1779,6 +1785,7 @@ def stop_for_release(*, on_timeout=None, allow_prior_boot=False):
         verify_stop_definition(read_small(daemons, LABEL + ".plist", 0o644))
     with directory(BASE + "/state") as state:
         inspect(state, ROOT, 0o750, True)
+        require_disk_reservation_space(state, extra=MEDIA_IMPORT_HEADROOM)
         fd = open_file(state, "disk.img", IDENTITY, 0o600)
         try:
             boot = current_host_boot()
@@ -1967,7 +1974,7 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *, re
                     checked(["/usr/bin/sudo", "-n", "-u", PROTECTED_ACCOUNT, "/bin/rm", "-f",
                              *(releases + "/" + name for name in temporary)], timeout=30)
                 if prepare:
-                    admission(previous, disk_headroom=MEDIA_METADATA_HEADROOM)
+                    admission(previous, disk_headroom=MEDIA_IMPORT_HEADROOM)
                     protected_release_phase("entry-pin-check", "paired-release-v1")
                     names = ("candidate", "candidate.tar", "preflight-home")
                     if not durable:
@@ -2014,7 +2021,7 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *, re
                             "An unrecorded worker stage requires inspection before recovery.")
                     installed = plistlib.loads(read_small(base, "receipt.plist", 0o600))["pins"]
                     if installed == previous and MEDIA_START not in entries:
-                        admission(previous)
+                        admission(previous, disk_headroom=MEDIA_IMPORT_HEADROOM)
                         require(read_prepared_pair() == pair,
                                 "The prepared host generation does not belong to this release.")
                         if runtime_loaded:

@@ -880,11 +880,12 @@ class HostStorageCleanup(unittest.TestCase):
         live.parent.mkdir()
         live.write_bytes(b"live")
 
-        def quarantine(name):
+        def quarantine(name, size=cleanup.LEGACY_WORKER_DISK_BYTES):
             folder = self.worker / name
             folder.mkdir(mode=0o700)
             image = folder / "disk.img"
             image.write_bytes(b"disk")
+            os.truncate(image, size)
             image.chmod(0o400)
             return image
 
@@ -893,7 +894,7 @@ class HostStorageCleanup(unittest.TestCase):
         owned = quarantine(".quarantined-disk-20261211")
         wrong_inode = quarantine(".quarantined-disk-20261218T013616Z-1")
         held = quarantine(".quarantined-disk-20261212")
-        archived = quarantine(".quarantined-disk-20261213")
+        archived = quarantine(".quarantined-disk-20261213", cleanup.WORKER_DISK_BYTES)
         info = archived.stat()
         archived_dir = archived.parent.with_name(f".quarantined-disk-20261218T013616Z-{info.st_ino}")
         archived.parent.rename(archived_dir)
@@ -918,7 +919,6 @@ class HostStorageCleanup(unittest.TestCase):
             return (cleanup.WORKER_ATTR_PREFIX + suffix + "\n").encode()
 
         with (patch.object(cleanup, "ROOT_STATE", state),
-              patch.object(cleanup, "WORKER_DISK_BYTES", 4),
               patch.object(cleanup, "media_held", side_effect=lambda path: path == held.parent),
               patch.object(cleanup.subprocess, "check_output", side_effect=xattr),
               cleanup.lease(leased, os.O_RDONLY)):
@@ -933,7 +933,8 @@ class HostStorageCleanup(unittest.TestCase):
                 cleanup.retire_quarantined_disks(True, retiring, result)
             self.assertFalse(eligible.parent.exists())
             held_disk, = retiring.glob("*/tree/disk.img")
-            self.assertEqual(held_disk.read_bytes(), b"disk")
+            with held_disk.open("rb") as stream:
+                self.assertEqual(stream.read(4), b"disk")
             with cleanup.lease(held_disk, os.O_RDONLY, shared=True):
                 blocked = cleanup.retire_state(True, retiring)
                 self.assertFalse(blocked["removed"])
@@ -947,7 +948,7 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertFalse(held_disk.exists())
         removed, = result["removed"]
         self.assertEqual((removed["path"], removed["inode"], removed["logicalSize"]),
-                         (str(archived.parent), info.st_ino, 4))
+                         (str(archived.parent), info.st_ino, cleanup.WORKER_DISK_BYTES))
         saved = state / f"worker-disk-{info.st_ino}-{info.st_ctime_ns}.json"
         self.assertEqual(json.loads(saved.read_text())["last-panic"], receipt)
         self.assertFalse(archived.parent.exists())
@@ -1102,7 +1103,9 @@ class HostStorageCleanup(unittest.TestCase):
         disk = self.worker / "state" / "disk.img"
         disk.parent.mkdir()
         disk.write_bytes(b"member data")
-        witness = f"{disk.stat().st_ino} {disk.stat().st_size}"
+        os.truncate(disk, cleanup.WORKER_DISK_BYTES)
+        inode = disk.stat().st_ino
+        witness = f"{inode} {cleanup.LEGACY_WORKER_DISK_BYTES}"
         old_boot = "10000000-0000-0000-0000-000000000001"
         new_boot = "20000000-0000-0000-0000-000000000002"
         earliest_boot = "30000000-0000-0000-0000-000000000003"
@@ -1119,12 +1122,14 @@ class HostStorageCleanup(unittest.TestCase):
             roles.append((role, directory))
         paths = {}
         receipts = []
-        for letter in "0abcdef789":
+        for letter in "0abcdef6789":
             transaction = self.home / f"grogu-cold-{letter * 40}"
             transaction.mkdir(mode=0o700)
             stored_boot = new_boot if letter == "b" else earliest_boot if letter in "0f" else old_boot
             source = earlier_installer if letter == "0" else installer
-            for name, value in (("disk", witness + "\n"), ("worker-boot", stored_boot + "\n"),
+            disk_witness = (f"{inode} {cleanup.WORKER_DISK_BYTES}" if letter == "b" else
+                            f"{inode + 1} {cleanup.LEGACY_WORKER_DISK_BYTES}" if letter == "6" else witness)
+            for name, value in (("disk", disk_witness + "\n"), ("worker-boot", stored_boot + "\n"),
                                 ("install.py", source)):
                 path = transaction / name
                 path.write_text(value)
@@ -1159,10 +1164,11 @@ class HostStorageCleanup(unittest.TestCase):
                          {str(paths[letter].relative_to(self.home)) for letter in "c7"})
         self.assertTrue(all(not paths[letter].exists() for letter in "c7"))
         self.assertTrue((paths["c"].parent / "install.py").is_file())
-        self.assertTrue(all(paths[letter].is_dir() for letter in "abdef89"))
+        self.assertTrue(all(paths[letter].is_dir() for letter in "abdef689"))
         self.assertEqual({item["path"] for item in result["failures"]},
                          {str(paths[letter].relative_to(self.home)) for letter in "ef8"})
-        self.assertEqual(disk.read_bytes(), b"member data")
+        with disk.open("rb") as stream:
+            self.assertEqual(stream.read(11), b"member data")
 
     def test_legacy_sdk_scratch_that_opens_during_cleanup_stays_in_quarantine(self):
         legacy = self.home / cleanup.LEGACY_SDK_SCRATCH
@@ -1412,7 +1418,7 @@ class HostStorageCleanup(unittest.TestCase):
         ])
         self.assertNotIn(boot, repr(commands))
 
-    def test_worker_alerts_escalate_once_and_only_rearm_on_recovery(self):
+    def test_worker_alerts_send_once_and_only_rearm_on_recovery(self):
         receipt = {"swept": "", "sent": [30]}
         sample = b"warning"
         pushes = []
@@ -1437,13 +1443,13 @@ class HostStorageCleanup(unittest.TestCase):
             self.assertTrue(cleanup.worker_alerts(receipt))
             sample = b"critical"
             self.assertTrue(cleanup.worker_alerts(receipt))
-            self.assertEqual(pushes, ["warning", "critical"])
+            self.assertEqual(pushes, ["warning"])
             sample = b"normal"
             self.assertTrue(cleanup.worker_alerts(receipt))
             self.assertEqual(receipt["workerSent"], [])
-            sample = b"warning"
+            sample = b"critical"
             self.assertTrue(cleanup.worker_alerts(receipt))
-        self.assertEqual(pushes, ["warning", "critical", "warning"])
+        self.assertEqual(pushes, ["warning", "critical"])
         self.assertEqual(receipt["sent"], [30])
 
     def test_cache_tool_requires_a_pinned_file_not_a_symlink(self):

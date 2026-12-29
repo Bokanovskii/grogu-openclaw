@@ -72,8 +72,6 @@ function warmCapacityPhase(
     return "unrecorded";
   }
   switch (failure.workspaceOpenDiagnostic) {
-    case "admission:image-maintenance":
-      return "maintenance";
     case "admission:member-warm-custody":
     case "admission:workspace-custody":
       return "custody";

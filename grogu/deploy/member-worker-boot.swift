@@ -187,7 +187,7 @@ final class GuestDeathConsole: @unchecked Sendable {
   static let workspaceOpenFault =
     #"\#(workspaceOpenStage):(errno-(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])|io|timeout|value-error|refused)"#
   static let workspaceOpenCapacity =
-    #"(admission:(image-maintenance|member-warm-custody|workspace-custody|memory-shrink|memory-pressure|scratch-reserve|startup-memory)|loop:busy|\#(workspaceOpenStage):errno-28)"#
+    #"(admission:(member-warm-custody|workspace-custody|memory-shrink|memory-pressure|scratch-reserve|startup-memory)|loop:busy|\#(workspaceOpenStage):errno-28)"#
   private static let workspaceOpenDiagnostic =
     #"^GROGU_WORKSPACE_OPEN:(\#(workspaceOpenFault)|\#(workspaceOpenCapacity)):(settled|unsettled)$"#
   private static let workspaceCloseDiagnostic =
@@ -446,6 +446,7 @@ struct BootProof {
   var maintenance: GuestMaintenance? = nil
   var memory: GuestMemory? = nil
   var clockDrift: BootProofFailure? = nil
+  var supportsHostDiskPressure = false
 }
 
 struct GuestMemory {
@@ -479,14 +480,25 @@ struct GuestMaintenance {
   let sequence: Int
   let result: Result
   let freeBytes: Int
+  let reclaimableWarmBytes: Int
+  let spaceBlocked: Bool
 
   init(_ value: Any) throws {
+    let legacy: Set<String> = ["sequence", "result", "freeBytes"]
     guard let object = value as? [String: Any],
-      Set(object.keys) == ["sequence", "result", "freeBytes"],
+      Set(object.keys) == legacy
+        || Set(object.keys) == legacy.union(["reclaimableWarmBytes", "spaceBlocked"]),
       let rawResult = object["result"] as? String, let result = Result(rawValue: rawResult)
     else { throw WorkerError.refused("Invalid guest maintenance status.") }
     sequence = try boundedInteger(object["sequence"], maximum: Int.max, minimum: 0)
     freeBytes = try boundedInteger(object["freeBytes"], maximum: Int.max, minimum: 0)
+    if let warm = object["reclaimableWarmBytes"] {
+      reclaimableWarmBytes = try boundedInteger(warm, maximum: Int.max - freeBytes, minimum: 0)
+      spaceBlocked = try boolean(object["spaceBlocked"])
+    } else {
+      reclaimableWarmBytes = 0
+      spaceBlocked = false
+    }
     try require((sequence == 0) == (result == .pending), "Invalid guest maintenance sequence.")
     self.result = result
   }
@@ -514,17 +526,38 @@ struct GuestDiskWarnings {
     }
   }
 
-  private var sent: Set<Tier> = []
+  private(set) var pressure: Pressure?
+  private var lowSamples = 0
+  private var healthySince: DispatchTime?
 
-  mutating func sample(freeBytes: Int) -> (due: [Tier], recovered: Bool) {
-    if freeBytes >= Tier.warning.bytes {
-      let recovered = !sent.isEmpty
-      sent.removeAll()
-      return ([], recovered)
+  mutating func sample(
+    freeBytes: Int, spaceBlocked: Bool = false, now: DispatchTime = .now()
+  ) -> (due: Tier?, recovered: Bool) {
+    let next = spaceBlocked ? .critical : Pressure(freeBytes: freeBytes)
+    if next == .normal {
+      lowSamples = 0
+      if pressure == nil { pressure = .normal }
+      guard pressure != .normal else { return (nil, false) }
+      guard freeBytes >= Tier.warning.bytes + 256 * 1024 * 1024 else {
+        healthySince = nil
+        return (nil, false)
+      }
+      let start = healthySince ?? now
+      healthySince = start
+      if now >= start + .seconds(600) {
+        pressure = .normal
+        return (nil, true)
+      }
+      return (nil, false)
     }
-    let due = Tier.allCases.filter { freeBytes < $0.bytes && !sent.contains($0) }
-    sent.formUnion(due)
-    return (due, false)
+    healthySince = nil
+    let first = pressure == nil || pressure == .normal
+    if first {
+      lowSamples += 1
+      guard lowSamples >= 2 || spaceBlocked else { return (nil, false) }
+    }
+    pressure = pressure == .critical ? .critical : next
+    return (first ? (next == .critical ? .critical : .warning) : nil, false)
   }
 }
 
@@ -546,6 +579,7 @@ struct BootExchange {
   let control: Bool
   var sampleMemory = false
   var memoryBudget: UInt64? = nil
+  var hostDiskLow: Bool? = nil
   var admitted = false
   var idleClockCorrection = false
 
@@ -557,6 +591,7 @@ struct BootExchange {
     if op == "ready" { object["control"] = control }
     if sampleMemory { object["sampleMemory"] = true }
     if let memoryBudget { object["memoryBudgetBytes"] = memoryBudget }
+    if let hostDiskLow { object["hostDiskLow"] = hostDiskLow }
     return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
   }
 
@@ -590,12 +625,14 @@ struct BootExchange {
     try check(object["bootId"] as? String == bootId, "bootId", "mismatched", binding)
     var keys: Set<String> = ["version", "op", "bootId", "guestBootId"]
     if op == "hello" {
+      let supportsHostDiskPressure = try object["hostDiskPressure"].map { try boolean($0) } ?? false
+      if supportsHostDiskPressure { keys.insert("hostDiskPressure") }
       guard Set(object.keys) == keys && canonicalUUID(object["guestBootId"]),
         let identity = object["guestBootId"] as? String
       else { throw WorkerError.refused("Guest boot identity is invalid.") }
       return BootProof(
         result: .hello(identity), observedAt: received.monotonicNs,
-        expiresAt: sent.monotonicNs + 5_000_000_000)
+        expiresAt: sent.monotonicNs + 5_000_000_000, supportsHostDiskPressure: supportsHostDiskPressure)
     }
     try check(
       object["guestBootId"] as? String == guestBootId && guestBootId != nil,
@@ -653,6 +690,11 @@ struct BootExchange {
           object["memoryBudgetBytes"], maximum: WorkerMemoryEnvelope.wireMaximum, minimum: 1)
         try require(UInt64(reported) == memoryBudget, "Boot memory budget binding changed.")
         keys.insert("memoryBudgetBytes")
+      }
+      if let hostDiskLow {
+        let reported = try boolean(object["hostDiskLow"])
+        try require(reported == hostDiskLow, "Boot disk pressure binding changed.")
+        keys.insert("hostDiskLow")
       }
     }
     let unacknowledged = "Boot clock proof is stale or unacknowledged."
@@ -742,6 +784,7 @@ struct WorkerStartup {
   let bootId = UUID().uuidString.lowercased()
   private(set) var deadline: UInt64
   private(set) var hasAdmitted = false
+  private(set) var supportsHostDiskPressure = false
   private(set) var phase = Phase.hello
   private(set) var generation: UInt64 = 0
   private var guestBootId: String?
@@ -774,7 +817,10 @@ struct WorkerStartup {
     if token == generation { generation += 1 }
   }
 
-  func exchange(control: Bool = false, sampleMemory: Bool = false, memoryBudget: UInt64? = nil)
+  func exchange(
+    control: Bool = false, sampleMemory: Bool = false, memoryBudget: UInt64? = nil,
+    hostDiskLow: Bool? = nil
+  )
     throws -> BootExchange
   {
     let op: String
@@ -787,9 +833,12 @@ struct WorkerStartup {
     try require(!control || admitted, "Member control requires guest readiness.")
     try require(!sampleMemory || (admitted && !control), "Memory sampling requires admitted maintenance.")
     try require(memoryBudget == nil || sampleMemory, "A memory budget requires a memory sample.")
+    try require(hostDiskLow == nil || (supportsHostDiskPressure && op == "ready" && !control),
+                "A host disk sample requires supported private readiness.")
     return BootExchange(
       op: op, bootId: bootId, guestBootId: guestBootId, clock: clock, control: control,
-      sampleMemory: sampleMemory, memoryBudget: memoryBudget, admitted: admitted)
+      sampleMemory: sampleMemory, memoryBudget: memoryBudget, hostDiskLow: hostDiskLow,
+      admitted: admitted)
   }
 
   func clockCorrection() throws -> BootExchange {
@@ -812,7 +861,10 @@ struct WorkerStartup {
     guard current(token, now: now) else { return false }
     try require(now >= proof.observedAt && now < proof.expiresAt, "Boot proof callback expired.")
     switch (phase, proof.result) {
-    case (.hello, .hello(let identity)): guestBootId = identity; phase = .clock
+    case (.hello, .hello(let identity)):
+      guestBootId = identity
+      supportsHostDiskPressure = proof.supportsHostDiskPressure
+      phase = .clock
     case (.clock, .clock(let proof)): clock = proof; phase = .ready
     case (.ready, .ready(let ready)):
       if ready {
@@ -873,7 +925,8 @@ extension WorkerService {
     #endif
     do {
       let token = try startup.begin(now: DispatchTime.now().uptimeNanoseconds)
-      let exchange = try startup.exchange()
+      let exchange = try startup.exchange(
+        hostDiskLow: startup.supportsHostDiskPressure && startup.phase == .ready ? sampleHostDiskLow() : nil)
       guard let device = vm.socketDevices.first as? VZVirtioSocketDevice else {
         throw WorkerError.refused("Guest boot transport is absent.")
       }
@@ -919,7 +972,7 @@ extension WorkerService {
                 else { return }
                 self.bootProbePending = false
                 self.bootConnection = nil
-                self.acceptBoot(proof, token: token)
+                self.acceptBoot(proof, token: token, hostDiskLow: exchange.hostDiskLow)
               }
             } catch {
               let reason: String
@@ -969,7 +1022,7 @@ extension WorkerService {
     }
   }
 
-  func acceptBoot(_ proof: BootProof, token: UInt64) {
+  func acceptBoot(_ proof: BootProof, token: UInt64, hostDiskLow: Bool? = nil) {
     guard !finishing,
       startup.current(token, now: DispatchTime.now().uptimeNanoseconds)
     else { return }
@@ -982,7 +1035,9 @@ extension WorkerService {
       } else if !startup.admitted {
         retryBoot()
       } else {
-        if let maintenance = proof.maintenance { recordMaintenance(maintenance) }
+        if let maintenance = proof.maintenance {
+          recordMaintenance(maintenance, hostDiskLow: hostDiskLow)
+        }
         if !wasAdmitted { scheduleMaintenanceProbe() }
       }
     } catch { finish(code: 70, message: "Guest boot proof changed phase or expired.") }

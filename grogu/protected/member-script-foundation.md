@@ -20,12 +20,12 @@ swift grogu/deploy/member-worker-preflight.swift
 
 The command takes no arguments and reads no service configuration or member state.
 Exit zero means only that Apple Virtualization accepts the proposed CPU and memory
-ranges and the host reports at least 8 GiB of available disk.
+ranges and the host reports at least 65 GiB of available disk.
 Its JSON always reports `stage: "host-prerequisites-only"` and `featureReady: false`.
 Exit 64 rejects arguments. Exit 69 reports an unavailable prerequisite or diagnostic.
 Reported free disk is not reserved space or an admission decision.
 
-The deployment owner must reserve the full fixed disk before boot.
+The deployment owner must make enough space available to back the disk before boot.
 It must also measure host overhead under bounded synthetic load.
 Do not derive a production memory threshold from free pages or the VM memory setting.
 macOS also needs memory for the launcher, virtualization, filesystem cache, and existing services.
@@ -65,9 +65,9 @@ Ad-hoc signing is prototype evidence, not a production distribution identity.
 The launcher rejects arguments outside an absolute stage and a deadline from 1 through 120 seconds.
 
 Each invocation exclusively creates `run/disk.img`.
-It reserves all 8 GiB with `F_PREALLOCATE` and `F_ALLOCATEALL`, then copies the raw root without cloning.
-It refuses boot unless the disk has exactly 8 GiB capacity and at least 8 GiB allocated host blocks.
-There is no sparse fallback, snapshot, saved VM state, or disk growth operation.
+It copies the raw root without cloning and sets the disk length to 64 GiB.
+The host needs space for the raw root plus a 1 GiB operating floor. The sparse file uses host space for written blocks.
+There is no snapshot or saved VM state.
 The health probe keeps the original ext4 size.
 The trusted bootstrap resizes ext4 inside the same fixed device before image imports.
 
@@ -224,7 +224,7 @@ Confirm tunnel readiness before qualification. The runtime driver checks live
 `/healthz` before launch, once per second while its child runs, and before
 accepting the build. A failed probe stops only the disposable child and records
 the reason. Reconcile any unconfirmed child exit before trying again.
-Available host capacity must hold the fixed 8 GiB disk and the bounded 2 GiB export.
+Available host capacity must fit the raw root, the 1 GiB operating floor, and the bounded 2 GiB export.
 
 ```sh
 python3 -B -I -S grogu/deploy/member-worker-media.py /absolute/private/runtime-candidate runtime \
@@ -489,15 +489,15 @@ Member identity and one-job-per-member admission belong to the later broker.
 A cgroup is a Linux group with shared resource limits.
 Both aggregate and per-job controls must exist before the guest accepts a job.
 
-| Boundary               | Required limit                                                                          |
-| ---------------------- | --------------------------------------------------------------------------------------- |
-| VM                     | Two vCPUs, elastic service memory, fixed 8 GiB disk with host reservation, no snapshots |
-| Aggregate job cgroup   | One CPU, zero swap                                                                      |
-| Ordinary script job    | One CPU, 64 tasks (processes and threads), 256 MiB private scratch                      |
-| Trusted browser job    | Same CPU and scratch limits, 1024 tasks through the trusted browser binding             |
-| Execution and output   | 60 seconds, 64 KiB returned text                                                        |
-| Admission              | One active job per member, two across the worker, at most one browser job               |
-| Guest block device I/O | Aggregate job reads and writes each capped at 10 MiB/sec                                |
+| Boundary               | Required limit                                                              |
+| ---------------------- | --------------------------------------------------------------------------- |
+| VM                     | Two vCPUs, elastic service memory, one sparse 64 GiB disk, no snapshots     |
+| Aggregate job cgroup   | One CPU, zero swap                                                          |
+| Ordinary script job    | One CPU, 64 tasks (processes and threads), 256 MiB private scratch          |
+| Trusted browser job    | Same CPU and scratch limits, 1024 tasks through the trusted browser binding |
+| Execution and output   | 60 seconds, 64 KiB returned text                                            |
+| Admission              | One active job per member, two across the worker, at most one browser job   |
+| Guest block device I/O | Aggregate job reads and writes each capped at 10 MiB/sec                    |
 
 Private `/dev/shm` counts toward memory.
 Jobs must run as non-root with a read-only tool image, no new privileges, dropped capabilities, and reviewed seccomp.

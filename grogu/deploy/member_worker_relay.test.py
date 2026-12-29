@@ -502,12 +502,14 @@ class FramingTest(unittest.TestCase):
             oversize = relay.dispatch({**opening, "journalBytes": journal + 1})
             self.assertEqual(oversize["error"], "storage-full")
             self.assertEqual(oversize["workspaceOpenDiagnostic"], "admission:journal-limit")
+            self.assertFalse(relay.disk_status()["spaceBlocked"])
             workspace.assert_not_called()
             relay.opening[TRANSFER_ID] = reserved
             disk.free -= 1
             refused = relay.dispatch(opening)
             self.assertEqual(refused["error"], "capacity")
             self.assertEqual(refused["workspaceOpenDiagnostic"], "admission:scratch-reserve")
+            self.assertTrue(relay.disk_status()["spaceBlocked"])
             workspace.assert_not_called()
             disk.free += 1
             admitted = relay.dispatch(opening)
@@ -530,9 +532,16 @@ class FramingTest(unittest.TestCase):
                     st_blocks=protocol.SCRATCH_BYTES // 512)),
             )
             relay.workspaces[TRANSFER_ID] = closing
+            relay.warm[TRANSFER_ID] = relay_module.WarmWorkspace(False, 0)
+            self.assertEqual(relay.disk_status()["reclaimableWarmBytes"], 0)
+            closing.closing = False
+            closing.file_busy = False
+            self.assertEqual(relay.disk_status()["reclaimableWarmBytes"], protocol.SCRATCH_BYTES)
+            closing.closing = True
 
             def release(_timeout):
                 del relay.workspaces[TRANSFER_ID]
+                del relay.warm[TRANSFER_ID]
                 disk.free += protocol.SCRATCH_BYTES
                 return True
 
@@ -540,13 +549,89 @@ class FramingTest(unittest.TestCase):
                 self.assertTrue(relay.dispatch(opening)["opened"])
                 wait.assert_called_once()
 
+    def test_foreground_reclaim_succeeds_without_claiming_a_disk_block(self):
+        policy = SimpleNamespace(capacity_refusal=MagicMock(side_effect=["scratch-reserve", None]))
+        relay = relay_module.Relay(SimpleNamespace(available=True, native_network=True),
+                                   memory_admission=policy)
+        relay.workspaces[TRANSFER_ID] = SimpleNamespace(closing=True)
+        incoming = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID,
+                           journalBytes=0)
+
+        def finish_reclaim(_timeout):
+            del relay.workspaces[TRANSFER_ID]
+            return True
+
+        with (patch.object(relay, "reclaim_idle"),
+              patch.object(relay.capacity_changed, "wait", side_effect=finish_reclaim),
+              patch.object(relay_module, "Workspace", return_value=SimpleNamespace(journal_limit=0)),
+              patch.object(relay_module.shutil, "disk_usage", return_value=SimpleNamespace(free=0))):
+            self.assertTrue(relay.dispatch(incoming)["opened"])
+            self.assertFalse(relay.disk_status()["spaceBlocked"])
+        self.assertEqual(policy.capacity_refusal.call_count, 2)
+
+    def test_host_above_floor_does_not_charge_warm_workspaces(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        with (patch.object(engine, "guest_memory", return_value=(4 * 1024**3, 2 * 1024**3)),
+              patch.object(engine, "memory_stalled", return_value=False),
+              patch.object(engine.shutil, "disk_usage", return_value=SimpleNamespace(free=60 * 1024**3)),
+              patch.object(engine, "cgroup_memory", return_value=engine.MemoryAdmission.startup_reservation_bytes),
+              patch.object(relay_module, "Workspace", return_value=SimpleNamespace(journal_limit=0))):
+            policy = engine.MemoryAdmission(engine.SCRATCH_BYTES)
+            relay = relay_module.Relay(SimpleNamespace(available=True, native_network=True),
+                                       memory_admission=policy)
+            for identity in range(8):
+                relay.workspaces[identity] = SimpleNamespace(
+                    identity=identity, scratch_released=False, scratch_retirement_failure=None,
+                    job=None, image_path=MagicMock(), group=None)
+                relay.workspaces[identity].image_path.stat().st_blocks = engine.SCRATCH_BYTES // 512
+                relay.warm[identity] = relay_module.WarmWorkspace(False, 0)
+            relay.set_host_disk_low(False)
+            self.assertTrue(relay.dispatch(request(
+                "workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID,
+                journalBytes=450 * 1024**2))["opened"])
+            self.assertEqual(len(relay.warm), 8)
+
+    def test_host_below_floor_reclaims_idle_work_retries_and_recovers(self):
+        policy = SimpleNamespace(capacity_refusal=MagicMock(return_value=None))
+        relay = relay_module.Relay(SimpleNamespace(available=True, native_network=True),
+                                   memory_admission=policy)
+        busy = SimpleNamespace(closing=False)
+        relay.workspaces[REQUEST_ID] = busy
+        relay.workspaces[TRANSFER_ID] = SimpleNamespace(closing=False)
+        relay.warm[TRANSFER_ID] = relay_module.WarmWorkspace(False, 0)
+        incoming = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID,
+                           journalBytes=0)
+
+        def finish_reclaim(_timeout):
+            del relay.workspaces[TRANSFER_ID]
+            del relay.warm[TRANSFER_ID]
+            return True
+
+        relay.set_host_disk_low(True)
+        with (patch.object(relay, "begin_close") as close,
+              patch.object(relay.capacity_changed, "wait", side_effect=finish_reclaim) as wait,
+              patch.object(relay_module, "Workspace", return_value=SimpleNamespace(journal_limit=0)) as build):
+            idle = relay.workspaces[TRANSFER_ID]
+            refusal = relay.dispatch(incoming)
+            close.assert_called_once_with(idle)
+            wait.assert_called_once()
+            build.assert_not_called()
+            self.assertEqual(refusal["error"], "capacity")
+            self.assertEqual(refusal["workspaceOpenDiagnostic"], "admission:scratch-reserve")
+            self.assertIs(relay.workspaces[REQUEST_ID], busy)
+            relay.set_host_disk_low(False)
+            self.assertTrue(relay.dispatch(incoming)["opened"])
+            build.assert_called_once()
+
     def test_journal_restore_reports_full_disk_without_admitting_the_chunk(self):
+        relay = relay_module.Relay(SimpleNamespace(available=True, native_network=True))
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(files_module, "UID", os.getuid()), \
-                patch.object(files_module, "GID", os.getgid()):
+                patch.object(files_module, "GID", os.getgid()), \
+                patch.object(relay_module.shutil, "disk_usage", return_value=SimpleNamespace(free=4 * 1024**3)):
             journal = files_module.NativeJournalTransfer(Path(directory) / "sdk", {
                 "sessionId": WORKSPACE_ID, "leaseId": TRANSFER_ID, "restore": True,
-            }, protocol.SCRATCH_BYTES)
+            }, protocol.SCRATCH_BYTES, on_disk_exhausted=relay.mark_disk_blocked)
             with patch.object(files_module.os, "write",
                               side_effect=OSError(errno.ENOSPC, "synthetic full disk")):
                 with self.assertRaises(protocol.Refused) as refusal:
@@ -556,6 +641,7 @@ class FramingTest(unittest.TestCase):
             self.assertFalse(journal.ready())
             self.assertFalse(journal.restored)
             self.assertTrue(journal.storage_full)
+            self.assertTrue(relay.disk_status()["spaceBlocked"])
 
     def test_near_limit_journal_seals_a_photo_and_refuses_a_second_over_budget(self):
         resources = sys.modules["member_worker_resources"]
@@ -1597,13 +1683,33 @@ class FramingTest(unittest.TestCase):
         response = {**request, "ready": True, "sampledUnixTimeNs": 1, "readbackUnixTimeNs": 2,
                     "maintenance": status}
         self.assertEqual(protocol.validate_boot_response(request, response), response)
+        pressure = {**status, "reclaimableWarmBytes": 256 * 1024**2, "spaceBlocked": True}
+        extended = {**response, "maintenance": pressure}
+        self.assertEqual(protocol.validate_boot_response(request, extended), extended)
         for bad_status in ({**status, "result": "private details"},
-                           {**status, "freeBytes": True}, {**status, "sequence": 0}):
+                           {**status, "freeBytes": True}, {**status, "sequence": 0},
+                           {**status, "spaceBlocked": True}, {**pressure, "spaceBlocked": 1},
+                           {**pressure, "reclaimableWarmBytes": 2**63 - 1}):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_boot_response(request, {**response, "maintenance": bad_status})
         with self.assertRaises(protocol.Refused):
             protocol.validate_boot_response({**request, "control": True},
                                             {**response, "control": True})
+
+    def test_host_disk_sample_is_bound_to_private_readiness(self):
+        boot = {"version": protocol.BOOT_VERSION, "op": "hello", "bootId": REQUEST_ID}
+        hello = {**boot, "guestBootId": WORKSPACE_ID, "hostDiskPressure": True}
+        self.assertEqual(protocol.validate_boot_response(boot, hello), hello)
+        ready = {**boot, "op": "ready", "guestBootId": WORKSPACE_ID,
+                 "control": False, "hostDiskLow": False}
+        self.assertEqual(protocol.validate_boot_request(ready), ready)
+        for invalid in ({"control": True}, {"hostDiskLow": 0}, {"hostDiskLow": None}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_boot_request({**ready, **invalid})
+        reply = {**ready, "ready": True, "sampledUnixTimeNs": 1, "readbackUnixTimeNs": 2}
+        self.assertEqual(protocol.validate_boot_response(ready, reply), reply)
+        with self.assertRaises(protocol.Refused):
+            protocol.validate_boot_response(ready, {**reply, "hostDiskLow": True})
 
     def test_memory_sampling_requires_an_explicit_private_readiness_request(self):
         request = {"version": protocol.BOOT_VERSION, "op": "ready", "bootId": REQUEST_ID,
@@ -2226,21 +2332,6 @@ class FramingTest(unittest.TestCase):
 
 
 class IdleLifecycleTest(unittest.TestCase):
-    def test_image_gc_excludes_live_workspaces_and_blocks_new_admission_until_settled(self):
-        prune = MagicMock(return_value=True)
-        self.assertFalse(self.relay.prune_idle_images(prune))
-        prune.assert_not_called()
-        self.relay.workspaces.clear()
-        opening = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID)
-
-        def prune_while_idle():
-            self.assertEqual(self.relay.dispatch(opening)["error"], "capacity")
-            return True
-
-        with patch.object(relay_module, "Workspace", return_value=self.workspace):
-            self.assertTrue(self.relay.prune_idle_images(prune_while_idle))
-            self.assertTrue(self.relay.dispatch(opening)["opened"])
-
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

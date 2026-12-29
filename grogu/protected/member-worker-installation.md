@@ -98,14 +98,14 @@ enablement, or the still-unapproved synthetic acceptance caller.
 
 The service must use only these resources:
 
-| Resource               | Fixed contract                                                                               |
-| ---------------------- | -------------------------------------------------------------------------------------------- |
-| Native process         | `/private/var/db/ai.grogu.member-worker/payload/worker`, without arguments                   |
-| Boot inputs            | Root-owned `kernel`, `initrd`, `seed.iso`, and `control.iso` in `payload`                    |
-| Writable VM disk       | `/private/var/db/ai.grogu.member-worker/state/disk.img`, exactly 8 GiB, backed by host space |
-| Host control directory | Private `state/control`, without host mounts or a guest-selected host operation              |
-| VM hardware            | Two CPUs, elastic memory, one native NAT device, zero shared directories                     |
-| Shutdown               | SIGTERM and SIGINT request a guest power-off before any forced VM stop                       |
+| Resource               | Fixed contract                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------ |
+| Native process         | `/private/var/db/ai.grogu.member-worker/payload/worker`, without arguments                       |
+| Boot inputs            | Root-owned `kernel`, `initrd`, `seed.iso`, and `control.iso` in `payload`                        |
+| Writable VM disk       | `/private/var/db/ai.grogu.member-worker/state/disk.img`, 64 GiB sparse, shared by all workspaces |
+| Host control directory | Private `state/control`, without host mounts or a guest-selected host operation                  |
+| VM hardware            | Two CPUs, elastic memory, one native NAT device, zero shared directories                         |
+| Shutdown               | SIGTERM and SIGINT request a guest power-off before any forced VM stop                           |
 
 The native worker reclaims toward 2 GiB when the guest has spare memory.
 It restores memory when guest pressure or workspace admission needs it and
@@ -379,24 +379,22 @@ waits within the existing deadline so it can remove the container. The timer
 is a backstop for aged system files. Boot recovery cleans up owned work that a
 guest crash interrupts.
 
-The guest prunes obsolete runtime image references before release import and
-during regular maintenance. The relay runs regular image cleanup only when
-no workspace is open or opening. Both paths leave stored containers, the
-manifest's live and target images, and unrelated images alone.
+The guest keeps both pinned images before release import. After the new runtime reaches readiness, regular maintenance keeps only the target image.
+It leaves images used by stored containers and unrelated images alone. It does not wait for warm workspaces to close.
 
 Bounded cleanup results and free-space samples cross the private boot control
-channel. The host records a warning below 1 GiB and a critical warning below
-768 MiB in its rotated unified log. It records each tier once until free
-space returns to 1 GiB. The critical tier is just above the 752.25 MiB
-import floor for the Haiku 5.5 worker archive. The import gate always uses
-the actual target archive size. The host does not collect raw guest
+channel. Two samples below 1 GiB start a space alert. The tier is critical below 768 MiB,
+when space blocks a foreground Send, or when the Mac falls below its floor.
+The sample counts blocks that idle warm workspaces can release. Send admission and image import use actual free blocks.
+The import gate always uses the actual target archive size. The host does not collect raw guest
 journal, console, or member content. Use `log show --predicate 'subsystem ==
 "ai.grogu.member-worker" AND category == "guest-disk"'` on the host to inspect it.
 
-The host storage cleanup job also sends one Alcove push per tier to enabled
+The host storage cleanup job also sends one Alcove push per episode to enabled
 owner devices. The native worker shares only the current pressure tier over
 its private control socket. An unavailable sample does not clear a warning.
-The next sample at or above 1 GiB lets the job send warnings again.
+The worker reports recovery after ten minutes with at least 1.25 GiB of guest space and no disk block.
+The host cleanup job re-arms its alert when it next reads a normal sample.
 Install the protected runtime with `worker-storage-sample` before you update
 the root host storage helper. An older worker does not supply a sample.
 
@@ -921,11 +919,9 @@ The fixed ID must be unused.
 Changing that reservation requires a source change, not a caller override.
 The installer creates no sudoers entry and reuses no protected-service grant.
 
-Fresh installation requires at least 9 GiB of free space on the worker volume before disk allocation.
-That covers the 8 GiB disk and leaves the existing 1 GiB floor. Allow extra space for the other worker files.
-The installer reserves the whole 8 GiB disk with Darwin `F_PREALLOCATE` and `F_ALLOCATEALL`.
-It refuses a sparse fallback, partial allocation, or existing disk.
-It streams the pinned root image directly into that disk.
+Fresh installation requires at least 65 GiB of free space before disk creation.
+The installer creates a sparse file, which uses host space only for written blocks.
+It streams the pinned root image directly into that file and refuses to replace an existing disk.
 It retains no duplicate root image, backup, or snapshot in installed custody.
 The administrator must remove the separate staging artifacts after the installation owner settles.
 The installer does not delete its caller's inputs.
@@ -979,11 +975,17 @@ sudo /Library/PrivilegedHelperTools/ai.grogu.member-worker-control stop
 
 Each command still requires its native gate.
 The helper is not setuid and receives no passwordless grant from this installer.
-`verify` and `start` check immutable inputs, exact daemon bytes, identities, group membership, helper digests, and the disk's host backing.
-Bootstrap still reserves the whole disk. Guest filesystem discards later return unused
-blocks to the host volume, so the worker and installer require the exact 8 GiB size and
-enough free volume space, above a 1 GiB floor, to back every unallocated byte. They do
-not require a permanently full allocation.
+`verify` and `start` check immutable inputs, exact daemon bytes, identities, group membership, helper digests, and host free space.
+Boot, release, and recovery keep a 1 GiB operating floor plus space for any files that they must copy.
+They do not require free space equal to the disk's 64 GiB limit.
+Before stopping the old worker for a guest media release, the installer also requires 3 GiB for image import.
+Every five seconds, the worker tells the guest whether the Mac has less than 10 GiB free.
+The guest keeps the last value if the worker cannot read free space. A failed read does not stop a Send.
+Existing work keeps its workspace. New work can resume after the next sample above the floor.
+Before attaching a retained 8 GiB disk, the worker extends the same locked file to 64 GiB and flushes it.
+The guest checks ext4 before mounting it, then grows the filesystem to the device capacity.
+A restart after a file-length change still checks and grows the filesystem. It does not treat the old clean-stop receipt as current.
+Guest cleanup runs `fstrim` to return unused blocks to the host volume.
 The writable disk must use host-cached reads. Discards leave holes in the disk file, and on
 macOS 27.2.1 an uncached read of a hole can zero nearby guest memory when the host is short
 of memory, which then damages the guest filesystem. See
@@ -1292,8 +1294,9 @@ disposable boot and once per second while that boot runs. An unhealthy response
 stops that child, not the installed worker. Do not bypass the driver with a
 direct diagnostic launch on the live host.
 
-The diagnostic boots the old media without a NIC and requires native network
-readiness on the replacement boot. It uses the real boot protocol with a private
+The diagnostic boots the old media on an 8 GiB disk without a NIC. The replacement
+boot extends that same disk to 64 GiB and requires native network readiness.
+The receipt reports logical and allocated bytes from both boots. It uses the real boot protocol with a private
 operator peer, not the installed launchd socket or account. It requires the old guest to reach
 readiness without orchestration, then boots the replacement against the same
 disposable disk. It requires an ordered fixed Copilot stream, confirmed workspace

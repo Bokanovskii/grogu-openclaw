@@ -992,7 +992,7 @@ class Job:
                     self.exit_code = state["ExitCode"]
                     if (self.journal is not None and self.journal_close_requested
                             and container_exited and self.exit_code == 74):
-                        self.journal.storage_full = True
+                        self.journal.report_disk_exhaustion()
                         failed = True
         except TaskBudgetRefused as error:
             logging.getLogger(__name__).error("Browser task budget admission refused: %s", error)
@@ -1291,12 +1291,12 @@ class MemoryAdmission:
                 except FileNotFoundError:
                     # Retirement already unlinked the image. The free-space sample follows.
                     continue
-        disk = shutil.disk_usage(GUEST_ROOT)
-        if journal and disk.free + reclaimable < self.disk_reserve + scratch_bytes:
+        free = shutil.disk_usage(GUEST_ROOT).free
+        if journal and free + reclaimable - self.disk_reserve < scratch_bytes:
             # An opening image can hold blocks but is not yet published. Recheck
             # once it settles rather than crediting its nominal reservation as free.
             return "scratch-reserve" if opening else "storage-full"
-        if disk.free < self.disk_reserve + required_scratch:
+        if free - self.disk_reserve < required_scratch:
             return "scratch-reserve"
         # Charge growth that is not yet visible in the kernel's counters.
         pending = len(opening) * self.startup_reservation_bytes

@@ -1325,7 +1325,7 @@ const checkInputDescription =
   "Put the result and next step in observation, not in separate fields. Use update for topic edits; do not send edit or completion fields with record_check. ";
 
 const sharedSchedulingDescription = (observationActions: string) =>
-  "due orders least-served first, then priority and oldest waiting. " +
+  "Work through due topics in the order returned. " +
   checkInputDescription +
   "A check preserves content and keeps unfinished work ready. " +
   "To start monitoring, send an actual monitoringReason and nextDueAtMs. To keep an existing schedule in record_check, set workState monitoring. Ready and waiting take neither field. There is no default timer. " +

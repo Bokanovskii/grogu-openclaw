@@ -69,23 +69,17 @@ schedule. Reuse the existing metadata trigger when it fits. Otherwise, use a
 bounded scheduled read. The producer reuses topic intake and Main handoff.
 It needs neither a new coordinating agent nor a separate ledger.
 
-## A fair continuous queue
+## The continuous Research queue
 
 The [researcher](templates/workers/research-planner.md) advances several useful
 questions per pass. Every pass is a fresh isolated run, so the topic owner holds
 the memory between passes and the stable policy prefix stays small and shared.
 Changing details arrive through bounded tool results.
 
-Fair rounds prevent recurring high-priority questions from taking every turn.
-The topic owner stores service counts. Eligible topics sort by least service,
-then priority and waiting order. A useful unit advances the service count.
-New topics enter the next round, after work already waiting in the current round.
-An empty queue starts at round zero. New high-priority arrivals cannot repeatedly
-jump ahead of an older normal or low-priority topic.
-
-Priority therefore affects order, not exclusive access to a small pool.
-A category-focused pass can help related work, but the wider queue still needs
-service. A blocked source cannot be treated as completed research.
+The host ranks eligible topics by a near deadline that still needs a check,
+then by new evidence since the last check. For other topics, it multiplies
+the wait since the last check by the priority weight. Lower-priority topics
+gain rank as they wait. A blocked source does not count as completed research.
 
 General questions stay ready while useful work remains. Monitoring requires a
 specific changing fact, a reason, and a next-read time. Waiting records what

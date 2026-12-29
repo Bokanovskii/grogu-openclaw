@@ -9,10 +9,8 @@ Use the job's configured model, reasoning level, and admitted tools.
 
 ## Select useful work
 
-Read eligible work through the topic owner's fair queue. Start with up to
-three least-served topics. Priority orders topics within a round. A recurring
-high-priority topic keeps its service history, so it cannot take every turn.
-Category scope can focus a pass while later passes serve the wider queue.
+Read eligible work through the topic owner. Start with up to three topics
+in the order returned. Category scope can focus one pass on related topics.
 
 Read each selected topic's current details and content revision. Advance one
 useful question, comparison, or contradiction. Other researchers can work on

@@ -105,6 +105,24 @@ export type ProtectedChatAuthority = {
 };
 
 type SdkJournalWorkerFence = Pick<SdkJournalLease, "bootGeneration" | "workspaceId" | "jobId">;
+
+async function settleJournalWorker(closing: Promise<void>, writeError: unknown) {
+  try {
+    await closing;
+  } catch (error) {
+    if (publicError(writeError).code !== "storage_full") {
+      throw error;
+    }
+    console.warn(
+      "[protected-journal-worker]",
+      JSON.stringify({
+        reason: "cleanup_failed_after_storage_full",
+        code: publicError(error).code,
+      }),
+    );
+  }
+}
+
 function missing(): never {
   throw new ProtectedError(404, "not_found", "Chat not found.");
 }
@@ -1255,7 +1273,12 @@ export function createProtectedChats(options: {
     const restore = openCommittedSdkJournal({ chatId: parent.sessionId, journal: source, files });
     let target: Awaited<ReturnType<typeof prepareSdkJournal>> | undefined;
     const session = await scripts.openNativeCopilot(
-      { ...authority, memberId: authority.profileId, sessionId: entry.sessionId },
+      {
+        ...authority,
+        memberId: authority.profileId,
+        sessionId: entry.sessionId,
+        journalFork: true,
+      },
       {
         type: "open",
         historyOnly: true,
@@ -1289,6 +1312,7 @@ export function createProtectedChats(options: {
       },
     );
     let committed = false;
+    let writeError: unknown;
     try {
       if (!target || !session.forkHistory || !session.sealJournal) {
         throw new Error("The admitted SDK worker cannot fork chat history.");
@@ -1322,11 +1346,14 @@ export function createProtectedChats(options: {
         };
       });
       committed = true;
+    } catch (error) {
+      writeError = error;
+      throw error;
     } finally {
       target?.settle();
       const closing = session.close();
       if (!committed) {
-        await closing;
+        await settleJournalWorker(closing, writeError);
       } else {
         // The child chat is committed; the broker makes the next open wait for this settlement.
         closing.catch((error: unknown) => {
@@ -2266,6 +2293,7 @@ export function createProtectedChats(options: {
                 };
               },
             );
+            let writeError: unknown;
             try {
               if (!custody || !session.sealJournal) {
                 throw new Error("The SDK journal edit was not admitted.");
@@ -2327,9 +2355,12 @@ export function createProtectedChats(options: {
               }
               const sealed = await session.sealJournal();
               return await custody.publish(sealed.manifest, sealed.source.read, verify);
+            } catch (error) {
+              writeError = error;
+              throw error;
             } finally {
               custody?.settle();
-              await session.close();
+              await settleJournalWorker(session.close(), writeError);
             }
           },
         });

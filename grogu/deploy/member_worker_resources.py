@@ -24,12 +24,24 @@ AGGREGATE_LIMITS = {
 }
 EXECUTION_SECONDS = 60
 SCRATCH_BYTES = 256 * 1024**2
+MAX_NATIVE_JOURNAL_BYTES = 8 * 1024**3
+MAX_ADMITTED_JOURNAL_BYTES = 450 * 1024**2
+NATIVE_JOURNAL_TURN_BYTES = 96 * 1024**2
+NATIVE_JOURNAL_WORK_BYTES = 32 * 1024**2
 MEMBER_FILES_TAG = "grogu-member-files"
 MEMBER_FILES_MOUNT = Path("/mnt/grogu-member-files")
 TEXT_BYTES = 64 * 1024
 # Counts threads. Real pages measured 315 (stevenspass.com) and 623 (snow-forecast.com)
 # Chromium threads before the runtime's own; 256 crashed or hung those pages.
 BROWSER_TASKS = 1024
+
+
+def native_journal_scratch_bytes(journal_bytes, fork):
+    data_bytes = journal_bytes * (2 if fork else 1) + NATIVE_JOURNAL_TURN_BYTES + NATIVE_JOURNAL_WORK_BYTES
+    # Allow for ext4 metadata, then round to an integral MiB image.
+    image_bytes = data_bytes + (data_bytes + 15) // 16
+    mib = 1024**2
+    return max(SCRATCH_BYTES, ((image_bytes + mib - 1) // mib) * mib)
 
 
 class TaskBudgetRefused(ValueError):

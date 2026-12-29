@@ -26,6 +26,7 @@ import {
   MemberWorkerRetirementError,
   NATIVE_WORKSPACE_PUBLICATION_TOOL,
   guestNativeClaimRefusalSchema,
+  memberWorkerJournalStorageFull,
   parseMemberWorkerResponse,
   parseNativeSessionExchange,
   statusFields,
@@ -1006,6 +1007,9 @@ export async function openMemberWorkerNativeSession(options: {
       signal.throwIfAborted();
       const status = await readStatus(current, signal);
       current.assertCurrent();
+      if (status.journalStorageFull) {
+        throw memberWorkerJournalStorageFull();
+      }
       if (status.settled) {
         if (status.state !== "exited" || status.exitCode !== 0 || !status.executionSettled) {
           throw unexpected();
@@ -1708,6 +1712,9 @@ export async function openMemberWorkerNativeSession(options: {
               }
               break;
             case "requestFailed": {
+              if (journal && event.reason === "disk_full") {
+                throw memberWorkerJournalStorageFull();
+              }
               await closeSeatsOutput();
               const emptySparkyResponse = opening.sparky != null && event.reason === "no_response";
               throw new NativeWorkerRequestFailure(

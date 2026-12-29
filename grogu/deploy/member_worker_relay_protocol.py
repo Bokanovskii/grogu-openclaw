@@ -7,7 +7,7 @@ import re
 import struct
 import time
 import uuid
-from member_worker_resources import SCRATCH_BYTES, TEXT_BYTES
+from member_worker_resources import MAX_NATIVE_JOURNAL_BYTES, SCRATCH_BYTES, TEXT_BYTES
 from member_worker_relay_network import VERSION as NETWORK_VERSION, validate_host_packets
 
 
@@ -69,7 +69,7 @@ FIELDS = {
 ERROR_CODES = {
     "invalid-request", "capacity", "not-found", "conflict", "not-ready",
     "execution-failed", "internal-error", "workspace-missing", "workspace-open-failed",
-    "workspace-scratch-retained",
+    "workspace-scratch-retained", "storage-full",
 }
 
 
@@ -118,7 +118,7 @@ def decode_chunk(value, chunk_bytes=CHUNK_BYTES):
 
 
 def journal_offset(value, chunk_bytes=CHUNK_BYTES):
-    if integer(value, 0, SCRATCH_BYTES - 1) % chunk_bytes:
+    if integer(value, 0, MAX_NATIVE_JOURNAL_BYTES - 1) % chunk_bytes:
         raise Refused("invalid_range")
     return value
 
@@ -128,7 +128,7 @@ def journal_chunk_extent(value, offset):
     if (not isinstance(value, dict) or set(value) != {"data", "totalBytes", "eof"}
             or type(value["eof"]) is not bool):
         raise Refused("invalid_fields")
-    total = integer(value["totalBytes"], offset + 1, SCRATCH_BYTES)
+    total = integer(value["totalBytes"], offset + 1, MAX_NATIVE_JOURNAL_BYTES)
     expected = min(JOURNAL_RESTORE_CHUNK_BYTES, total - offset)
     if value["eof"] != (offset + expected == total):
         raise Refused("invalid_range")
@@ -185,6 +185,13 @@ def validate_request(value):
         if value["priority"] not in ("warm", "chat-warm"):
             raise Refused("invalid-request")
         optional.add("priority")
+    if op == "workspace.open" and "journalBytes" in value:
+        integer(value["journalBytes"], 0, MAX_NATIVE_JOURNAL_BYTES)
+        optional.add("journalBytes")
+        if "journalFork" in value:
+            if value["journalFork"] is not True or not value["journalBytes"]:
+                raise Refused("invalid-request")
+            optional.add("journalFork")
     if op == "native.journal.restore" and "expectedBootGeneration" in value:
         handle(value["expectedBootGeneration"])
         optional.add("expectedBootGeneration")
@@ -199,7 +206,8 @@ def validate_request(value):
         relative_path(value["path"])
     for name in ("offset", "totalBytes", "start", "end"):
         if name in value:
-            integer(value[name], 0, SCRATCH_BYTES)
+            limit = MAX_NATIVE_JOURNAL_BYTES if op.startswith("native.journal.") else SCRATCH_BYTES
+            integer(value[name], 0, limit)
     if "limit" in value:
         integer(value["limit"], 1, CHUNK_BYTES)
     if "data" in value:

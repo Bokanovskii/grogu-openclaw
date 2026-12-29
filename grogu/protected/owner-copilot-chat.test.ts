@@ -692,6 +692,7 @@ async function prepareNativeTurns(
     Buffer.from(`${JSON.stringify({ type, id: randomUUID(), data })}\n`);
   let workspaceOpenError: Error | undefined;
   let workspaceOpenAttempts: number | undefined;
+  let rejectJournalLimit = false;
   const releaseStreamEntered = Promise.withResolvers<void>();
   let releaseDuringResearch = false;
   let releaseStreamJob: string | undefined;
@@ -800,6 +801,14 @@ async function prepareNativeTurns(
             if (workspaceOpenError) {
               throw workspaceOpenError;
             }
+            if (rejectJournalLimit && !request.priority) {
+              return {
+                ...base,
+                error: "storage-full",
+                workspaceOpenDiagnostic: "admission:journal-limit",
+                scratchBytes: 615 * 1024 ** 2,
+              };
+            }
             if (workspaceOpenAttempts !== undefined && !request.priority) {
               return workspaceOpenAttempts++ === 0
                 ? {
@@ -809,7 +818,14 @@ async function prepareNativeTurns(
                   }
                 : { ...base, error: "not-ready" };
             }
-            return { ...base, opened: true };
+            return {
+              ...base,
+              opened: true,
+              ...(request.journalBytes !== undefined && {
+                scratchBytes: 256 * 1024 ** 2,
+                journalLimitBytes: 210 * 1024 ** 2,
+              }),
+            };
           case "workspace.status": {
             const journal = journalJobs.get(request.jobId);
             if (journal && !journal.closed) {
@@ -3509,6 +3525,38 @@ async function prepareNativeTurns(
       } finally {
         failure = undefined;
         workspaceOpenAttempts = undefined;
+      }
+      const limitedRequestId = randomUUID();
+      rejectJournalLimit = true;
+      try {
+        const response = await call("admin", `/chats/${chat.id}/turns`, {
+          method: "POST",
+          headers,
+          body: {
+            provider: "github-copilot",
+            model: copilotModel,
+            account: "server",
+            text: "Synthetic saved journal over the limit.",
+            requestId: limitedRequestId,
+          },
+        });
+        assert.equal(response.status, 200);
+        const reply = await response.text();
+        assert.match(reply, /"code":"storage_full"/u);
+        assert.match(reply, /This chat is too large to continue\./u);
+        await waitForTelemetry(stateDir, { requestId: limitedRequestId }, "turn.diagnostics");
+        const health = await ok(await call("admin", `/admin/health?requestId=${limitedRequestId}`));
+        assert.equal(health.run.causeKey, "persistence:disk_full");
+        const diagnostics = health.events.find(
+          (event: { type: string }) => event.type === "turn.diagnostics",
+        );
+        assert.deepEqual(diagnostics?.facts.worker_start, {
+          operation: "workspace.open",
+          refusalReason: "storage-full",
+          errorClass: "worker_refusal",
+        });
+      } finally {
+        rejectJournalLimit = false;
       }
       for (const [error, refusalReason, errorClass, code, message, controlPhase] of [
         [

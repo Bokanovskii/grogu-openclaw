@@ -154,15 +154,15 @@ prepared() {
   /usr/bin/sudo -n -u groguProtected /usr/bin/env -i HOME="$HOME" PATH="$PATH" \
     "$HOME/runtime/node/bin/node" "$HOME/entry/release.mjs" "$@"
 }
-start_runtime_stamp() {
+release_stamp() {
   /usr/bin/env -i /usr/bin/perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC_RAW \
-    -e 'printf STDERR "protected.release-timing runtime-start %s %.0f\n", $ARGV[0], clock_gettime(CLOCK_MONOTONIC_RAW) * 1e9' "$1" || :
+    -e 'printf STDERR "protected.release-timing %s %s %.0f\n", $ARGV[0], $ARGV[1], clock_gettime(CLOCK_MONOTONIC_RAW) * 1e9' "$1" "$2" || :
 }
 start_runtime() {
-  start_runtime_stamp start
+  release_stamp runtime-start start
   start_status=0
   "$HELPERS/$LABEL-control" start runtime || start_status=$?
-  start_runtime_stamp end
+  release_stamp runtime-start end
   return "$start_status"
 }
 lock="/var/run/$LABEL.release"
@@ -222,7 +222,11 @@ case "${1-}" in
     fi
     prepared prepare-host-only backend "$2" "$3" "$guest_pins"
     prepared begin
-    "$HELPERS/$LABEL-control" stop runtime
+    release_stamp runtime-stop start
+    stop_status=0
+    "$HELPERS/$LABEL-control" stop runtime || stop_status=$?
+    release_stamp runtime-stop end
+    [ "$stop_status" -eq 0 ] || exit "$stop_status"
     if ! prepared activate; then
       echo "Candidate activation failed. Checking the unchanged installed runtime." >&2
       start_runtime
@@ -386,6 +390,7 @@ try:
         if actual != expected and not (
             name == "release"
             and actual in {
+                "cae0d242978d419b508fcdf987af55de1e23a6a50c86297c9cc796df843e29ca",  # Pre-stop-timing publisher.
                 "e8607386dbc7baeeb16bd569d12fce1a88bafaed9092fef71bdf77e3b0410696",
                 "bbed3ff1e38662a7f6200b544f8c85ef3b494df179acce5cffcbef7d061cdc1c",
                 "101e8c8dc3bb1b5cba16d38cc597637859ef6f8f247952168e0f5225b693e902",

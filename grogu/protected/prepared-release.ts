@@ -20,7 +20,11 @@ import { isDeepStrictEqual, promisify } from "node:util";
 import { t as listArchive, x as extractArchive } from "tar";
 import { parsePackageMetadata } from "../package-metadata.js";
 import { callProtectedDeploymentControl } from "./deployment-control.js";
-import { forwardReleaseCheckTiming, stampReleaseTiming } from "./release-timing.js";
+import {
+  forwardReleaseCheckTiming,
+  stampReleaseTiming,
+  timeReleasePhase,
+} from "./release-timing.js";
 import {
   parseRollbackPreparation,
   parseRollbackPreparationReceipt,
@@ -490,16 +494,29 @@ export function createProtectedPreparedRelease(home: string) {
     }
     return { maintenance: result.maintenance, runtimeReady: result.runtime === "ready" };
   };
+  const retainedPrevious = () =>
+    lstat(previous).catch((error: unknown) => {
+      if (!missing(error)) {
+        throw error;
+      }
+      return undefined;
+    });
+  const removePrevious = () =>
+    timeReleasePhase("remove-previous", () => rm(previous, { recursive: true, force: true }));
   // Only settled code releases rotate. Member state never moves or gets copied.
   const promote = async () => {
-    await rm(previous, { recursive: true, force: true });
-    await rename(service, previous);
-    try {
-      await rename(candidate, service);
-    } catch (error) {
-      await rename(previous, service);
-      throw error;
+    if (await retainedPrevious()) {
+      await removePrevious();
     }
+    await timeReleasePhase("promote-renames", async () => {
+      await rename(service, previous);
+      try {
+        await rename(candidate, service);
+      } catch (error) {
+        await rename(previous, service);
+        throw error;
+      }
+    });
   };
   const clearMaintenance = async () => {
     const deadline = Date.now() + 10 * 60_000;
@@ -730,6 +747,17 @@ export function createProtectedPreparedRelease(home: string) {
             maxBuffer: 1024 * 1024,
           },
         );
+        if (options && "installedGuestPins" in options) {
+          const retained = await retainedPrevious();
+          if (retained) {
+            const state = await probe();
+            if (!retained.isDirectory() || state.maintenance || !state.runtimeReady) {
+              throw new Error("Cannot retire old code before a settled host-only release.");
+            }
+            // `service`, not the older tree, is the prepared generation's rollback target.
+            await removePrevious();
+          }
+        }
         // The admitted generation. Only its exact layout and archive can later resume.
         await persistGeneration(
           generationRecord({ sourceCommit, transportSha256: sha256, predecessor }, "prepared"),
@@ -754,9 +782,8 @@ export function createProtectedPreparedRelease(home: string) {
       await this.drain();
     },
     async drain() {
-      const result = await callProtectedDeploymentControl(
-        path.join(home, "config/runtime-control.sock"),
-        "drain",
+      const result = await timeReleasePhase("drain", () =>
+        callProtectedDeploymentControl(path.join(home, "config/runtime-control.sock"), "drain"),
       );
       process.stdout.write(`${JSON.stringify(result)}\n`);
     },
@@ -764,7 +791,7 @@ export function createProtectedPreparedRelease(home: string) {
       const installedTiming = await check("activate-installed", previousMoved ? previous : service);
       const candidateTiming = await check("activate-candidate", candidate);
       if (previousMoved) {
-        await rename(candidate, service);
+        await timeReleasePhase("promote-renames", () => rename(candidate, service));
       } else {
         await promote();
       }

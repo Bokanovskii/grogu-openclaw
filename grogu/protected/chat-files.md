@@ -224,14 +224,17 @@ formats and binary files are stored unchanged and downloaded as
 Images reach the provider as image parts. The server makes full-resolution JPEG
 copies for HEIC, HEIF, rotated JPEGs, and JPEGs that need macOS color conversion.
 Copies use quality 95, turn upright, and omit metadata. The macOS host converts
-embedded color profiles to sRGB before dropping them. If color conversion fails
-or its image worker is overloaded, the server tries the previous full-size input.
+embedded color profiles to sRGB in the JPEG encode, then removes metadata
+without re-encoding. If color conversion fails, the server tries the previous
+full-size input.
 PNG, WebP, GIF, and
 JPEGs that need neither rotation nor conversion pass through unchanged.
 
 If the converted JPEGs exceed the model image budget, the server first keeps
-the previous full-resolution inputs if those fit. Otherwise it steps down the
-largest eligible copies until the batch fits. It never resizes a pass-through
+the previous full-resolution inputs if those fit. Otherwise it estimates a
+smaller size for the largest eligible copies from their encoded byte counts.
+If that estimate still does not fit, it makes one final attempt at the size
+floor. It never resizes a pass-through
 upload or reduces a copy below a 2,000-pixel longest side. Concurrent Sends
 share two preparation slots. Files and refusals follow attachment order.
 

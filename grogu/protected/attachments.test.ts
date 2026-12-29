@@ -7,7 +7,6 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { crc32 } from "node:zlib";
 import { encodePngRgba, readImageProbeFromHeader } from "rastermill";
-import { WorkerTaskError, WorkerTaskPool } from "../../src/infra/worker-task-pool.js";
 import { createImageProcessor } from "../../src/media/image-processor.js";
 import { nativeAttachmentImageBatchBytes } from "../member-runtime/attachment-image-limits.mjs";
 import {
@@ -22,6 +21,10 @@ import { protectedMaxFileBytes } from "./settings.js";
 
 const policy = protectedAttachmentPolicy(protectedMaxFileBytes);
 const limit = 1024;
+const orientedGpsExif = Buffer.from(
+  "ffe100944578696600004d4d002a00000008000201120003000000010006000088250004000000010000002600000000000400010002000000024e00000000020005000000030000005c000300020000000257000000000400050000000300000074000000000000002a00000001000000030000000100000009000000010000007b0000000100000004000000010000000800000001",
+  "hex",
+);
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=";
 const image = new File([new Uint8Array(Buffer.from(png, "base64"))], "synthetic.png", {
@@ -195,10 +198,7 @@ void test("model copies turn JPEGs upright at full size and leave other formats 
   }
   const screenshot = encodePngRgba(pixels, width, height, 4);
   const jpeg = await createImageProcessor().encode(screenshot, { format: "jpeg", quality: 100 });
-  const exif = Buffer.from(
-    "ffe100944578696600004d4d002a00000008000201120003000000010006000088250004000000010000002600000000000400010002000000024e00000000020005000000030000005c000300020000000257000000000400050000000300000074000000000000002a00000001000000030000000100000009000000010000007b0000000100000004000000010000000800000001",
-    "hex",
-  );
+  const exif = orientedGpsExif;
   const photo = Buffer.concat([jpeg.data.subarray(0, 2), exif, jpeg.data.subarray(2)]);
   assert.equal(readImageProbeFromHeader(photo)?.orientation, 6);
   const tiff = exif.subarray(10);
@@ -250,7 +250,7 @@ void test("model copies turn JPEGs upright at full size and leave other formats 
 void test(
   "tagged JPEG copies normalize color without reducing the pixel dimensions",
   { skip: process.platform !== "darwin" },
-  async (t) => {
+  async () => {
     const directory = await mkdtemp(join(tmpdir(), "alcove-color-"));
     try {
       const width = 96;
@@ -271,7 +271,13 @@ void test(
             "--out",
             output,
           ]);
-          return [name, await readFile(output)] as const;
+          const bytes = await readFile(output);
+          return [
+            name,
+            index === 0
+              ? Buffer.concat([bytes.subarray(0, 2), orientedGpsExif, bytes.subarray(2)])
+              : bytes,
+          ] as const;
         }),
       );
       const inputs = tagged.map(
@@ -280,21 +286,15 @@ void test(
       const [p3, srgb] = await prepare(inputs);
       assert.ok(p3?.modelImage && srgb?.modelImage);
       assert.equal(p3.modelImage.bytes.includes("ICC_PROFILE\0"), false);
+      // The original EXIF block includes both a rotation tag and a synthetic GPS directory.
+      assert.equal(p3.modelImage.bytes.includes("Exif\0\0"), false);
       const dimensions = readImageProbeFromHeader(p3.modelImage.bytes);
-      assert.deepEqual([dimensions?.width, dimensions?.height], [width, height]);
+      assert.deepEqual(
+        [dimensions?.width, dimensions?.height, dimensions?.orientation],
+        [height, width, null],
+      );
       assert.deepEqual(p3.bytes, tagged[0]?.[1]);
       assert.deepEqual(srgb.modelImage.bytes, tagged[1]?.[1]);
-
-      t.mock.method(
-        WorkerTaskPool.prototype,
-        "run",
-        async () => {
-          throw new WorkerTaskError("worker task queue is full", "overloaded");
-        },
-        { times: 1 },
-      );
-      const [fallback] = await prepare(inputs.slice(0, 1));
-      assert.deepEqual(fallback?.modelImage?.bytes, tagged[0]?.[1]);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

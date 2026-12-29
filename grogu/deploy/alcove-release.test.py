@@ -152,6 +152,51 @@ class FixedReleaseSlots(unittest.TestCase):
         self.native.assert_not_called()
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_prepare_and_apply_reclaim_quarantine_before_measuring_space(self):
+        commit = "b" * 40
+        sha = self.seal(self.live, commit)
+        quarantine = self.worker / ".quarantined-disk"
+        quarantine.mkdir()
+        minimum = release.HOST_FLOOR + release.RELEASE_HEADROOM
+        size = sum((self.packet / name).stat().st_size
+                   for name in (release.ARCHIVE, release.INSTALLER, "payload/control.iso"))
+        reclaim_floors = []
+
+        def native(command, **_kwargs):
+            if command[-2] == "expire-quarantine":
+                self.assertEqual(command[-3], release.INSTALLED_WORKER)
+                reclaim_floors.append(int(command[-1]))
+                quarantine.rmdir()
+                self.space.return_value.free = minimum + size
+            else:
+                self.live = commit
+            return SimpleNamespace(returncode=0)
+
+        self.native.side_effect = native
+        self.space.return_value.free = minimum - 1
+        release.prepare(self.root, self.packet, sha, preview=True)
+        self.native.assert_not_called()
+        self.assertTrue(quarantine.exists())
+        release.prepare(self.root, self.packet, sha)
+        quarantine.mkdir()
+        self.space.return_value.free = minimum - 1
+        release.apply(self.root, commit)
+        self.assertEqual(reclaim_floors, [minimum + size, minimum])
+        self.assertEqual(self.live, commit)
+        self.assertFalse(quarantine.exists())
+
+    def test_apply_still_refuses_low_space_when_installed_worker_cannot_reclaim(self):
+        commit = "b" * 40
+        release.prepare(self.root, self.packet, self.seal(self.live, commit))
+        (self.worker / ".quarantined-disk").mkdir()
+        self.space.return_value.free = release.HOST_FLOOR + release.RELEASE_HEADROOM - 1
+        self.native.return_value = SimpleNamespace(returncode=1)
+        with self.assertRaisesRegex(ValueError, "32 GiB free plus 5 GiB publication headroom"):
+            release.apply(self.root, commit)
+        self.assertNotEqual(self.live, commit)
+        self.native.assert_called_once()
+        self.assertEqual(self.native.call_args.args[0][-2], "expire-quarantine")
+
     def test_interrupted_paired_apply_keeps_one_exact_packet_for_native_recovery(self):
         commit = "b" * 40
         sha = self.seal(self.live, commit)

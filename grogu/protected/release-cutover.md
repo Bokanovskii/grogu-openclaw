@@ -41,6 +41,21 @@ sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage
   release charlieward
 ```
 
+The controller asks the installed worker to expire its quarantine before
+checking space for `prepare` and `apply`. A settled quarantine can be retired
+early if a verified packet needs the space. If the build itself is below the
+37 GiB floor, run the installed worker owner before retrying the build:
+
+```sh
+sudo /usr/bin/python3 -B -I -S \
+  /Library/PrivilegedHelperTools/ai.grogu.member-worker-install.py \
+  expire-quarantine 39728447488
+```
+
+An installer from before this change does not support `expire-quarantine`.
+Keep the old cleanup helper in service until a paired release installs the
+new worker owner.
+
 For a frontend release, place `frontend.tar` and `release.json` in a private
 input directory. For a host-only release, include `backend.tgz`, the reviewed
 `member-worker-install.py`, and `release.json`. Do not include a `payload/`

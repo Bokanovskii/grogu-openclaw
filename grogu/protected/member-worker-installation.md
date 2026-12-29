@@ -1230,7 +1230,7 @@ admitted installer and staged inputs. Do not boot the predecessor. The
 installer reacquires the exclusive disk lock and runs the pinned read-only
 ext4 checker on the recorded inode. Only confirmed filesystem damage
 (`e2fsck` exit 4) permits replacement with the pinned fresh disk. The
-installer keeps the damaged disk and rotates any previous quarantine. A
+installer keeps the damaged disk and retires any settled previous quarantine. A
 checker timeout or tool error leaves maintenance in place.
 
 If host or guest promotion stops partway through, keep the same inputs and
@@ -1483,19 +1483,23 @@ disk. For an inhibited worker it retires the previous boot's ownership record
 under the exclusive disk lock just before exchange. It exchanges the two files
 atomically without changing the original image bytes. The original inode
 stays under `state`'s root-only sibling directory
-`.quarantined-disk`, with read-only permissions. A later recovery can rename
-that directory to `.quarantined-disk-<UTC timestamp>-<inode>`. The rename does
-not copy, overwrite, or delete an image.
+`.quarantined-disk`, with read-only permissions. A later recovery retires the
+settled quarantine before it puts another disk there.
 
-The host cleanup job removes settled quarantine images after seven days.
+The installer removes a settled quarantine after seven days at the next
+worker start or paired release admission. A cold release can still need that
+disk, so the installer does not expire its quarantine while the checkpoint
+exists. An exact release can retire a settled quarantine early if it needs
+the space. The host cleanup job can still retire historical archives.
 The grace period starts at the image's inode change time, which the installer
 sets when it changes the image owner and permissions after the exchange.
 Renaming the parent directory or restarting the host does not reset that time.
 A later change to the image extends the grace period.
 
-The job checks release and recovery custody, the live disk identity, and
-whether any process holds the image or its lease. It records the quarantine
-name, inode, size, and any panic receipt or root-check flag before removal.
+The installer checks custody, the live disk identity, and whether a process
+holds the image or its lease. Before removal, it saves the inode, size, and
+any panic, storage fault, or root-check receipt to `retired-quarantine.plist`.
+This file records only the most recently retired disk.
 Hold a shared `flock` on `disk.img` for the duration of a manual inspection.
 Do not treat a retired image as a backup of unpublished work.
 If the installer finds an incomplete quarantine or a pending recovery, it
@@ -1503,8 +1507,10 @@ refuses. After an interruption, inspect which inode is live and which is
 quarantined before you take any further action.
 
 Recovery persists a launchd inhibit before reserving the disk. If recovery is
-interrupted, leave the inhibit in place. Only successful recovery writes the
-start receipt that allows the installed owner to clear the inhibit.
+interrupted during the copy, leave the inhibit in place and rerun recovery
+with the same stopped disk identity. The installer uses its recovery record
+to recognize the inhibit and remove the incomplete copy. Only successful
+recovery writes the start receipt that lets the installed owner clear the inhibit.
 After recovery, run the installed owner's `verify` and `start`, then verify
 native journal readiness on a new boot and confirm a saved member reply.
 Installer admission alone does not establish readiness.

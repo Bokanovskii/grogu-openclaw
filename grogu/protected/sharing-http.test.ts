@@ -7448,6 +7448,7 @@ void test("automation Main posts settle intent and get one corrective step after
     | "implicit"
     | "quiet"
     | "corrected-quiet"
+    | "marked-final"
     | "unconfirmed"
     | "release" = "refused";
   let corrections = 0;
@@ -7457,6 +7458,7 @@ void test("automation Main posts settle intent and get one corrective step after
     await withHostSessionAccess(turn.sessionAccess, async () => {
       const send = createSessionsSendTool({ signal: turn.signal });
       if (turn.input.text.startsWith("You chose to notify")) {
+        assert.notEqual(scenario, "marked-final");
         assert.match(
           turn.input.text,
           scenario === "corrected" || scenario === "corrected-quiet"
@@ -7505,6 +7507,12 @@ void test("automation Main posts settle intent and get one corrective step after
         await assert.rejects(send.execute("retry", postToMain("The library opens Friday.")), {
           code: "post_outcome_unconfirmed",
         });
+      } else if (scenario === "marked-final") {
+        assert.ok(turn.noteAutomationMainPostRefusal);
+        turn.noteAutomationMainPostRefusal(
+          "post_unavailable",
+          "The run has no available Main posting tool.",
+        );
       } else {
         firstTurn = { chatId: turn.id, runId: turn.runId };
         if (scenario === "corrected" || scenario === "corrected-quiet") {
@@ -7524,7 +7532,12 @@ void test("automation Main posts settle intent and get one corrective step after
     if (scenario === "corrected" && !turn.input.text.startsWith("You chose to notify")) {
       throw new AutomationNotificationIncomplete("post");
     }
-    await publishSyntheticReply(turn, "Synthetic run report.");
+    await publishSyntheticReply(
+      turn,
+      scenario === "marked-final"
+        ? "[[GROGU_NOTIFICATION]]\nThe bridge reopens Monday.\n[[/GROGU_NOTIFICATION]]"
+        : "Synthetic run report.",
+    );
     return true;
   });
   const { defaultAgentId: agentId } = await ok(await call("owner", "/automations/catalog"));
@@ -7615,14 +7628,22 @@ void test("automation Main posts settle intent and get one corrective step after
     },
   });
   assert.equal(corrections, 3);
+  scenario = "marked-final";
+  await wake.run();
+  assert.equal(corrections, 3);
+  await ok(await call("owner", "/automations/inbox"));
   const { chatId: main } = await ok(await call("owner", "/conversations/main"));
   const { chat } = await ok(await call("owner", `/chats/${main}`));
   const posts = chat.messages
     .filter(({ automationAlert }: { automationAlert?: unknown }) => Boolean(automationAlert))
     .map(({ text }: { text: string }) => text);
-  assert.equal(posts.length, 2);
+  assert.equal(posts.length, 3);
   assert.ok(posts.some((text: string) => text.endsWith("The ferry runs again.")));
   assert.ok(posts.some((text: string) => text.endsWith("The library opens Friday.")));
+  assert.equal(
+    posts.filter((text: string) => text.endsWith("The bridge reopens Monday.")).length,
+    1,
+  );
   assert.ok(posts.every((text: string) => !text.includes("GROGU_NOTIFICATION")));
   scenario = "release";
   const execution = wake.run();

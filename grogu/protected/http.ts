@@ -8190,10 +8190,10 @@ export function createProtectedHttp(options: {
         }
         return scope === "tool" && requiresStagedAlert ? "decide" : undefined;
       }
-      return lastMainPostRefusal ||
-        requiresStagedAlert ||
-        scope === "recovery" ||
-        (scope === "final" && !hasFinalAlert)
+      if (scope === "final") {
+        return hasFinalAlert ? undefined : "post";
+      }
+      return lastMainPostRefusal || requiresStagedAlert || scope === "recovery"
         ? "post"
         : undefined;
     };
@@ -8347,7 +8347,7 @@ export function createProtectedHttp(options: {
     ) {
       await turn.settled;
       await authority.revalidate();
-      if (result.responseId && !requiresStagedAlert && !lastMainPostRefusal) {
+      if (result.responseId && !requiresStagedAlert) {
         const { chat } = await chats.readWithUsage(authority.authority, chatId);
         const reply = chat.messages.find(
           ({ id, role }) => role === "assistant" && id === result.responseId,

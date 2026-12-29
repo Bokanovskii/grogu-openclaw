@@ -78,8 +78,8 @@ Each post starts with a headline that names its story. If a post has one valid
 `[[GROGU_NOTIFICATION]]` block, Alcove uses that block. Otherwise Alcove uses
 the post text and strips any marker tokens. Markers do not affect whether
 Alcove accepts a post. An ordinary automation can still mark a single alert
-in its final answer. Once the run stages a Main post, the final answer stays in
-run history and does not create another post.
+in its final answer after a refused Main post. Once the run stages a Main post,
+the final answer stays in run history and does not create another post.
 Automation push titles use `Grogu · <automation name>`. The body uses the
 one-line headline. The host logs when each push provider accepts a request.
 The service worker can POST `receiptToken`, `receivedAtMs`, and `shownAtMs` to

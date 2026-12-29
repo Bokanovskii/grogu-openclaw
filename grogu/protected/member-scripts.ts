@@ -818,7 +818,12 @@ export function createProtectedScriptBroker(options: {
               if (error.scratchBytes !== undefined) {
                 scope.journalScratch.note?.("journalScratchBytes", error.scratchBytes);
               }
-              scope.journalScratch.note?.("journalScratchRefused", 1);
+              scope.journalScratch.note?.(
+                error.workspaceOpenDiagnostic === "admission:journal-limit"
+                  ? "journalLimitRefused"
+                  : "journalScratchRefused",
+                1,
+              );
             }
             if (
               scope.warm &&

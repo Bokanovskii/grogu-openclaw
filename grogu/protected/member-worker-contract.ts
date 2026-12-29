@@ -1201,13 +1201,17 @@ export class MemberWorkerNativeAdmissionRefusal extends MemberWorkerFailure {
 }
 class MemberWorkerRelayRefusal extends MemberWorkerFailure {}
 
-export function memberWorkerJournalStorageFull(opening = false): ProtectedError {
+export function memberWorkerJournalStorageFull(
+  stage: "open" | "save" | "journal-limit" = "save",
+): ProtectedError {
   return new ProtectedError(
     507,
     "storage_full",
-    opening
-      ? "There is not enough space to open this chat. No reply was started."
-      : "There is not enough space to save this reply. The previous chat history is unchanged.",
+    stage === "journal-limit"
+      ? "This chat is too large to continue. You can still read its history. Start a new chat to continue."
+      : stage === "open"
+        ? "There is not enough space to open this chat. No reply was started."
+        : "There is not enough space to save this reply. The previous chat history is unchanged.",
   );
 }
 
@@ -1649,7 +1653,10 @@ export function parseMemberWorkerResponse<T extends TProperties>(
               }),
             ...(operation.op === "workspace.open" &&
               result.error === "storage-full" && {
-                workspaceOpenDiagnostic: Type.Literal("admission:scratch-reserve"),
+                workspaceOpenDiagnostic: Type.Union([
+                  Type.Literal("admission:scratch-reserve"),
+                  Type.Literal("admission:journal-limit"),
+                ]),
                 scratchBytes: memberWorkerScratchBytes,
               }),
           },
@@ -1679,7 +1686,11 @@ export function parseMemberWorkerResponse<T extends TProperties>(
         : undefined,
       result.error === "storage-full"
         ? memberWorkerJournalStorageFull(
-            operation.op === "workspace.open" || operation.op === "native.journal.restore",
+            result.workspaceOpenDiagnostic === "admission:journal-limit"
+              ? "journal-limit"
+              : operation.op === "workspace.open" || operation.op === "native.journal.restore"
+                ? "open"
+                : "save",
           )
         : undefined,
       typeof result.scratchBytes === "number" ? result.scratchBytes : undefined,

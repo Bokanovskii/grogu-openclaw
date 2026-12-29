@@ -81,8 +81,9 @@ allocation if the guest refuses it. On admission, `journal_limit_bytes` records
 the usable journal limit after the guest reserves space for temporary work.
 Use that limit, not the image size, to flag a chat above half its allowance.
 `journal_scratch_refusal = 'guest_disk'`
-marks a scratch request that cannot fit before inference. Startup diagnostics
-record it as `storage-full`. Space held by other workspaces produces a retryable
+marks a scratch request that cannot fit before inference. `journal_limit`
+marks a saved journal above the per-chat limit. Startup diagnostics record both
+as `storage-full`. Space held by other workspaces produces a retryable
 `capacity` refusal instead. These fields do not contain chat content.
 
 When a host tool throws, the saved Activity row shows a failure even if the

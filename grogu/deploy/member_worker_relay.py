@@ -587,7 +587,7 @@ class Relay:
         journal_bytes = request.get("journalBytes")
         journal_fork = request.get("journalFork", False)
         if journal_bytes is not None and journal_bytes > MAX_ADMITTED_JOURNAL_BYTES:
-            raise WorkspaceOpenRefused("storage-full", "admission:scratch-reserve")
+            raise WorkspaceOpenRefused("storage-full", "admission:journal-limit")
         scratch_bytes = (SCRATCH_BYTES if journal_bytes is None
                          else native_journal_scratch_bytes(journal_bytes, journal_fork))
         opened_at = time.monotonic()

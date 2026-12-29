@@ -191,7 +191,7 @@ const turnTimingFacts = z.strictObject({
   journal_bytes: z.int().nonnegative().optional(),
   journal_scratch_bytes: z.int().positive().optional(),
   journal_limit_bytes: z.int().positive().optional(),
-  journal_scratch_refusal: z.literal("guest_disk").optional(),
+  journal_scratch_refusal: z.enum(["guest_disk", "journal_limit"]).optional(),
   journal_publish_ms: time.optional(),
   turn_request_lookup_ms: time.optional(),
   journal_publish_to_result_ms: time.optional(),

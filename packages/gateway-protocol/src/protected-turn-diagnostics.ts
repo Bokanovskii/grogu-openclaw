@@ -226,9 +226,20 @@ export const protectedWorkerStartFailureSchema = Type.Union([
   }),
   node({
     operation: Type.Literal("workspace.open"),
-    refusalReason: Type.Union([Type.Literal("capacity"), Type.Literal("storage-full")]),
+    refusalReason: Type.Literal("capacity"),
     errorClass: Type.Literal("worker_refusal"),
     workspaceOpenDiagnostic: Type.Optional(WorkspaceOpenCapacitySchema),
+  }),
+  node({
+    operation: Type.Literal("workspace.open"),
+    refusalReason: Type.Literal("storage-full"),
+    errorClass: Type.Literal("worker_refusal"),
+    workspaceOpenDiagnostic: Type.Optional(
+      Type.Union([
+        Type.Literal("admission:scratch-reserve"),
+        Type.Literal("admission:journal-limit"),
+      ]),
+    ),
   }),
   node({
     operation: Type.Literal("workspace.open"),

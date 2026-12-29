@@ -254,7 +254,7 @@ For a native journal, the host sends the size of the admitted saved generation.
 The guest reserves at least 256 MiB, or more if the journal needs it.
 A side-chat fork reserves space for both the source and the new journal.
 
-The guest allows 40 MiB for this turn's journal growth and 32 MiB for other temporary files.
+The guest allows 96 MiB for this turn's journal growth and 32 MiB for other temporary files.
 A 24 MiB photo batch takes up to 32 MiB before journal metadata.
 The image estimate adds one byte in 16 for filesystem metadata and rounds up to a whole MiB.
 Journal images use 4 KiB blocks and one 256-byte inode per 16 KiB. No blocks are reserved for root.
@@ -262,7 +262,7 @@ The formatter keeps the space that the guest allocated to the image.
 The guest checks the actual free space after it mounts the image.
 Restore and seal use the same limit, with the work allowance and any source copy deducted.
 The guest refuses a saved journal above 1 GiB before inference.
-At 1 GiB, a normal Send needs 1,165 MiB of scratch. A fork needs 2,253 MiB for both copies.
+At 1 GiB, a normal Send needs 1,224 MiB of scratch. A fork needs 2,312 MiB for both copies.
 The guest applies one free-space floor and one workspace count across all members.
 If other workspaces hold the space, the host can wait and the guest can retire idle workspaces.
 If the request cannot fit after those workspaces release space, the guest reports `storage_full`.

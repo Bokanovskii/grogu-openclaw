@@ -489,7 +489,7 @@ class FramingTest(unittest.TestCase):
         opening = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID,
                           journalBytes=journal)
         disk = SimpleNamespace(free=protocol.SCRATCH_BYTES + 2 * reserved)
-        limit = journal + 40 * 1024**2
+        limit = journal + engine.NATIVE_JOURNAL_TURN_BYTES
         with (patch.object(engine, "guest_memory", return_value=(4 * 1024**3, 2 * 1024**3)),
               patch.object(engine, "memory_stalled", return_value=False),
               patch.object(engine.shutil, "disk_usage", return_value=disk),
@@ -499,8 +499,9 @@ class FramingTest(unittest.TestCase):
             policy = engine.MemoryAdmission(protocol.SCRATCH_BYTES)
             relay = relay_module.Relay(SimpleNamespace(available=True, native_network=True),
                                        memory_admission=policy)
-            self.assertEqual(relay.dispatch({**opening, "journalBytes": journal + 1})["error"],
-                             "storage-full")
+            oversize = relay.dispatch({**opening, "journalBytes": journal + 1})
+            self.assertEqual(oversize["error"], "storage-full")
+            self.assertEqual(oversize["workspaceOpenDiagnostic"], "admission:journal-limit")
             workspace.assert_not_called()
             relay.opening[TRANSFER_ID] = reserved
             disk.free -= 1

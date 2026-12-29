@@ -265,7 +265,7 @@ test("native journal rejects failed preparation and a later Send when scratch is
   const bootGeneration = randomUUID();
   const { scope } = invocation();
   const journalBytes = 1024 ** 3 + 1;
-  const scratchBytes = 1165 * 1024 ** 2;
+  const scratchBytes = 1225 * 1024 ** 2;
   const notes: Record<string, number> = {};
   const { broker, calls } = fixture(async (request) => {
     if (request.op === "readiness.native") {
@@ -279,7 +279,7 @@ test("native journal rejects failed preparation and a later Send when scratch is
       return {
         error: "storage-full",
         scratchBytes,
-        workspaceOpenDiagnostic: "admission:scratch-reserve",
+        workspaceOpenDiagnostic: "admission:journal-limit",
       };
     }
     return undefined;
@@ -311,12 +311,17 @@ test("native journal rejects failed preparation and a later Send when scratch is
     );
   await assert.rejects(send(true), (error) => error === prepareFailure);
   assert.ok(calls.every(({ op }) => op.startsWith("readiness")));
-  await assert.rejects(send(), { code: "storage_full", status: 507 });
+  await assert.rejects(send(), {
+    code: "storage_full",
+    status: 507,
+    message:
+      "This chat is too large to continue. You can still read its history. Start a new chat to continue.",
+  });
   assert.equal(calls.at(-1)?.op, "workspace.open");
   assert.deepEqual(notes, {
     journalBytes,
     journalScratchBytes: scratchBytes,
-    journalScratchRefused: 1,
+    journalLimitRefused: 1,
   });
 });
 

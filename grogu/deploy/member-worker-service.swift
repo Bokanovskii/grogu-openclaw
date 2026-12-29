@@ -1083,7 +1083,8 @@ struct ControlRequest {
       }
       if op == "workspace.open" && error == "storage-full" {
         keys.formUnion(["workspaceOpenDiagnostic", "scratchBytes"])
-        try require(result["workspaceOpenDiagnostic"] as? String == "admission:scratch-reserve",
+        try require(["admission:scratch-reserve", "admission:journal-limit"].contains(
+          result["workspaceOpenDiagnostic"] as? String ?? ""),
           "Invalid journal scratch refusal.")
         _ = try boundedInteger(result["scratchBytes"], maximum: 3 * maxNativeJournalBytes,
           minimum: workspaceLimit)

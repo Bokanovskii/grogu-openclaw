@@ -32,6 +32,7 @@ export const nativeAttachmentImageMimeTypes = [
 const maxAttachmentImagePixels = 50_000_000;
 const minimumRescuePhotoSide = 2_000;
 const photoQuality = 95;
+const rescuePhotoQuality = 85;
 // Bound both worker encodes and native codec fallbacks across concurrent Sends.
 const prepareImage = pLimit(2);
 const heifMimeTypes = ["image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence"];
@@ -124,79 +125,67 @@ export async function prepareProtectedAttachments(
   inputs: readonly File[],
   policy: ProtectedAttachmentPolicy,
   model: ProtectedModelAttachments,
+  signal?: AbortSignal,
 ): Promise<PreparedAttachment[]> {
   if (inputs.length > policy.maxAttachments) {
     rejected(`Send at most ${policy.maxAttachments} attachments together.`);
   }
+  // Use source sizes only to choose the first encode. Admission uses JPEG byte counts.
+  const quality =
+    inputs.reduce(
+      (bytes, input) => bytes + (heifMimeTypes.includes(input.type) ? input.size : 0),
+      0,
+    ) > nativeAttachmentImageBatchBytes
+      ? rescuePhotoQuality
+      : photoQuality;
   let total = 0;
   let images = 0;
-  const cancellation = new AbortController();
-  const pending = inputs
-    .map(async (input) => {
-      const { name, size, type } = input;
-      if (
-        !name.trim() ||
-        [...name].length > 128 ||
-        name.includes("/") ||
-        name.includes("\\") ||
-        /[\p{Cc}\p{Cf}]/u.test(name)
-      ) {
-        rejected("Use a safe filename of at most 128 characters.");
-      }
-      if (!size) {
-        rejected("The attachment is empty.");
-      }
-      if (size > policy.maxFileBytes) {
-        attachmentTooLarge(policy.maxFileBytes, "Each file");
-      }
-      total += size;
-      if (total > policy.maxTotalBytes) {
-        attachmentTooLarge(policy.maxTotalBytes);
-      }
-      const image = policy.imageMimeTypes.includes(type);
-      if (image) {
-        images++;
-        if (images > model.maxImages) {
-          throw new ProtectedError(
-            422,
-            "attachment_images_unavailable",
-            model.maxImages === 0
-              ? "This model does not accept images. Choose an image-capable model."
-              : `This model accepts at most ${model.maxImages} images together.`,
-          );
-        }
-        if (size > policy.maxImageBytes) {
-          attachmentTooLarge(policy.maxImageBytes, "Each image sent to the model");
-        }
-        return prepareImage(async () => {
-          cancellation.signal.throwIfAborted();
-          return prepareAttachment(chatId, input, true);
-        });
-      }
-      return prepareAttachment(chatId, input, false);
-    })
-    .map((promise) =>
-      promise.then(
-        (attachment) => ({ attachment }),
-        (error: unknown) => ({ error }),
-      ),
-    );
-
   const prepared: PreparedAttachment[] = [];
-  try {
-    for (const result of pending) {
-      const outcome = await result;
-      if ("error" in outcome) {
-        await fitModelImages(prepared);
-        throw outcome.error;
-      }
-      prepared.push(outcome.attachment);
+  // Submit only the next photo from this Send to the shared queue.
+  for (const input of inputs) {
+    signal?.throwIfAborted();
+    const { name, size, type } = input;
+    if (
+      !name.trim() ||
+      [...name].length > 128 ||
+      name.includes("/") ||
+      name.includes("\\") ||
+      /[\p{Cc}\p{Cf}]/u.test(name)
+    ) {
+      rejected("Use a safe filename of at most 128 characters.");
     }
-    await fitModelImages(prepared);
-    return prepared;
-  } finally {
-    cancellation.abort();
+    if (!size) {
+      rejected("The attachment is empty.");
+    }
+    if (size > policy.maxFileBytes) {
+      attachmentTooLarge(policy.maxFileBytes, "Each file");
+    }
+    total += size;
+    if (total > policy.maxTotalBytes) {
+      attachmentTooLarge(policy.maxTotalBytes);
+    }
+    const image = policy.imageMimeTypes.includes(type);
+    if (image) {
+      images++;
+      if (images > model.maxImages) {
+        throw new ProtectedError(
+          422,
+          "attachment_images_unavailable",
+          model.maxImages === 0
+            ? "This model does not accept images. Choose an image-capable model."
+            : `This model accepts at most ${model.maxImages} images together.`,
+        );
+      }
+      if (size > policy.maxImageBytes) {
+        attachmentTooLarge(policy.maxImageBytes, "Each image sent to the model");
+      }
+      prepared.push(await prepareImage(() => prepareAttachment(chatId, input, quality, signal)));
+    } else {
+      prepared.push(await prepareAttachment(chatId, input, undefined, signal));
+    }
   }
+  await fitModelImages(prepared, quality, signal);
+  return prepared;
 }
 
 function modelImageLimit(attachments: readonly PreparedAttachment[]) {
@@ -214,80 +203,131 @@ function modelImageLimit(attachments: readonly PreparedAttachment[]) {
   return undefined;
 }
 
-async function fitModelImages(attachments: PreparedAttachment[]) {
+async function fitModelImages(
+  attachments: PreparedAttachment[],
+  initialQuality: number,
+  signal?: AbortSignal,
+) {
   if (!modelImageLimit(attachments)) {
     return;
   }
-  const photos = attachments.flatMap((attachment) => {
-    const source = attachment.modelImage?.bytes;
-    if (!source || source === attachment.bytes) {
-      return [];
+  const corrected = attachments.filter(
+    (attachment) => attachment.modelImage && attachment.modelImage.bytes !== attachment.bytes,
+  );
+  const retry = async (attachment: PreparedAttachment, quality: number, side?: number) => {
+    const copy = await prepareImage(() =>
+      tryPhotoConversion("rescue", signal, async () => {
+        const orientation = (await photoProcessor.probe(attachment.bytes))?.orientation;
+        return encodeCorrectedPhoto(attachment.bytes, {
+          quality,
+          side,
+          orientation,
+          heif: heifMimeTypes.includes(attachment.metadata.mimeType),
+          signal,
+        });
+      }),
+    );
+    if (copy && copy.bytes.length < (attachment.modelImage?.bytes.length ?? Infinity)) {
+      attachment.modelImage = copy;
     }
-    const dimensions = readImageProbeFromHeader(source);
-    return dimensions
-      ? [
-          {
-            attachment,
-            source,
-            side: Math.max(dimensions.width, dimensions.height),
-            size: source.length,
-          },
-        ]
-      : [];
-  });
-  if (await restoreFittingFullSizeInputs(attachments, photos)) {
+  };
+  if (initialQuality > rescuePhotoQuality) {
+    for (const attachment of corrected) {
+      await retry(attachment, rescuePhotoQuality);
+    }
+  }
+  if (!modelImageLimit(attachments)) {
     return;
   }
-  for (const { attachment, source } of photos) {
-    attachment.modelImage = { mimeType: "image/jpeg", bytes: source };
+  const legacyCopies = new Map<PreparedAttachment, PreparedAttachment["modelImage"]>();
+  const legacyCopy = async (attachment: PreparedAttachment) => {
+    if (!legacyCopies.has(attachment)) {
+      const { bytes, metadata, modelImage } = attachment;
+      legacyCopies.set(
+        attachment,
+        !modelImage || modelImage.bytes === bytes
+          ? modelImage
+          : heifMimeTypes.includes(metadata.mimeType)
+            ? await prepareImage(() =>
+                tryPhotoConversion("legacy", signal, () =>
+                  legacyPhoto(bytes, metadata.mimeType, signal),
+                ),
+              )
+            : { mimeType: metadata.mimeType, bytes },
+      );
+    }
+    return legacyCopies.get(attachment);
+  };
+  // Never remove pixels unless the shipped path actually exceeds a byte cap.
+  let legacyTotal = 0;
+  let legacyOverBudget = false;
+  for (const attachment of attachments) {
+    const size = (await legacyCopy(attachment))?.bytes.length ?? 0;
+    legacyTotal += size;
+    if (size > nativeAttachmentImageBytes || legacyTotal > nativeAttachmentImageBatchBytes) {
+      legacyOverBudget = true;
+      break;
+    }
   }
-
-  const shrinkable = photos
-    .filter(({ side }) => side > minimumRescuePhotoSide)
-    .toSorted((a, b) => a.size - b.size);
+  if (!legacyOverBudget) {
+    for (const attachment of corrected) {
+      await retry(attachment, rescuePhotoQuality - 5);
+      if (!modelImageLimit(attachments)) {
+        return;
+      }
+    }
+  }
+  const shrinkable = (legacyOverBudget ? corrected : [])
+    .flatMap((attachment) => {
+      const source = attachment.modelImage?.bytes;
+      const dimensions = source && readImageProbeFromHeader(source);
+      const side = dimensions ? Math.max(dimensions.width, dimensions.height) : 0;
+      return source && side > minimumRescuePhotoSide ? [{ attachment, source, side }] : [];
+    })
+    .toSorted((a, b) => a.source.length - b.source.length);
   let remaining = attachments.reduce(
     (budget, { modelImage }) => budget - (modelImage?.bytes.length ?? 0),
     nativeAttachmentImageBatchBytes,
   );
-  remaining += shrinkable.reduce((total, { size }) => total + size, 0);
+  remaining += shrinkable.reduce((total, { source }) => total + source.length, 0);
   // Cap the largest copies first. JPEG bytes roughly follow pixel area; leave encoding headroom.
-  const reductions = shrinkable.flatMap((photo, index) => {
-    const cap = Math.min(nativeAttachmentImageBytes, remaining / (shrinkable.length - index));
-    if (photo.size <= cap) {
-      remaining -= photo.size;
-      return [];
+  const atFloor = new Set<PreparedAttachment>();
+  for (const [index, photo] of shrinkable.entries()) {
+    const cap = Math.max(
+      0,
+      Math.min(nativeAttachmentImageBytes, remaining / (shrinkable.length - index)),
+    );
+    remaining -= Math.min(photo.source.length, cap);
+    if (photo.source.length <= cap) {
+      continue;
     }
-    remaining -= cap;
     const side = Math.max(
       minimumRescuePhotoSide,
-      Math.floor(photo.side * Math.sqrt(Math.max(0, cap / photo.size) * 0.9)),
+      Math.floor(photo.side * Math.sqrt((cap / photo.source.length) * 0.9)),
     );
-    return [{ ...photo, side }];
-  });
-  const resize = (targets: typeof reductions, floor = false) =>
-    Promise.all(
-      targets.map(async ({ attachment, source, side }) => {
-        const copy = await prepareImage(() =>
-          encodeRescuePhoto(source, floor ? minimumRescuePhotoSide : side),
-        );
-        if (copy.data.length < (attachment.modelImage?.bytes.length ?? Infinity)) {
-          attachment.modelImage = { mimeType: copy.mimeType, bytes: copy.data };
-        }
-      }),
-    );
-  await resize(reductions);
-  if (modelImageLimit(attachments)) {
-    const atFloor = new Set(
-      reductions
-        .filter(({ side }) => side === minimumRescuePhotoSide)
-        .map(({ attachment }) => attachment),
-    );
-    await resize(
-      shrinkable.filter(({ attachment }) => !atFloor.has(attachment)),
-      true,
-    );
+    if (side === minimumRescuePhotoSide) {
+      atFloor.add(photo.attachment);
+    }
+    await retry(photo.attachment, rescuePhotoQuality, side);
   }
-  const limit = modelImageLimit(attachments);
+  for (const { attachment } of shrinkable) {
+    if (!modelImageLimit(attachments)) {
+      return;
+    }
+    if (!atFloor.has(attachment)) {
+      await retry(attachment, rescuePhotoQuality, minimumRescuePhotoSide);
+    }
+  }
+  let limit = modelImageLimit(attachments);
+  if (limit) {
+    for (const attachment of corrected) {
+      const legacy = await legacyCopy(attachment);
+      if (legacy && legacy.bytes.length < (attachment.modelImage?.bytes.length ?? Infinity)) {
+        attachment.modelImage = legacy;
+      }
+    }
+    limit = modelImageLimit(attachments);
+  }
   if (limit) {
     attachmentTooLarge(
       limit,
@@ -298,50 +338,37 @@ async function fitModelImages(attachments: PreparedAttachment[]) {
   }
 }
 
-async function restoreFittingFullSizeInputs(
-  attachments: readonly PreparedAttachment[],
-  photos: readonly { attachment: PreparedAttachment }[],
+async function tryPhotoConversion<T>(
+  stage: string,
+  signal: AbortSignal | undefined,
+  encode: () => Promise<T>,
 ) {
-  const derived = new Set(photos.map(({ attachment }) => attachment));
-  let total = attachments.reduce(
-    (size, attachment) =>
-      size + (derived.has(attachment) ? 0 : (attachment.modelImage?.bytes.length ?? 0)),
-    0,
-  );
-  for (let index = 0; index < photos.length; index += 2) {
-    const sizes = await Promise.all(
-      photos.slice(index, index + 2).map(async ({ attachment }) => {
-        const { bytes, metadata } = attachment;
-        if (heifMimeTypes.includes(metadata.mimeType)) {
-          const jpeg = await prepareImage(() => photoProcessor.encode(bytes, { format: "jpeg" }));
-          attachment.modelImage = { mimeType: jpeg.mimeType, bytes: jpeg.data };
-        } else {
-          attachment.modelImage = { mimeType: metadata.mimeType, bytes };
-        }
-        return attachment.modelImage.bytes.length;
-      }),
-    );
-    for (const size of sizes) {
-      total += size;
-      if (size > nativeAttachmentImageBytes || total > nativeAttachmentImageBatchBytes) {
-        return false;
-      }
+  signal?.throwIfAborted();
+  try {
+    return await encode();
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof Error && error.name === "AbortError") {
+      throw error;
     }
+    console.warn(
+      "[protected-photo-conversion]",
+      stage,
+      error instanceof Error ? error.name : "unknown",
+    );
+    return undefined;
   }
-  return !modelImageLimit(attachments);
 }
 
-class PhotoColorConversionError extends Error {}
-
-async function runPhotoSips(args: string[]) {
+async function runPhotoSips(args: string[], signal?: AbortSignal) {
   const result = await runCommandWithTimeout(["/usr/bin/sips", ...args], {
-    timeoutMs: 180_000,
+    timeoutMs: 30_000,
     maxOutputBytes: 4096,
+    signal,
   });
+  signal?.throwIfAborted();
   if (result.code !== 0) {
-    throw new PhotoColorConversionError(
-      `Photo color conversion failed (${result.termination}, exit ${result.code}).`,
-    );
+    throw new Error(`Photo color conversion failed (${result.termination}, exit ${result.code}).`);
   }
   return result.stdout;
 }
@@ -368,19 +395,45 @@ function stripPhotoMetadata(jpeg: Buffer): Buffer {
     }
     offset = end;
   }
-  throw new PhotoColorConversionError(
-    "Photo color conversion did not produce a valid JPEG header.",
-  );
+  throw new Error("Photo color conversion did not produce a valid JPEG header.");
 }
 
-async function prepareColorManagedPhoto(bytes: Buffer, orientation: number | null, heif: boolean) {
+async function encodeCorrectedPhoto(
+  bytes: Buffer,
+  {
+    quality,
+    side,
+    orientation,
+    heif,
+    checkProfile,
+    signal,
+  }: {
+    quality: number;
+    side?: number;
+    orientation?: number | null;
+    heif?: boolean;
+    checkProfile?: boolean;
+    signal?: AbortSignal;
+  },
+): Promise<PreparedAttachment["modelImage"]> {
+  if (process.platform !== "darwin") {
+    const copy = await photoProcessor.encode(bytes, {
+      format: "jpeg",
+      quality,
+      autoOrient: true,
+      metadata: "strip",
+      ...(side && { resize: { maxSide: side, enlarge: false } }),
+      signal,
+    });
+    return { mimeType: copy.mimeType, bytes: copy.data };
+  }
   return withTempWorkspace(
     { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "alcove-photo-" },
     async (workspace) => {
       const input = await workspace.write(heif ? "input.heic" : "input.jpg", bytes);
-      if (!heif) {
-        const profile = await runPhotoSips(["--getProperty", "profile", input]);
-        if (/^\s+profile: (?:sRGB IEC61966-2\.1|sRGB Profile)\s*$/mu.test(profile)) {
+      if (checkProfile && (orientation ?? 1) === 1) {
+        const profile = await runPhotoSips(["--getProperty", "profile", input], signal);
+        if (/^\s*profile:[^\r\n]*\bsRGB\b/imu.test(profile)) {
           return undefined;
         }
       }
@@ -393,75 +446,59 @@ async function prepareColorManagedPhoto(bytes: Buffer, orientation: number | nul
         7: ["--rotate", "90", "--flip", "horizontal"],
         8: ["--rotate", "270"],
       };
-      await runPhotoSips([
-        ...(transforms[orientation ?? 1] ?? []),
-        "--matchTo",
-        srgbProfile,
-        "-s",
-        "format",
-        "jpeg",
-        "-s",
-        "formatOptions",
-        String(photoQuality),
-        input,
-        "--out",
-        workspace.path("srgb.jpg"),
-      ]);
+      await runPhotoSips(
+        [
+          ...(transforms[orientation ?? 1] ?? []),
+          ...(side ? ["--resampleHeightWidthMax", String(side)] : []),
+          "--matchTo",
+          srgbProfile,
+          "-s",
+          "format",
+          "jpeg",
+          "-s",
+          "formatOptions",
+          String(quality),
+          input,
+          "--out",
+          workspace.path("srgb.jpg"),
+        ],
+        signal,
+      );
       const normalized = await workspace.store.readBytes("srgb.jpg", {
         maxBytes: maxAttachmentImagePixels * 4,
       });
-      return { mimeType: "image/jpeg", data: stripPhotoMetadata(normalized) };
+      return { mimeType: "image/jpeg", bytes: stripPhotoMetadata(normalized) };
     },
   );
 }
 
-async function encodeRescuePhoto(source: Buffer, side: number) {
-  if (process.platform === "darwin") {
-    try {
-      return await withTempWorkspace(
-        { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "alcove-photo-" },
-        async (workspace) => {
-          const input = await workspace.write("input.jpg", source);
-          await runPhotoSips([
-            "--resampleHeightWidthMax",
-            String(side),
-            "-s",
-            "formatOptions",
-            "85",
-            input,
-            "--out",
-            workspace.path("rescue.jpg"),
-          ]);
-          const jpeg = await workspace.store.readBytes("rescue.jpg", {
-            maxBytes: maxAttachmentImagePixels * 4,
-          });
-          return { mimeType: "image/jpeg", data: stripPhotoMetadata(jpeg) };
-        },
-      );
-    } catch (error) {
-      if (!(error instanceof PhotoColorConversionError)) {
-        throw error;
-      }
-      console.warn("[protected-photo-rescue]", error.message);
-    }
+async function legacyPhoto(bytes: Buffer, mimeType: string, signal?: AbortSignal) {
+  if (heifMimeTypes.includes(mimeType)) {
+    const jpeg = await photoProcessor.encode(bytes, { format: "jpeg", signal });
+    return { mimeType: jpeg.mimeType, bytes: jpeg.data };
   }
-  return photoProcessor.encode(source, {
+  // Check that the pixels decode without changing the model input.
+  await photoProcessor.encode(bytes, {
     format: "jpeg",
-    quality: 85,
-    resize: { maxSide: side, enlarge: false },
+    resize: { maxSide: 1, enlarge: false },
+    quality: 35,
+    signal,
   });
+  return { mimeType, bytes };
 }
 
 async function prepareAttachment(
   chatId: string,
   input: File,
-  image: boolean,
+  quality: number | undefined,
+  signal?: AbortSignal,
 ): Promise<PreparedAttachment> {
+  signal?.throwIfAborted();
   const { name, type } = input;
   const bytes = Buffer.from(await input.arrayBuffer());
   let modelImage: PreparedAttachment["modelImage"];
   let imageMimeType: string | undefined;
-  if (image) {
+  if (quality !== undefined) {
     const actualType = await detectMime({ buffer: bytes });
     const heif = heifMimeTypes.includes(type);
     if (!actualType || (actualType !== type && !(heif && heifMimeTypes.includes(actualType)))) {
@@ -475,41 +512,20 @@ async function prepareAttachment(
       }
       const orientation = metadata.orientation;
       const rotateJpeg = type === "image/jpeg" && orientation !== null && orientation > 1;
-      const colorManaged =
-        process.platform === "darwin" &&
-        (heif || (type === "image/jpeg" && bytes.includes(detectJpegProfile)));
-      let copy;
-      let legacyInput = false;
-      if (colorManaged) {
-        try {
-          copy = await prepareColorManagedPhoto(bytes, orientation, heif);
-        } catch (error) {
-          if (!(error instanceof PhotoColorConversionError)) {
-            throw error;
-          }
-          console.warn("[protected-photo-color]", error.message);
-          legacyInput = true;
-        }
-      }
-      if (!copy && (heif || (rotateJpeg && !legacyInput))) {
-        copy = await photoProcessor.encode(
-          bytes,
-          legacyInput
-            ? { format: "jpeg" }
-            : { format: "jpeg", quality: photoQuality, autoOrient: true, metadata: "strip" },
+      const checkProfile =
+        process.platform === "darwin" && type === "image/jpeg" && bytes.includes(detectJpegProfile);
+      if (heif || rotateJpeg || checkProfile) {
+        modelImage = await tryPhotoConversion("normalize", signal, () =>
+          encodeCorrectedPhoto(bytes, {
+            quality,
+            orientation,
+            heif,
+            checkProfile,
+            signal,
+          }),
         );
       }
-      if (copy) {
-        modelImage = { mimeType: copy.mimeType, bytes: copy.data };
-      } else {
-        // Check that the pixels decode without changing the model input.
-        await photoProcessor.encode(bytes, {
-          format: "jpeg",
-          resize: { maxSide: 1, enlarge: false },
-          quality: 35,
-        });
-        modelImage = { mimeType: type, bytes };
-      }
+      modelImage ??= await legacyPhoto(bytes, actualType, signal);
     } catch (error) {
       if (isRastermillError(error) && error.code === "RASTERMILL_UNDECODABLE") {
         rejected("The image content is truncated or cannot be decoded.");
@@ -527,7 +543,7 @@ async function prepareAttachment(
       name,
       mimeType,
       size: bytes.length,
-      kind: image ? "image" : "document",
+      kind: quality === undefined ? "document" : "image",
     },
   };
 }

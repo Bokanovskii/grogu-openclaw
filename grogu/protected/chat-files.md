@@ -223,20 +223,22 @@ formats and binary files are stored unchanged and downloaded as
 `application/octet-stream`.
 Images reach the provider as image parts. The server makes full-resolution JPEG
 copies for HEIC, HEIF, rotated JPEGs, and JPEGs that need macOS color conversion.
-Copies use quality 95, turn upright, and omit metadata. The macOS host converts
+Copies turn upright and omit metadata. The macOS host converts
 embedded color profiles to sRGB in the JPEG encode, then removes metadata
-without re-encoding. If color conversion fails, the server tries the previous
-full-size input.
+without re-encoding. If conversion fails, the server tries the previous
+decode path.
 PNG, WebP, GIF, and
 JPEGs that need neither rotation nor conversion pass through unchanged.
 
-If the converted JPEGs exceed the model image budget, the server first keeps
-the previous full-resolution inputs if those fit. Otherwise it estimates a
-smaller size for the largest eligible copies from their encoded byte counts.
-If that estimate still does not fit, it makes one final attempt at the size
-floor. It never resizes a pass-through
-upload or reduces a copy below a 2,000-pixel longest side. Concurrent Sends
-share two preparation slots. Files and refusals follow attachment order.
+Copies start at quality 95, or at the previous HEIF quality of 85 when the
+incoming HEIF bytes already exceed the model's batch budget. If quality 95
+does not fit, the server tries 85 at full size. It only reduces pixel dimensions
+if the previous decode path also exceeds a model image limit; otherwise it
+tries quality 80 at full size. It never resizes a pass-through upload or reduces
+a copy below a 2,000-pixel longest side. The previous input is a last resort
+before a refusal.
+Concurrent Sends share two preparation slots. Each Send queues one photo at
+a time. Server shutdown can cancel preparation, but a lost connection cannot.
 
 The SDK can still save both a resized model image and a full-resolution edit
 source. A full-size source preserved fine detail better in repeated edits even

@@ -7,7 +7,9 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { crc32 } from "node:zlib";
 import { encodePngRgba, readImageProbeFromHeader } from "rastermill";
+import { WorkerTaskError, WorkerTaskPool } from "../../src/infra/worker-task-pool.js";
 import { createImageProcessor } from "../../src/media/image-processor.js";
+import { nativeAttachmentImageBatchBytes } from "../member-runtime/attachment-image-limits.mjs";
 import {
   attachmentPath,
   createAttachmentBindings,
@@ -110,7 +112,7 @@ void test("a later admission error does not mask the first attachment refusal", 
 });
 
 void test(
-  "a batch of HEIC uploads keeps originals and admits SDK-sized JPEG copies",
+  "only an over-budget HEIC batch reduces the largest model copies",
   {
     skip: process.platform !== "darwin" && "Requires the host's HEIC encoder.",
   },
@@ -119,14 +121,25 @@ void test(
     try {
       const source = join(directory, "fixture.png");
       const output = join(directory, "fixture.heic");
-      await writeFile(source, Buffer.from(png, "base64"));
+      const width = 3600;
+      const height = 2500;
+      const pixels = Buffer.allocUnsafe(width * height * 4);
+      let noise = 42;
+      for (let offset = 0; offset < pixels.length; offset += 4) {
+        noise = (Math.imul(noise, 1664525) + 1013904223) | 0;
+        pixels[offset] = noise >>> 24;
+        pixels[offset + 1] = noise >>> 16;
+        pixels[offset + 2] = noise >>> 8;
+        pixels[offset + 3] = 255;
+      }
+      await writeFile(source, encodePngRgba(pixels, width, height, 0));
       await promisify(execFile)("/usr/bin/sips", [
-        "-z",
-        "16",
-        "2100",
         "-s",
         "format",
         "heic",
+        "-s",
+        "formatOptions",
+        "55",
         source,
         "--out",
         output,
@@ -136,13 +149,32 @@ void test(
         { length: 10 },
         (_, i) => new File([new Uint8Array(original)], `${i}.heic`, { type: "image/heic" }),
       );
+      const [one] = await prepare(uploads.slice(0, 1));
+      assert.ok(one?.modelImage);
+      assert.equal(readImageProbeFromHeader(one.modelImage.bytes)?.width, width);
+      assert.ok(one.modelImage.bytes.length * uploads.length > nativeAttachmentImageBatchBytes);
       const prepared = await prepare(uploads);
       assert.equal(prepared.length, uploads.length);
+      assert.ok(
+        prepared.reduce((total, file) => total + (file.modelImage?.bytes.length ?? 0), 0) <=
+          nativeAttachmentImageBatchBytes,
+      );
+      const fullResolutionBytes = one.modelImage.bytes.length;
+      assert.ok(
+        (await createImageProcessor().encode(original, { format: "jpeg" })).data.length *
+          uploads.length >
+          nativeAttachmentImageBatchBytes,
+        "The previous full-resolution conversion must refuse this batch.",
+      );
+      assert.ok(
+        prepared.some(({ modelImage }) => (modelImage?.bytes.length ?? 0) < fullResolutionBytes),
+      );
       for (const [index, file] of prepared.entries()) {
         assert.equal(file.metadata.name, uploads[index]?.name);
         assert.deepEqual(file.bytes, original);
         assert.equal(file.modelImage?.mimeType, "image/jpeg");
-        assert.equal(readImageProbeFromHeader(file.modelImage.bytes)?.width, 2_000);
+        const header = readImageProbeFromHeader(file.modelImage.bytes);
+        assert.ok(header && header.width >= 2_000 && header.width <= width);
       }
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -150,7 +182,7 @@ void test(
   },
 );
 
-void test("model copies shrink upright photos and preserve sharp alpha images without changing uploads", async () => {
+void test("model copies turn JPEGs upright at full size and leave other formats alone", async () => {
   const width = 3600;
   const height = 1000;
   const pixels = Buffer.alloc(width * height * 4);
@@ -161,7 +193,7 @@ void test("model copies shrink upright photos and preserve sharp alpha images wi
     pixels[offset + 2] = value ^ 85;
     pixels[offset + 3] = offset < pixels.length / 2 ? 255 : 64;
   }
-  const screenshot = encodePngRgba(pixels, width, height, 0);
+  const screenshot = encodePngRgba(pixels, width, height, 4);
   const jpeg = await createImageProcessor().encode(screenshot, { format: "jpeg", quality: 100 });
   const exif = Buffer.from(
     "ffe100944578696600004d4d002a00000008000201120003000000010006000088250004000000010000002600000000000400010002000000024e00000000020005000000030000005c000300020000000257000000000400050000000300000074000000000000002a00000001000000030000000100000009000000010000007b0000000100000004000000010000000800000001",
@@ -180,12 +212,12 @@ void test("model copies shrink upright photos and preserve sharp alpha images wi
     "R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQQEAA7",
     "base64",
   );
-  const originals = [photo, screenshot, gif, Buffer.from(png, "base64"), orientedPng];
+  const originals = [photo, screenshot, gif, jpeg.data, orientedPng];
   const files = await prepare(
     originals.map(
       (bytes, index) =>
         new File([new Uint8Array(bytes)], `synthetic-${index}`, {
-          type: ["image/jpeg", "image/png", "image/gif", "image/png", "image/png"][index],
+          type: ["image/jpeg", "image/png", "image/gif", "image/jpeg", "image/png"][index],
         }),
     ),
   );
@@ -195,8 +227,8 @@ void test("model copies shrink upright photos and preserve sharp alpha images wi
   assert.ok(portraitHeader && portraitHeader.width < portraitHeader.height);
   assert.equal(portraitHeader.orientation, null);
   assert.equal(portrait.bytes.includes("Exif\0\0"), false);
-  assert.equal(portraitHeader.height, 2_000);
-  assert.ok(portrait.bytes.length < photo.length);
+  assert.equal(portraitHeader.height, width);
+  assert.equal(portraitHeader.width, height);
   const screenHeader = readImageProbeFromHeader(screen.bytes);
   assert.equal(screen.mimeType, "image/png");
   assert.equal(
@@ -204,8 +236,9 @@ void test("model copies shrink upright photos and preserve sharp alpha images wi
     true,
   );
   assert.ok(
-    screenHeader && screenHeader.width === 2_000 && screenHeader.width > screenHeader.height,
+    screenHeader && screenHeader.width === width && screenHeader.width > screenHeader.height,
   );
+  assert.deepEqual(screen.bytes, screenshot);
   assert.deepEqual(animation.bytes, gif);
   assert.deepEqual(tiny.bytes, originals[3]);
   assert.deepEqual(oriented.bytes, orientedPng);
@@ -213,6 +246,60 @@ void test("model copies shrink upright photos and preserve sharp alpha images wi
     assert.deepEqual(file.bytes, originals[index]);
   }
 });
+
+void test(
+  "tagged JPEG copies normalize color without reducing the pixel dimensions",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "alcove-color-"));
+    try {
+      const width = 96;
+      const height = 64;
+      const channel = Buffer.from([220, 68, 90, 255]);
+      const fixture = encodePngRgba(Buffer.alloc(width * height * 4).fill(channel), width, height);
+      const jpeg = await createImageProcessor().encode(fixture, { format: "jpeg" });
+      const input = join(directory, "source.jpg");
+      await writeFile(input, jpeg.data);
+      const tagged = await Promise.all(
+        ["Display P3", "sRGB Profile"].map(async (profile, index) => {
+          const name = `profile-${index}.jpg`;
+          const output = join(directory, name);
+          await promisify(execFile)("/usr/bin/sips", [
+            "--embedProfile",
+            `/System/Library/ColorSync/Profiles/${profile}.icc`,
+            input,
+            "--out",
+            output,
+          ]);
+          return [name, await readFile(output)] as const;
+        }),
+      );
+      const inputs = tagged.map(
+        ([name, bytes]) => new File([new Uint8Array(bytes)], name, { type: "image/jpeg" }),
+      );
+      const [p3, srgb] = await prepare(inputs);
+      assert.ok(p3?.modelImage && srgb?.modelImage);
+      assert.equal(p3.modelImage.bytes.includes("ICC_PROFILE\0"), false);
+      const dimensions = readImageProbeFromHeader(p3.modelImage.bytes);
+      assert.deepEqual([dimensions?.width, dimensions?.height], [width, height]);
+      assert.deepEqual(p3.bytes, tagged[0]?.[1]);
+      assert.deepEqual(srgb.modelImage.bytes, tagged[1]?.[1]);
+
+      t.mock.method(
+        WorkerTaskPool.prototype,
+        "run",
+        async () => {
+          throw new WorkerTaskError("worker task queue is full", "overloaded");
+        },
+        { times: 1 },
+      );
+      const [fallback] = await prepare(inputs.slice(0, 1));
+      assert.deepEqual(fallback?.modelImage?.bytes, tagged[0]?.[1]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
 
 void test("arbitrary file types preserve their bytes and are never passed to the text reader", async () => {
   for (const input of [

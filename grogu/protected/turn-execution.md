@@ -133,7 +133,7 @@ model images, SDK attachment entries, accepted references, and projected
 images. It classifies the first rejected entry without retaining filenames,
 hashes, MIME values, or file contents.
 The SDK can name a re-encoded image using the digest of the bytes it received
-(which can be a resized model copy), rather than the digest of the saved derivative.
+(which can be a prepared JPEG copy), rather than the digest of the saved derivative.
 The first checkpoint checks that source digest against the admitted input.
 Downloads separately verify the saved derivative's bytes against the digest
 from the sealed journal, plus its size and detected type.

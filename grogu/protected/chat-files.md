@@ -221,19 +221,25 @@ files under the protected state directory's dedicated `member-files` root,
 separate from encrypted journals and attachment metadata. Unsupported text
 formats and binary files are stored unchanged and downloaded as
 `application/octet-stream`.
-Images reach the provider as image parts. The server makes model copies with
-a longest side of at most 2,000 pixels, without enlarging images. This fits the
-pinned SDK's limit so it does not need to store both a resized input and a
-full-size edit source. JPEG copies use quality 80, apply orientation, and drop
-metadata. PNG and WebP copies use PNG to keep sharp edges and transparency.
-The server keeps GIFs, PNG or WebP with EXIF or animation, and non-HEIF inputs
-that would not shrink, unchanged. HEIC and HEIF become JPEG before the
-combined image limit is checked. Concurrent Sends share a two-image
-preparation limit, and files and refusals still follow attachment order.
-An unchanged oversized input can still carry a full-size SDK edit source.
-Downloads and `/work/uploads` keep the original bytes.
-Editing by attachment ID uses the model copy. To edit the original instead,
-the native image tool can select its mounted file path.
+Images reach the provider as image parts. The server makes full-resolution JPEG
+copies for HEIC, HEIF, rotated JPEGs, and JPEGs that need macOS color conversion.
+Copies use quality 95, turn upright, and omit metadata. The macOS host converts
+embedded color profiles to sRGB before dropping them. If color conversion fails
+or its image worker is overloaded, the server tries the previous full-size input.
+PNG, WebP, GIF, and
+JPEGs that need neither rotation nor conversion pass through unchanged.
+
+If the converted JPEGs exceed the model image budget, the server first keeps
+the previous full-resolution inputs if those fit. Otherwise it steps down the
+largest eligible copies until the batch fits. It never resizes a pass-through
+upload or reduces a copy below a 2,000-pixel longest side. Concurrent Sends
+share two preparation slots. Files and refusals follow attachment order.
+
+The SDK can still save both a resized model image and a full-resolution edit
+source. A full-size source preserved fine detail better in repeated edits even
+when both outputs had the same dimensions. Downloads and `/work/uploads` keep
+the original bytes. To edit the original in the upload's chat, the native
+image tool can select its mounted path.
 Interactive native chats
 always declare `attachment_read`; it accepts only server-bound document
 references from this chat, including its inherited side-chat context. It

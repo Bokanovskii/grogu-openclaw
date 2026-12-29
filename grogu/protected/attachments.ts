@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 import type {
   ProtectedAttachment,
   ProtectedAttachmentPolicy,
@@ -6,10 +7,13 @@ import type {
 } from "@openclaw/gateway-protocol/protected";
 import { detectMime, extensionForMime } from "@openclaw/media-core/mime";
 import pLimit from "p-limit";
-import { isRastermillError } from "rastermill";
+import { isRastermillError, readImageProbeFromHeader } from "rastermill";
 import type { AuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
+import { resolvePreferredOpenClawTmpDir } from "../../src/infra/tmp-openclaw-dir.js";
+import { WorkerTaskError } from "../../src/infra/worker-task-pool.js";
 import { createImageProcessorWithPixelLimits } from "../../src/media/image-processor.js";
 import { formatMediaSize } from "../../src/media/store.shared.js";
+import { runCommandWithTimeout } from "../../src/process/exec.js";
 import {
   nativeAttachmentImageBatchBytes,
   nativeAttachmentImageBytes,
@@ -27,37 +31,18 @@ export const nativeAttachmentImageMimeTypes = [
   "image/gif",
 ];
 const maxAttachmentImagePixels = 50_000_000;
-// The pinned SDK keeps larger images as edit sources alongside its 2,000 px derivative.
-const maxModelImageSide = 2_000;
+const rescuePhotoSides = [4_000, 3_000, 2_500, 2_000];
+const photoQuality = 95;
 // Bound both worker encodes and native codec fallbacks across concurrent Sends.
 const prepareImage = pLimit(2);
 const heifMimeTypes = ["image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence"];
 
-function requiresOriginalImage(type: string, bytes: Buffer): boolean {
-  if (type === "image/gif") {
-    return true;
-  }
-  // Rastermill does not apply PNG/WebP EXIF orientation or preserve animation.
-  if (type === "image/webp") {
-    const exifOrAnimation = 0x08 | 0x02;
-    return bytes.toString("ascii", 12, 16) === "VP8X" && ((bytes[20] ?? 0) & exifOrAnimation) !== 0;
-  }
-  if (type === "image/png") {
-    for (let offset = 8; offset + 12 <= bytes.length;) {
-      const chunk = bytes.readUInt32BE(offset + 4);
-      if (chunk === 0x65584966 || chunk === 0x6163544c) {
-        // eXIf or acTL
-        return true;
-      }
-      if (chunk === 0x49454e44) {
-        // IEND
-        break;
-      }
-      offset += 12 + bytes.readUInt32BE(offset);
-    }
-  }
-  return false;
-}
+const photoProcessor = createImageProcessorWithPixelLimits({
+  inputPixels: maxAttachmentImagePixels,
+  outputPixels: maxAttachmentImagePixels,
+});
+const detectJpegProfile = Buffer.from("ICC_PROFILE\0");
+const srgbProfile = "/System/Library/ColorSync/Profiles/sRGB Profile.icc";
 
 export type PreparedAttachment = {
   metadata: ProtectedAttachment;
@@ -198,31 +183,180 @@ export async function prepareProtectedAttachments(
       ),
     );
 
-  let modelImageBytes = 0;
   const prepared: PreparedAttachment[] = [];
   try {
     for (const result of pending) {
-      // A later image can finish first, but failures and cumulative limits follow input order.
       const outcome = await result;
       if ("error" in outcome) {
+        await fitModelImages(prepared);
         throw outcome.error;
-      }
-      const { modelImage } = outcome.attachment;
-      if (modelImage) {
-        if (modelImage.bytes.length > nativeAttachmentImageBytes) {
-          attachmentTooLarge(nativeAttachmentImageBytes, "Each image sent to the model");
-        }
-        modelImageBytes += modelImage.bytes.length;
-        if (modelImageBytes > nativeAttachmentImageBatchBytes) {
-          attachmentTooLarge(nativeAttachmentImageBatchBytes, "Images sent to the model together");
-        }
       }
       prepared.push(outcome.attachment);
     }
+    await fitModelImages(prepared);
     return prepared;
   } finally {
     cancellation.abort();
   }
+}
+
+function modelImageLimit(attachments: readonly PreparedAttachment[]) {
+  let total = 0;
+  for (const { modelImage } of attachments) {
+    const size = modelImage?.bytes.length ?? 0;
+    if (size > nativeAttachmentImageBytes) {
+      return nativeAttachmentImageBytes;
+    }
+    total += size;
+    if (total > nativeAttachmentImageBatchBytes) {
+      return nativeAttachmentImageBatchBytes;
+    }
+  }
+  return undefined;
+}
+
+async function fitModelImages(attachments: PreparedAttachment[]) {
+  let limit = modelImageLimit(attachments);
+  if (!limit) {
+    return;
+  }
+  const photos = attachments.flatMap((attachment) => {
+    const source = attachment.modelImage?.bytes;
+    if (!source || source === attachment.bytes) {
+      return [];
+    }
+    const dimensions = readImageProbeFromHeader(source);
+    return dimensions
+      ? [
+          {
+            attachment,
+            source,
+            side: Math.max(dimensions.width, dimensions.height),
+            size: source.length,
+          },
+        ]
+      : [];
+  });
+  if (photos.length) {
+    const previous = await Promise.all(
+      photos.map(async ({ attachment }) => {
+        const { bytes, metadata } = attachment;
+        if (!heifMimeTypes.includes(metadata.mimeType)) {
+          return { mimeType: metadata.mimeType, bytes };
+        }
+        const jpeg = await prepareImage(() => photoProcessor.encode(bytes, { format: "jpeg" }));
+        return { mimeType: jpeg.mimeType, bytes: jpeg.data };
+      }),
+    );
+    const priorByAttachment = new Map(
+      photos.map(({ attachment }, index) => [attachment, previous[index]]),
+    );
+    const prior = attachments.map((attachment) => ({
+      ...attachment,
+      modelImage: priorByAttachment.get(attachment) ?? attachment.modelImage,
+    }));
+    // A larger quality-95 copy must not force a previously accepted edit down in resolution.
+    if (!modelImageLimit(prior)) {
+      for (const [index, attachment] of attachments.entries()) {
+        attachment.modelImage = prior[index]?.modelImage;
+      }
+      return;
+    }
+  }
+  while (limit) {
+    const overImageLimit = attachments.some(
+      ({ modelImage }) => (modelImage?.bytes.length ?? 0) > nativeAttachmentImageBytes,
+    );
+    const photo = photos
+      .filter(
+        ({ side, size }) => side > 2_000 && (!overImageLimit || size > nativeAttachmentImageBytes),
+      )
+      .reduce<(typeof photos)[number] | undefined>(
+        (largest, current) => (!largest || current.size > largest.size ? current : largest),
+        undefined,
+      );
+    const side = photo && rescuePhotoSides.find((value) => value < photo.side);
+    if (!photo || !side) {
+      attachmentTooLarge(
+        limit,
+        limit === nativeAttachmentImageBytes
+          ? "Each image sent to the model"
+          : "Images sent to the model together",
+      );
+    }
+    const copy = await prepareImage(() =>
+      photoProcessor.encode(photo.source, {
+        format: "jpeg",
+        quality: side === 2_000 ? 85 : photoQuality,
+        resize: { maxSide: side, enlarge: false },
+      }),
+    );
+    photo.side = side;
+    if (copy.data.length < photo.size) {
+      photo.size = copy.data.length;
+      photo.attachment.modelImage = { mimeType: copy.mimeType, bytes: copy.data };
+      limit = modelImageLimit(attachments);
+    }
+  }
+}
+
+class PhotoColorConversionError extends Error {}
+
+async function runPhotoSips(args: string[]) {
+  const result = await runCommandWithTimeout(["/usr/bin/sips", ...args], {
+    timeoutMs: 180_000,
+    maxOutputBytes: 4096,
+  });
+  if (result.code !== 0) {
+    throw new PhotoColorConversionError(
+      `Photo color conversion failed (${result.termination}, exit ${result.code}).`,
+    );
+  }
+  return result.stdout;
+}
+
+async function prepareColorManagedPhoto(bytes: Buffer, orientation: number | null, heif: boolean) {
+  return withTempWorkspace(
+    { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "alcove-photo-" },
+    async (workspace) => {
+      const input = await workspace.write(heif ? "input.heic" : "input.jpg", bytes);
+      if (!heif) {
+        const profile = await runPhotoSips(["--getProperty", "profile", input]);
+        if (/^\s+profile: (?:sRGB IEC61966-2\.1|sRGB Profile)\s*$/mu.test(profile)) {
+          return undefined;
+        }
+      }
+      const transforms: Record<number, string[]> = {
+        2: ["--flip", "horizontal"],
+        3: ["--rotate", "180"],
+        4: ["--flip", "vertical"],
+        5: ["--rotate", "270", "--flip", "horizontal"],
+        6: ["--rotate", "90"],
+        7: ["--rotate", "90", "--flip", "horizontal"],
+        8: ["--rotate", "270"],
+      };
+      await runPhotoSips([
+        ...(transforms[orientation ?? 1] ?? []),
+        "--matchTo",
+        srgbProfile,
+        "-s",
+        "format",
+        "png",
+        input,
+        "--out",
+        workspace.path("srgb.png"),
+      ]);
+      const normalized = await workspace.store.readBytes("srgb.png", {
+        maxBytes: maxAttachmentImagePixels * 8 + 1024 * 1024,
+      });
+      return photoProcessor.encode(normalized, {
+        format: "jpeg",
+        quality: photoQuality,
+        autoOrient: false,
+        metadata: "strip",
+      });
+    },
+  );
 }
 
 async function prepareAttachment(
@@ -242,32 +376,48 @@ async function prepareAttachment(
     }
     imageMimeType = actualType;
     try {
-      const processor = createImageProcessorWithPixelLimits({
-        inputPixels: maxAttachmentImagePixels,
-        outputPixels: maxModelImageSide ** 2,
-      });
-      const metadata = await processor.probe(bytes);
+      const metadata = await photoProcessor.probe(bytes);
       if (!metadata || metadata.width * metadata.height > maxAttachmentImagePixels) {
         rejected("The image is invalid or has too many pixels.");
       }
-      const resize =
-        heif ||
-        (Math.max(metadata.width, metadata.height) > maxModelImageSide &&
-          !requiresOriginalImage(type, bytes));
-      if (resize) {
-        const copy = await processor.encode(bytes, {
-          ...(heif || type === "image/jpeg" ? { format: "jpeg", quality: 80 } : { format: "png" }),
-          resize: { maxSide: maxModelImageSide, enlarge: false },
-          autoOrient: true,
-          metadata: "strip",
-        });
-        modelImage =
-          heif || copy.data.length < bytes.length
-            ? { mimeType: copy.mimeType, bytes: copy.data }
-            : { mimeType: type, bytes };
+      const orientation = metadata.orientation;
+      const rotateJpeg = type === "image/jpeg" && orientation !== null && orientation > 1;
+      const colorManaged =
+        process.platform === "darwin" &&
+        (heif || (type === "image/jpeg" && bytes.includes(detectJpegProfile)));
+      let copy;
+      let legacyInput = false;
+      if (colorManaged) {
+        try {
+          copy = await prepareColorManagedPhoto(bytes, orientation, heif);
+        } catch (error) {
+          if (
+            !(error instanceof PhotoColorConversionError) &&
+            !(error instanceof WorkerTaskError && error.code === "overloaded")
+          ) {
+            throw error;
+          }
+          // A lossless intermediate can exhaust the worker's byte budget even when the upload fits.
+          console.warn(
+            "[protected-photo-color]",
+            error instanceof WorkerTaskError ? error.code : error.message,
+          );
+          legacyInput = true;
+        }
+      }
+      if (!copy && (heif || (rotateJpeg && !legacyInput))) {
+        copy = await photoProcessor.encode(
+          bytes,
+          legacyInput
+            ? { format: "jpeg" }
+            : { format: "jpeg", quality: photoQuality, autoOrient: true, metadata: "strip" },
+        );
+      }
+      if (copy) {
+        modelImage = { mimeType: copy.mimeType, bytes: copy.data };
       } else {
         // Check that the pixels decode without changing the model input.
-        await processor.encode(bytes, {
+        await photoProcessor.encode(bytes, {
           format: "jpeg",
           resize: { maxSide: 1, enlarge: false },
           quality: 35,

@@ -48,6 +48,8 @@ export function getTurnToolEvidenceRunId(action: string): string | undefined {
 const storageAlertActions = {
   "host-storage-alert-20": { thresholdGiB: 20 },
   "host-storage-alert-30": { thresholdGiB: 30 },
+  "host-storage-alert-20-quarantined": { thresholdGiB: 20, quarantined: true },
+  "host-storage-alert-30-quarantined": { thresholdGiB: 30, quarantined: true },
   "worker-storage-alert-warning": { pressure: "warning" },
   "worker-storage-alert-critical": { pressure: "critical" },
 } as const;

@@ -22,34 +22,20 @@ The build refuses changes to shipped guest inputs. Host installer edits can ship
 without a paired release only if the parsed media pins and boot contract match.
 Native activation still verifies the installed guest pins.
 
-Before building any candidate media, run the host helper's
-`register-candidate-media RELEASE_ID FULL_COMMIT ...` command with the exact source commits
-whose media the release needs (sealed candidate, readiness witness). Renew
-before the six-hour expiration if still in flight. Add `"mediaRegistration": "RELEASE_ID"`
-to the backend `release.json` before you hash it. The controller clears that
-registration after settlement, but only if both its ID and candidate commit match.
-Install the storage helper that supports `settle-candidate-media` before preparing
-such a packet. If the build ends before staging, clear its registration as described
-in [retire proof and release media](../README.md#retire-proof-and-release-media).
-Then run the host cleanup step, and select the full source commit
-and exact archive digest. Stop if the cleanup step fails; it means free space
-is below the build floor after cleanup
-([release cleanup step](../README.md#release-cleanup-step)).
-
-```sh
-sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
-  release charlieward
-```
+Build in a managed release stage. The stage retires abandoned scratch for its
+account and refuses to start below the build floor. Keep the producer lease
+until the controller takes custody of the packet. Select the full source commit
+and exact archive digest.
 
 The controller asks the installed worker to expire its quarantine before
 checking space for `prepare` and `apply`. A settled quarantine can be retired
 early if a verified packet needs the space. If the build itself is below the
-37 GiB floor, run the installed worker owner before retrying the build:
+40 GiB floor, run the installed worker owner before retrying the build:
 
 ```sh
 sudo /usr/bin/python3 -B -I -S \
   /Library/PrivilegedHelperTools/ai.grogu.member-worker-install.py \
-  expire-quarantine 39728447488
+  expire-quarantine 42949672960
 ```
 
 An installer from before this change does not support `expire-quarantine`.
@@ -69,10 +55,12 @@ each input name and its SHA-256 digest.
 Run the reviewed `alcove-release.py` from a canonical checkout path.
 `prepare --preview` verifies the packet without changing the slots.
 `prepare` stages it in the same fixed slots as a paired release.
-The paired production run consumed 4.888 GiB at peak. The controller reserves
-5 GiB for publication inside the 16 GiB release budget, leaving up to 11 GiB for
-the packet. Build and new publication require at least 37 GiB free to preserve
-the 32 GiB host floor. A native recovery already in progress can finish below that floor.
+R35 drew 6.42 GiB from the first sample through settlement. The controller
+reserves 8 GiB for publication inside the 16 GiB release budget, leaving up
+to 8 GiB for the packet. Build and new publication require at least 40 GiB free
+to preserve the 32 GiB host floor. The reviewed build checks its stage after
+scratch cleanup, even if the installed helper predates the 40 GiB floor.
+A native recovery already in progress can finish below that floor.
 For a frontend release, the installed native wrapper must support the backend
 predecessor argument. Synchronize it through the reviewed entry upgrade
 before first use.
@@ -84,6 +72,10 @@ sudo -n /usr/bin/python3 -B -I -S "$CONTROLLER" apply "$CANDIDATE_COMMIT"
 ```
 
 `$CONTROLLER` is the absolute path to the reviewed `grogu/deploy/alcove-release.py`.
+While the old storage daemon remains installed, backend `apply` checks the
+worker owner and legacy retirement state before publishing. If it refuses,
+the predecessor keeps serving and the fixed slots are cleared. Leave the old
+daemon enabled to retire legacy disk archives after their seven-day grace period.
 An interrupted frontend publication does not enter backend maintenance.
 After a reboot, run controller `resume` to republish the retained archive.
 The installed backend must still match `previous`.

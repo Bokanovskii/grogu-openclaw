@@ -1,8 +1,8 @@
-"""Keep GroguBot host storage clean. Run the scheduled driver as root.
+"""Report GroguBot storage health and manage producer-owned scratch.
 
 Leases are the custody record. Scratch and run media are removed as soon as
-no process holds their lease. Legacy release media is kept for live and
-predecessor pins, a bounded candidate registration, and running proofs.
+no process holds their lease. Historical closeouts preserve live and
+predecessor pins and running proofs.
 """
 
 import ast
@@ -23,26 +23,22 @@ import sys
 import tempfile
 import time
 import uuid
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 
 GIB = 1024**3
 CLEANUP_FLOOR = 34 * GIB
 BUILD_FLOOR = 33_564_160 * 1024
-RELEASE_BUILD_FLOOR = 37 * GIB
+# The installed helper and the fixed-slot controller run from separate paths.
+RELEASE_BUILD_FLOOR = (32 + 8) * GIB
 WARNING_DELAY = 2 * 3600
 WARNING_RECOVERY = 36 * GIB
-PRUNE_RETRY = 3600
-LEGACY_GRACE = 3600
-CANDIDATE_MEDIA_TTL = 6 * 3600
 STATE = ".grogu-scratch-settled"
 LEASE = ".grogu-scratch-lease"
 MEDIA_LEASE = ".grogu-media-lease"
 MANAGED = ".grogu-release-scratch"
 QUALIFICATION_USER = "groguQualification"
-LEGACY_SDK_SCRATCH = "member-sdk-image-d5a6274b"
-LEGACY_WM_SCRATCH = "grogu-wm-096e4cf1"
 QUARANTINE = ".grogu-scratch-quarantine-"
 LEGACY_QUARANTINE = ".grogu-legacy-sdk-quarantine-"
 P0_KINDS = ("p0-builder", "p0-overlay", "p0-qualify")
@@ -51,17 +47,13 @@ HOST_DB = ROOT_STATE.parent
 TMP_ROOT = Path("/private/tmp")
 TMP_KEEPS = "tmp-keeps.json"
 TMP_RETIRING = "tmp-retiring"
-TMP_IDLE_AGE = 24 * 3600
 TELEMETRY = Path("/private/var/log/ai.grogu.host-storage.jsonl")
 TELEMETRY_LIMIT = 4 * 1024 * 1024
 DATA_VOLUME = Path("/System/Volumes/Data")
 SPOTLIGHT_INDEX = DATA_VOLUME / ".Spotlight-V100"
 LIVE_MEDIA = ("ai.grogu.member-worker", "ai.grogu.member-worker-payload")
-WORKER_QUARANTINE = re.compile(r"\.quarantined-disk-[0-9]{8}(?:T[0-9]{6}Z-[1-9][0-9]*)?")
 LEGACY_WORKER_DISK_BYTES = 8 * GIB
 WORKER_DISK_BYTES = 64 * GIB
-WORKER_QUARANTINE_GRACE_NS = 7 * 24 * 3600 * 10**9
-WORKER_DISK_RETIRING = ".grogu-worker-disk-retiring-"
 WORKER_ATTR_PREFIX = "com.grogu.member-worker."
 LEGACY_WORKER_PAYLOAD = re.compile(
     r"ai\.grogu\.member-worker-payload\.[a-z0-9-]+-(?:prior|reverse(?:[.-]used)?|displaced|recovery-saved|rollback)"
@@ -74,14 +66,6 @@ LEGACY_WORKER_FILES = {"worker", "member-worker-install.py", "kernel", "initrd"}
 LEGACY_WORKER_CUTOFF = datetime(2026, 12, 8, tzinfo=timezone.utc).timestamp()
 RUN_MEDIA = re.compile(r"ai\.grogu\.media-([0-9a-f]{40})-[A-Za-z0-9_]{8}")
 # Commit-keyed release media written before run media existed.
-RELEASE_MEDIA = re.compile(
-    r"ai\.grogu\.(?:matched-(?:release-)?|aiare-timeout-|aiare-browser-source-|member-worker-cap-)"
-    r"([0-9a-f]{8})(?:-(?:measurement|final|forward))?"
-)
-VARIANT_MEASUREMENT_MEDIA = re.compile(
-    r"ai\.grogu\.matched-([0-9a-f]{8})-clock-(?:diag|pause)-measurement"
-)
-LEGACY_MAINTENANCE_BUILD = re.compile(r"ai\.grogu\.legacy-once-([0-9a-f]{8})")
 COLD_PAIR = re.compile(r"grogu-cold-([0-9a-f]{40})")
 COLD_INPUTS = {"control.iso", "root.img", "seed.iso", "worker"}
 BOOT_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -91,7 +75,6 @@ PAIRED_LIVE_RECEIPT = re.compile(
     rf" HOST=(?P<host>[0-9a-f]{{40}}) GUEST=sha256:[0-9a-f]{{64}}"
     rf" WORKER_BOOT=(?P<boot>{BOOT_ID}) DISK=(?P<disk>{PAIRED_DISK})"
 )
-RETIRED_STATE = re.compile(r"images|helper-[0-9a-f]{8}\.py")
 PROTECTED = Path("/Users/groguProtected")
 RELEASE_ROLES = (
     ("live", PROTECTED / "service"),
@@ -99,17 +82,7 @@ RELEASE_ROLES = (
 )
 RELEASE_COMMIT = re.compile(r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
 MEDIA_PINS = "grogu/deploy/member-worker-media.py"
-CANDIDATE_REGISTRATION = "candidate-media.json"
-CANDIDATE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 RELEASE_LOCK = Path("/private/var/run/ai.grogu.protected.release")
-READER_HOME = HOST_DB / "ai.grogu.personal-reader"
-READER_LAUNCHER = Path("/Library/PrivilegedHelperTools/ai.grogu.personal-reader")
-READER_RELEASES = READER_LAUNCHER.with_name("ai.grogu.personal-reader-releases")
-READER_ROLLBACKS = {
-    "launcher-prior": "prior",
-    "companion-prior": READER_LAUNCHER.name,
-    "signer-v2": f"previous/{READER_LAUNCHER.name}",
-}
 CACHE_TOOLS = (
     ("node-v26.12.1/bin/node",
      "06eb3f5762c2b6890e99d03f931bf01d9b20fd341dec1a8c1ef5c1809e66102b"),
@@ -345,68 +318,6 @@ def release_commits():
     return commits
 
 
-def valid_release_commits(commits):
-    return all(isinstance(commit, str) and RELEASE_COMMIT.fullmatch(commit) for commit in commits)
-
-
-def register_candidate_media(operation, commits, *, settled_commit=None):
-    if not CANDIDATE_ID.fullmatch(operation) or not valid_release_commits(commits):
-        raise ValueError("Candidate registration requires a release ID and full lowercase source commits.")
-    ensure_root_state()
-    # Settlement only drops a matched claim. Serialize registry writes without
-    # creating a native lock directory that could survive an interrupted closeout.
-    native = release_lock(True) if settled_commit is None else nullcontext(True)
-    with lease(ROOT_STATE / "daemon.lock", os.O_RDWR | os.O_CREAT, wait=True), native as acquired:
-        if not acquired:
-            raise ValueError("Protected release lock is held; retry after the current operation.")
-        now = int(time.time())
-        if os.path.lexists(ROOT_STATE / CANDIDATE_REGISTRATION):
-            current, named, error = candidate_registration(now)
-            if error:
-                raise ValueError(f"Candidate registration must be inspected before replacing it: {error}")
-            if settled_commit is not None and (current != operation or settled_commit not in named):
-                return
-            if current is not None and current != operation:
-                raise ValueError(f"Candidate media is registered to {current}; let its release settle first.")
-        elif settled_commit is not None:
-            return
-        named = sorted(set(commits))
-        expires = now + CANDIDATE_MEDIA_TTL if named else now
-        save({"operation": operation, "commits": named, "expiresAt": expires}, CANDIDATE_REGISTRATION)
-    print(f"Registered {len(named)} candidate media commits for {operation} until {expires}.", flush=True)
-
-
-def candidate_registration(now):
-    """Keep only the release owner's current, time-bounded registration."""
-    try:
-        fd = os.open(ROOT_STATE / CANDIDATE_REGISTRATION,
-                     os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
-        return None, [], "missing: initialize with register-candidate-media after reviewing release references"
-    except OSError as error:
-        return None, [], f"unreadable: {error.strerror}"
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None, [], "not a regular file"
-        with os.fdopen(os.dup(fd), "rb") as handle:
-            registration = json.loads(handle.read(1 << 20))
-    except (OSError, ValueError) as error:
-        return None, [], f"malformed: {error}"
-    finally:
-        os.close(fd)
-    if (not isinstance(registration, dict)
-            or not isinstance(operation := registration.get("operation"), str)
-            or not CANDIDATE_ID.fullmatch(operation)
-            or type(expires := registration.get("expiresAt")) is not int
-            or not 0 < expires <= now + CANDIDATE_MEDIA_TTL
-            or not isinstance(commits := registration.get("commits"), list)
-            or not valid_release_commits(commits)):
-        return None, [], "malformed: expected a release ID, full commits, and a bounded expiration"
-    if expires <= now or not commits:
-        return None, [], None
-    return operation, sorted(set(commits)), None
-
-
 def media_held(path, *, directory=True):
     target = ["+D", str(path)] if directory else ["--", str(path)]
     probe = subprocess.run(["/usr/sbin/lsof", "-F", "p", *target],
@@ -421,127 +332,51 @@ def media_held(path, *, directory=True):
     raise ValueError("Could not establish whether a process holds the media open.")
 
 
-def verify_legacy_maintenance_build(directory, prefix):
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    try:
-        fd = os.open("grogu-release.json", flags, dir_fd=directory)
-    except FileNotFoundError as error:
-        raise ValueError("One-off maintenance build has no release manifest.") from error
-    with os.fdopen(fd, "rb") as source:
-        info = os.fstat(source.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or info.st_mode & 0o022):
-            raise ValueError("Untrusted one-off maintenance build manifest.")
-        manifest = json.loads(source.read(4096))
-    commit = manifest.get("sourceCommit") if isinstance(manifest, dict) else None
-    if (not isinstance(commit, str) or not RELEASE_COMMIT.fullmatch(commit)
-            or not commit.startswith(prefix) or manifest.get("kind") != "backend"):
-        raise ValueError("One-off maintenance build does not match its release manifest.")
-
-
-def retire_media(apply, retiring):
-    """Remove run media with an idle lease and release media outside the keep set."""
-    result = {"removed": [], "kept": [], "failures": [], "unmanaged": []}
-    commits = release_commits()
-    result["releases"] = commits
-    now = time.time()
-    _, held, keep_error = candidate_registration(now)
-    if keep_error:
-        result["failures"].append(entry(CANDIDATE_REGISTRATION, keep_error))
-    elif held:
-        commits["registered candidate"] = held
+def retire_run_media(retiring):
+    failures = []
     device = HOST_DB.stat().st_dev
     for path in sorted(HOST_DB.iterdir()):
         name = path.name
-        if not name.startswith("ai.grogu."):
-            continue
-        if name in LIVE_MEDIA:
-            result["kept"].append(entry(name, "live worker"))
-            continue
-        run = RUN_MEDIA.fullmatch(name)
-        maintenance = LEGACY_MAINTENANCE_BUILD.fullmatch(name)
-        release = (RELEASE_MEDIA.fullmatch(name) or VARIANT_MEASUREMENT_MEDIA.fullmatch(name)
-                   or maintenance)
-        if not run and not release:
-            result["unmanaged"].append(name)
+        if not RUN_MEDIA.fullmatch(name):
             continue
         try:
             original = path.lstat()
             if (not stat.S_ISDIR(original.st_mode) or original.st_uid != os.geteuid()
-                    or original.st_dev != device or (maintenance and original.st_mode & 0o022)):
+                    or original.st_dev != device):
                 raise ValueError("Media must be a root-owned directory on the host volume.")
-            if release:
-                roles = [role for role, named in commits.items()
-                         if any(commit.startswith(release[1]) for commit in named)]
-                if roles:
-                    result["kept"].append(entry(name, f"{'+'.join(roles)} release media"))
-                    continue
-                if keep_error:
-                    result["kept"].append(entry(name, "candidate registration unavailable"))
-                    continue
-                if now - original.st_mtime < LEGACY_GRACE:
-                    result["kept"].append(entry(name, "release media grace period"))
-                    continue
-                reason = "release media outside live, predecessor and registered candidate releases"
             fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 if not os.path.samestat(original, os.fstat(fd)):
                     continue
-                with free_lease(fd, MEDIA_LEASE) as leased:
-                    if run:
-                        reason = ("finished run media" if leased
-                                  else "abandoned run media: no lease")
-                    if maintenance:
-                        verify_legacy_maintenance_build(fd, maintenance[1])
-                        reason = "settled one-off maintenance build outside release pins"
-                    if media_held(path):
-                        result["kept"].append(entry(name, "open in a running process"))
-                        continue
-                    size = (remove_tree(path, original, retiring, legacy=maintenance is not None)
-                            if apply else tree_bytes(path, device))
-                result["removed"].append(entry(name, reason, size))
+                with free_lease(fd, MEDIA_LEASE):
+                    if not media_held(path):
+                        remove_tree(path, original, retiring)
             finally:
                 os.close(fd)
-        except BlockingIOError:
-            result["kept"].append(entry(name, "lease held by a running proof"))
-        except FileNotFoundError:
+        except (BlockingIOError, FileNotFoundError):
             continue
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            result["failures"].append(entry(name, str(error)))
-    return result
+            failures.append(entry(name, str(error)))
+    return failures
 
 
-def retire_state(apply, retiring):
-    """Remove leftovers in the helper's own state: interrupted removals and the retired image queue."""
-    result = {"removed": [], "failures": []}
+def resume_run_media_retirement(retiring):
+    failures = []
     device = ROOT_STATE.stat().st_dev
-    candidates = [(path, "interrupted removal")
-                  for path in (retiring.iterdir() if retiring.is_dir() else ())]
-    candidates += [(path, "retired image settlement queue and pins")
-                   for path in ROOT_STATE.iterdir() if RETIRED_STATE.fullmatch(path.name)]
-    for path, reason in candidates:
+    for path in retiring.iterdir():
         try:
             original = path.lstat()
-            if original.st_uid != os.geteuid() or original.st_dev != device:
-                raise ValueError("Unexpected owner or volume.")
-            if path.parent == retiring and path.name.startswith(WORKER_DISK_RETIRING):
-                size = resume_worker_disk_retirement(path, original, apply)
-            elif stat.S_ISDIR(original.st_mode):
-                if (path.name.startswith(LEGACY_QUARANTINE) and (path / "tree").exists()
-                        and media_held(path / "tree")):
-                    raise ValueError("Legacy scratch is still open in private quarantine.")
-                size = remove_tree(path, original, retiring) if apply else tree_bytes(path, device)
-            else:
-                size = original.st_blocks * 512
-                if apply:
-                    path.unlink()
-            result["removed"].append(entry(f"ai.grogu.host-storage/{path.relative_to(ROOT_STATE)}",
-                                           reason, size))
+            if (not path.name.startswith(QUARANTINE) or not stat.S_ISDIR(original.st_mode)
+                    or original.st_uid != os.geteuid() or original.st_dev != device):
+                raise ValueError("Unrecognized run-media retirement entry.")
+            if media_held(path):
+                raise ValueError("Interrupted run media is still open.")
+            remove_tree(path, original, retiring)
         except FileNotFoundError:
             continue
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            result["failures"].append(entry(path.name, str(error)))
-    return result
+            failures.append(entry(path.name, str(error)))
+    return failures
 
 
 def read_paired_history(source):
@@ -573,110 +408,6 @@ def current_paired_disk():
     if not stat.S_ISREG(disk.st_mode) or disk.st_nlink != 1 or not disk.st_ino or not disk.st_size:
         raise ValueError("The live member disk has no valid identity.")
     return disk
-
-
-def quarantined_disk_receipts(path):
-    command = ["/usr/bin/xattr"]
-    names = subprocess.check_output([*command, str(path)], timeout=5).decode("ascii").splitlines()
-    if WORKER_ATTR_PREFIX + "vm-owner" in names:
-        raise ValueError("quarantined disk still has a VM owner")
-    receipts = {}
-    for key in ("last-panic", "root-check-failed"):
-        name = WORKER_ATTR_PREFIX + key
-        if name in names:
-            data = bytes.fromhex(subprocess.check_output(
-                [*command, "-px", name, str(path)], timeout=5).decode("ascii"))
-            if key == "root-check-failed" and data == b"\x01":
-                receipts[key] = True
-            elif key == "last-panic" and re.fullmatch(
-                    rb"v1:[0-9a-fA-F-]{36}:[1-9][0-9]{0,18}:[a-z0-9-]{1,32}", data):
-                receipts[key] = data.decode("ascii")
-            else:
-                raise ValueError("invalid quarantined disk receipt")
-    return receipts
-
-
-def resume_worker_disk_retirement(path, original, apply):
-    tree = path / "tree"
-    disk = tree / "disk.img"
-    with ExitStack() as held:
-        if (not stat.S_ISDIR(original.st_mode) or stat.S_IMODE(original.st_mode) != 0o700
-                or set(os.listdir(path)) - {"tree"}):
-            raise ValueError("Invalid worker disk retirement queue entry.")
-        if os.path.lexists(tree):
-            if not stat.S_ISDIR(tree.lstat().st_mode) or set(os.listdir(tree)) - {"disk.img"}:
-                raise ValueError("Unexpected content in worker disk retirement queue.")
-            if os.path.lexists(disk):
-                stream = held.enter_context(paired_file(disk, modes=(0o400,)))
-                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                info = os.fstat(stream.fileno())
-                if (os.path.samestat(info, current_paired_disk())
-                        or not os.path.samestat(info, disk.lstat()) or media_held(tree)):
-                    raise ValueError("Worker disk retirement is still in use.")
-        size = tree_bytes(path, original.st_dev)
-        if apply:
-            if not shutil.rmtree.avoids_symlink_attacks:
-                raise RuntimeError("This Python does not support symlink-safe directory removal.")
-            shutil.rmtree(path)
-            sync_directory(path.parent)
-        return size
-
-
-def retire_quarantined_disks(apply, retiring, record):
-    """Call under cleanup admission, which excludes installer and release writers."""
-    worker = HOST_DB / LIVE_MEDIA[0]
-    paths = sorted(path for path in worker.glob(".quarantined-disk*")
-                   if WORKER_QUARANTINE.fullmatch(path.name))
-    if not paths:
-        return
-    try:
-        live = current_paired_disk()
-    except (OSError, ValueError) as error:
-        record["failures"].append(entry(str(worker), f"cannot identify live disk: {error}"))
-        return
-    cutoff = time.time_ns() - WORKER_QUARANTINE_GRACE_NS
-    for path in paths:
-        try:
-            original = path.lstat()
-            if (not stat.S_ISDIR(original.st_mode) or original.st_uid != os.geteuid()
-                    or stat.S_IMODE(original.st_mode) != 0o700 or original.st_dev != live.st_dev):
-                raise ValueError("not a private worker quarantine directory")
-            disk = path / "disk.img"
-            with paired_file(disk, modes=(0o400,)) as stream:
-                info = os.fstat(stream.fileno())
-                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                if (set(os.listdir(path)) != {"disk.img"} or info.st_dev != live.st_dev
-                        or info.st_ino == live.st_ino
-                        or info.st_size not in (LEGACY_WORKER_DISK_BYTES, WORKER_DISK_BYTES)
-                        or ("T" in path.name and path.name.rsplit("-", 1)[-1] != str(info.st_ino))):
-                    raise ValueError("quarantine is not a settled replacement disk")
-                # The installer changes the image owner and mode when quarantine settles.
-                # Archiving renames its parent directory, not the image inode.
-                if info.st_ctime_ns > cutoff:
-                    record["kept"].append(entry(str(path), "worker disk quarantine grace period"))
-                    continue
-                if media_held(path):
-                    record["kept"].append(entry(str(path), "open in a running process"))
-                    continue
-                receipts = quarantined_disk_receipts(disk)
-                removal = {**entry(str(path), "settled worker disk", info.st_blocks * 512),
-                           "inode": info.st_ino, "logicalSize": info.st_size}
-                if apply:
-                    save({**removal, "diskChangedAtNs": info.st_ctime_ns, **receipts},
-                         f"worker-disk-{info.st_ino}-{info.st_ctime_ns}.json")
-                    current = disk.lstat()
-                    if (not os.path.samestat(original, path.lstat())
-                            or not os.path.samestat(info, current)
-                            or current.st_ctime_ns != info.st_ctime_ns
-                            or media_held(path)):
-                        raise ValueError("quarantine custody changed during retirement")
-                    remove_tree(path, original, retiring, legacy=True, hold_prefix=WORKER_DISK_RETIRING)
-                    sync_directory(worker)
-                record["removed"].append(removal)
-        except BlockingIOError:
-            record["kept"].append(entry(str(path), "disk lease held by a running process"))
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            record["failures"].append(entry(str(path), str(error)))
 
 
 def paired_disk_witness(disk):
@@ -791,23 +522,17 @@ def verify_historical_ingress(transaction, inputs, receipt, disk, live_disk, tra
             raise ValueError(f"Historical previous input does not match its pin: {path.name}.")
 
 
-def retire_paired_previous_inputs(apply, retiring, record, history=None):
+def retire_paired_previous_inputs(apply, retiring, record, history):
     """Run inside release and worker custody, after protected entry is ready."""
     transactions = {match[1]: path for path in sorted(HOST_DB.iterdir())
                     if (match := COLD_PAIR.fullmatch(path.name))}
     if not transactions:
         return
     try:
-        installed = {release[0] for role, directory in RELEASE_ROLES
-                     if (release := release_manifest(role, directory)) is not None}
+        installed = {commit for commits in release_commits().values() for commit in commits}
         disk = current_paired_disk()
         expected_disk = paired_disk_witness(disk)
         device = HOST_DB.stat().st_dev
-        registered = ()
-        if history is not None:
-            _, registered, error = candidate_registration(time.time())
-            if error:
-                raise ValueError(f"Historical closeout cannot verify candidate custody: {error}")
     except (OSError, ValueError) as error:
         record["failures"].append(entry("paired previous inputs", str(error)))
         return
@@ -822,12 +547,11 @@ def retire_paired_previous_inputs(apply, retiring, record, history=None):
                 if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
                         or stat.S_IMODE(info.st_mode) != 0o700 or info.st_dev != device):
                     raise ValueError(f"Untrusted paired release directory: {path.name}.")
-            if history is not None and (commit in installed or commit in registered):
-                record["kept"].append(entry(label, "installed, immediate predecessor, or registered release"))
+            if commit in installed:
+                record["kept"].append(entry(label, "referenced by an installed release"))
                 continue
-            receipt = history.get(commit) if history is not None else None
-            known = receipt is not None if history is not None else commit in installed
-            if not known or os.path.lexists(transaction / "next-input"):
+            receipt = history.get(commit)
+            if receipt is None or os.path.lexists(transaction / "next-input"):
                 record["kept"].append(entry(label, "paired release settlement is not established"))
                 continue
             original_disk = read_paired_disk_witness(transaction / "disk", disk)
@@ -847,8 +571,7 @@ def retire_paired_previous_inputs(apply, retiring, record, history=None):
             if media_held(transaction):
                 record["kept"].append(entry(label, "open in a running process"))
                 continue
-            if receipt is not None:
-                verify_historical_ingress(transaction, inputs, receipt, original_disk, disk, transactions, history)
+            verify_historical_ingress(transaction, inputs, receipt, original_disk, disk, transactions, history)
             size = (remove_tree(previous, original, retiring, legacy=True)
                     if apply else tree_bytes(previous, device))
             record["removed"].append(entry(label, "settled paired previous input", size))
@@ -880,9 +603,6 @@ def read_legacy_worker_aliases(source):
 def retire_legacy_worker_aliases(apply, record, aliases):
     try:
         record["releases"] = release_commits()
-        _, registered, error = candidate_registration(time.time())
-        if error or registered:
-            raise ValueError(error or "A candidate release is registered.")
         disk = current_paired_disk()
     except (OSError, ValueError) as error:
         record["failures"].append(entry("legacy worker aliases", str(error)))
@@ -942,133 +662,6 @@ def retire_legacy_worker_aliases(apply, record, aliases):
             break
 
 
-def reader_launcher_pins(launcher):
-    """Read the exact immutable runtime paths embedded by the signed launcher build."""
-    fd = os.open(launcher, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or info.st_mode & 0o022 or not 0 < info.st_size <= 4 * 1024**2
-                or launcher.resolve(strict=True) != launcher):
-            raise ValueError(f"Untrusted reader launcher: {launcher.name}")
-        data = stream.read(info.st_size)
-    prefix = re.escape(os.fsencode(READER_RELEASES))
-    pins = set(re.findall(rb"(?:\A|(?<=\x00))" + prefix + rb"/([0-9a-f]{40})/(node|source)(?=\x00)",
-                          data))
-    if len(pins) != 2 or {role for _, role in pins} != {b"node", b"source"}:
-        raise ValueError(f"Cannot establish exact reader release pins: {launcher.name}")
-    for commit, role in pins:
-        path = READER_RELEASES / os.fsdecode(commit) / os.fsdecode(role)
-        if path.resolve(strict=True) != path:
-            raise ValueError(f"Reader launcher pins an indirect path: {path.name}")
-    return {os.fsdecode(commit) for commit, _ in pins}
-
-
-def newest_reader_rollback():
-    candidates = []
-    for directory in READER_HOME.iterdir():
-        match = re.fullmatch(r"(launcher-prior|companion-prior|signer-v2)-[0-9a-f]{8}", directory.name)
-        if not match:
-            continue
-        info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
-            raise ValueError(f"Untrusted reader rollback directory: {directory.name}")
-        candidates.append((info.st_mtime_ns, directory / READER_ROLLBACKS[match[1]]))
-    return max(candidates)[1] if candidates else None
-
-
-def retire_reader_releases(apply, retiring, record):
-    """Retain the installed reader and its newest rollback on the same host volume."""
-    try:
-        root = READER_RELEASES.lstat()
-    except FileNotFoundError:
-        return
-    try:
-        device = retiring.parent.stat().st_dev
-        if (not stat.S_ISDIR(root.st_mode) or root.st_uid != os.geteuid()
-                or root.st_mode & 0o022 or root.st_dev != device
-                or READER_RELEASES.resolve(strict=True) != READER_RELEASES):
-            raise ValueError("Expected a root-owned reader release directory on the host volume.")
-        active = reader_launcher_pins(READER_LAUNCHER)
-        rollback = newest_reader_rollback()
-        previous = reader_launcher_pins(rollback) if rollback else set()
-    except (OSError, ValueError) as error:
-        record["failures"].append(entry(READER_RELEASES.name, f"reader releases not retired: {error}"))
-        return
-    for path in sorted(READER_RELEASES.iterdir()):
-        label = f"{READER_RELEASES.name}/{path.name}"
-        if not RELEASE_COMMIT.fullmatch(path.name):
-            record["unmanaged"].append(label)
-            continue
-        try:
-            original = path.lstat()
-            if (not stat.S_ISDIR(original.st_mode) or original.st_uid != os.geteuid()
-                    or original.st_mode & 0o022 or original.st_dev != device):
-                raise ValueError("Expected a root-owned reader release on the host volume.")
-            if path.name in active | previous:
-                owners = (["installed"] if path.name in active else []) + (
-                    ["newest rollback"] if path.name in previous else [])
-                record["kept"].append(entry(label, f"{' and '.join(owners)} reader launcher pins"))
-            elif time.time() - max(original.st_mtime, original.st_ctime) < LEGACY_GRACE:
-                record["kept"].append(entry(label, "reader release grace period"))
-            elif media_held(path):
-                record["kept"].append(entry(label, "open in a running process"))
-            else:
-                size = (remove_tree(path, original, retiring, legacy=True) if apply
-                        else tree_bytes(path, device))
-                record["removed"].append(entry(label, "reader release outside installed and rollback pins", size))
-        except FileNotFoundError:
-            continue
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            record["failures"].append(entry(label, str(error)))
-
-
-def retire_legacy_scratch(user, apply, retiring, record, name):
-    home = Path(user.pw_dir)
-    path = home / name
-    label = f"~/{name}"
-    kind = "window-manager proof" if name == LEGACY_WM_SCRATCH else "SDK scratch"
-    try:
-        original = path.lstat()
-        if (home.resolve(strict=True) != home or not stat.S_ISDIR(original.st_mode)
-                or original.st_uid != user.pw_uid or stat.S_IMODE(original.st_mode) != 0o700
-                or original.st_dev != home.stat().st_dev or original.st_dev != retiring.parent.stat().st_dev):
-            raise ValueError("Expected private legacy scratch on the host data volume.")
-        if name == LEGACY_WM_SCRATCH:
-            for marker in ("qualification.tar", "wm-proof.py"):
-                try:
-                    info = (path / marker).lstat()
-                except FileNotFoundError:
-                    info = None
-                if (info is None or not stat.S_ISREG(info.st_mode) or info.st_uid != user.pw_uid):
-                    record["kept"].append(entry(label, "does not match the retired window-manager proof"))
-                    return
-            if time.time() - original.st_mtime < LEGACY_GRACE:
-                record["kept"].append(entry(label, "legacy window-manager proof grace period"))
-                return
-        if media_held(path):
-            record["kept"].append(entry(label, f"legacy {kind} is open"))
-            return
-        size = (remove_tree(path, original, retiring, legacy=True) if apply
-                else tree_bytes(path, original.st_dev))
-        record["removed"].append(entry(label, f"retired legacy {kind}", size))
-    except FileNotFoundError:
-        return
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        record["failures"].append(entry(label, str(error)))
-
-
-def sweep_account(user, label, apply, record):
-    try:
-        scratch = json.loads(as_user(user, [sys.executable, "-I", "-S",
-                                            str(Path(__file__).resolve()), "sweep",
-                                            "apply" if apply else "preview"], timeout=900))
-        for key in ("removed", "kept", "failures"):
-            record[key] += [{**item, "path": f"{label}/{item['path']}"} for item in scratch[key]]
-    except (subprocess.SubprocessError, OSError, ValueError) as error:
-        record["failures"].append(entry(label, f"scratch sweep failed: {error}"))
-
-
 def valid_tmp_name(name):
     return (isinstance(name, str) and name.startswith("grogu-") and len(name) > len("grogu-")
             and "/" not in name and name.isprintable())
@@ -1109,7 +702,7 @@ def update_tmp_scratch(operator, action, names):
     print(f"Temporary scratch keep list now contains {len(updated)} names.", flush=True)
 
 
-def retire_tmp_scratch(user, apply, record, *, settled=None):
+def retire_tmp_scratch(user, apply, record, *, settled):
     label = str(TMP_ROOT)
     try:
         kept = tmp_keeps()
@@ -1129,9 +722,8 @@ def retire_tmp_scratch(user, apply, record, *, settled=None):
             except KeyError:
                 continue  # Paths with an unrecognized UID stay in place.
         device = ROOT_STATE.stat().st_dev
-        paths = sorted(path for path in TMP_ROOT.iterdir()
-                       if settled is None or path.name == settled)
-        if settled is not None and not paths:
+        paths = [path for path in TMP_ROOT.iterdir() if path.name == settled]
+        if not paths:
             target = TMP_ROOT / settled
             if os.path.lexists(target):
                 raise ValueError("The controller basename does not match the directory entry.")
@@ -1145,7 +737,7 @@ def retire_tmp_scratch(user, apply, record, *, settled=None):
     except (OSError, ValueError) as error:
         record["failures"].append(entry(label, str(error)))
         return
-    cutoff = time.time() if settled is not None else record["at"] - TMP_IDLE_AGE
+    cutoff = time.time()
     for path in paths:
         if not valid_tmp_name(path.name):
             continue
@@ -1172,9 +764,7 @@ def retire_tmp_scratch(user, apply, record, *, settled=None):
                             if apply else tree_bytes(path, device, idle_before=cutoff))
             finally:
                 os.close(fd)
-            reason = ("settled release controller" if settled is not None
-                      else "unkept scratch idle for at least 24 hours")
-            record["removed"].append(entry(label, reason, size))
+            record["removed"].append(entry(label, "settled release controller", size))
         except RecentScratch as error:
             record["kept"].append(entry(label, str(error)))
         except BlockingIOError:
@@ -1182,14 +772,16 @@ def retire_tmp_scratch(user, apply, record, *, settled=None):
         except FileNotFoundError:
             if os.path.lexists(path):
                 record["failures"].append(entry(label, "directory changed during inspection"))
-            elif settled is not None:
+            else:
                 record["kept"].append(entry(label, "controller is already absent"))
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             record["failures"].append(entry(label, str(error)))
 
 
 def cleanup(user, apply, *, history=None, worker_aliases=None, settled_controller=None):
-    """Run a normal sweep or only historical paired closeout. Return one telemetry record."""
+    """Run an explicitly named historical closeout. Return one telemetry record."""
+    if sum(scope is not None for scope in (history, worker_aliases, settled_controller)) != 1:
+        raise ValueError("Closeout requires one exact historical scope.")
     home = Path(user.pw_dir)
     record = {"at": int(time.time()), "apply": apply, "freeBefore": shutil.disk_usage(home).free,
               "removed": [], "kept": [], "failures": [], "unmanaged": []}
@@ -1204,40 +796,9 @@ def cleanup(user, apply, *, history=None, worker_aliases=None, settled_controlle
             retire_paired_previous_inputs(apply, retiring, record, history)
         elif worker_aliases is not None:
             retire_legacy_worker_aliases(apply, record, worker_aliases)
-        elif settled_controller is not None:
+        else:
             record["releases"] = release_commits()
             retire_tmp_scratch(user, apply, record, settled=settled_controller)
-        else:
-            sweep_account(user, f"~/{MANAGED}", apply, record)
-            qualification_label = f"~{QUALIFICATION_USER}/{MANAGED}"
-            try:
-                qualification = operator_account(QUALIFICATION_USER)
-            except KeyError:
-                pass  # The qualification account is optional on hosts that do not run proofs.
-            except (OSError, ValueError) as error:
-                record["failures"].append(entry(qualification_label, str(error)))
-            else:
-                if qualification.pw_dir != user.pw_dir:
-                    sweep_account(qualification, qualification_label, apply, record)
-            retiring = ROOT_STATE / "retiring"
-            if apply:
-                retiring.mkdir(mode=0o700, exist_ok=True)
-            try:
-                state = retire_state(apply, retiring)
-                record["removed"] += state["removed"]
-                record["failures"] += state["failures"]
-                media = retire_media(apply, retiring)
-                record["releases"] = media.pop("releases")
-                for key in media:
-                    record[key] += media[key]
-            except (OSError, ValueError) as error:
-                record["failures"].append(entry("release media", f"not retired: {error}"))
-            retire_tmp_scratch(user, apply, record)
-            retire_quarantined_disks(apply, retiring, record)
-            retire_paired_previous_inputs(apply, retiring, record)
-            retire_reader_releases(apply, retiring, record)
-            for name in (LEGACY_SDK_SCRATCH, LEGACY_WM_SCRATCH):
-                retire_legacy_scratch(user, apply, retiring, record, name)
     record["logicalBytes"] = sum(item.get("bytes", 0) for item in record["removed"])
     record["freeAfter"] = shutil.disk_usage(home).free
     # APFS clones share blocks, so removed sizes can far exceed the space actually returned.
@@ -1277,7 +838,8 @@ def cleanup_admission(apply):
             yield "worker restart is inhibited"
             return
         if any(os.path.lexists(worker / name) for name in
-               (".cold-paired-host", ".paired-host", ".payload-media-next", ".guest-media-start")):
+               (".cold-paired-host", ".paired-host", ".disk-recovery",
+                ".payload-media-next", ".guest-media-start")):
             yield "worker recovery is unsettled"
             return
         try:
@@ -1407,19 +969,9 @@ def cached_tools(home):
 
 def protected_release_pending():
     releases = PROTECTED / "releases"
-    return any(os.path.lexists(releases / name)
+    return os.path.lexists(HOST_DB / "ai.grogu.release/receipt.json") or any(os.path.lexists(releases / name)
                for name in ("generation.json", "candidate", "candidate.tar", "preflight-home",
                             "displaced", "forward-displaced", "failed-candidate.tar"))
-
-
-def protected_activation():
-    try:
-        manifest = (PROTECTED / "service/grogu-release.json").lstat()
-    except FileNotFoundError:
-        return None
-    if not stat.S_ISREG(manifest.st_mode):
-        raise ValueError("Invalid installed release manifest.")
-    return [manifest.st_dev, manifest.st_ino, manifest.st_mtime_ns]
 
 
 def protected_entry_ready():
@@ -1430,56 +982,6 @@ def protected_entry_ready():
         return response.status == 200 and response.read(64) == b'{"status":"ready"}'
     finally:
         connection.close()
-
-
-def maintain_protected_store(receipt, day, daily):
-    activation = protected_activation()
-    if not daily and (activation is None or activation == receipt.get("protectedActivation")):
-        return
-    with release_lock(True) as acquired:
-        if not acquired:
-            print("Protected pnpm prune deferred: protected release lock exists.", flush=True)
-            return
-        if protected_release_pending():
-            print("Protected pnpm prune deferred: protected release is unsettled.", flush=True)
-            return
-        activation = protected_activation()
-        changed = activation is not None and activation != receipt.get("protectedActivation")
-        if changed and not protected_entry_ready():
-            print("Protected pnpm prune deferred: protected entry is not ready.", flush=True)
-            return
-        if not daily and not changed:
-            return
-        prune_protected_store()
-        next_receipt = {**receipt, "protectedPruned": day}
-        if changed:
-            next_receipt["protectedActivation"] = activation
-        save(next_receipt)
-        receipt.update(next_receipt)
-
-
-def prune_protected_store():
-    service = pwd.getpwnam("groguProtected")
-    if (Path(service.pw_dir) != PROTECTED or PROTECTED.resolve(strict=True) != PROTECTED
-            or service.pw_uid == 0 or PROTECTED.stat().st_uid != service.pw_uid):
-        raise ValueError("Invalid protected account home.")
-    tools = PROTECTED / "runtime"
-    store = PROTECTED / "Library/pnpm/store"
-    if store.resolve() != store or (store.exists()
-                                    and (not store.is_dir() or store.stat().st_uid != service.pw_uid)):
-        raise ValueError("Invalid protected pnpm store.")
-    if not store.exists():
-        return
-    command = [str(tools / "node/bin/node"), str(tools / "pnpm/lib/node_modules/pnpm/bin/pnpm.mjs"),
-               "--store-dir", str(store), "store"]
-    target = Path(os.fsdecode(as_user(service, [*command, "path"], timeout=20).strip()))
-    if (target.parent != store or not re.fullmatch(r"v[0-9]+", target.name)
-            or target.resolve() != target or not target.is_dir()
-            or target.stat().st_uid != service.pw_uid):
-        raise ValueError("Invalid protected pnpm versioned store.")
-    if any(entry.is_symlink() for entry in target.iterdir()):
-        raise ValueError("Protected pnpm store has an aliased entry.")
-    as_user(service, [*command, "prune"], timeout=550)
 
 
 def operator_account(operator):
@@ -1498,91 +1000,6 @@ def ensure_root_state():
     info = ROOT_STATE.stat()
     if info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
         raise ValueError("Cleanup state must be root-owned and private.")
-
-
-def driver(operator, mode):
-    user = operator_account(operator)
-    if mode == "preview":
-        as_user(user, [sys.executable, "-I", "-S", str(Path(__file__).resolve()), "cache-check"],
-                timeout=60)
-        print("GroguBot cache tool hashes match.", flush=True)
-        print(json.dumps(cleanup(user, False), indent=2, sort_keys=True), flush=True)
-        return
-    ensure_root_state()
-    script = str(Path(__file__).resolve())
-    with lease(ROOT_STATE / "daemon.lock", os.O_RDWR | os.O_CREAT, wait=mode == "release"):
-        state = ROOT_STATE / "state.json"
-        receipt = json.loads(state.read_text()) if state.exists() else {}
-        receipt = {"sent": receipt.get("sent", []), **{
-            key: receipt[key] for key in ("workerSent", "warningSince", "pruned", "prunedAt",
-                                          "protectedPruned", "protectedActivation",
-                                          "workerPanicReceipt", "workerStorageReceipts")
-            if key in receipt}}
-        early_failures = []
-        if mode == "apply":
-            record_host_alerts(receipt, shutil.disk_usage(Path(user.pw_dir)).free,
-                               early_failures, critical_only=True)
-        if mode == "apply":
-            record = cleanup(user, False)
-            # A preview never authorizes removal. Scan again under native custody.
-            if record["removed"]:
-                record = cleanup(user, True)
-            else:
-                record["apply"] = True
-                # Preserve maintenance admission without taking the release lock on an empty scan.
-                if "deferred" not in record:
-                    with cleanup_admission(True) as reason:
-                        if reason:
-                            record["deferred"] = reason
-        else:
-            record = cleanup(user, True)
-        record["mode"] = mode
-        record["failures"][:0] = early_failures
-        now = record["at"]
-        local = time.localtime(now)
-        day = time.strftime("%Y-%m-%d", local)
-        free = record["freeAfter"]
-        if "deferred" not in record and (
-                (local.tm_hour, local.tm_min) >= (3, 15) and receipt.get("pruned") != day
-                or free < CLEANUP_FLOOR and now - receipt.get("prunedAt", 0) >= PRUNE_RETRY):
-            try:
-                as_user(user, [sys.executable, "-I", "-S", script, "prune"], timeout=1800)
-                receipt["pruned"] = day
-                receipt["prunedAt"] = now
-                save(receipt)
-            except (subprocess.SubprocessError, OSError) as error:
-                record["failures"].append(entry("operator package caches", f"prune failed: {error}"))
-        if "deferred" not in record:
-            try:
-                maintain_protected_store(receipt, day, receipt.get("pruned") == day
-                                         and receipt.get("protectedPruned") != day)
-            except (subprocess.SubprocessError, OSError, ValueError, KeyError,
-                    http.client.HTTPException) as error:
-                record["failures"].append(entry("protected pnpm store", f"prune failed: {error}"))
-        record["freeAfter"] = shutil.disk_usage(Path(user.pw_dir)).free
-        record["freedBytes"] = record["freeAfter"] - record["freeBefore"]
-        if mode != "release" or "deferred" not in record:
-            record_host_alerts(receipt, record["freeAfter"], record["failures"])
-            if mode == "apply":
-                try:
-                    collect_worker_faults(receipt)
-                except (subprocess.SubprocessError, OSError, ValueError, KeyError):
-                    print("Worker fault telemetry handoff failed.", file=sys.stderr, flush=True)
-            try:
-                if not worker_alerts(receipt):
-                    record["failures"].append(entry("worker storage alert", "push dispatch failed"))
-            except (subprocess.SubprocessError, OSError, ValueError, KeyError) as error:
-                record["failures"].append(entry("worker storage alert", f"check failed: {error}"))
-        # A repair release may need to proceed without reclamation. The build floor still applies.
-        if mode == "release" and record.get("deferred") == "protected release lock is held":
-            record["failures"].append(entry("release cleanup", record["deferred"]))
-        if mode == "release" and record["freeAfter"] < RELEASE_BUILD_FLOOR:
-            record["failures"].append(entry("release build floor", (
-                f"free space {record['freeAfter'] // 1024:,} KiB is below "
-                f"{RELEASE_BUILD_FLOOR // 1024:,} KiB after cleanup")))
-        publish(record)
-        if record["failures"]:
-            raise SystemExit(1)
 
 
 def closeout_paired(operator, history):
@@ -1645,19 +1062,38 @@ def closeout_legacy_worker(operator, aliases, *, apply):
             raise SystemExit(1)
 
 
-def record_host_alerts(receipt, free, failures, *, critical_only=False):
-    try:
-        if not host_alerts(receipt, free, critical_only=critical_only):
-            failures.append(entry("host storage alert", "push dispatch failed"))
-    except OSError as error:
-        failures.append(entry("host storage alert", f"state not saved: {error}"))
+def sample_host_space(operator):
+    user = operator_account(operator)
+    ensure_root_state()
+    with lease(ROOT_STATE / "host-health.lock", os.O_RDWR | os.O_CREAT):
+        state = ROOT_STATE / "state.json"
+        receipt = json.loads(state.read_text()) if state.exists() else {}
+        receipt.setdefault("sent", [])
+        free = shutil.disk_usage(Path(user.pw_dir)).free
+        quarantined = os.path.lexists(HOST_DB / LIVE_MEDIA[0] / ".quarantined-disk" / "disk.img")
+        try:
+            failed = not host_alerts(receipt, free, quarantined=quarantined)
+        except OSError as error:
+            print(f"Host storage alert state was not saved: {error}", file=sys.stderr, flush=True)
+            failed = True
+        try:
+            collect_worker_faults(receipt)
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError) as error:
+            print(f"Worker fault telemetry handoff failed: {error}", file=sys.stderr, flush=True)
+            failed = True
+        try:
+            if not worker_alerts(receipt):
+                failed = True
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError) as error:
+            print(f"Worker disk pressure check failed: {error}", file=sys.stderr, flush=True)
+            failed = True
+        if failed:
+            raise SystemExit(1)
 
 
-def host_alerts(receipt, free, *, critical_only=False):
+def host_alerts(receipt, free, *, quarantined=False):
     sent = set(receipt["sent"])
     due = [20] if free < 20 * GIB and 20 not in sent else []
-    if critical_only:
-        return not due or alert(receipt, sent, due)
     now = int(time.time())
     legacy = "warningSince" not in receipt
     if legacy:
@@ -1680,7 +1116,7 @@ def host_alerts(receipt, free, *, critical_only=False):
     elif pending != since:
         save({**receipt, "warningSince": pending})
         receipt["warningSince"] = pending
-    return alert(receipt, sent, due)
+    return alert(receipt, sent, due, quarantined=quarantined)
 
 
 WORKER_STORAGE_FAULTS = (
@@ -1744,7 +1180,7 @@ def worker_alerts(receipt):
     return alert(receipt, sent, [] if sent else levels[sample], worker=True)
 
 
-def alert(receipt, sent, due, *, worker=False):
+def alert(receipt, sent, due, *, worker=False, quarantined=False):
     key = "workerSent" if worker else "sent"
     action = "worker-storage-alert" if worker else "host-storage-alert"
     ok = True
@@ -1759,7 +1195,8 @@ def alert(receipt, sent, due, *, worker=False):
         try:
             service = pwd.getpwnam("groguProtected")
             as_user(service, ["/Library/PrivilegedHelperTools/ai.grogu.protected-maintain",
-                              "run", action, str(threshold)], timeout=45)
+                              "run", action, str(threshold),
+                              *(["quarantined"] if quarantined and not worker else [])], timeout=45)
         except (subprocess.SubprocessError, OSError, KeyError) as error:
             label = f"Worker disk {threshold}" if worker else f"Host storage {threshold} GiB"
             reason = ("timeout" if isinstance(error, subprocess.TimeoutExpired)
@@ -1776,6 +1213,14 @@ def alert(receipt, sent, due, *, worker=False):
 
 def cache_lease(home, *, shared=False):
     return lease(home / ".grogu-package-cache-lease", os.O_RDWR | os.O_CREAT, shared=shared)
+
+
+def prune_operator_caches(home):
+    with cache_lease(home):
+        node, npm, pnpm = cached_tools(home)
+        for command in ([pnpm, "store", "prune"], [pnpm, "cache", "prune"],
+                        [node, npm, "cache", "verify"]):
+            subprocess.run(command, check=True, timeout=550, stdout=subprocess.DEVNULL)
 
 
 def supervise(command, env, lock):
@@ -1797,9 +1242,8 @@ def require_floor(path, label, *, floor=BUILD_FLOOR):
     free = shutil.disk_usage(path).free
     if free < floor:
         print(f"{label} refused: free space {free // 1024:,} KiB is below the build floor "
-              f"{floor // 1024:,} KiB after cleanup. Run "
-              "`sudo /Library/PrivilegedHelperTools/ai.grogu.host-storage.py release OPERATOR` "
-              "and read /private/var/log/ai.grogu.host-storage.jsonl for what it kept.",
+              f"{floor // 1024:,} KiB after cleanup. Finish any open builds or proofs, "
+              "or free space owned by this operation before retrying.",
               file=sys.stderr, flush=True)
         return False
     return True
@@ -1814,7 +1258,7 @@ def run_stage(home, kind, command, *, revision=None):
     with managed_lease(root):
         for item in sweep_scratch(root, uid, True)["failures"]:
             print(f"Scratch not removed: {item['path']}: {item['reason']}", file=sys.stderr)
-        # Match the release controller's measured 5 GiB allowance above its 32 GiB floor.
+        # Match the release controller's 8 GiB allowance above its 32 GiB floor.
         if not require_floor(home, "Stage", floor=RELEASE_BUILD_FLOOR if kind == "release" else BUILD_FLOOR):
             return 75
         stage = Path(tempfile.mkdtemp(prefix=f"{prefix}-", dir=root))
@@ -1832,24 +1276,34 @@ def run_stage(home, kind, command, *, revision=None):
         if any(item["path"] == stage.name for item in removed["removed"]):
             print("Host scratch removed.", flush=True)
         else:
-            print("Host scratch settled; the host job removes it once no process holds its lease.",
+            print("Host scratch settled; the next stage for this account retries removal.",
                   file=sys.stderr, flush=True)
 
 
 def run_media(revision, command):
     if not re.fullmatch(r"[a-f0-9]{40}", revision):
         raise ValueError("Run media requires a full reviewed revision.")
-    if not require_floor(HOST_DB, "Media run"):
-        return 75
     ROOT_STATE.mkdir(mode=0o700, exist_ok=True)
     state = ROOT_STATE.lstat()
     if (not stat.S_ISDIR(state.st_mode) or state.st_uid != os.geteuid()
             or stat.S_IMODE(state.st_mode) != 0o700):
         raise ValueError("Invalid cleanup state directory.")
-    # Cleanup also holds daemon.lock. Publish the directory and its held lease
-    # together, then release the daemon lock before running the producer.
+    # Publish the directory and its held lease under the same lock as retirement.
+    retiring = ROOT_STATE / "run-media-retiring"
+    guard = ROOT_STATE / "daemon.lock"
     with ExitStack() as custody:
-        with lease(ROOT_STATE / "daemon.lock", os.O_RDWR | os.O_CREAT, wait=True):
+        with lease(guard, os.O_RDWR | os.O_CREAT, wait=True):
+            retiring.mkdir(mode=0o700, exist_ok=True)
+            with release_lock(True) as acquired, cleanup_admission(acquired) as reason:
+                reason = "protected release lock is held" if not acquired else reason
+                if reason:
+                    print(f"Abandoned run media retained: {reason}.", file=sys.stderr, flush=True)
+                else:
+                    for failure in resume_run_media_retirement(retiring) + retire_run_media(retiring):
+                        print(f"Run media not removed: {failure['path']}: {failure['reason']}",
+                              file=sys.stderr, flush=True)
+            if not require_floor(HOST_DB, "Media run"):
+                return 75
             media = Path(tempfile.mkdtemp(prefix=f"ai.grogu.media-{revision}-", dir=HOST_DB))
             lock = custody.enter_context(lease(media / MEDIA_LEASE,
                                                os.O_RDWR | os.O_CREAT | os.O_EXCL))
@@ -1858,28 +1312,28 @@ def run_media(revision, command):
             return supervise(command, {**os.environ, "GROGU_MEDIA": str(media)}, lock)
         finally:
             try:
-                # The cleanup job also drains this quarantine.
-                with lease(ROOT_STATE / "daemon.lock", os.O_RDWR, wait=True):
+                with lease(guard, os.O_RDWR, wait=True):
                     if media_held(media):
                         raise ValueError("a process still holds the media open")
-                    retiring = ROOT_STATE / "retiring"
-                    retiring.mkdir(mode=0o700, exist_ok=True)
                     remove_tree(media, media.lstat(), retiring)
                 print("Host media removed.", flush=True)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
-                print(f"Host media retained for the host job: {error}", file=sys.stderr, flush=True)
+                print(f"Host media retained until the next media run: {error}",
+                      file=sys.stderr, flush=True)
 
 
 def main(args):
     root = os.geteuid() == 0
-    if args == ["paired-disk-witness"]:
+    if len(args) == 2 and args[0] == "check-release-space":
+        if not require_floor(Path(args[1]), "Backend build", floor=RELEASE_BUILD_FLOOR):
+            raise SystemExit(75)
+    elif args == ["paired-disk-witness"]:
         try:
             print(paired_disk_witness(current_paired_disk()).decode("ascii"), end="")
         except (OSError, ValueError) as error:
             raise SystemExit(f"Cannot read the paired disk witness: {error}") from None
-    elif len(args) == 2 and args[0] in ("apply", "preview", "release") and root:
-        signal.signal(signal.SIGTERM, terminate)
-        driver(args[1], args[0])
+    elif len(args) == 2 and args[0] == "sample" and root:
+        sample_host_space(args[1])
     elif len(args) == 2 and args[0] == "setup" and root:
         operator_account(args[1])
         subprocess.run(["/usr/bin/mdutil", "-i", "off", str(DATA_VOLUME)], check=True, timeout=30)
@@ -1906,12 +1360,6 @@ def main(args):
         except (ValueError, RecursionError) as error:
             raise SystemExit(f"Legacy worker closeout refused: {error}") from None
         closeout_legacy_worker(args[1], aliases, apply=args[2] == "apply")
-    elif len(args) >= 2 and args[0] == "register-candidate-media" and root:
-        register_candidate_media(args[1], args[2:])
-    elif len(args) == 3 and args[0] == "settle-candidate-media" and root:
-        if not RELEASE_COMMIT.fullmatch(args[2]):
-            raise SystemExit("Media settlement requires the exact full candidate commit.")
-        register_candidate_media(args[1], [], settled_commit=args[2])
     elif (len(args) >= 3 and args[0] == "tmp-scratch" and root
           and (args[2] == "keep" or args[2] == "unkeep" and len(args) >= 4)):
         try:
@@ -1928,15 +1376,18 @@ def main(args):
         print(json.dumps(sweep(home, os.getuid(), args[1] == "apply")))
     elif args in (["prune"], ["cache-check"]) and not root:
         home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-        node, npm, pnpm = cached_tools(home)
         if args == ["cache-check"]:
-            return
-        with cache_lease(home):
-            for command in ([pnpm, "store", "prune"], [pnpm, "cache", "prune"],
-                            [node, npm, "cache", "verify"]):
-                subprocess.run(command, check=True, timeout=550, stdout=subprocess.DEVNULL)
+            tuple(cached_tools(home))
+        else:
+            prune_operator_caches(home)
     elif len(args) > 1 and args[0] == "cache-use" and not root:
         home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        if shutil.disk_usage(home).free < RELEASE_BUILD_FLOOR:
+            try:
+                prune_operator_caches(home)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                print(f"Operator cache prune deferred: {error}. The build floor still applies.",
+                      file=sys.stderr, flush=True)
         with cache_lease(home, shared=True) as lock:
             result = subprocess.call(args[1:], pass_fds=(lock,))
             raise SystemExit(result if result >= 0 else 128 - result)
@@ -1952,12 +1403,11 @@ def main(args):
                          revision=args[2] if release else None)
         raise SystemExit(code if code >= 0 else 128 - code)
     else:
-        raise SystemExit("Use setup|apply|preview|release|closeout-paired with the operator account as root, "
+        raise SystemExit("Use setup|sample|closeout-paired with the operator account as root, "
                          "closeout-legacy-worker OPERATOR preview|apply, "
                          "closeout-controller OPERATOR BASENAME, "
                          "tmp-scratch OPERATOR keep [BASENAME ...] | unkeep BASENAME ..., "
-                         "register-candidate-media RELEASE_ID [FULL_COMMIT ...], "
-                         "settle-candidate-media RELEASE_ID FULL_COMMIT, or paired-disk-witness.")
+                         "paired-disk-witness, or check-release-space STAGE.")
 
 
 def terminate(signum, _frame):

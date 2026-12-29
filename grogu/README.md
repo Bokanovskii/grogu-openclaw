@@ -180,26 +180,20 @@ states.
 
 ### GroguBot host scratch cleanup
 
-The host job runs every five minutes and at 03:15 local time. Each run removes finished scratch
-and leased run media without an age wait. Leases are the custody record:
-the job removes a directory only when no process holds its lease. Legacy
-release media has a one-hour grace period.
-
-The worker installer owns the current disk quarantine. The host job removes
-only historical quarantine archives after their seven-day grace period. It
-logs the archive name, inode, and size and saves any panic or root-check
-receipt. See [worker disk recovery](protected/member-worker-installation.md#recover-a-stopped-worker-disk).
+The host health job samples free space and reports worker disk faults and
+pressure every five minutes. It does not delete files or take the release lock.
+The [worker installer](protected/member-worker-installation.md#recover-a-stopped-worker-disk)
+owns quarantine. Build, media, and release helpers remove the files they create.
 
 The job sends a warning after two hours of readings below 30 GiB. A reading
 of 30 GiB or more resets that timer. After a warning, free space must reach
 36 GiB before the job can start another warning timer. This prevents repeat
 warnings when a test ends and free space returns to about 35 GiB.
 
-The scheduled job makes its first critical check before cleanup. It sends a
-critical push on the first reading below 20 GiB. Free space must reach
+The job sends a critical push on the first reading below 20 GiB. Free space must reach
 30 GiB before another critical push. The job does not retry an uncertain
 send. The job asks the running Alcove service to send the push through its
-private control socket. A failed push does not undo cleanup.
+private control socket.
 
 Run each build, measurement, or probe through the installed helper. Use
 `stage build`, `stage proof`, `stage soak`, or `stage release FULL_SOURCE_COMMIT`
@@ -208,30 +202,12 @@ followed by the command. For P0 worker scratch, use `stage p0-builder`,
 `~/.grogu-release-scratch` and exports it as `GROGU_STAGE`. The producer holds
 the stage lease for as long as it runs. When it exits on success, failure, or a
 signal, the helper settles the stage and removes it. If a child process still
-holds the lease, the five-minute job removes the stage after that process
-exits. Scheduled and release sweeps cover the operator and `groguQualification`
-scratch roots under their respective accounts, including abandoned stages.
-The host sweep defers deletions during a release, worker recovery, or when
-Alcove is not ready. It also waits until the native installer has retained the
-verified vendor root for the current worker pin. That single pristine image
-contains no member data and is not proof media or a worker-disk backup.
-Do not create scratch elsewhere. The job also retires the old
-`~/member-sdk-image-d5a6274b` SDK scratch and the verified
-`~/grogu-wm-096e4cf1` window-manager proof when no process has them open.
-The old proof must match its known files and pass the one-hour grace period.
-Other home directories are not adopted by name.
-
-The job also removes top-level `grogu-*` scratch directories in
-`/private/tmp`. It requires 24 hours without changes anywhere in the tree.
-It keeps directories with a held lease or open files. The directory must
-belong to root, the operator, `groguProtected`, or `groguQualification`.
-Group and other users must not have write access to the directory.
+holds the lease, the next managed stage under that account removes the
+abandoned stage after the child exits. Do not create scratch elsewhere.
 
 Before a live release, candidate, or proof needs an old scratch directory,
-record its exact basename in the keep list. Keep the directory or copy
-small logs and failure receipts to the release evidence location within
-24 hours. A registered candidate does not pause cleanup of unrelated
-temporary scratch.
+record its exact basename in the keep list. Save small logs and failure receipts
+with the release evidence.
 
 ```sh
 sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
@@ -239,14 +215,14 @@ sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage
 ```
 
 Use `unkeep` when the last consumer no longer needs the directory. If the
-keep file is missing or invalid, the job does not remove temporary scratch.
-If a tree becomes open or changes during the removal handoff, the job
+keep file is missing or invalid, controller closeout does not remove temporary scratch.
+If a tree becomes open or changes during the removal handoff, closeout
 reports its private path under `/private/var/db/ai.grogu.host-storage/tmp-retiring`.
 It keeps that tree for inspection and does not retry the removal there.
 Continue to use the managed stage or media helper for new work.
 
 After a release settles or is rejected, its owner can remove its controller
-from `/private/tmp` without waiting 24 hours. Save the small release receipts
+from `/private/tmp`. Save the small release receipts
 first. Release all producer leases and remove the controller from the keep list.
 Run closeout only for the exact controller from that release:
 
@@ -258,15 +234,6 @@ sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage
 Closeout uses the same release custody, keep, lease, and open-file checks.
 It does not sweep other paths.
 
-For the first upgrade, run the verified helper from the source checkout.
-Record all live and candidate keeps in one `keep` command before installation.
-Use `keep` with no basenames only when there are no paths to keep.
-Export the failure receipts and logs. Run `preview charlieward` with the
-same source helper. Preview lists eligible temporary paths in `removed`
-without deleting them. Make sure that all required paths appear in `kept`.
-Then replace only the installed helper if the LaunchDaemon already runs.
-The next scheduled pass uses the new code without a Gateway restart.
-
 After a release installs and passes its live checks, let the producer exit.
 If a release script holds its stage for a later consumer, signal that script
 to finish after the last consumer. Do not leave the producer waiting for its
@@ -274,15 +241,13 @@ timeout after the release is live.
 
 Before a stage starts, the helper removes the operator's finished scratch. It
 refuses to start if free space is still below the 33,564,160 KiB build floor.
-The error names the next step.
+Release stages require 40 GiB. The error names the next step.
 
 Hold `cache-use` around operator builds that use the default package caches.
-The daily run prunes the pnpm store and cache and verifies the npm cache as that
-same operator. It also runs early, at most hourly, while free space is below
-34 GiB. The job also runs `pnpm store prune` as `groguProtected` against only
-that account's package store, under the protected release lock. The five-minute
-job also prunes this store after each settled backend activation. It waits for
-Alcove to report ready and records the activation only after the prune succeeds.
+Before a build uses these caches, the helper attempts a prune if free space is
+below 40 GiB. It prunes and verifies only that operator's caches. The native
+backend preflight prunes the same service store it uses to install dependencies.
+It reports a failed prune without blocking release preparation.
 
 ### Retire proof and release media
 
@@ -296,8 +261,8 @@ sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage
 
 The helper creates `/private/var/db/ai.grogu.media-<commit>-<suffix>`, holds its
 lease, and exports it as `GROGU_MEDIA`. When the command exits for any reason,
-the helper removes the directory. If a process still has it open, the
-five-minute job removes it later.
+the helper removes the directory when it is safe to do so. The next `media`
+run cleans abandoned run media after it establishes release and worker custody.
 
 Run disposable matched measurements and clock-resume proofs inside
 `GROGU_MEDIA`. Put worker-pair and scheduler scratch in `GROGU_STAGE` from
@@ -306,57 +271,10 @@ enclosing release operation: keep them until it settles, then remove the
 exact copies or keep them in that operation's leased media. Do not create
 new proof roots or backups alongside the managed directories.
 
-The same sweep retires old `ai.grogu.legacy-once-<commit-prefix>` maintenance
-builds after the release-media grace period. It requires a matching backend
-release manifest and keeps builds that are pinned, leased, or open. Unknown
-proof and worker recovery directories are not covered by this rule.
-
-The job keeps release media for every commit that the live release names.
-It also protects a legacy `releases/previous` tree until release preparation
-removes it. An active release protects its own recovery inputs.
-A release names its host commit in `grogu-release.json`
-and its guest, relay and seal commits in the worker media pins it ships
-(`grogu/deploy/member-worker-media.py`). Host-only releases move the host commit
-but not the guest, so the job reads every full commit from the manifest and pins.
-
-Before building a candidate, the release owner registers the full commits
-whose media the operation still needs, including its readiness witness:
-
-```sh
-sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
-  register-candidate-media RELEASE_ID FULL_CANDIDATE_COMMIT FULL_WITNESS_COMMIT
-```
-
-Use a unique `RELEASE_ID` for each release operation. Registration expires
-after six hours. Renew it before expiry if the operation is still active, or
-run the command with the same release ID and no commits after settlement. A
-different release cannot replace an unexpired registration. An abandoned
-`releases/candidate` does not keep media on its own. On upgrade, the release
-owner must initialize the registration using the new helper with only verified
-in-flight references, or a new release ID with no commits if none exist. Do not copy the historical
-`/Users/groguProtected/release-media.json` list wholesale. Until initialization,
-or if the new registration is unreadable, cleanup records a failure and keeps
-legacy release media, but still finishes disposable run media.
-
-The job also keeps any media whose `.grogu-media-lease` a running process holds.
-Commit-keyed media from older proofs (`ai.grogu.matched-*`,
-`ai.grogu.aiare-timeout-*`, `ai.grogu.aiare-browser-source-*`,
-`ai.grogu.member-worker-cap-*`) outside that set is removed after one hour when
-no process has it open. This includes the historical `-clock-diag-measurement`
-and `-clock-pause-measurement` variants.
-The live worker disk (`ai.grogu.member-worker`) and payload are always
-kept. Other names are reported as unmanaged and left alone. If the live manifest
-is missing or invalid, the job removes no release media and records a failure.
-
-After a paired cut, the job can retire `grogu-cold-<commit>/previous-input`.
-It removes only the old ingress files, not the transaction records. The
-transaction must name the installed or immediate predecessor host commit and
-match the live member disk. Cleanup requires ready entry, settled release and
-worker custody, an independent recovery root, and no open transaction files.
-The paired operator uses the same release cleanup step for closeout.
-The release wrapper must use `host-storage-cleanup.py paired-disk-witness`
-to write the transaction's `disk` file and report `DISK=` in its completion line.
-The command prints the inode and size. Do not copy the full `stat` output.
+The [fixed-slot release controller](protected/release-cutover.md) owns the
+packet through settlement. Producers keep candidate media in their leased
+stages until the controller takes custody. New paired releases do not create
+`grogu-cold-<commit>/previous-input`. That path belongs to older cuts.
 
 For an older paired cut, the operator can supply its original `LIVE_UTC=...`
 completion line, prefixed with the reviewed SHA-256 of that cut's
@@ -368,8 +286,8 @@ sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage
 ```
 
 Use the native operator's completion output, not a reconstructed line. The
-historical closeout keeps the live and immediate predecessor sets. It checks
-candidate registrations and current custody, confirms the reported boot and
+historical closeout keeps media referenced by the installed release sets. It checks
+fixed release slots and native custody, confirms the reported boot and
 media in a later native transaction on the same disk, and verifies every
 previous input against the reviewed installer. If the preceding cut staged
 only changed files, include that cut's native completion line and installer
@@ -385,38 +303,40 @@ alias name to `[inode, pins]`. For a payload directory, `pins` maps every
 filename to its SHA-256 from the historical release; for a standalone
 installer, it is the SHA-256 of the historical installer. Unlisted paths and
 disk images are never eligible. Apply uses the same worker, entry, and release
-custody checks as the scheduled cleanup and refuses any registered candidate.
-New paired cuts settle through `previous-input` instead of these old aliases.
+custody checks as paired closeout and refuses any registered candidate.
 
 The guest worker prunes its own OCI image cache to the live and predecessor
 images at boot and during maintenance.
 
-For the personal reader, the job keeps the exact Node and source release
-directories pinned by the installed launcher and newest rollback launcher.
-Other source trees under `ai.grogu.personal-reader-releases` are eligible
-after one hour if no process has them open. Cleanup leaves the launchers,
-reader databases, and personal data untouched. If it cannot establish the
-pins, it records a failure and leaves all reader releases in place.
+Historical scratch, media, and reader releases need an exact inventory before
+removal. Leave live, leased, and unknown paths in place.
 
-### Release cleanup step
+### Install the storage helper and sampler
 
-Every release and activation runs cleanup first:
+Before the first backend build on a fresh build Mac, install the helper from
+the reviewed source. Do not load a launchd job on the build Mac.
 
 ```sh
-sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
-  release charlieward
+sudo install -o root -g wheel -m 0555 grogu/deploy/host-storage-cleanup.py \
+  /Library/PrivilegedHelperTools/ai.grogu.host-storage.py
 ```
 
-This waits for a running scheduled pass, then runs the same cleanup. It exits
-with an error if free space stays below the 33,564,160 KiB build floor or if
-the protected release lock is held. Do not continue the release after that
-error. Read the telemetry to see what was kept and why.
+Do not run this installation over an existing deleting job. The release
+controller owns that transition on Grogubot.
 
-After production proof passes, remove the release's temporary checkouts and build copies as the last step. Keep the proof and any files needed for active recovery.
+On a fresh service host, install the helper as above. After the entry and
+worker are ready, install and start the sampler:
+
+```sh
+sudo install -o root -g wheel -m 0644 grogu/deploy/ai.grogu.host-space.plist \
+  /Library/LaunchDaemons/ai.grogu.host-space.plist
+sudo plutil -lint /Library/LaunchDaemons/ai.grogu.host-space.plist
+sudo launchctl bootstrap system /Library/LaunchDaemons/ai.grogu.host-space.plist
+```
 
 ### Cleanup telemetry
 
-Each run appends one JSON line to `/private/var/log/ai.grogu.host-storage.jsonl`.
+Each historical closeout appends one JSON line to `/private/var/log/ai.grogu.host-storage.jsonl`.
 The record has `freeBefore`, `freeAfter`, `freedBytes`, `logicalBytes`,
 `buildFloor`, the `releases` keep set, and `removed`, `kept`, and `failures`
 lists. `freedBytes` is the real gain, `freeAfter - freeBefore`; it can be
@@ -427,19 +347,8 @@ bytes for removals. Read the last run with
 `tail -n 1 /private/var/log/ai.grogu.host-storage.jsonl`. The file is trimmed
 when it passes 4 MiB.
 
-The disk log reports free bytes after each sweep. Below 34 GiB free, the
-job also estimates how much disk space the Spotlight index occupies. The
-`spotlightIndexEstimateBytes` field counts allocated blocks. It does not
-promise the same gain in free space on APFS. A failed measurement does
-not block cleanup or change the release floor.
-
-Install only from a verified release revision. Install the protected runtime
-and the compatible Alcove service worker before enabling the host job. The
-job uses the installed GroguBot Node 26.12.1 and pnpm 12.15.0 tools. Preview
-makes sure that the files match their pinned SHA-256 hashes. If a tool upgrade
-changes a path or hash, update the pin before enabling the job. If the
-operator differs from `charlieward`, set the last argument in the plist to the
-approved login.
+The cache helpers use the installed GroguBot Node 26.12.1 and pnpm 12.15.0
+tools. Update their SHA-256 pins when a tool upgrade changes the executable.
 
 On a fresh Apple silicon host, provision the cache tools as the approved
 operator, not as root or as the service account. Use a fresh working directory
@@ -460,35 +369,24 @@ test ! -e "$tools/node-v26.12.1" && test ! -e "$tools/pnpm-12.15.0" &&
     @pnpm/exe.darwin-arm64@12.15.0
 ```
 
-Run the preview before enabling the job. Stop if it reports a missing tool
-or a hash mismatch.
-
-```sh
-sudo install -o root -g wheel -m 0555 grogu/deploy/host-storage-cleanup.py \
-  /Library/PrivilegedHelperTools/ai.grogu.host-storage.py
-sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
-  preview charlieward
-sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
-  setup charlieward
-sudo install -o root -g wheel -m 0644 grogu/deploy/ai.grogu.host-storage.plist \
-  /Library/LaunchDaemons/ai.grogu.host-storage.plist
-sudo plutil -lint /Library/LaunchDaemons/ai.grogu.host-storage.plist
-sudo launchctl bootstrap system /Library/LaunchDaemons/ai.grogu.host-storage.plist
-```
+The release controller requires an installed worker that supports `expire-quarantine`.
+If legacy disk quarantines or files in `ai.grogu.host-storage/retiring` remain,
+finish their historical closeout first. The controller disables `ai.grogu.host-storage`,
+waits for its cleanup lock, and confirms that launchd unloaded the job.
+Then it installs the new helper and loads `ai.grogu.host-space`.
+If the switch fails after publication, correct the error and run `resume` on
+the same release. The sampler starts at its first interval and keeps the
+existing `state.json` alert claims.
 
 Host setup disables Spotlight indexing on Grogubot's Data volume. Run it
 only on the dedicated host. When a `.Spotlight-V100` store remains, setup
 also erases it with `mdutil -X` so a leftover index cannot fill the disk.
 
-Preview prints the cleanup record without removing files, pruning caches, or
-sending alerts. Use `sudo launchctl print system/ai.grogu.host-storage` to check
-the installation. Read `/var/log/ai.grogu.host-storage.log` and the telemetry
-file for cleanup and send failures. To stop the job, use
-`sudo launchctl bootout system/ai.grogu.host-storage`. Keep the root-owned alert
-state so that reinstallation does not repeat a warning. If forced termination
-leaves the protected release lock in place, follow the protected release lock
+Use `sudo launchctl print system/ai.grogu.host-space` to inspect the installed
+job. Read its launchd log for sampling and alert errors. If forced termination
+of a release leaves the protected release lock in place, follow the protected release lock
 recovery procedure. Do not remove the lock while either operation is active.
-The job finishes interrupted removals on its next run.
+Each file producer finishes its interrupted removals when it next runs.
 
 ## Local microphone input
 

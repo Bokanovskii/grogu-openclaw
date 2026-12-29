@@ -1,10 +1,13 @@
 import contextlib
+import fcntl
 import hashlib
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import plistlib
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -39,6 +42,9 @@ class FixedReleaseSlots(unittest.TestCase):
         self.stack.enter_context(patch.object(release, "NATIVE_LOCK", self.lock))
         self.stack.enter_context(patch.object(release, "SERVICE", self.service))
         self.stack.enter_context(patch.object(release, "WORKER", self.worker))
+        self.storage = base / "storage"
+        self.storage.mkdir(mode=0o700)
+        self.stack.enter_context(patch.object(release, "STORAGE_STATE", self.storage))
         self.space = self.stack.enter_context(patch.object(
             release.shutil, "disk_usage", return_value=SimpleNamespace(free=100 * release.GIB)))
         self.live = "a" * 40
@@ -48,6 +54,158 @@ class FixedReleaseSlots(unittest.TestCase):
         self.entry_status = "ready"
         running.read.side_effect = lambda _: json.dumps({"status": self.entry_status}).encode()
         self.native = self.stack.enter_context(patch.object(release.subprocess, "run"))
+        self.stack.enter_context(patch.object(release, "LAUNCH_DAEMONS", base / "launchd"))
+        self.stack.enter_context(patch.object(release, "launchctl", return_value=SimpleNamespace(returncode=113)))
+        cutover = release.settle_host_space
+        self.cutover = self.stack.enter_context(patch.object(release, "settle_host_space"))
+        self.run_cutover = cutover
+
+    def test_resume_loads_sampler_after_daemon_retired_without_republishing(self):
+        commit = "b" * 40
+        sha = self.seal(self.live, commit, names=(release.ARCHIVE, release.INSTALLER))
+        release.prepare(self.root, self.packet, sha)
+        launch = self.root.parent / "launchd"
+        launch.mkdir(mode=0o755)
+        old = launch / (release.OLD_STORAGE_JOB + ".plist")
+        current = launch / (release.HOST_SPACE_JOB + ".plist")
+        installed_helper = launch / "storage-helper.py"
+        installed_helper.write_text("# Old storage helper\n")
+        installed_helper.chmod(0o555)
+        old.write_bytes(plistlib.dumps({
+            "Label": release.OLD_STORAGE_JOB,
+            "ProgramArguments": [release.PYTHON, "-I", "-S", release.HOST_STORAGE, "apply", "charlieward"],
+        }))
+        loaded = {"system/" + release.OLD_STORAGE_JOB}
+        registry = self.storage / "candidate-media.json"
+        registry.write_text('{"commits":[]}')
+        delay_unload = 0
+        publications = 0
+        failed = False
+
+        def native(command, **_kwargs):
+            nonlocal publications
+            if command[-1] == release.INSTALLED_WORKER:
+                return SimpleNamespace(returncode=1, stderr=b"Usage: worker |expire-quarantine FREE_BYTES\n")
+            publications += 1
+            self.live = commit
+            return SimpleNamespace(returncode=0)
+
+        def launchctl(action, *args, **_kwargs):
+            nonlocal failed, delay_unload
+            if action == "print":
+                if delay_unload and args[0] == "system/" + release.OLD_STORAGE_JOB:
+                    delay_unload -= 1
+                    if not delay_unload:
+                        loaded.remove(args[0])
+                return SimpleNamespace(returncode=0 if args[0] in loaded else 113)
+            if action == "bootout":
+                with (self.storage / "daemon.lock").open("rb") as lock:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                delay_unload = 2
+                self.assertEqual(installed_helper.read_text(), "# Old storage helper\n")
+            if action == "bootstrap":
+                self.assertFalse(old.exists())
+                self.assertFalse(registry.exists())
+                self.assertFalse(loaded)
+                self.assertEqual(args, ("system", str(current)))
+                self.assertEqual(installed_helper.read_bytes(),
+                                 Path(__file__).with_name("host-storage-cleanup.py").read_bytes())
+                if not failed:
+                    failed = True
+                    raise subprocess.CalledProcessError(1, ["launchctl", action])
+                loaded.add("system/" + release.HOST_SPACE_JOB)
+
+        self.native.side_effect = native
+        self.cutover.side_effect = self.run_cutover
+        install = release.install_launch_file
+        custody = release.directory_custody
+
+        def install_in_fixture(path, contents, mode):
+            install(installed_helper if path == Path(release.HOST_STORAGE) else path, contents, mode)
+
+        def custody_in_fixture(path, **kwargs):
+            return custody(launch if path == Path(release.HOST_STORAGE).parent else path, **kwargs)
+
+        with (patch.object(release, "LAUNCH_DAEMONS", launch),
+              patch.object(release, "launchctl", launchctl),
+              patch.object(release, "directory_custody", custody_in_fixture),
+              patch.object(release.time, "sleep"),
+              patch.object(release, "install_launch_file", install_in_fixture)):
+            with self.assertRaisesRegex(ValueError, "Backend is live.*use resume; do not republish"):
+                release.apply(self.root, commit)
+            self.assertFalse(old.exists())
+            self.assertEqual(release.read_receipt(self.root)["phase"], "applying")
+            release.apply(self.root, resume=True)
+        self.assertEqual(publications, 1)
+        self.assertEqual(loaded, {"system/" + release.HOST_SPACE_JOB})
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_old_storage_job_stays_loaded_when_quarantine_owner_or_closeout_is_missing(self):
+        launch = self.root.parent / "launchd"
+        launch.mkdir(mode=0o755)
+        old = launch / (release.OLD_STORAGE_JOB + ".plist")
+        old.write_bytes(plistlib.dumps({
+            "Label": release.OLD_STORAGE_JOB,
+            "ProgramArguments": [release.PYTHON, "-I", "-S", release.HOST_STORAGE, "apply", "charlieward"],
+        }))
+        custody = release.directory_custody
+
+        def custody_in_fixture(path, **kwargs):
+            return custody(launch if path == Path(release.HOST_STORAGE).parent else path, **kwargs)
+
+        with (patch.object(release, "LAUNCH_DAEMONS", launch),
+              patch.object(release, "directory_custody", custody_in_fixture),
+              patch.object(release, "job_loaded", return_value=True),
+              patch.object(release, "launchctl") as launchctl):
+            self.native.return_value = SimpleNamespace(returncode=1, stderr=b"Usage: worker status\n")
+            with self.assertRaisesRegex(ValueError, "installed worker does not own expire-quarantine"):
+                self.run_cutover()
+            self.native.return_value.stderr = b"Usage: worker |expire-quarantine FREE_BYTES\n"
+            for path, error in (
+                (self.worker / ".quarantined-disk-20261201T124501Z-10", "Old worker disk quarantines remain"),
+                (self.storage / "retiring/old-tree", "retiring directory is not empty"),
+            ):
+                path.parent.mkdir(mode=0o700, exist_ok=True)
+                path.mkdir()
+                with self.assertRaisesRegex(ValueError, error):
+                    self.run_cutover()
+                self.assertTrue(path.is_dir())
+                path.rmdir()
+            launchctl.assert_not_called()
+        self.assertTrue(old.is_file())
+
+    def test_storage_cutover_preflight_refusal_leaves_predecessor_live_and_slots_empty(self):
+        release.LAUNCH_DAEMONS.mkdir()
+        (release.LAUNCH_DAEMONS / (release.OLD_STORAGE_JOB + ".plist")).touch()
+        commit = "b" * 40
+        sha = self.seal(self.live, commit, names=(release.ARCHIVE, release.INSTALLER))
+        registry = self.storage / "candidate-media.json"
+        archive = self.worker / ".quarantined-disk-20261228T124501Z-10"
+        for error, usage, leftover in (
+            ("does not own expire-quarantine", b"Usage: worker status\n", None),
+            ("old storage daemon enabled", b"Usage: worker |expire-quarantine FREE_BYTES\n", archive),
+            ("candidate media registration is not empty", b"Usage: worker |expire-quarantine FREE_BYTES\n", registry),
+        ):
+            with self.subTest(error=error):
+                if leftover == archive:
+                    archive.mkdir()
+                elif leftover == registry:
+                    registry.write_text(json.dumps({"commits": [commit], "expiresAt": 1}))
+                self.native.reset_mock()
+                self.native.return_value = SimpleNamespace(returncode=1, stderr=usage)
+                release.prepare(self.root, self.packet, sha)
+                with self.assertRaisesRegex(ValueError, error):
+                    release.apply(self.root, commit)
+                self.assertEqual(self.live, "a" * 40)
+                self.assertEqual(list(self.root.iterdir()), [])
+                self.assertEqual([call.args[0][-1] for call in self.native.call_args_list],
+                                 [release.INSTALLED_WORKER])
+                self.cutover.assert_not_called()
+                if leftover == archive:
+                    archive.rmdir()
+                elif leftover == registry:
+                    registry.unlink()
 
     @property
     def live(self):
@@ -57,16 +215,13 @@ class FixedReleaseSlots(unittest.TestCase):
     def live(self, commit):
         (self.service / "service/grogu-release.json").write_text(json.dumps({"sourceCommit": commit}))
 
-    def seal(self, previous, commit, names=(release.ARCHIVE, release.INSTALLER, "payload/control.iso"),
-             *, registration=None):
+    def seal(self, previous, commit, names=(release.ARCHIVE, release.INSTALLER, "payload/control.iso")):
         pins = {}
         for name in names:
             data = f"synthetic release bytes: {name}".encode()
             (self.packet / name).write_bytes(data)
             pins[name] = hashlib.sha256(data).hexdigest()
         manifest = {"commit": commit, "previous": previous, "files": pins}
-        if registration is not None:
-            manifest["mediaRegistration"] = registration
         raw = json.dumps(manifest).encode()
         (self.packet / "release.json").write_bytes(raw)
         return hashlib.sha256(raw).hexdigest()
@@ -105,31 +260,11 @@ class FixedReleaseSlots(unittest.TestCase):
                 self.assert_empty()
         self.assertEqual(self.native.call_count, 10)
 
-    def test_settlement_retries_media_closeout_without_republishing(self):
-        commit = "b" * 40
-        sha = self.seal(self.live, commit, registration="candidate-proof")
-        release.prepare(self.root, self.packet, sha)
-        self.native.side_effect = [
-            SimpleNamespace(returncode=0),
-            SimpleNamespace(returncode=1),
-            SimpleNamespace(returncode=0),
-        ]
-        with self.assertRaisesRegex(ValueError, "Media registration did not settle"):
-            release.apply(self.root, commit)
-        self.assertEqual(release.read_receipt(self.root)["phase"], "settled")
-        release.apply(self.root, resume=True)
-        command = [release.PYTHON, "-B", "-I", "-S", release.HOST_STORAGE,
-                   "settle-candidate-media", "candidate-proof", commit]
-        self.assertEqual([call.args[0] for call in self.native.call_args_list[1:]], [command, command])
-        self.assertEqual(list(self.root.iterdir()), [])
-
-    def test_new_prepare_settles_an_unapplied_packets_registration(self):
+    def test_new_prepare_replaces_an_unapplied_packet_without_external_settlement(self):
         old, new = "b" * 40, "c" * 40
-        release.prepare(self.root, self.packet, self.seal(self.live, old, registration="old-proof"))
-        self.native.return_value = SimpleNamespace(returncode=0)
+        release.prepare(self.root, self.packet, self.seal(self.live, old))
         release.prepare(self.root, self.packet, self.seal(self.live, new))
-        self.native.assert_called_once()
-        self.assertEqual(self.native.call_args.args[0][-3:], ["settle-candidate-media", "old-proof", old])
+        self.native.assert_not_called()
         receipt = release.read_receipt(self.root)
         self.assertEqual((receipt["phase"], receipt["packet"]["commit"]), ("prepared", new))
         self.assertEqual(self.live, "a" * 40)
@@ -139,7 +274,7 @@ class FixedReleaseSlots(unittest.TestCase):
         sha = self.seal(self.live, commit)
         packet_bytes = sum((self.packet / name).stat().st_size for name in
                            (release.ARCHIVE, release.INSTALLER, "payload/control.iso"))
-        minimum = 37 * release.GIB
+        minimum = 40 * release.GIB
         self.space.return_value.free = minimum + packet_bytes - 1
         with self.assertRaisesRegex(ValueError, "exceeds the available ingress budget"):
             release.prepare(self.root, self.packet, sha)
@@ -147,7 +282,7 @@ class FixedReleaseSlots(unittest.TestCase):
         self.space.return_value.free += 1
         release.prepare(self.root, self.packet, sha)
         self.space.return_value.free = minimum - 1
-        with self.assertRaisesRegex(ValueError, "32 GiB free plus 5 GiB"):
+        with self.assertRaisesRegex(ValueError, "32 GiB free plus 8 GiB"):
             release.apply(self.root, commit)
         self.native.assert_not_called()
         self.assertEqual(list(self.root.iterdir()), [])
@@ -191,7 +326,7 @@ class FixedReleaseSlots(unittest.TestCase):
         (self.worker / ".quarantined-disk").mkdir()
         self.space.return_value.free = release.HOST_FLOOR + release.RELEASE_HEADROOM - 1
         self.native.return_value = SimpleNamespace(returncode=1)
-        with self.assertRaisesRegex(ValueError, "32 GiB free plus 5 GiB publication headroom"):
+        with self.assertRaisesRegex(ValueError, "32 GiB free plus 8 GiB publication headroom"):
             release.apply(self.root, commit)
         self.assertNotEqual(self.live, commit)
         self.native.assert_called_once()

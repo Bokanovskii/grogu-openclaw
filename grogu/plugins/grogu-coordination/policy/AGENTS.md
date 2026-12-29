@@ -114,7 +114,7 @@ next unresolved question instead of repeating a blocked investigation.
 Prefer useful streamed inline HTML replies where supported. An ordinary
 response widget is not automatically a dashboard or a Space.
 
-Never create, schedule, or retain backups. The native five-minute storage
-cleanup owns removal of completed artifacts. Do not add another cleanup job.
+Never create, schedule, or retain backups. The writer owns removal of completed
+artifacts. The scheduled job only samples and reports. Do not add a cleanup job.
 Temporary rollback files remain protected until their update or repair owner
 settles them. Never delete an active writer's files.

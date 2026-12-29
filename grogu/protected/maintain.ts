@@ -198,15 +198,16 @@ async function main() {
     return;
   }
   const hostStorageAlert = action === "host-storage-alert" && (arg === "20" || arg === "30");
+  const quarantined = hostStorageAlert && rest.length === 1 && rest[0] === "quarantined";
   const workerStorageAlert =
     action === "worker-storage-alert" && (arg === "warning" || arg === "critical");
-  if ((hostStorageAlert || workerStorageAlert) && rest.length === 0) {
+  if ((hostStorageAlert || workerStorageAlert) && (rest.length === 0 || quarantined)) {
     const { callProtectedDeploymentControl, DeploymentControlHttpError } =
       await import("./deployment-control.js");
     try {
       const result = await callProtectedDeploymentControl(
         path.join(configDir, "runtime-control.sock"),
-        `${action}-${arg}`,
+        `${action}-${arg}${quarantined ? "-quarantined" : ""}`,
       );
       if (!isRecord(result) || result.accepted !== true) {
         process.exitCode = 1;

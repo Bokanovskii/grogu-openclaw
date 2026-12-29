@@ -81,6 +81,8 @@ test("private runtime control carries only fixed empty operations", async (t) =>
     "qualify-owner-copilot",
     "host-storage-alert-20",
     "host-storage-alert-30",
+    "host-storage-alert-20-quarantined",
+    "host-storage-alert-30-quarantined",
     "worker-storage-alert-warning",
     "worker-storage-alert-critical",
   ];

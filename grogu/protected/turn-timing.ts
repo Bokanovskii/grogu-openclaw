@@ -338,6 +338,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     evidence: ProtectedToolCall;
     action?: string;
     resultOutcome?: ToolOutcome;
+    notificationNotify?: boolean;
     shellExitCode?: number;
     earlierIdenticalCalls?: number;
     dispatchWaitMs?: number;
@@ -453,6 +454,9 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         tool: evidence.tool,
         status: evidence.status,
         outcome,
+        ...(call.notificationNotify !== undefined && {
+          notification_notify: call.notificationNotify,
+        }),
         ...(call.shellExitCode !== undefined && { exit_code: call.shellExitCode }),
         ...(call.attemptId && { attempt_id: call.attemptId }),
         ...(call.action && { action: call.action }),
@@ -728,6 +732,13 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         const call = calls.get(id);
         if (call) {
           call.resultOutcome = outcome;
+          call.written = false;
+        }
+      },
+      noteNotificationDecision(id: string, notify: boolean) {
+        const call = calls.get(id);
+        if (call) {
+          call.notificationNotify = notify;
           call.written = false;
         }
       },

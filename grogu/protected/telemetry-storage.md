@@ -124,6 +124,10 @@ for that request.
 The shared `outcome` field distinguishes success, empty results, truncation,
 refusal, failure, and interruption. It is `unknown` when the host only knows that
 the tool call finished. Older rows can lack this field.
+For `notification_decision`, `notification_notify` records the Boolean the host
+accepted. It does not show whether a post was attempted or delivered. Rejected
+decisions, other tools, and older rows omit the field. No arguments or post
+content are retained.
 For `search_messages`, `messages_mode` distinguishes listing from literal search.
 `messages_explicit_dates` records whether the call supplied `day`, `since`, or
 `until`, without retaining the value. `messages_truncated` records whether a

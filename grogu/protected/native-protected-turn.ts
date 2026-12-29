@@ -60,6 +60,7 @@ import {
 import { AutomationHostToolsFailed, automationReplyFinalization } from "./automation-run-tools.js";
 import {
   AUTOMATIONS_PROPOSE_TOOL_NAME,
+  NOTIFICATION_DECISION_TOOL_NAME,
   automationProposalAction,
   automationProposalValidationParameters,
 } from "./automations-chat/contract.js";
@@ -1733,6 +1734,14 @@ export async function runNativeProtectedTurn(options: {
       const outcome = projectHostToolResult(toolName, result.details);
       if (outcome) {
         toolEvidence.noteResultOutcome(evidenceId, outcome);
+      }
+      if (
+        toolName === NOTIFICATION_DECISION_TOOL_NAME &&
+        isRecord(result.details) &&
+        result.details.status === "decided" &&
+        typeof result.details.notify === "boolean"
+      ) {
+        toolEvidence.noteNotificationDecision(evidenceId, result.details.notify);
       }
     }
     if (researchReadAction && isRecord(result.details) && Array.isArray(result.details.topics)) {

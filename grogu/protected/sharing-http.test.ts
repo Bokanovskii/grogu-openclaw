@@ -6493,6 +6493,24 @@ void test(
     assert.ok(
       readyRuns.runs.every((run: { resultId: unknown }) => typeof run.resultId === "string"),
     );
+    await waitForTelemetry(stateDir, readyRuns.runs[0].id);
+    {
+      using telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+        readOnly: true,
+      });
+      const observed = telemetry
+        .prepare(
+          `SELECT json_extract(facts_json, '$.tool') AS tool,
+                  json_extract(facts_json, '$.notification_notify') AS notify
+           FROM events WHERE trace_id = ? AND type = 'tool.call'
+             AND json_type(facts_json, '$.notification_notify') IS NOT NULL`,
+        )
+        .all(readyRuns.runs[0].id);
+      assert.deepEqual(
+        observed.map(({ tool, notify }) => [tool, notify]),
+        [["notification_decision", 1]],
+      );
+    }
     const completedPasses = modelTurns;
     measurePass = () =>
       (attribution = measureNativeTurnBroker(t, "research-fresh", canonical, stop));

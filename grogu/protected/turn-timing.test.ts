@@ -487,6 +487,35 @@ test("stored tool outcomes describe evidence, not just whether the call returned
   assert.doesNotMatch(JSON.stringify(events), /private target|exit 1/u);
 });
 
+test("notification telemetry preserves accepted true and false, but omits unknown choices", () => {
+  const timing = createProtectedTurnTiming(performance.now());
+  timing.toolCalls.retainForTrace();
+  for (const [id, tool, notify] of [
+    ["alert", "notification_decision", true],
+    ["quiet", "notification_decision", false],
+    ["invalid", "notification_decision", undefined],
+    ["other", "sessions_send", undefined],
+  ] as const) {
+    timing.toolCalls.start(id, tool);
+    if (notify !== undefined) {
+      timing.toolCalls.noteNotificationDecision(id, notify);
+    } else if (id === "invalid") {
+      timing.toolCalls.noteResultOutcome(id, "refused");
+    }
+    timing.toolCalls.finish(id, { status: "done" });
+  }
+  const facts = timing.qualificationSpans("send").toolEvents.map((row) => {
+    const event = telemetryEvent.parse(row);
+    assert.ok(event.type === "tool.call");
+    return event.facts;
+  });
+  assert.deepEqual(
+    facts.map((fact) => fact.notification_notify),
+    [true, false, undefined, undefined],
+  );
+  assert.equal(facts[2]?.outcome, "refused");
+});
+
 test("the telemetry contract accepts a specific Messages window refusal without submitted dates", () => {
   const since = "2026-12-25T02:00:00Z";
   const problem = messagesWindowProblem({ since }, Date.UTC(2026, 11, 24));

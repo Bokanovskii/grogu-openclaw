@@ -550,7 +550,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     type: z
       .literal("tool.call")
       .describe(
-        "Host-observed tool operation and outcome. dispatch_wait_ms measures observed tool start to host dispatch; messages_queue_ms measures the Messages connector lease wait. browser_timing holds browser admission, cold startup wait, and dispatched Playwright call time in ms.",
+        "Host-observed tool operation and outcome. notification_notify records an accepted notification decision, not delivery. dispatch_wait_ms measures observed tool start to host dispatch; messages_queue_ms measures the Messages connector lease wait. browser_timing holds browser admission, cold startup wait, and dispatched Playwright call time in ms.",
       ),
     schema_version: z.literal(1),
     phase: z.null(),
@@ -560,6 +560,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
       tool: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/u),
       status: z.enum(["done", "failed", "interrupted"]),
       outcome: toolOutcome.optional(),
+      notification_notify: z.boolean().optional(),
       exit_code: z.int().min(0).max(255).optional(),
       attempt_id: id.optional(),
       action: z

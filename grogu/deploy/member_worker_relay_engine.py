@@ -412,7 +412,6 @@ class Workspace:
         deadline = started + 4
         self.identity = identity
         self.member_key = member_key
-        self.scratch_bytes = scratch_bytes
         self.name = "grogu-relay-" + identity
         self.image_path = ROOT / "images" / (identity + ".img")
         self.mount = ROOT / "mounts" / identity
@@ -1266,7 +1265,7 @@ class MemoryAdmission:
         return True
 
     def capacity_refusal(self, workspaces, opening, *, warm=False, scratch_bytes=SCRATCH_BYTES,
-                         member_key=None, journal=False):
+                         journal=False):
         if self.shrink_budget is not None and warm:
             return "memory-shrink"
         total, available = self.sample()
@@ -1278,16 +1277,13 @@ class MemoryAdmission:
             available -= remaining
         if self.reclaiming or available * 100 <= 15 * total:
             return "memory-pressure"
-        pending_scratch = sum(size for _, size in opening.values())
+        pending_scratch = sum(opening.values())
         required_scratch = pending_scratch + scratch_bytes + int(warm) * SCRATCH_BYTES
-        held = []
         reclaimable = 0
-        if member_key is not None:
-            held = [workspace for workspace in workspaces
-                    if workspace.identity not in opening and not workspace.scratch_released]
         if journal:
-            for workspace in held:
-                if (workspace.scratch_retirement_failure is not None
+            for workspace in workspaces:
+                if (workspace.identity in opening or workspace.scratch_released
+                        or workspace.scratch_retirement_failure is not None
                         or workspace.job is not None and workspace.job.cleanup_failure is not None):
                     continue
                 try:
@@ -1296,20 +1292,10 @@ class MemoryAdmission:
                     # Retirement already unlinked the image. The free-space sample follows.
                     continue
         disk = shutil.disk_usage(GUEST_ROOT)
-        if member_key is not None:
-            member_budget = (disk.total - self.disk_reserve) // 2
-            if journal and scratch_bytes > member_budget:
-                return "storage-full"
-            if journal and disk.free + reclaimable < self.disk_reserve + scratch_bytes:
-                # An opening image can hold blocks but is not yet published. Recheck
-                # once it settles rather than crediting its nominal reservation as free.
-                return "scratch-reserve" if opening else "storage-full"
-            member_reserved = sum(size for member, size in opening.values()
-                                  if member == member_key)
-            member_reserved += sum(item.scratch_bytes for item in held
-                                   if item.member_key == member_key)
-            if member_reserved + scratch_bytes > member_budget:
-                return "member-scratch"
+        if journal and disk.free + reclaimable < self.disk_reserve + scratch_bytes:
+            # An opening image can hold blocks but is not yet published. Recheck
+            # once it settles rather than crediting its nominal reservation as free.
+            return "scratch-reserve" if opening else "storage-full"
         if disk.free < self.disk_reserve + required_scratch:
             return "scratch-reserve"
         # Charge growth that is not yet visible in the kernel's counters.

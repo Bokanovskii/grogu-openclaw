@@ -261,10 +261,11 @@ test("native journal routing refuses unsupported, older or replaced media before
   }
 });
 
-test("native journal refuses a Send before starting a worker when scratch is full", async (t) => {
+test("native journal rejects failed preparation and a later Send when scratch is full", async (t) => {
   const bootGeneration = randomUUID();
-  const journalBytes = 256 * 1024 ** 2 - 1024;
-  const scratchBytes = 350 * 1024 ** 2;
+  const { scope } = invocation();
+  const journalBytes = 1024 ** 3 + 1;
+  const scratchBytes = 1165 * 1024 ** 2;
   const notes: Record<string, number> = {};
   const { broker, calls } = fixture(async (request) => {
     if (request.op === "readiness.native") {
@@ -284,9 +285,10 @@ test("native journal refuses a Send before starting a worker when scratch is ful
     return undefined;
   });
   t.after(() => broker.shutdown());
-  await assert.rejects(
+  const prepareFailure = new Error("Unable to prepare the journal.");
+  const send = (failPreparation = false) =>
     broker.openNativeCopilot(
-      invocation().scope,
+      scope,
       nativeOpenFrame(),
       undefined,
       undefined,
@@ -294,21 +296,22 @@ test("native journal refuses a Send before starting a worker when scratch is ful
       (name, value) => {
         notes[name] = value;
       },
-      async () => ({
-        leaseId: randomUUID(),
-        sdkSessionId: randomUUID(),
-        restore: {
-          files: [
-            { name: "events.jsonl", bytes: journalBytes - 128, sha256: "a".repeat(64) },
-            { name: "workspace.yaml", bytes: 128, sha256: "b".repeat(64) },
-          ],
-          read: async () =>
-            assert.fail("Scratch must be available before reading a restore chunk."),
-        },
-      }),
-    ),
-    { code: "storage_full", status: 507 },
-  );
+      async () => {
+        if (failPreparation) {
+          throw prepareFailure;
+        }
+        return {
+          leaseId: randomUUID(),
+          restore: {
+            files: [{ name: "events.jsonl", bytes: journalBytes, sha256: "a".repeat(64) }],
+            read: async () => assert.fail("Scratch must be available before journal transfer."),
+          },
+        };
+      },
+    );
+  await assert.rejects(send(true), (error) => error === prepareFailure);
+  assert.ok(calls.every(({ op }) => op.startsWith("readiness")));
+  await assert.rejects(send(), { code: "storage_full", status: 507 });
   assert.equal(calls.at(-1)?.op, "workspace.open");
   assert.deepEqual(notes, {
     journalBytes,
@@ -917,47 +920,6 @@ test("reopened Send joins an idle refresh queued behind a stale history open", a
   );
   assert.notEqual(openedIds[1], staleId);
   assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 1);
-});
-
-test("failed journal preparation rejects before opening a workspace and does not block the next Send", async (t) => {
-  const bootGeneration = randomUUID();
-  const { broker, calls } = fixture(async (request) => {
-    switch (request.op) {
-      case "readiness.native":
-        return { ready: true, bootGeneration };
-      case "readiness.nativeJournal":
-        return { ready: true, bootGeneration, journalRouting: true };
-      case "native.start":
-        return { accepted: true };
-      case "native.exchange":
-        return { admitted: true, frame: request.frame ? { type: "ready" } : null };
-    }
-    return undefined;
-  });
-  t.after(() => broker.shutdown());
-  const { scope } = invocation();
-  const failure = new Error("Unable to prepare the journal.");
-  await assert.rejects(
-    broker.openNativeCopilot(
-      scope,
-      nativeOpenFrame(),
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      async () => {
-        throw failure;
-      },
-    ),
-    (error) => error === failure,
-  );
-  assert.equal(calls.filter(({ op }) => op.startsWith("workspace.")).length, 0);
-  const next = await broker.openNativeCopilot(
-    { ...scope, sessionId: randomUUID() },
-    nativeOpenFrame(),
-  );
-  await next.close();
-  assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 1);
 });
 
 test("warm renewal preserves ready workspace custody past the original idle deadline", async (t) => {
@@ -3193,44 +3155,6 @@ test("native workspace capacity waits past fifteen seconds and records one summa
   } finally {
     await session.close();
   }
-});
-
-test("a member at its scratch limit does not hold the workspace open queue", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  let restrictedKey: string | undefined;
-  const admitted: Array<{ workspaceId: string; memberKey: string }> = [];
-  let restrictedAttempts = 0;
-  let restrictedFree = false;
-  const f = nativeCapacityFixture(t, (request) => {
-    assert.ok(request.op === "workspace.open");
-    restrictedKey ??= request.memberKey;
-    if (request.memberKey === restrictedKey && !restrictedFree) {
-      restrictedAttempts++;
-      return { error: "capacity", workspaceOpenDiagnostic: "admission:member-scratch" };
-    }
-    admitted.push(request);
-    return { opened: true };
-  });
-  const first = invocation("restricted");
-  const blocked = f.broker.openNativeCopilot(first.scope, nativeOpenFrame());
-  await tickUntil(t, () => restrictedAttempts > 1);
-  const sameMember = f.broker.openNativeCopilot(invocation("restricted").scope, nativeOpenFrame());
-  const otherMember = f.broker.openNativeCopilot(invocation("other").scope, nativeOpenFrame());
-  await tickUntil(t, () => admitted.length === 1);
-  const other = await otherMember;
-  assert.notEqual(admitted[0]?.memberKey, restrictedKey);
-  await other.close();
-  restrictedFree = true;
-  await tickUntil(t, () => admitted.length === 3);
-  const [firstSession, nextSession] = await Promise.all([blocked, sameMember]);
-  const initial = f.calls.find((call) => call.op === "workspace.open");
-  assert.ok(initial?.op === "workspace.open");
-  assert.equal(
-    admitted[1]?.workspaceId,
-    initial.workspaceId,
-    "The blocked member keeps its original place.",
-  );
-  await Promise.all([firstSession.close(), nextSession.close()]);
 });
 
 test("Stop ends a native workspace capacity wait with its own reason", async (t) => {

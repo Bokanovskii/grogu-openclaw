@@ -261,12 +261,11 @@ Journal images use 4 KiB blocks and one 256-byte inode per 16 KiB. No blocks are
 The formatter keeps the space that the guest allocated to the image.
 The guest checks the actual free space after it mounts the image.
 Restore and seal use the same limit, with the work allowance and any source copy deducted.
-Each member can reserve at most half of the guest disk capacity above the free-space floor.
-The guest counts both opening and live workspaces against that limit.
-If a Send reaches its member's limit, the guest first retires that member's idle workspaces.
-The host lets other members try to open a workspace while that Send waits.
-If other workspaces hold the space, the guest reports capacity pressure and the host can wait.
-If the request cannot fit after those workspaces release their space, the guest reports `storage_full` before inference.
+The guest refuses a saved journal above 1 GiB before inference.
+At 1 GiB, a normal Send needs 1,165 MiB of scratch. A fork needs 2,253 MiB for both copies.
+The guest applies one free-space floor and one workspace count across all members.
+If other workspaces hold the space, the host can wait and the guest can retire idle workspaces.
+If the request cannot fit after those workspaces release space, the guest reports `storage_full`.
 If restore or seal runs out of space, the host reports `storage_full`.
 A native SDK close that reports disk exhaustion exits with status 74.
 The relay records that status as a failed journal write, not a sealed reply.

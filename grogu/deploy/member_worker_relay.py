@@ -29,7 +29,7 @@ from member_worker_relay_protocol import (
     handle, integer, receive, response, send, validate_boot_request, validate_boot_response,
     validate_request,
 )
-from member_worker_resources import MAX_NATIVE_JOURNAL_BYTES, SCRATCH_BYTES, native_journal_scratch_bytes
+from member_worker_resources import MAX_ADMITTED_JOURNAL_BYTES, SCRATCH_BYTES, native_journal_scratch_bytes
 
 
 # Legacy startup stays disabled. The trusted bootstrap adapter owns production admission.
@@ -586,18 +586,17 @@ class Relay:
         warm = priority is not None
         journal_bytes = request.get("journalBytes")
         journal_fork = request.get("journalFork", False)
+        if journal_bytes is not None and journal_bytes > MAX_ADMITTED_JOURNAL_BYTES:
+            raise WorkspaceOpenRefused("storage-full", "admission:scratch-reserve")
         scratch_bytes = (SCRATCH_BYTES if journal_bytes is None
                          else native_journal_scratch_bytes(journal_bytes, journal_fork))
-        if scratch_bytes > MAX_NATIVE_JOURNAL_BYTES:
-            raise WorkspaceOpenRefused("storage-full", "admission:scratch-reserve")
         opened_at = time.monotonic()
         reclaim_deadline = opened_at + FOREGROUND_RECLAIM_SECONDS
         warm_recheck = False
         with self.capacity_changed:
             while True:
                 try:
-                    self._reserve_workspace(identity, request["memberKey"], priority,
-                                            scratch_bytes, journal_bytes is not None)
+                    self._reserve_workspace(identity, priority, scratch_bytes, journal_bytes is not None)
                     break
                 except Refused as error:
                     remaining = reclaim_deadline - time.monotonic()
@@ -615,15 +614,6 @@ class Relay:
                                 or not warm_recheck and self.reclaim_reopened()):
                             raise
                         warm_recheck = True
-                    elif (isinstance(error, WorkspaceOpenRefused)
-                          and error.diagnostic == "admission:member-scratch"):
-                        member = request["memberKey"]
-                        if not (any(item.member_key == member and item.closing
-                                    for item in self.workspaces.values())
-                                or any(identity in self.warm and self.warm[identity].preempted
-                                       and owner == member
-                                       for identity, (owner, _) in self.opening.items())):
-                            raise
                     elif not (any(item.preempted for item in self.warm.values())
                               or any(item.closing for item in self.workspaces.values())):
                         raise
@@ -675,8 +665,7 @@ class Relay:
             if self.workspace_receipt is not None:
                 self.workspace_receipt(receipt)
 
-    def _reserve_workspace(self, identity, member_key, priority, scratch_bytes=SCRATCH_BYTES,
-                           journal=False):
+    def _reserve_workspace(self, identity, priority, scratch_bytes=SCRATCH_BYTES, journal=False):
         warm = priority is not None
         if self.stopping or not self.engine.available:
             raise Refused("not-ready")
@@ -698,7 +687,7 @@ class Relay:
             try:
                 refusal = self.memory_admission.capacity_refusal(
                     self.workspaces.values(), self.opening, warm=warm, scratch_bytes=scratch_bytes,
-                    member_key=member_key, journal=journal)
+                    journal=journal)
             except (OSError, ValueError):
                 LOG.warning("Workspace admission refused: guest memory measurements unavailable")
                 raise Refused("not-ready") from None
@@ -706,13 +695,13 @@ class Relay:
                 if refusal == "storage-full":
                     raise WorkspaceOpenRefused("storage-full", "admission:scratch-reserve")
                 if not warm:
-                    self.reclaim_idle(member_key if refusal == "member-scratch" else None)
+                    self.reclaim_idle()
                 raise WorkspaceOpenRefused("capacity", f"admission:{refusal}")
         if custody_full:
             raise WorkspaceOpenRefused("capacity", "admission:workspace-custody")
         if warm:
             self.warm[identity] = WarmWorkspace(priority == "chat-warm", time.monotonic())
-        self.opening[identity] = (member_key, scratch_bytes)
+        self.opening[identity] = scratch_bytes
 
     def preempt_warm(self, identity, warm):
         warm.preempted = True
@@ -729,32 +718,20 @@ class Relay:
         self.preempt_warm(*oldest)
         return True
 
-    def reclaim_idle(self, member_key=None):
-        def owns_warm(identity):
-            if member_key is None:
-                return True
-            workspace = self.workspaces.get(identity)
-            if workspace is not None:
-                return workspace.member_key == member_key
-            reservation = self.opening.get(identity)
-            return reservation is not None and reservation[0] == member_key
-
-        warm_workspaces = [(identity, warm) for identity, warm in self.warm.items()
-                           if owns_warm(identity)]
+    def reclaim_idle(self):
         residents = [
             workspace for workspace in self.workspaces.values()
-            if (member_key is None or workspace.member_key == member_key)
-            and self.sdk_idle is not None and workspace.job is not None
+            if self.sdk_idle is not None and workspace.job is not None
             and workspace.job.sdk_park_resident and workspace.job.sdk_parked
             and not workspace.job.status()["settled"]
             and workspace.job.cleanup_failure is None
         ]
         if any(workspace.closing for workspace in residents) or any(
             identity in self.workspaces and self.workspaces[identity].closing
-            for identity, _ in warm_workspaces
+            for identity in self.warm
         ):
             return
-        opened = [entry for entry in warm_workspaces if entry[0] in self.workspaces]
+        opened = [entry for entry in self.warm.items() if entry[0] in self.workspaces]
         reopened = min((entry for entry in opened if entry[1].reopened),
                        key=lambda entry: self.workspaces[entry[0]].last_used, default=None)
         if reopened is not None:
@@ -766,9 +743,9 @@ class Relay:
             self.begin_close(oldest)
         elif opened:
             self.preempt_warm(*min(opened, key=lambda entry: entry[1].reserved_at))
-        elif warm_workspaces and not any(item.preempted for _, item in warm_workspaces):
+        elif self.warm and not any(item.preempted for item in self.warm.values()):
             # A reservation cannot release capacity until construction returns.
-            self.preempt_warm(*min(warm_workspaces,
+            self.preempt_warm(*min(self.warm.items(),
                                    key=lambda entry: (not entry[1].reopened, entry[1].reserved_at)))
 
     def begin_close(self, workspace):

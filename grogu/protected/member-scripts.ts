@@ -130,12 +130,7 @@ type Scope = {
   removeAbort: () => void;
 };
 
-type NativeOpenTurn = {
-  turn: ReturnType<typeof Promise.withResolvers<void>>;
-  memberKey: string;
-  background: boolean;
-  paused?: true;
-};
+type NativeOpenTurn = { turn: ReturnType<typeof Promise.withResolvers<void>>; background: boolean };
 
 const nativeWorkspaceOpenFailedRetryMs = 15_000;
 
@@ -316,8 +311,6 @@ export function createProtectedScriptBroker(options: {
 }) {
   const scopes = new Set<Scope>();
   const pendingNativeOpens: NativeOpenTurn[] = [];
-  const retryingMembers = new Map<string, NativeOpenTurn>();
-  let activeNativeOpen: NativeOpenTurn | undefined;
   const memberKeySecret = randomBytes(32);
   const hotLeases = new Map<string, HotLease>();
   const pendingFirstChatIds = new Map<string, string>();
@@ -873,24 +866,14 @@ export function createProtectedScriptBroker(options: {
     // Member Sends go ahead of queued background runs; the head keeps its place.
     const index = entry.background
       ? -1
-      : pendingNativeOpens.findIndex((item) => item !== activeNativeOpen && item.background);
+      : pendingNativeOpens.findIndex((item, position) => position > 0 && item.background);
     if (index === -1) {
       pendingNativeOpens.push(entry);
     } else {
       pendingNativeOpens.splice(index, 0, entry);
     }
-    dispatchNativeOpen();
-  }
-
-  function nativeOpenEligible(entry: NativeOpenTurn) {
-    const retry = retryingMembers.get(entry.memberKey);
-    return !retry || (retry === entry && !entry.paused);
-  }
-
-  function dispatchNativeOpen() {
-    if (!activeNativeOpen) {
-      activeNativeOpen = pendingNativeOpens.find(nativeOpenEligible);
-      activeNativeOpen?.turn.resolve();
+    if (pendingNativeOpens[0] === entry) {
+      entry.turn.resolve();
     }
   }
 
@@ -900,13 +883,9 @@ export function createProtectedScriptBroker(options: {
       return;
     }
     pendingNativeOpens.splice(index, 1);
-    if (activeNativeOpen === entry) {
-      activeNativeOpen = undefined;
+    if (index === 0) {
+      pendingNativeOpens[0]?.turn.resolve();
     }
-    if (retryingMembers.get(entry.memberKey) === entry) {
-      retryingMembers.delete(entry.memberKey);
-    }
-    dispatchNativeOpen();
   }
 
   /**
@@ -918,7 +897,6 @@ export function createProtectedScriptBroker(options: {
     const signal = scope.lifetime.signal;
     let entry: NativeOpenTurn = {
       turn: Promise.withResolvers<void>(),
-      memberKey: scope.memberKey,
       background: scope.backgroundRun === true,
     };
     markSetup?.("nativeWorkspaceQueued");
@@ -993,19 +971,7 @@ export function createProtectedScriptBroker(options: {
               throw error;
             }
           }
-          if (error.workspaceOpenDiagnostic === "admission:member-scratch") {
-            // This refusal applies only to this member. Preserve their place but let
-            // other members attempt admission during the retry delay.
-            entry.turn = Promise.withResolvers<void>();
-            entry.paused = true;
-            retryingMembers.set(entry.memberKey, entry);
-            activeNativeOpen = undefined;
-            dispatchNativeOpen();
-            await pauseBeforeRetry(error);
-            entry.paused = undefined;
-            dispatchNativeOpen();
-            await racePromiseWithAbortSignal(entry.turn.promise, signal);
-          } else if (!(await yieldToSend())) {
+          if (!(await yieldToSend())) {
             await pauseBeforeRetry(error);
             await yieldToSend();
           }
@@ -1031,14 +997,11 @@ export function createProtectedScriptBroker(options: {
 
     // A refused background run gives the open slot to a waiting member Send.
     async function yieldToSend() {
-      if (
-        !entry.background ||
-        !pendingNativeOpens.some((item) => !item.background && nativeOpenEligible(item))
-      ) {
+      if (!entry.background || !pendingNativeOpens.some((item) => !item.background)) {
         return false;
       }
       dequeueNativeOpen(entry);
-      entry = { turn: Promise.withResolvers<void>(), memberKey: scope.memberKey, background: true };
+      entry = { turn: Promise.withResolvers<void>(), background: true };
       enqueueNativeOpen(entry);
       await racePromiseWithAbortSignal(entry.turn.promise, signal);
       return true;

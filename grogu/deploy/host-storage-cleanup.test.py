@@ -591,6 +591,62 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertEqual(deferred["deferred"], "protected release lock is held")
         self.assertEqual(deferred["removed"], [])
 
+    def test_scheduled_sweep_locks_only_for_removal_and_checks_release_pins_again(self):
+        state = self.home / "state"
+        state.mkdir()
+        lock = self.home / "release.lock"
+        media = self.home / f"ai.grogu.matched-release-{'b' * 8}"
+        user = SimpleNamespace(pw_dir=str(self.home), pw_uid=os.getuid())
+        scratch = {"removed": [], "kept": [], "failures": []}
+        keep_on_apply = True
+
+        def candidate_registration(_now):
+            return None, (["b" * 40] if keep_on_apply and lock.exists() else []), None
+
+        with (patch.object(cleanup, "ROOT_STATE", state),
+              patch.object(cleanup, "RELEASE_LOCK", lock),
+              patch.object(cleanup, "release_lock", wraps=cleanup.release_lock) as release_lock,
+              patch.object(cleanup, "ensure_root_state"),
+              patch.object(cleanup, "operator_account", return_value=user),
+              patch.object(cleanup, "as_user", return_value=json.dumps(scratch)) as as_user,
+              patch.object(cleanup, "release_commits", side_effect=lambda: {"live": ["a" * 40]}),
+              patch.object(cleanup, "candidate_registration", side_effect=candidate_registration),
+              patch.object(cleanup, "media_held", return_value=False),
+              patch.object(cleanup, "record_host_alerts"),
+              patch.object(cleanup, "worker_alerts", return_value=True),
+              patch.object(cleanup, "collect_worker_faults"),
+              patch.object(cleanup, "maintain_protected_store"),
+              patch.object(cleanup, "publish") as publish):
+            cleanup.driver("operator", "apply")
+            self.assertEqual([call.args for call in release_lock.call_args_list], [(False,)])
+            self.assertTrue(publish.call_args.args[0]["apply"])
+            self.assertEqual(publish.call_args.args[0]["removed"], [])
+
+            self.old_media(media)
+            release_lock.reset_mock()
+            cleanup.driver("operator", "apply")
+            self.assertEqual([call.args for call in release_lock.call_args_list],
+                             [(False,), (True,)])
+            self.assertEqual(publish.call_args.args[0]["removed"], [])
+            self.assertTrue(media.exists())
+
+            keep_on_apply = False
+            cleanup.driver("operator", "apply")
+            self.assertEqual([item["path"] for item in publish.call_args.args[0]["removed"]],
+                             [media.name])
+            self.assertFalse(media.exists())
+            self.assertFalse(lock.exists())
+
+            as_user.reset_mock()
+            release_lock.reset_mock()
+            with (cleanup.lease(self.worker_lock, os.O_RDONLY),
+                  patch.object(cleanup.shutil, "disk_usage", return_value=SimpleNamespace(free=0))):
+                cleanup.driver("operator", "apply")
+            self.assertEqual(publish.call_args.args[0]["deferred"],
+                             "worker installer or recovery holds custody")
+            self.assertEqual([call.args for call in release_lock.call_args_list], [(False,)])
+            self.assertFalse(any("prune" in call.args[1] for call in as_user.call_args_list))
+
     def test_setup_disables_indexing_and_erases_a_leftover_index_on_the_data_volume(self):
         index = self.home / ".Spotlight-V100"
         disable = (["/usr/bin/mdutil", "-i", "off", "/System/Volumes/Data"],)
@@ -1137,7 +1193,7 @@ class HostStorageCleanup(unittest.TestCase):
         def sweep(_user, _apply):
             alerts_at_sweep.append([call.args[1][-1] for call in dispatch.call_args_list])
             return {"at": int(time.time()), "freeBefore": 35 * gib, "freeAfter": 35 * gib,
-                    "failures": [], "deferred": "fixture"}
+                    "removed": [], "failures": [], "deferred": "fixture"}
 
         with (patch.object(cleanup, "ROOT_STATE", self.home),
               patch.object(cleanup, "ensure_root_state"),

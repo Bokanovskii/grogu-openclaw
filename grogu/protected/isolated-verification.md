@@ -53,10 +53,11 @@ not send this evidence elsewhere. To run a subset, repeat `--question-id`.
 
 Use only public or synthetic inputs. Pin the accepted host revision and use
 the approved time window. Coordinate with the release owner before each
-batch. Use at most two concurrent invocations. The lock check can detect a
-release but cannot reserve the host. The runner opens one disposable chat per
-question. A custom answer can run until the approved window reaches its
-two-minute cleanup reserve. The witness records the elapsed time from Send to
+batch. Use at most two concurrent invocations. Live proofs retry a held release
+lock every five seconds for up to two minutes. They stop if the lock persists
+or the installed commit changes. This check does not reserve the host. The
+runner opens one disposable chat per question. A custom answer can run until
+the approved window reaches its two-minute cleanup reserve. The witness records the elapsed time from Send to
 the last reply text after the turn completes. The runner saves the grade or
 grading error before it deletes the chat and confirms HTTP 404. Review the
 grade separately from run and cleanup status.

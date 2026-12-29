@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Real-account release proof through the public origin; never starts a candidate VM.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { verifyAlcoveProofRelease } from "../../scripts/lib/alcove-proof-release.mjs";
 import {
   alcoveProofFetch,
   readAlcoveOwnerProofHeaders,
@@ -30,36 +30,20 @@ assert(
   "Supply --host with the exact installed release commit and --evidence with a new private path.",
 );
 
-function assertServingRelease() {
-  const [liveCommit, directory, processDirectory, pid, started] = execFileSync(
-    "/usr/bin/ssh",
-    [
-      "-T",
-      "-o",
-      "BatchMode=yes",
-      "-o",
-      "User=root",
-      "grogubot",
-      [
-        "set -eu",
-        "service=/Users/groguProtected/service",
-        "test ! -e /var/run/ai.grogu.protected.release",
-        "pid=$(/usr/sbin/lsof -nP -a -iTCP@127.0.0.1:19791 -sTCP:LISTEN -Fp | /usr/bin/sed -n 's/^p//p')",
-        'case "$pid" in ""|*[!0-9]*) exit 1 ;; esac',
-        'test "$(/bin/ps -p "$pid" -o user= | /usr/bin/xargs)" = groguProtected',
-        '/usr/bin/plutil -extract sourceCommit raw "$service/grogu-release.json"',
-        '/usr/bin/stat -f "%d:%i" "$service"',
-        '/usr/sbin/lsof -nP -a -p "$pid" -d cwd -F Di | /usr/bin/awk \'/^D/{device=substr($0,2)} /^i/{print device ":" substr($0,2)}\'',
-        'printf "%s\\n" "$pid"',
-        '/bin/ps -p "$pid" -o lstart=',
-        "test ! -e /var/run/ai.grogu.protected.release",
-      ].join("\n"),
-    ],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 15_000 },
-  )
-    .trim()
-    .split("\n");
-  assert(liveCommit === values.host, "The expected release is not installed.");
+async function assertServingRelease() {
+  const [directory, processDirectory, pid, started] = await verifyAlcoveProofRelease(values.host, {
+    user: "root",
+    witness: [
+      "service=/Users/groguProtected/service",
+      "pid=$(/usr/sbin/lsof -nP -a -iTCP@127.0.0.1:19791 -sTCP:LISTEN -Fp | /usr/bin/sed -n 's/^p//p')",
+      'case "$pid" in ""|*[!0-9]*) exit 1 ;; esac',
+      'test "$(/bin/ps -p "$pid" -o user= | /usr/bin/xargs)" = groguProtected',
+      '/usr/bin/stat -f "%d:%i" "$service"',
+      '/usr/sbin/lsof -nP -a -p "$pid" -d cwd -F Di | /usr/bin/awk \'/^D/{device=substr($0,2)} /^i/{print device ":" substr($0,2)}\'',
+      'printf "%s\\n" "$pid"',
+      '/bin/ps -p "$pid" -o lstart=',
+    ].join("\n"),
+  });
   assert(
     /^[1-9]\d*$/u.test(pid ?? "") && started,
     "The serving listener identity was unavailable.",
@@ -111,7 +95,7 @@ async function ownerRequest(route, init) {
 const client = createCandidateLaneClient({ base, origin, fetch: proofFetch });
 const ownerEvidence = createCandidateLaneClient({ base, origin, fetch: ownerFetch });
 let ownerProfile;
-const runtimeIdentity = assertServingRelease();
+const runtimeIdentity = await assertServingRelease();
 const evidence = await openCandidateProofEvidence(values.evidence);
 const searchPrompt =
   "Use web_search to find a Seattle Kraken news article, then use web_fetch on that article. " +
@@ -309,7 +293,7 @@ try {
   );
   await chatProof();
   await automationProof();
-  assert.deepEqual(assertServingRelease(), runtimeIdentity, "The serving runtime changed.");
+  assert.deepEqual(await assertServingRelease(), runtimeIdentity, "The serving runtime changed.");
   await evidence.record({ kind: "release", host: values.host, runtimeIdentity, passed: true });
   process.stdout.write("Public real-account release proof passed.\n");
 } finally {

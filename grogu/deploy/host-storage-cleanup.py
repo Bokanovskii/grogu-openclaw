@@ -1499,7 +1499,20 @@ def driver(operator, mode):
         if mode == "apply":
             record_host_alerts(receipt, shutil.disk_usage(Path(user.pw_dir)).free,
                                early_failures, critical_only=True)
-        record = cleanup(user, True)
+        if mode == "apply":
+            record = cleanup(user, False)
+            # A preview never authorizes removal. Scan again under native custody.
+            if record["removed"]:
+                record = cleanup(user, True)
+            else:
+                record["apply"] = True
+                # Preserve maintenance admission without taking the release lock on an empty scan.
+                if "deferred" not in record:
+                    with cleanup_admission(True) as reason:
+                        if reason:
+                            record["deferred"] = reason
+        else:
+            record = cleanup(user, True)
         record["mode"] = mode
         record["failures"][:0] = early_failures
         now = record["at"]

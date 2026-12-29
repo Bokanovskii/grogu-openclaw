@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { verifyAlcoveProofRelease } from "./lib/alcove-proof-release.mjs";
 import { alcoveProofFetch } from "./lib/alcove-proof-transport.mjs";
 
 const origin = "https://chat.bokanovski.com";
@@ -173,35 +174,15 @@ async function main() {
       deadline <= Date.now() + 15 * 60_000,
     "Supply the qualified host SHA, a live window up to 15 minutes, and a new private witness path.",
   );
-  function verifyHost() {
-    const releaseGuard = custom
-      ? "if test -e /var/run/ai.grogu.protected.release; then exit 75; fi; "
-      : "";
-    let manifest;
-    try {
-      manifest = execFileSync(
-        "ssh",
-        [
-          "-o",
-          "BatchMode=yes",
-          "grogubot",
-          `${releaseGuard}cd /tmp && sudo -n -H -u groguProtected cat /Users/groguProtected/service/grogu-release.json`,
-        ],
-        { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] },
-      );
-    } catch (error) {
-      throw new MatrixError(
-        error.status === 75
-          ? "The release lock is held."
-          : "The installed revision could not be read.",
-      );
-    }
-    requireFact(
-      JSON.parse(manifest).sourceCommit === values.host,
-      "Live host does not match the qualified revision.",
-    );
-  }
-  verifyHost();
+  const verifyHost = () =>
+    verifyAlcoveProofRelease(values.host, {
+      readRevision:
+        "cd /tmp && sudo -n -H -u groguProtected cat /Users/groguProtected/service/grogu-release.json | /usr/bin/plutil -extract sourceCommit raw -o - -",
+    }).catch((error) => {
+      throw new MatrixError(error.message, { cause: error });
+    });
+  await verifyHost();
+  requireFact(Date.now() < deadline, "The authorized live window ended.");
   const { client_id, client_secret } = JSON.parse(
     readFileSync(join(homedir(), ".config", "grogu-protected", "test-service-token.json"), "utf8"),
   );
@@ -336,10 +317,10 @@ async function main() {
     "Model selection is empty or exceeds the serial run bound.",
   );
   async function turn(chatId, model, prompt, record) {
-    requireFact(deadline - Date.now() > 240_000, "Insufficient window for a turn and cleanup.");
     if (custom) {
-      verifyHost();
+      await verifyHost();
     }
+    requireFact(deadline - Date.now() > 240_000, "Insufficient window for a turn and cleanup.");
     const started = performance.now();
     record.requestId = randomUUID();
     save();
@@ -456,11 +437,11 @@ async function main() {
     };
   }
   async function fixture(name, model, exercise) {
+    await verifyHost();
     requireFact(
       deadline - Date.now() > 270_000,
       "Insufficient Release window for another fixture and cleanup.",
     );
-    verifyHost();
     const record = { name, model: `${model.provider}/${model.id}`, turns: [] };
     witness.cases.push(record);
     const title = `Alcove release QA ${randomUUID()}`;

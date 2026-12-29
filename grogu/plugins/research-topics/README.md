@@ -634,6 +634,11 @@ Merge preserves the higher count.
 The standalone ledger still returns `score` and sorts by service round,
 then priority, waiting time, and topic ID.
 
+If a topic's title changes, the host drops its old short title unless the
+same edit supplies a new one. New posts use the current topic title. Existing
+posts do not change. If a topic was renamed before this fix, it keeps its
+previous short title until the next rename.
+
 `record_check` takes `updates: [{id, expectedRevision, observation, ...}]`. Put
 check fields directly in each item, not inside `changes`. The batch applies
 atomically and returns one receipt per topic. Each check validates the content

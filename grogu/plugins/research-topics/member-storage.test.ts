@@ -1904,6 +1904,52 @@ describe("encrypted MEMBER research owner", () => {
     await expect(owner.readTopic(id, assertCurrent)).resolves.toMatchObject({ topic: null });
   });
 
+  it("uses the renamed topic heading for staged publications", async () => {
+    const owner = open(path.join(path.dirname(databasePath), "publication-heading.sqlite"));
+    const id = "topic-heading";
+    await run(
+      {
+        action: "add",
+        id,
+        title: "Old event name",
+        shortTitle: "Old event",
+        completionRule: "Done.",
+      },
+      admit,
+      owner,
+    );
+    const publication = () =>
+      owner.run(
+        (scope) => scope.execute({ type: "publication", input: { id } }),
+        assertCurrent,
+        false,
+      );
+    await run(
+      { action: "update", updates: [{ id, expectedRevision: 1, changes: { title: "New event" } }] },
+      admit,
+      owner,
+    );
+    await expect(publication()).resolves.toMatchObject({ title: "New event", shortTitle: null });
+    await run(
+      {
+        action: "update",
+        updates: [
+          {
+            id,
+            expectedRevision: 2,
+            changes: { title: "Final event name", shortTitle: "Final event" },
+          },
+        ],
+      },
+      admit,
+      owner,
+    );
+    await expect(publication()).resolves.toMatchObject({
+      title: "Final event name",
+      shortTitle: "Final event",
+    });
+  });
+
   it("persists staged publications and validates native result receipts", async () => {
     const filename = path.join(path.dirname(databasePath), "publications.sqlite");
     let owner = open(filename);

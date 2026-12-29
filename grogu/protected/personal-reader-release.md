@@ -151,7 +151,11 @@ failure, or cancellation; skipped phases are absent. If cancellation returns
 before retirement settles, the same tool-call row is updated afterward.
 When a connector read fails at a known host stage, `tool.call` records the
 fixed stage code (for example, `reader-not-ready`) as `cause_code` unless a
-more specific cause is available. The code does not include error text.
+more specific cause is available. This also applies when a Messages reader
+throws a classified error. Gmail search and read-thread record the specific
+Gmail code when available, such as `gmail-invalid-request`. These codes do not
+include error text. An unclassified Messages failure stays unclassified. The
+host does not retry the read without a known cause.
 
 For reads that use fixed reader control, `messages_sudo_admit_ms` measures the
 privileged launch request. `messages_registration_ms` totals registration checks,

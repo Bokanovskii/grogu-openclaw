@@ -16,6 +16,8 @@ import {
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { protectedWorkerOutcome } from "../../src/state/protected-run-details.js";
 import {
+  isGmailReadFailureCode,
+  isGmailReadTool,
   isMessagesReadTool,
   protectedToolCallLimit,
   type ConnectorReadStage,
@@ -411,7 +413,14 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       isMessagesWindowFailureCode(argumentCode)
         ? argumentCode
         : undefined;
-    const cause = messagesWindowCause ?? call.connectorReadStage;
+    const hostCode = call.hostFailure?.code;
+    const gmailCause =
+      isGmailReadTool(evidence.tool) &&
+      isGmailReadFailureCode(hostCode) &&
+      (hostCode !== "gmail-read-not-confirmed" || !call.connectorReadStage)
+        ? hostCode
+        : undefined;
+    const cause = messagesWindowCause ?? gmailCause ?? call.connectorReadStage;
     const unmapped =
       evidence.status === "failed" &&
       call.shellExitCode === undefined &&

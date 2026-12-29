@@ -21,6 +21,7 @@ import {
 } from "../../src/state/protected-run-details.js";
 import {
   isConnectorReadStage,
+  isGmailReadFailureCode,
   type ConnectorReadStage,
 } from "../../src/state/protected-tool-telemetry.js";
 import { protectedApiResponseReason, protectedFailure } from "./api-response-outcomes.js";
@@ -541,6 +542,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
           z.literal("unmapped_failure"),
           z.custom<MessagesWindowFailureCode>(isMessagesWindowFailureCode),
           z.custom<ConnectorReadStage>(isConnectorReadStage),
+          z.custom<string>(isGmailReadFailureCode),
         ])
         .optional(),
       duration_ms: time,

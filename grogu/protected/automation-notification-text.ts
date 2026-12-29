@@ -3,6 +3,7 @@ import { plainReplyOptions } from "./reply-options.js";
 
 export const automationNoticeOpen = "[[GROGU_NOTIFICATION]]";
 export const automationNoticeClose = "[[/GROGU_NOTIFICATION]]";
+export const scheduledCheckOfferLine = "Want a scheduled check? Reply to review a proposal.";
 
 export const mainAutomationPostRefusals = {
   notification_not_requested:

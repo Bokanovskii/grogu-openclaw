@@ -725,7 +725,10 @@ export async function publishProtectedMainPost(
     lifecycleRevision: string;
     message: ProtectedMessage;
     now: number;
-    researchReplay?: true;
+    researchReplay?: (
+      savedAlert: NonNullable<ProtectedMessage["automationAlert"]>,
+      savedText: string,
+    ) => { text: string; allowTopicMove?: boolean };
   },
 ) {
   const { chatId, lifecycleRevision, message, now } = input;
@@ -773,8 +776,14 @@ export async function publishProtectedMainPost(
     postId: message.id,
     limit: 1,
   });
+  const savedAlert = post?.message.automationAlert;
+  // Render the same finding using the saved heading when the current title changed.
+  const replay =
+    input.researchReplay && result.status === "unchanged" && post && savedAlert
+      ? input.researchReplay(savedAlert, post.message.text)
+      : undefined;
   const comparable = (candidate: ProtectedMessage) => {
-    if (!input.researchReplay || result.status !== "unchanged" || !candidate.automationAlert) {
+    if (!replay || !candidate.automationAlert) {
       return candidate;
     }
     // The native replay already verified the destination generation and result.
@@ -786,7 +795,18 @@ export async function publishProtectedMainPost(
     } = candidate.automationAlert;
     return { ...candidate, automationAlert };
   };
-  if (!post || !isDeepStrictEqual(comparable(post.message), comparable(sealed.message))) {
+  const expected = replay
+    ? {
+        ...sealed.message,
+        text: replay.text,
+        ...(replay.allowTopicMove &&
+          savedAlert?.topicId &&
+          sealed.message.automationAlert?.topicId && {
+            automationAlert: { ...sealed.message.automationAlert, topicId: savedAlert.topicId },
+          }),
+      }
+    : sealed.message;
+  if (!post || !isDeepStrictEqual(comparable(post.message), comparable(expected))) {
     throw new Error("The committed Main post does not match its publication request.");
   }
   return { status: "published" as const, post };

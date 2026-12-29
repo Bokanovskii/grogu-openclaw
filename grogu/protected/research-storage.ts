@@ -635,6 +635,38 @@ export function createProtectedResearchStorage(input: {
     return selected;
   };
   const owner = {
+    async readOfferTopic(
+      authority: Authority,
+      selection: { automationId: string; runId: string; postId: string },
+    ) {
+      await authority.revalidate();
+      const ledger = slot(authority.profileId, "member").ledger;
+      const {
+        operations: [offer],
+      } = await ledger.run(
+        (scope) =>
+          scope.execute({
+            type: "memberPublications",
+            input: {
+              automationId: selection.automationId,
+              runId: selection.runId,
+              includeConfirmed: true,
+              activeOfferAtMs: Date.now(),
+              limit: 1,
+            },
+          }),
+        authority.assertCurrent,
+        false,
+      );
+      if (!offer?.topicId || !offer.receiptJson) {
+        return undefined;
+      }
+      const receipt: unknown = JSON.parse(offer.receiptJson);
+      if (!isRecord(receipt) || receipt.messageId !== selection.postId) {
+        return undefined;
+      }
+      return offer.topicId;
+    },
     checkTopics(authority: Authority, query: LedgerOperations["memberCheckTopics"]["input"]) {
       return slot(authority.profileId, "member").ledger.checkTopics(query, authority.assertCurrent);
     },
@@ -999,6 +1031,7 @@ export function createProtectedResearchStorage(input: {
           publication: ResearchPublication,
           assertCurrent: () => void,
           topic?: Pick<TopicRecord, "title" | "shortTitle">,
+          researchTopicRetired?: boolean,
         ): Promise<CompletionReceipt>;
       },
       bindUncommitted = true,
@@ -1091,6 +1124,7 @@ export function createProtectedResearchStorage(input: {
                   }
                   try {
                     let topic: Pick<TopicRecord, "title" | "shortTitle"> | undefined;
+                    let researchTopicRetired = false;
                     if (current.topicId !== null) {
                       const selected = await scope.execute({
                         type: "memberTopic",
@@ -1133,6 +1167,7 @@ export function createProtectedResearchStorage(input: {
                       }
                       topic = currentTopic;
                       if (!topic) {
+                        researchTopicRetired = true;
                         const outcome = await getProtectedTopicClosure(
                           input.stateDir,
                           { topicId: current.topicId, lane },
@@ -1147,6 +1182,7 @@ export function createProtectedResearchStorage(input: {
                       current,
                       assertAdmission,
                       topic,
+                      researchTopicRetired,
                     );
                     await authority.revalidate();
                     assertAdmission();

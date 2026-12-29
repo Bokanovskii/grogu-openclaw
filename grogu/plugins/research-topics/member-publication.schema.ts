@@ -41,6 +41,7 @@ const hostResultPostSchema = object({
   mainSession: Type.Optional(object(session)),
   operationId: nonblank(128),
   message: hostResultPostMessageSchema,
+  suggestScheduledCheck: Type.Optional(Type.Literal(true)),
   now: timestamp,
 });
 

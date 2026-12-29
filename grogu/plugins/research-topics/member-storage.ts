@@ -19,7 +19,7 @@ import type { MemberCommittedBytes, MemberMutationProjection } from "./schema.ts
 import { initializeLedgerDatabase } from "./storage.ts";
 
 const MAX_BYTES = 16 * 1024 * 1024;
-const MEMBER_SCHEMA = 102;
+const MEMBER_SCHEMA = 103;
 const TABLES = [
   [
     "sources",
@@ -37,7 +37,7 @@ const TABLES = [
   ["topic_tombstones", "id revision operationId"],
   [
     "research_publications",
-    "operationId automationId runId topicId topicCreatedAtMs topicRevision completionId kind sessionKey sessionId message requestFingerprint createdAtMs resultId receiptJson blockedCode destinationLifecycleRevision sourceSessionKey sourceSessionId sourceLifecycleRevision",
+    "operationId automationId runId topicId topicCreatedAtMs topicRevision completionId kind sessionKey sessionId message requestFingerprint createdAtMs resultId receiptJson blockedCode destinationLifecycleRevision sourceSessionKey sourceSessionId sourceLifecycleRevision scheduledCheckOffer",
   ],
 ] as const;
 
@@ -91,7 +91,7 @@ export class MemberStorage {
     try {
       // Refuse plaintext before changing its journal or schema; there is no in-place migration.
       const version = this.version();
-      const admitted = version === 100 || version === 101 || version === MEMBER_SCHEMA;
+      const admitted = version >= 100 && version <= MEMBER_SCHEMA;
       const tables = this.database
         .prepare("SELECT name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")
         .all();
@@ -148,6 +148,7 @@ export class MemberStorage {
             requestFingerprint TEXT NOT NULL, createdAtMs INTEGER NOT NULL,
             resultId TEXT, receiptJson TEXT, blockedCode TEXT, destinationLifecycleRevision TEXT,
             sourceSessionKey TEXT, sourceSessionId TEXT, sourceLifecycleRevision TEXT,
+            scheduledCheckOffer INTEGER NOT NULL CHECK(scheduledCheckOffer IN (0, 1)),
             CHECK (
               (automationId IS NOT NULL AND sourceSessionKey IS NULL
                 AND sourceSessionId IS NULL AND sourceLifecycleRevision IS NULL)
@@ -253,8 +254,10 @@ export class MemberStorage {
                     : table === "topics" && row.length === 32
                       ? [...row, null]
                       : table === "research_publications" && row.length === 17
-                        ? [...row, null, null, null]
-                        : row;
+                        ? [...row, null, null, null, 0]
+                        : table === "research_publications" && row.length === 20
+                          ? [...row, 0]
+                          : row;
           if (table === "topics" && values.length === columns.length - 1) {
             values.push(null);
           }

@@ -49,7 +49,7 @@ import {
 } from "./in-process-gateway.js";
 import { getHostSessionAccess } from "./scoped-session-access.js";
 import { sendFailure } from "./sessions-send-helpers.js";
-import { HostSessionsPostSchema } from "./sessions-send-tool.schema.js";
+import { hostSessionsPostSchema } from "./sessions-send-tool.schema.js";
 import { queueSessionsSendSteeringWithCustody } from "./sessions-send-tool.steering.js";
 
 // Bind at dispatch: child followup custody installs its context after tool construction.
@@ -79,7 +79,8 @@ export async function postSessionsSendResult(
   if (!hostScope || !postResult) {
     return sendFailure("forbidden", "Result posting requires an admitted host capability.");
   }
-  if (!Value.Check(HostSessionsPostSchema, params)) {
+  const offerRequested = params.suggestScheduledCheck === true;
+  if (!Value.Check(hostSessionsPostSchema(hostScope.allowScheduledCheckOffers === true), params)) {
     throw new ToolInputError("Use sessionKey, message, and optional topicIds to post.");
   }
   if (!toolCallId.trim() || toolCallId.length > 128) {
@@ -99,6 +100,10 @@ export async function postSessionsSendResult(
     message: params.message,
     operationId: toolCallId,
     topicId: params.topicIds?.[0],
+    ...(hostScope.allowScheduledCheckOffers &&
+      offerRequested && {
+        suggestScheduledCheck: true,
+      }),
     assertCurrent,
   });
   await hostScope.revalidate();

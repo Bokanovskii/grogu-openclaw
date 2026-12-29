@@ -142,6 +142,49 @@ describe("sessions_send dispatch admission", () => {
     }
   });
 
+  it.each([false, true])(
+    "only admits scheduled check offers under the managed grant (%s)",
+    async (granted) => {
+      const postResult = vi.fn(async () => ({
+        status: "staged" as const,
+        state: "pending-source-commit" as const,
+        operationId: "host-publication",
+      }));
+      await withHostSessionAccess(
+        {
+          creatorProfileId: "alice",
+          assertCurrent() {},
+          async revalidate() {},
+          resolve: async () => undefined,
+          ...(granted && { allowScheduledCheckOffers: true as const }),
+          postResult,
+        },
+        async () => {
+          const tool = createSessionsSendTool({ agentSessionKey: requesterSessionKey, config });
+          const params = {
+            sessionKey: "main",
+            message: "A synthetic finding.",
+            topicIds: ["host-topic"],
+            suggestScheduledCheck: true,
+          };
+          expect(Value.Check(tool.parameters, params)).toBe(granted);
+          const result = tool.execute("host-result", params);
+          if (granted) {
+            await result;
+            expect(postResult).toHaveBeenCalledWith(
+              expect.objectContaining({ suggestScheduledCheck: true }),
+            );
+          } else {
+            await expect(result).rejects.toThrow(
+              "Use sessionKey, message, and optional topicIds to post.",
+            );
+            expect(postResult).not.toHaveBeenCalled();
+          }
+        },
+      );
+    },
+  );
+
   it.each([
     { sessionKey: targetSessionKey, mode: "followup" },
     { label: "private-label", mode: "steer" },

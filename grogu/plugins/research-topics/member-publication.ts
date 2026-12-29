@@ -161,6 +161,26 @@ export function stagePublication(
       }
     }
   }
+  const scheduledCheckOffer =
+    post.suggestScheduledCheck &&
+    source.kind === "automation" &&
+    destination.kind === "main" &&
+    topic?.status === "active" &&
+    topic.checkerId === null &&
+    !executeSqliteQuerySync(
+      r.db,
+      r.query
+        .selectFrom("research_publications")
+        .select("operationId")
+        .where("scheduledCheckOffer", "=", 1)
+        .where((eb) =>
+          eb.or([
+            eb.and([eb("runId", "=", source.runId), eb("automationId", "=", source.automationId)]),
+            eb.and([eb("topicId", "=", topic.id), eb("topicCreatedAtMs", "=", topic.createdAtMs)]),
+          ]),
+        )
+        .limit(1),
+    ).rows.length;
   executeSqliteQuerySync(
     r.db,
     r.query.insertInto("research_publications").values({
@@ -184,6 +204,7 @@ export function stagePublication(
       receiptJson: null,
       blockedCode: null,
       destinationLifecycleRevision: destination.lifecycleRevision,
+      scheduledCheckOffer: scheduledCheckOffer ? 1 : 0,
     }),
   );
   return { status: "staged" as const, operationId, replayed: false };
@@ -291,6 +312,39 @@ export function listPublications(
   let query = r.query.selectFrom("research_publications").selectAll();
   if (!input.includeConfirmed) {
     query = query.where("receiptJson", "is", null);
+  }
+  const activeOfferAtMs = input.activeOfferAtMs;
+  if (activeOfferAtMs !== undefined) {
+    query = query
+      .where("scheduledCheckOffer", "=", 1)
+      .where("receiptJson", "is not", null)
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("topics")
+            .select("topics.id")
+            .whereRef("topics.id", "=", "research_publications.topicId")
+            .whereRef("topics.createdAtMs", "=", "research_publications.topicCreatedAtMs")
+            .where("topics.status", "=", "active")
+            .where("topics.completionId", "is", null)
+            .where((topic) =>
+              topic.or([
+                topic("topics.expiresAtMs", "is", null),
+                topic("topics.expiresAtMs", ">", activeOfferAtMs),
+              ]),
+            )
+            .where((topic) =>
+              topic.not(
+                topic.exists(
+                  topic
+                    .selectFrom("topic_tombstones")
+                    .select("id")
+                    .whereRef("id", "=", "topics.id"),
+                ),
+              ),
+            ),
+        ),
+      );
   }
   if (input.automationId !== undefined) {
     query = query.where("automationId", "=", input.automationId);

@@ -41,6 +41,7 @@ type ConversationPost = {
   allowRoutineAlert?: true;
   alert?: ProtectedAutomationAlert;
   researchPublication?: ResearchPublication;
+  researchTopicRetired?: boolean;
   creationIntent?: ProtectedAutomationStartRequest;
   creationReceipt?: ProtectedAutomationCreationReceipt;
   binding?: {
@@ -425,6 +426,7 @@ export function createProtectedAutomationConversations(input: {
       authority: ConversationAdmission,
       publication: ResearchPublication,
       topic?: Pick<TopicRecord, "title" | "shortTitle">,
+      researchTopicRetired?: boolean,
     ): Promise<CompletionReceipt> {
       return serial(authority, async () => {
         if (!publication.resultId) {
@@ -443,6 +445,7 @@ export function createProtectedAutomationConversations(input: {
             text: publication.message,
             expectedLifecycleRevision: publication.destinationLifecycleRevision,
             researchPublication: publication,
+            researchTopicRetired,
             ...(publication.automationId !== null
               ? {
                   alert: {

@@ -1950,8 +1950,214 @@ describe("encrypted MEMBER research owner", () => {
     });
   });
 
-  it("persists staged publications and validates native result receipts", async () => {
-    const filename = path.join(path.dirname(databasePath), "publications.sqlite");
+  it("reserves scheduled check offers across runs and preserves other posts", async () => {
+    const filename = path.join(path.dirname(databasePath), "publication-offers.sqlite");
+    let owner = open(filename);
+    for (const id of ["price", "date", "linked", "merged-price", "retired"]) {
+      await run(
+        {
+          action: "add",
+          id,
+          title: id,
+          completionRule: "Confirmed.",
+          ...(id === "merged-price" && { expiresAtMs: now + 60_000 }),
+        },
+        admit,
+        owner,
+      );
+    }
+    const topics = await owner.checkTopics({}, assertCurrent);
+    await owner.setCheckTopics(
+      { checkerId: "known-checker", topics: topics.filter(({ id }) => id === "linked") },
+      assertCurrent,
+      admit,
+    );
+    const stage = async (id: string, runId: string) => {
+      const { revision, createdAtMs, completionId } = await owner.run(
+        (scope) => scope.execute({ type: "publication", input: { id } }),
+        assertCurrent,
+        false,
+      );
+      return owner.run(
+        (scope) =>
+          scope.execute({
+            type: "hostStagePublication",
+            input: {
+              source: { kind: "automation", automationId: "fixture-research", runId },
+              topic: { id, expectedRevision: revision, createdAtMs, completionId },
+              destination: { ...mainSession, kind: "main", lifecycleRevision: null },
+              mainSession,
+              operationId: id,
+              message: "The operator confirmed the official bulletin.",
+              suggestScheduledCheck: true,
+              now,
+            },
+          }),
+        assertCurrent,
+        true,
+        admit,
+        retain,
+      );
+    };
+    const first = await stage("price", "first");
+    assert.ok(
+      first &&
+        typeof first === "object" &&
+        "operationId" in first &&
+        typeof first.operationId === "string",
+    );
+    const operationId = first.operationId;
+    await expect(stage("price", "first")).resolves.toMatchObject({
+      operationId,
+      replayed: true,
+    });
+    await stage("date", "first");
+    await owner.close();
+    owner = open(filename);
+    await stage("price", "second");
+    await stage("linked", "second");
+    await stage("date", "second");
+    const page = await owner.run(
+      (scope) => scope.execute({ type: "memberPublications", input: { limit: 10 } }),
+      assertCurrent,
+      false,
+    );
+    expect(
+      page.operations
+        .map(
+          ({ runId, topicId, scheduledCheckOffer }) => `${runId}:${topicId}:${scheduledCheckOffer}`,
+        )
+        .toSorted(),
+    ).toEqual([
+      "first:date:0",
+      "first:price:1",
+      "second:date:1",
+      "second:linked:0",
+      "second:price:0",
+    ]);
+    const write = <T>(operation: Parameters<typeof owner.run<T>>[0]) =>
+      owner.run(operation, assertCurrent, true, admit, retain);
+    const bind = (id: string, runId: string) =>
+      write((scope) =>
+        scope.execute({
+          type: "hostBindPublications",
+          input: {
+            operationId: id,
+            automationId: "fixture-research",
+            runId,
+            resultId: `${runId}-result`,
+          },
+        }),
+      );
+    const confirm = (id: string, runId: string) =>
+      write((scope) =>
+        scope.execute({
+          type: "hostConfirmPublication",
+          input: {
+            operationId: id,
+            resultId: `${runId}-result`,
+            receipt: {
+              ...mainSession,
+              kind: "owner_inbox",
+              messageId: `published-${runId}`,
+              completedAtMs: now,
+            },
+          },
+        }),
+      );
+    await bind(operationId, "first");
+    await run(
+      {
+        action: "merge",
+        id: "merged-price",
+        expectedRevision: 1,
+        sourceId: "price",
+        sourceRevision: 1,
+        changes: { title: "Merged price", brief: "Continue the price check." },
+      },
+      admit,
+      owner,
+    );
+    await stage("merged-price", "third");
+    await confirm(operationId, "first");
+    const offers = await owner.run(
+      (scope) =>
+        scope.execute({
+          type: "memberPublications",
+          input: { includeConfirmed: true, activeOfferAtMs: now, limit: 10 },
+        }),
+      assertCurrent,
+      false,
+    );
+    expect(offers.operations).toEqual([
+      expect.objectContaining({
+        operationId,
+        topicId: "merged-price",
+        receiptJson: expect.stringContaining("published-first"),
+      }),
+    ]);
+    const pending = await owner.run(
+      (scope) => scope.execute({ type: "memberPublications", input: { runId: "third", limit: 1 } }),
+      assertCurrent,
+      false,
+    );
+    expect(pending.operations).toEqual([
+      expect.objectContaining({ topicId: "merged-price", scheduledCheckOffer: 0 }),
+    ]);
+    const expired = await owner.run(
+      (scope) =>
+        scope.execute({
+          type: "memberPublications",
+          input: { includeConfirmed: true, activeOfferAtMs: now + 60_000, limit: 10 },
+        }),
+      assertCurrent,
+      false,
+    );
+    expect(expired.operations).toEqual([]);
+    await run(
+      {
+        action: "merge",
+        id: "merged-price",
+        expectedRevision: 2,
+        sourceId: "date",
+        sourceRevision: 1,
+        changes: { title: "Merged price", brief: "Continue the price and date checks." },
+      },
+      admit,
+      owner,
+    );
+    await stage("retired", "completing");
+    await run(
+      { action: "complete", id: "retired", expectedRevision: 1, reason: "Confirmed." },
+      admit,
+      owner,
+    );
+    const readRun = (runId: string) =>
+      owner.run(
+        (scope) => scope.execute({ type: "memberPublications", input: { runId, limit: 10 } }),
+        assertCurrent,
+        false,
+      );
+    const [
+      {
+        operations: [completed],
+      },
+      { operations: unbound },
+    ] = await Promise.all([readRun("completing"), readRun("second")]);
+    const merged = unbound.find(({ topicId }) => topicId === "date");
+    assert.ok(completed && merged);
+    for (const publication of [completed, merged]) {
+      expect(publication.scheduledCheckOffer).toBe(0);
+      expect(publication.message).toBe("The operator confirmed the official bulletin.");
+      await bind(publication.operationId, publication.runId);
+      await expect(confirm(publication.operationId, publication.runId)).resolves.toMatchObject({
+        confirmed: true,
+      });
+    }
+  });
+
+  async function checkPublicationUpgrade(cells: number) {
+    const filename = path.join(path.dirname(databasePath), `publications-${cells}.sqlite`);
     let owner = open(filename);
     await run(
       {
@@ -2006,7 +2212,10 @@ describe("encrypted MEMBER research owner", () => {
       write((scope) =>
         scope.execute({
           type: "hostStagePublication",
-          input: { ...host, request: { ...post, ...mainSession, operationId: "main-as-session" } },
+          input: {
+            ...host,
+            request: { ...post, ...mainSession, operationId: "main-as-session" },
+          },
         }),
       ),
     ).rejects.toThrow("Use the Main reference");
@@ -2109,22 +2318,24 @@ describe("encrypted MEMBER research owner", () => {
       if (!Array.isArray(state) || !Array.isArray(state[1]) || !Array.isArray(state[8])) {
         throw new Error("Expected the topic and publication tables in the encrypted fixture");
       }
-      state[1] = state[1].map((row: unknown) => {
-        if (!Array.isArray(row)) {
-          throw new Error("Expected a persisted topic row");
-        }
-        return row.slice(0, 30);
-      });
-      // Existing automation envelopes used 17 cells before native chat sources were added.
+      if (cells === 17) {
+        state[1] = state[1].map((row: unknown) => {
+          if (!Array.isArray(row)) {
+            throw new Error("Expected a persisted topic row");
+          }
+          return row.slice(0, 30);
+        });
+      }
       state[8] = state[8].map((row: unknown) => {
         if (!Array.isArray(row)) {
           throw new Error("Expected a persisted publication row");
         }
-        return row.slice(0, 17);
+        return row.slice(0, cells);
       });
       database
         .prepare("UPDATE member_ledger SET payload=? WHERE singleton=1")
         .run(sealSqliteStorageBytes(database, Buffer.from(JSON.stringify(state)), aad));
+      database.exec(`PRAGMA user_version=${cells === 20 ? 102 : 101}`);
     } finally {
       database.close();
     }
@@ -2295,7 +2506,11 @@ describe("encrypted MEMBER research owner", () => {
         scope.execute({ type: "hostStagePublication", input: { ...host, request: post } }),
       ),
     ).rejects.toThrow("closing or closed");
-  });
+  }
+  it.each([17, 20])(
+    "reopens %i-cell publications and validates native result receipts",
+    checkPublicationUpgrade,
+  );
 
   it("refuses to drain a run with a bound Research publication without deleting its unbound work", async () => {
     const owner = open(path.join(path.dirname(databasePath), "publication-drain.sqlite"));

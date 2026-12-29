@@ -684,6 +684,9 @@ bash grogu/deploy/member-worker-build.sh /absolute/private/source-output --servi
 ```
 
 This builds an arm64 native `worker` with no arguments and the public virtualization entitlement.
+The service, tests, and proof launcher use Swift `-O`.
+This keeps bounds and overflow checks and lowers the cost of scanning private JSON frames.
+Use `precondition` or a thrown error for checks that must run in the built worker.
 Its ad-hoc signature is local source evidence, not production distribution acceptance.
 The native source-qualified candidate marker is fixed before final worker-byte measurement.
 It does not authorize candidate construction, signing, installation, or member execution.

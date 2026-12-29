@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import {
+  isProtectedSendFailureEvent,
+  protectedSendFailureCodes,
+} from "@openclaw/gateway-protocol/protected";
 import { safeParseJson } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
@@ -534,7 +538,7 @@ function clientFailure(input: unknown): ClientFailure | undefined {
 
 /** Validates an Alcove failure report and returns the bounded header value, if valid. */
 export function encodeProtectedClientFailure(input: unknown) {
-  const failure = clientFailure(input);
+  const failure = isProtectedSendFailureEvent(input) ? input : clientFailure(input);
   return failure && Buffer.from(JSON.stringify(failure)).toString("base64url");
 }
 
@@ -608,6 +612,17 @@ export const protectedFailure = z.discriminatedUnion("kind", [
           ? status === null && error !== null
           : status !== null),
     ),
+  z
+    .strictObject({
+      ...failureIdentity,
+      kind: z.literal("send"),
+      trace_id: z.null(),
+      count: z.literal(1),
+      reason: z.enum(protectedSendFailureCodes),
+      status: statusCode.min(400).nullable(),
+      build: z.string().regex(buildPattern),
+    })
+    .refine(({ reason, status }) => (reason === "http_error") === (status !== null)),
   z.strictObject({
     ...failureIdentity,
     kind: z.literal("host"),
@@ -660,6 +675,19 @@ export function protectedAppFailure(
   const value = safeParseJson(Buffer.from(encoded, "base64url").toString("utf8"));
   if (!isRecord(value)) {
     return;
+  }
+  if (isProtectedSendFailureEvent(value)) {
+    return {
+      failure_id: value.id,
+      kind: "send",
+      trace_id: null,
+      reason: value.code,
+      status: value.code === "http_error" ? value.httpStatus : null,
+      at_ms: Math.min(value.clientAt, Date.now()),
+      build: value.build,
+      count: 1,
+      ...(testTraffic && { test_traffic: 1 }),
+    };
   }
   const parsed = protectedFailure.safeParse({
     failure_id: value.id ?? randomUUID(),

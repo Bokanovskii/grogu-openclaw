@@ -306,6 +306,12 @@ chat route returns `not_retained`. If the server records the outcome later,
 it saves the outcome with the report. Storage limits
 still apply. A member can file up to 30 request reports in an hour.
 
+A request report can include an app failure code. The allowed codes are
+`network_error`, `timeout`, and `http_error`. Only `http_error` includes an
+HTTP status. If the server has no saved result, the report says the app
+reported the failure. A server result takes precedence, even if it arrives
+after the report.
+
 Report responses hold their exact chat targets at the runtime and public entry
 until delivery finishes or is canceled.
 
@@ -327,6 +333,11 @@ Find reported Send failures in `events` with `type = 'report.failure'`. The
 event contains the recorded outcome, code, HTTP status, model, time, and
 attempt trace ID when known. It does not contain the report text, message text,
 chat ID, or member ID.
+
+To count app Send failures in System telemetry or Health, use failures with
+`kind = 'send'`. These events contain an event ID, code, optional HTTP status,
+time, and app build. They contain no member, request, or chat ID and do not
+link to a report. A repeat with the same event ID does not add to the count.
 
 In **System admin → People**, the owner can give an approved member access to
 the `system-admin` skill and its read-only SQL tool. The grant is off by

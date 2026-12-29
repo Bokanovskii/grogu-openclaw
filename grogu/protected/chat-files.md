@@ -332,13 +332,14 @@ again just before the write. Errors: `428 version_required`,
 deleted when the person is removed. A limit below current use deletes nothing;
 it stops further growth with `413 quota_exceeded`.
 
-The listener measures committed storage after startup recovery and before accepting requests.
+The listener finishes startup recovery before it opens. It measures committed storage after it opens.
+Storage admission waits for the initial scan and uses current limits. If the scan fails, admission measures usage on demand.
 After outstanding writes finish, the listener refreshes that measurement in the background.
 Opening a chat can also start a background refresh if the measurement is missing or more than four
 minutes old. Age alone does not invalidate accounting that still covers all writes.
 Active requests charge the same shared ledger.
-Once startup completes, admissions never wait for a full storage scan.
-If recovery leaves no trustworthy ledger, the listener refuses admission while it refreshes in the background.
+After the initial measurement succeeds, admissions never wait for a full storage scan.
+If a later change leaves no trustworthy ledger, the listener refuses admission while it refreshes in the background.
 An empty chat charges its fixed cost and transcript header before commit.
 A side chat charges its fixed cost and copied transcript before commit.
 The next turn can reuse those totals while the background measurement refreshes.

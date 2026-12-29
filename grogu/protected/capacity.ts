@@ -328,6 +328,10 @@ export function createStorageAdmission(
   let unpreparedReason: StorageScanReason = "unprepared";
   let admissionEpoch = 0;
   let listenerInitialized = false;
+  let startupMeasurement: Promise<void> | undefined;
+  const waitForStartupMeasurement = () =>
+    // Startup reports failures. Admission must still measure current usage.
+    startupMeasurement?.catch(() => {});
   let scanInProgress: Promise<void> | undefined;
   type StoredDataScanChange =
     | { kind: "retire"; change: StoredDataRetirement }
@@ -477,6 +481,10 @@ export function createStorageAdmission(
     userLimitBytes: number | null = options.limits.userBytes,
   ): Promise<StorageAdmission> => {
     const requestedAt = performance.now();
+    const startup = waitForStartupMeasurement();
+    if (startup) {
+      await startup;
+    }
     const queuedWithLedger = !listenerInitialized || ledger !== undefined || idle !== undefined;
     if (queuedWithLedger) {
       admissionEpoch++;
@@ -1144,7 +1152,7 @@ export function createStorageAdmission(
     }
     requestedMeasurement = requestedFor ?? requestedMeasurement;
     const profileId = requestedMeasurement;
-    if (profileId === undefined || preparing || ledger) {
+    if (profileId === undefined || startupMeasurement || preparing || ledger) {
       return;
     }
     requestedMeasurement = undefined;
@@ -1180,34 +1188,44 @@ export function createStorageAdmission(
     owner.track(work);
   }
   return Object.assign(admit, {
-    async initializeMeasurement() {
+    waitForStartupMeasurement,
+    initializeMeasurement() {
+      if (startupMeasurement) {
+        return startupMeasurement;
+      }
       const owner = options.idleMeasurement;
       if (!owner) {
         throw new Error("Storage measurement requires the current listener owner");
       }
-      // Startup recovery can use storage admission before the listener opens.
-      for (let refresh = preparing; refresh; refresh = preparing) {
-        await refresh;
-      }
-      await pending;
-      if (ledger) {
-        throw new Error("Startup storage recovery has not settled");
-      }
-      const admittedEpoch = admissionEpoch;
-      owner.assertCurrent();
-      await measureLedger(
-        null,
-        owner.assertCurrent,
-        (account) => {
-          owner.assertCurrent();
-          if (admittedEpoch !== admissionEpoch || ledger) {
-            throw new Error("Storage changed during the initial measurement");
-          }
-          idle = account;
-        },
-        "idle",
-      );
-      listenerInitialized = true;
+      const work = (async () => {
+        // Startup recovery can use storage admission before the listener opens.
+        await preparing;
+        await pending;
+        if (ledger) {
+          throw new Error("Startup storage recovery has not settled");
+        }
+        idle = undefined;
+        const admittedEpoch = admissionEpoch;
+        owner.assertCurrent();
+        await measureLedger(
+          null,
+          owner.assertCurrent,
+          (account) => {
+            owner.assertCurrent();
+            if (admittedEpoch !== admissionEpoch || ledger) {
+              throw new Error("Storage changed during the initial measurement");
+            }
+            idle = account;
+          },
+          "idle",
+        );
+        listenerInitialized = true;
+      })().finally(() => {
+        startupMeasurement = undefined;
+      });
+      startupMeasurement = work;
+      owner.track(work);
+      return work;
     },
     /**
      * A member who opens Alcove is likely to send a turn soon. Refresh a missing or expiring idle
@@ -1215,7 +1233,7 @@ export function createStorageAdmission(
      */
     prepareIdleMeasurement(profileId: string) {
       // A running or queued measurement already covers this read; re-arming would scan twice.
-      if (preparing) {
+      if (startupMeasurement || preparing) {
         return;
       }
       if (

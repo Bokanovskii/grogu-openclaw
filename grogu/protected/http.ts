@@ -1202,8 +1202,16 @@ export function createProtectedHttp(options: {
   });
   // The effective admit() member limit: null exempts the owner from member and shared budgets;
   // members use their override or the default.
-  const storageLimitFor = (profile: { id: string; owner: boolean }, assertCurrent: () => void) =>
-    protectedStorageLimitFor(options, profile, assertCurrent);
+  const storageLimitFor = async (
+    profile: { id: string; owner: boolean },
+    assertCurrent: () => void,
+  ) => {
+    const startup = admitStorage?.waitForStartupMeasurement();
+    if (startup) {
+      await startup;
+    }
+    return protectedStorageLimitFor(options, profile, assertCurrent);
+  };
   const baseAutomationCatalog = createProtectedAutomationCatalog({
     agents: { defaultAgentId: agentCatalog.defaultAgentId, agents: agentCatalog.list() },
     models: options.turns.models.map(({ attachments: _attachments, ...model }) => model),
@@ -18295,12 +18303,7 @@ export function createProtectedHttp(options: {
         assertCurrent,
       });
     },
-    async initializeStorageMeasurement(
-      time: <T>(
-        phase: "artifact-recovery" | "storage-measurement",
-        run: () => Promise<T>,
-      ) => Promise<T> = (_phase, run) => run(),
-    ) {
+    async recoverInterruptedArtifacts() {
       if (!admitStorage) {
         return;
       }
@@ -18311,29 +18314,29 @@ export function createProtectedHttp(options: {
         shutdown.signal.throwIfAborted();
         assertStorageHostCurrent();
       };
-      await time("artifact-recovery", async () => {
-        const interrupted = await runProtectedArtifacts(
-          options.stateDir,
-          "protectedArtifacts.profiles",
-          { pendingOnly: true },
+      const interrupted = await runProtectedArtifacts(
+        options.stateDir,
+        "protectedArtifacts.profiles",
+        { pendingOnly: true },
+        assertCurrent,
+      );
+      for (const profileId of interrupted) {
+        await withProtectedFiles(
+          profileId,
+          (files) =>
+            memberArtifacts.recover({
+              profileId,
+              files,
+              assertCurrent,
+              revalidate: async () => assertCurrent(),
+            }),
           assertCurrent,
+          shutdown.signal,
         );
-        for (const profileId of interrupted) {
-          await withProtectedFiles(
-            profileId,
-            (files) =>
-              memberArtifacts.recover({
-                profileId,
-                files,
-                assertCurrent,
-                revalidate: async () => assertCurrent(),
-              }),
-            assertCurrent,
-            shutdown.signal,
-          );
-        }
-      });
-      await time("storage-measurement", () => admitStorage.initializeMeasurement());
+      }
+    },
+    async initializeStorageMeasurement() {
+      await admitStorage?.initializeMeasurement();
     },
     async ingestRequestFailures() {
       assertStorageHostCurrent?.();

@@ -159,6 +159,30 @@ The runtime logs `artifact-recovery` before it opens the listener. It starts
 not the end of public maintenance. `first-send` marks the first foreground
 chat turn admitted by that process. It does not mean that the reply is saved.
 
+The measured time from the old runtime stopping to verified readiness fell
+from 48.2 s to 37.4 s. The stop helper took 2.0 s and ended at the start of
+that interval. The installed and candidate checks took 4.6 s and 3.7 s.
+Promotion renames took less than 1 ms. The start helper took 3.7 s, and the
+new process reached the listener in 22.5 s. These timings are not additive.
+
+The publisher removes the older `previous/` tree before maintenance. It keeps
+the running `service/` intact as the next rollback target. The storage scan
+took 7.0 s after the listener opened. A Send waits for current usage and limits
+before it can write. Interrupted artifact recovery still finishes before the
+listener opens.
+
+The installed and candidate checks certify the same stopped state before
+promotion. Promotion waits for confirmed unload, so the two runtimes cannot
+write to the same state. The new runtime finishes required recovery and access
+checks before it can admit a Send. Its largest remaining startup costs were
+member file verification (4.3 s), model runtime setup (4.2 s), and overlapping
+warm-up and recovery (3.8 s, of which required recovery took 3.7 s).
+
+Preparing models before the stop does not help: the new process must build
+its own model runtime. Reusing an earlier member file check is unsafe because
+the active runtime can change those files before it stops. Neither change
+offers a safe four-second saving, so the measured 37.4 s interruption stands.
+
 Failed candidate startup triggers automatic recovery only when the exact
 predecessor certification and storage metadata agree. The previous code must
 also pass `release-check` against the current stopped state.

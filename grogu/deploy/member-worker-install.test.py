@@ -47,6 +47,7 @@ class WorkerCustodyTest(unittest.TestCase):
         path.chmod(0o600)
         return path
 
+    @unittest.skipUnless(sys.platform == "darwin", "Native macOS member-files custody")
     def test_member_files_preflight_precedes_group_and_parent_changes(self):
         home = self.path / worker.PROTECTED_ACCOUNT
         state = home / "state"
@@ -501,7 +502,7 @@ class WorkerCustodyTest(unittest.TestCase):
         disk = self.file("disk.img")
         clean_receipt = self.release_receipt(disk, boot)
         other_disk_receipt = self.release_receipt(self.file("other.img"), boot)
-        disk.write_bytes(b"new bytes after shutdown")
+        disk.write_bytes(b"changed disk after shutdown")
         for owner, clean in ((None, None), (b"v2:" + boot, self.release_receipt(disk, boot)),
                              (None, b"old boot"), (None, other_disk_receipt), (None, clean_receipt)):
             with self.subTest(owner=owner, clean=clean), \
@@ -525,7 +526,8 @@ class WorkerCustodyTest(unittest.TestCase):
         archive = self.file("backend.tgz")
         media = self.path / "payload"
         media.mkdir(mode=0o700)
-        previous, pins = worker.MEDIA_REPLACEMENT_FROM_PINS, worker.PRODUCTION_PINS.copy()
+        previous = worker.MEDIA_REPLACEMENT_FROM_PINS
+        pins = previous.copy()
         for name in ("control.iso", "seed.iso"):
             data = name.encode()
             (media / name).write_bytes(data)
@@ -542,10 +544,15 @@ class WorkerCustodyTest(unittest.TestCase):
 
         installer.chmod(0o644)
         self.file("receipt.plist", plistlib.dumps({"pins": previous}))
+        service = self.path / "service"
+        service.mkdir()
+        installed = service / "grogu-release.json"
+        installed.write_text(json.dumps({"sourceCommit": "d" * 40}))
         args = ("a" * 40, hashlib.sha256(archive.read_bytes()).hexdigest(),
-                hashlib.sha256(installer.read_bytes()).hexdigest())
+                hashlib.sha256(installer.read_bytes()).hexdigest(), "d" * 40)
         with patch.object(worker, "__file__", str(installer)), \
                 patch.object(worker, "BASE", str(self.path)), \
+                patch.object(worker, "PROTECTED_HOME", str(self.path)), \
                 patch.object(worker, "PRODUCTION_PINS", pins), \
                 patch.object(worker, "MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256", previous["worker"]), \
                 patch.object(worker, "directory", fixture_directory), \
@@ -557,6 +564,11 @@ class WorkerCustodyTest(unittest.TestCase):
                 patch.object(worker, "read_prepared_pair", return_value=args[:2]), \
                 patch.object(worker, "protected_release_phase") as host, \
                 patch.object(worker, "checked", side_effect=worker.Refused("synthetic runtime stop")):
+            installer.chmod(0o600)
+            with self.assertRaisesRegex(worker.Refused, "predecessor changed before native admission"):
+                worker.paired_release(*args[:3], "c" * 40)
+            host.assert_not_called()
+            installer.chmod(0o644)
             with self.assertRaisesRegex(worker.Refused, "file custody"):
                 worker.paired_release(*args)
             host.assert_not_called()
@@ -566,7 +578,7 @@ class WorkerCustodyTest(unittest.TestCase):
                 worker.paired_release(*args)
             archive.chmod(0o600)
             with self.assertRaisesRegex(worker.Refused, "backend archive does not match"):
-                worker.paired_release(args[0], "b" * 64, args[2])
+                worker.paired_release(args[0], "b" * 64, *args[2:])
             host.assert_not_called()
             lock = [False]
             with patch.object(worker, "paired_release_lock",
@@ -592,16 +604,17 @@ class WorkerCustodyTest(unittest.TestCase):
         class Interrupted(BaseException):
             pass
 
-        for interruption in ("prepare-checked", "begin", "runtime-stop", "worker-stop-timeout",
-                             "worker-stop", "stage-record", "copy", "activate-paired", "swap",
-                             "worker-receipt", "start-marker", "resume-check", "enable",
-                             "worker-start", "runtime-start", "entry-ready", "resume-paired"):
-            with self.subTest(interruption=interruption):
-                with tempfile.TemporaryDirectory(dir=self.path) as temporary:
-                    root = Path(temporary)
-                    self.exercise_paired_interruption(root, interruption, Interrupted)
+        for interruption in (
+                "marker-write", "partial-preparation", "prepare-checked", "begin", "runtime-stop",
+                "worker-stop-timeout", "worker-stop", "stage-record", "copy", "host-rename",
+                "activate-paired", "swap", "worker-receipt", "start-marker", "media-commit",
+                "resume-check", "enable", "worker-start", "runtime-start", "entry-ready", "resume-paired"):
+            for reboot in (False, True):
+                with self.subTest(interruption=interruption, reboot=reboot), \
+                        tempfile.TemporaryDirectory(dir=self.path) as temporary:
+                    self.exercise_paired_interruption(Path(temporary), interruption, Interrupted, reboot)
 
-    def exercise_paired_interruption(self, root, interruption, interrupted):
+    def exercise_paired_interruption(self, root, interruption, interrupted, reboot):
         hold, db, helpers, daemons, run = [root / name for name in
                                           ("hold", "db", "helpers", "daemons", "run")]
         base = db / worker.LABEL
@@ -639,12 +652,22 @@ class WorkerCustodyTest(unittest.TestCase):
         }))
         receipt.chmod(0o600)
         pair = ("a" * 40, hashlib.sha256(archive.read_bytes()).hexdigest())
-        args = (*pair, hashlib.sha256(installer.read_bytes()).hexdigest())
+        predecessor = "d" * 40
+        args = (*pair, hashlib.sha256(installer.read_bytes()).hexdigest(), predecessor)
+        service, releases = root / "service", root / "releases"
+        service.mkdir()
+        releases.mkdir()
+        manifest = service / "grogu-release.json"
+        manifest.write_text(json.dumps({"sourceCommit": predecessor}))
+        generation = releases / "generation.json"
+        temporary_generation = releases / f"generation.json.{uuid.uuid4()}"
+        old_service = releases / "previous"
         state = {"runtime": True, "worker": True, "disabled": False, "maintenance": False}
         prepared = promoted = settled = False
         starts = []
         fired = False
-        write, copy, swap = worker.write_replacement, worker.copy_payload, worker.swap_media_payload
+        write_new, write = worker.write_new, worker.write_replacement
+        copy, swap, discard = worker.copy_payload, worker.swap_media_payload, worker.discard
 
         def checkpoint(name):
             nonlocal fired
@@ -666,12 +689,38 @@ class WorkerCustodyTest(unittest.TestCase):
         def host(phase, *values, **kwargs):
             nonlocal prepared, promoted, settled
             if phase == "prepare-checked":
+                (releases / "candidate").mkdir()
+                (releases / "candidate.tar").write_bytes(b"partial candidate")
+                (releases / "preflight-home").mkdir()
+                checkpoint("partial-preparation")
+                (releases / "candidate").rmdir()
+                (releases / "candidate.tar").unlink()
+                (releases / "preflight-home").rmdir()
+                if reboot and interruption == "partial-preparation":
+                    raise subprocess.CalledProcessError(1, phase)
+                generation.write_text(json.dumps({
+                    "sourceCommit": pair[0], "transportSha256": pair[1], "predecessor": predecessor,
+                }))
+                if interruption == "prepare-checked" and not fired:
+                    os.link(generation, temporary_generation)
                 prepared = True
             elif phase == "begin":
+                self.assertFalse(temporary_generation.exists())
                 state["maintenance"] = True
+            elif phase == "drain":
+                self.assertTrue(state["runtime"] and manifest.exists())
+            elif phase == "paired-preparation-clean":
+                self.assertFalse(list(releases.iterdir()))
+                self.assertTrue(state["runtime"] and state["maintenance"])
+                state["maintenance"] = False
             elif phase == "activate-paired":
                 self.assertTrue(prepared and not state["runtime"])
                 self.assertEqual(values, pair)
+                if manifest.exists() and not promoted:
+                    service.rename(old_service)
+                    checkpoint("host-rename")
+                service.mkdir(exist_ok=True)
+                manifest.write_text(json.dumps({"sourceCommit": pair[0]}))
                 promoted = True
             elif phase == "resume-check":
                 self.assertTrue(promoted and not state["runtime"])
@@ -680,11 +729,12 @@ class WorkerCustodyTest(unittest.TestCase):
                 self.assertTrue(promoted and state["runtime"] and state["worker"])
                 self.assertEqual(values, pair)
                 state["maintenance"] = False
+                generation.unlink(missing_ok=True)
                 checkpoint("entry-ready")
                 settled = True
             checkpoint(phase)
 
-        def stop_worker():
+        def stop_worker(**_options):
             checkpoint("worker-stop-timeout")
             state["worker"] = False
             checkpoint("worker-stop")
@@ -705,6 +755,8 @@ class WorkerCustodyTest(unittest.TestCase):
                 state["worker"] = True
                 starts.append("worker")
                 checkpoint("worker-start")
+            elif command[0] == "/usr/bin/sudo":
+                subprocess.run(command[4:], check=True)
             return b""
 
         def admitted(pins=None, **kwargs):
@@ -722,6 +774,18 @@ class WorkerCustodyTest(unittest.TestCase):
             if milestone:
                 checkpoint(milestone)
 
+        def interrupted_new(parent, name, data, mode=0o600):
+            if name in (worker.PAIRED_PREPARATION, f".{worker.PAIRED_PREPARATION}.next"):
+                if interruption == "marker-write" and not fired:
+                    write_new(parent, name, b"", mode)
+                    checkpoint("marker-write")
+            write_new(parent, name, data, mode)
+
+        def interrupted_discard(parent, name):
+            discard(parent, name)
+            if name == worker.PAIRED_STAGE:
+                checkpoint("media-commit")
+
         def interrupted_copy(*values, **options):
             copy(*values, **options)
             checkpoint("copy")
@@ -731,7 +795,8 @@ class WorkerCustodyTest(unittest.TestCase):
             checkpoint("swap")
 
         with patch.multiple(
-                worker, __file__=str(installer), BASE=str(base), RELEASE_GROUP=os.getgid(),
+                worker, __file__=str(installer), BASE=str(base), PROTECTED_HOME=str(root),
+                RELEASE_GROUP=os.getgid(),
                 PRODUCTION_PINS=candidate, MEDIA_REPLACEMENT_FROM_PINS=previous,
                 MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256=previous["worker"],
                 directory=fixture_directory, protected_runtime_loaded=lambda: state["runtime"],
@@ -739,8 +804,10 @@ class WorkerCustodyTest(unittest.TestCase):
                 read_prepared_pair=lambda: pair, protected_release_phase=host,
                 loaded=lambda: state["worker"], worker_disabled=lambda: state["disabled"],
                 set_worker_disabled=set_disabled, stop_for_release=stop_worker,
-                stopped_release_disk=contextlib.nullcontext, checked=native, admission=admitted,
-                verify_identities=lambda _receipt: None, write_replacement=interrupted_write,
+                stopped_release_disk=lambda **_options: contextlib.nullcontext(),
+                checked=native, admission=admitted,
+                verify_identities=lambda _receipt: None, write_new=interrupted_new,
+                write_replacement=interrupted_write, discard=interrupted_discard,
                 copy_payload=interrupted_copy, swap_media_payload=interrupted_swap):
             definition = daemons / (worker.LABEL + ".plist")
             definition.write_bytes(worker.daemon(self.peer))
@@ -748,13 +815,51 @@ class WorkerCustodyTest(unittest.TestCase):
             with self.assertRaisesRegex(interrupted, interruption):
                 worker.paired_release(*args)
             lock = run / worker.RELEASE_LOCK
-            self.assertTrue(lock.is_dir())
-            self.assertEqual((lock / worker.RELEASE_OWNER).read_text(), " ".join(args) + "\n")
-            worker.paired_release(*args, recover=True)
+            if interruption == "marker-write":
+                self.assertFalse((hold / worker.PAIRED_PREPARATION).exists())
+            else:
+                self.assertTrue(lock.is_dir())
+                self.assertEqual((lock / worker.RELEASE_OWNER).read_text(), " ".join(args[:3]) + "\n")
+            if reboot:
+                if lock.exists():
+                    (lock / worker.RELEASE_OWNER).unlink()
+                    lock.rmdir()
+                # Launchd reloads the enabled definitions, including the socket-activated worker.
+                state.update(runtime=True, worker=not state["disabled"],
+                             maintenance=generation.exists() or (releases / "candidate").exists())
+                if interruption == "partial-preparation":
+                    lock.mkdir(mode=0o700)
+                    with self.assertRaisesRegex(worker.Refused, "belongs to a different release"):
+                        worker.paired_release(*args, recover=True)
+                    self.assertTrue((releases / "candidate.tar").exists())
+                    lock.rmdir()
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        worker.paired_release(*args, recover=True)
+                    self.assertFalse(lock.exists())
+                    self.assertFalse(state["maintenance"])
+                    self.assertTrue(state["runtime"] and state["worker"])
+                    self.assertEqual(json.loads(manifest.read_text())["sourceCommit"], predecessor)
+                    self.assertFalse((hold / worker.PAIRED_PREPARATION).exists())
+                    self.assertEqual(admitted(previous)["pins"], previous)
+                    return
+                if interruption == "resume-paired":
+                    newer = "c" * 40
+                    manifest.write_text(json.dumps({"sourceCommit": newer}))
+                    state["maintenance"] = True
+                    with self.assertRaisesRegex(worker.Refused, "predecessor changed"):
+                        worker.paired_release(*args, recover=True)
+                    self.assertFalse(lock.exists())
+                    self.assertTrue(state["maintenance"] and state["runtime"])
+                    self.assertEqual(json.loads(manifest.read_text())["sourceCommit"], newer)
+                    return
+            retry_native = lock.exists() or (hold / worker.PAIRED_PREPARATION).exists()
+            worker.paired_release(*args, recover=retry_native)
             self.assertFalse(lock.exists())
             self.assertTrue(settled and state["runtime"] and state["worker"])
             self.assertFalse(state["maintenance"] or state["disabled"])
-            self.assertEqual(starts, ["worker", "runtime"])
+            if not reboot:
+                self.assertEqual(starts, ["worker", "runtime"])
+            self.assertEqual(json.loads(manifest.read_text())["sourceCommit"], pair[0])
             self.assertEqual(admitted()["pins"], candidate)
             self.assertEqual(set(os.listdir(base)), {"payload", "receipt.plist"})
 
@@ -949,7 +1054,7 @@ class WorkerCustodyTest(unittest.TestCase):
                     worker.fcntl.flock(independent.fileno(), worker.fcntl.LOCK_EX | worker.fcntl.LOCK_NB)
             calls.append(name)
 
-        def switch_media(*, activate_host, pair):
+        def switch_media(*, activate_host, pair, input_path):
             activate_host()
             record_switch("guest")
 
@@ -963,7 +1068,8 @@ class WorkerCustodyTest(unittest.TestCase):
                 patch.object(worker, "FSCK_PATH", str(checker)), \
                 patch.object(worker, "FSCK_SHA256", hashlib.sha256(checker.read_bytes()).hexdigest()), \
                 patch.object(worker, "prepared_pair", return_value=("a" * 40, "b" * 64)), \
-                patch.object(worker, "checked", side_effect=lambda *a, **kw: record_switch("host")), \
+                patch.object(worker, "protected_release_phase",
+                             side_effect=lambda *a, **kw: record_switch("host")), \
                 patch.object(worker, "replace_guest_media", side_effect=switch_media):
             worker.activate_paired_release()
             self.assertEqual(calls, ["host", "guest"])
@@ -1015,6 +1121,36 @@ class WorkerCustodyTest(unittest.TestCase):
         check.assert_not_called()
         replace.assert_not_called()
         lifecycle.assert_not_called()
+
+    def test_paired_disk_recovery_requires_an_unchanged_clean_stop_receipt(self):
+        self.path.chmod(0o750)
+        disk = self.file("disk.img")
+        previous_boot = b"8841CD5C-64F0-471B-834A-35877C5C7D20"
+        boot = b"8C9498B2-67B2-4BE4-A18E-85896E2C9DFD"
+        parts = self.release_receipt(disk, previous_boot).split(b":")
+        parts[1] = str(disk.stat().st_dev + 1).encode("ascii")
+        receipt = b":".join(parts)
+        with patch.object(worker, "directory", return_value=contextlib.nullcontext(self.fd)), \
+                patch.object(worker, "current_host_boot", return_value=boot), \
+                patch.object(worker, "disk_xattr", side_effect=lambda _fd, name:
+                             receipt if name == worker.CLEAN_STOP_XATTR else None), \
+                patch.object(worker, "loaded", return_value=False), \
+                patch.object(worker, "verify_disk"), \
+                patch.object(worker, "check_stopped_filesystem") as check:
+            with self.assertRaisesRegex(worker.Refused, "No clean guest shutdown receipt"):
+                with worker.stopped_release_disk():
+                    self.fail("An ordinary switch accepted a prior boot's receipt.")
+            with worker.stopped_release_disk(allow_prior_boot=True):
+                check.assert_called_once()
+            receipt = b":".join([boot, *parts[1:]])
+            with self.assertRaisesRegex(worker.Refused, "No clean guest shutdown receipt"):
+                with worker.stopped_release_disk(allow_prior_boot=True):
+                    self.fail("Recovery ignored a changed device number on the current boot.")
+            receipt = b":".join(parts)
+            disk.write_bytes(b"changed disk")
+            with self.assertRaisesRegex(worker.Refused, "No clean guest shutdown receipt"):
+                with worker.stopped_release_disk(allow_prior_boot=True):
+                    self.fail("Recovery accepted a changed disk.")
 
     def test_production_media_transition_is_forward_only(self):
         if worker.MEDIA_REPLACEMENT_FROM_PINS is None:

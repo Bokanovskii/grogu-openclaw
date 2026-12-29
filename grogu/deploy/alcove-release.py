@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""Own the fixed on-host ingress slots for an exact paired Alcove release."""
+
+import argparse
+import contextlib
+import ctypes
+import errno
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import urllib.request
+
+
+ROOT = Path("/private/var/db/ai.grogu.release")
+SERVICE = Path("/Users/groguProtected")
+WORKER = ROOT.with_name("ai.grogu.member-worker")
+NATIVE_LOCK = Path("/private/var/run/ai.grogu.protected.release")
+RECEIPT = "receipt.json"
+NATIVE_PREPARATION = "paired-preparation"
+INSTALLER = "member-worker-install.py"
+ARCHIVE = "backend.tgz"
+MEDIA = {"control.iso", "initrd", "kernel", "root.img", "seed.iso", "worker"}
+MAX_RECEIPT = 8192
+GIB = 1024**3
+SLOT_LIMIT = 16 * GIB
+HOST_FLOOR = 32 * GIB
+PYTHON = "/usr/bin/python3"
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def no_acl(fd):
+    if sys.platform != "darwin":
+        return
+    native = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    native.acl_get_fd_np.argtypes = [ctypes.c_int, ctypes.c_int]
+    native.acl_get_fd_np.restype = ctypes.c_void_p
+    native.acl_free.argtypes = [ctypes.c_void_p]
+    acl = native.acl_get_fd_np(fd, 0x100)  # ACL_TYPE_EXTENDED on Darwin.
+    if acl:
+        native.acl_free(acl)
+        raise ValueError("Extended ACL permissions require administrator inspection.")
+    require(ctypes.get_errno() == errno.ENOENT, "Cannot inspect release directory permissions.")
+
+
+def directory_custody(path, private=False):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        mode = stat.S_IMODE(info.st_mode)
+        require(info.st_uid == os.geteuid() and (mode == 0o700 if private else mode & 0o022 == 0),
+                "Release directories must be controller-owned and protected from other writers.")
+        no_acl(fd)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+@contextlib.contextmanager
+def locked(root):
+    if root == ROOT:
+        for parent in reversed(root.parents):
+            os.close(directory_custody(parent))
+    root.mkdir(mode=0o700, exist_ok=True)
+    fd = directory_custody(root, private=True)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("Another process owns the fixed release slots.") from error
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def regular(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+                f"Expected a single regular release file: {path.name}.")
+        yield source
+
+
+def small(path):
+    with regular(path) as source:
+        payload = source.read(MAX_RECEIPT + 1)
+    require(len(payload) <= MAX_RECEIPT, f"Release metadata is too large: {path.name}.")
+    return payload
+
+
+def validate(packet):
+    require(isinstance(packet, dict) and set(packet) == {"commit", "previous", "files"} and
+            all(isinstance(packet[key], str) and re.fullmatch(r"[a-f0-9]{40}", packet[key])
+                for key in ("commit", "previous")) and packet["commit"] != packet["previous"],
+            "The packet must pin distinct full commits for the predecessor and candidate.")
+    files = packet["files"]
+    require(isinstance(files, dict) and {ARCHIVE, INSTALLER} < files.keys() and
+            files.keys() <= {ARCHIVE, INSTALLER, *(f"payload/{name}" for name in MEDIA)} and
+            all(isinstance(pin, str) and re.fullmatch(r"[a-f0-9]{64}", pin)
+                for pin in files.values()),
+            "The packet must pin the backend, installer, and only the paired media inputs.")
+    return packet
+
+
+def transfer(source, packet, destination=None, limit=SLOT_LIMIT, *, staged=False):
+    require(source.resolve(strict=True) == source and
+            (source / "payload").resolve(strict=True) == source / "payload",
+            "Use a canonical release input directory and payload directory.")
+    copied = 0
+    if staged:
+        for folder in (source, source / "payload"):
+            os.close(directory_custody(folder, private=True))
+    for name, pin in sorted(packet["files"].items()):
+        with regular(source / name) as incoming, contextlib.ExitStack() as stack:
+            info = os.fstat(incoming.fileno())
+            if staged:
+                require(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o600,
+                        f"Unexpected staged file custody: {name}.")
+                no_acl(incoming.fileno())
+            require(0 < info.st_size <= limit - copied,
+                    "Release input is empty or exceeds the available ingress budget.")
+            out = stack.enter_context((destination / name).open("xb")) if destination else None
+            digest = hashlib.sha256()
+            while chunk := incoming.read(1024**2):
+                copied += len(chunk)
+                require(copied <= limit, "Release inputs exceeded the available ingress budget.")
+                digest.update(chunk)
+                if out:
+                    out.write(chunk)
+            require(digest.hexdigest() == pin, f"Release input hash differs: {name}.")
+            if out:
+                out.flush()
+                os.fsync(out.fileno())
+    return copied
+
+
+def read_receipt(root):
+    try:
+        receipt = json.loads(small(root / RECEIPT))
+    except FileNotFoundError:
+        return None
+    require(isinstance(receipt, dict) and set(receipt) == {"packet", "phase"} and
+            receipt["phase"] in ("prepared", "applying", "settled"),
+            "Invalid release slot receipt. Inspect it before changing the slots.")
+    validate(receipt["packet"])
+    return receipt
+
+
+def write_receipt(root, packet, phase):
+    new = root / ".receipt.next"
+    new.unlink(missing_ok=True)
+    with new.open("x") as stream:
+        json.dump({"packet": packet, "phase": phase}, stream, sort_keys=True)
+        stream.flush()
+        os.fsync(stream.fileno())
+    new.replace(root / RECEIPT)
+    sync_directory(root)
+
+
+def clear(root):
+    require(shutil.rmtree.avoids_symlink_attacks, "Safe fixed-slot deletion is unavailable.")
+    for name in ("build", "staged"):
+        slot = root / name
+        if os.path.lexists(slot):
+            shutil.rmtree(slot)
+    (root / ".receipt.next").unlink(missing_ok=True)
+    (root / RECEIPT).unlink(missing_ok=True)
+    sync_directory(root)
+
+
+def settle(root, packet):
+    write_receipt(root, packet, "settled")
+    clear(root)
+
+
+def prepare(root, source, expected, preview=False):
+    require(source.resolve(strict=True) == source and not source.is_relative_to(root),
+            "Supply the reviewed packet at a canonical path outside the fixed slots.")
+    raw = small(source / "release.json")
+    require(hashlib.sha256(raw).hexdigest() == expected, "The reviewed packet hash differs.")
+    packet = validate(json.loads(raw))
+    if preview:
+        size = transfer(source, packet)
+        print(f"Verified paired packet {packet['commit']}: {size} bytes. No slots changed.")
+        return
+    with locked(root):
+        current = read_receipt(root)
+        require(current is None or current["phase"] != "applying",
+                "The retained paired release must settle before a new prepare.")
+        clear(root)
+        build = root / "build"
+        prepared = False
+        try:
+            build.mkdir(mode=0o700)
+            (build / "payload").mkdir(mode=0o700)
+            limit = min(SLOT_LIMIT, shutil.disk_usage(root).free - HOST_FLOOR)
+            size = transfer(source, packet, build, limit)
+            sync_directory(build / "payload")
+            sync_directory(build)
+            build.rename(root / "staged")
+            write_receipt(root, packet, "prepared")
+            prepared = True
+        finally:
+            if not prepared:
+                clear(root)
+    print(f"Prepared paired packet {packet['commit']}: {size} bytes.")
+
+
+def native_owned(packet):
+    try:
+        owner = small(NATIVE_LOCK / "paired-controller")
+    except FileNotFoundError:
+        return False
+    files = packet["files"]
+    return owner == f"{packet['commit']} {files[ARCHIVE]} {files[INSTALLER]}\n".encode()
+
+
+def settled_commit():
+    if os.path.lexists(NATIVE_LOCK):
+        return None
+    paths = [
+        *(SERVICE / "releases" / name
+          for name in ("generation.json", "candidate", "candidate.tar", "preflight-home")),
+        *(WORKER / name
+          for name in (".paired-host", ".cold-paired-host", ".payload-media-next", ".guest-media-start")),
+    ]
+    if any(os.path.lexists(path) for path in paths):
+        return None
+    release = json.loads(small(SERVICE / "service/grogu-release.json"))
+    with urllib.request.urlopen("http://127.0.0.1:19789/api/protected/v1/service-status",
+                                timeout=5) as response:
+        if response.status == 200 and json.loads(response.read(256)) == {"status": "ready"}:
+            return release.get("sourceCommit")
+    return None
+
+
+def apply(root, resume=False):
+    with locked(root) as lease:
+        receipt = read_receipt(root)
+        require(receipt is not None, "Prepare an exact paired packet first.")
+        packet, phase = receipt["packet"], receipt["phase"]
+        if resume and phase == "settled":
+            settle(root, packet)
+            print(f"Settled paired packet {packet['commit']}.")
+            return
+        require(phase == ("applying" if resume else "prepared"),
+                "Use resume only for an interrupted apply; otherwise use apply.")
+        staged = root / "staged"
+        owned = native_owned(packet)
+        recover = resume and (owned or (
+            not os.path.lexists(NATIVE_LOCK) and os.path.lexists(staged / NATIVE_PREPARATION)
+        ))
+        if not owned:
+            current = settled_commit()
+            if resume and current == packet["commit"]:
+                worker = plistlib.loads(small(WORKER / "receipt.plist"))
+                require(worker.get("installerSHA256") == packet["files"][INSTALLER],
+                        "The serving guest installer does not match the retained paired packet.")
+                settle(root, packet)
+                print(f"Settled paired packet {packet['commit']}.")
+                return
+            if current is not None and current != packet["previous"]:
+                settle(root, packet)
+                if resume:
+                    print(f"Released the staged packet {packet['commit']}; {current} is already serving.")
+                    return
+            if not recover and current != packet["previous"]:
+                raise ValueError("The reviewed predecessor is not ready or another release owns native custody.")
+        try:
+            transfer(staged, packet, staged=True)
+            require(recover or shutil.disk_usage(root).free >= HOST_FLOOR,
+                    "The host is below the release ingress free-space floor.")
+        except (ValueError, OSError):
+            if not resume:
+                clear(root)
+            raise
+        write_receipt(root, packet, "applying")
+        command = "recover-paired" if recover else "release-paired"
+        files = packet["files"]
+        # Native recovery owns its deadlines. The inherited lease fences this slot if our caller exits.
+        result = subprocess.run(
+            [PYTHON, "-B", "-I", "-S", str(staged / INSTALLER), command,
+             packet["commit"], files[ARCHIVE], files[INSTALLER], packet["previous"]],
+            env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}, stdin=subprocess.DEVNULL,
+            pass_fds=(lease,), check=False,
+        )
+        if result.returncode:
+            if result.returncode > 0 and not native_owned(packet):
+                current = settled_commit()
+                if current is not None and current != packet["commit"]:
+                    settle(root, packet)
+                    raise ValueError(f"Native paired release refused (exit {result.returncode}); ingress removed.")
+            raise ValueError("Native paired release did not settle. Retained exact slots; use resume.")
+        settle(root, packet)
+        print(f"Settled paired packet {packet['commit']}.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    stage = commands.add_parser("prepare")
+    stage.add_argument("source", type=Path)
+    stage.add_argument("sha256")
+    stage.add_argument("--preview", action="store_true")
+    commands.add_parser("apply")
+    commands.add_parser("resume")
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        if not (args.command == "prepare" and args.preview):
+            require(sys.platform == "darwin" and os.uname().machine == "arm64" and os.geteuid() == 0,
+                    "Run release changes as root on the protected Apple Silicon host.")
+        if args.command == "prepare":
+            prepare(ROOT, args.source, args.sha256, args.preview)
+        else:
+            apply(ROOT, resume=args.command == "resume")
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"Alcove release stopped: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

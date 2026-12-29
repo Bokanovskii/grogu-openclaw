@@ -16,7 +16,7 @@ async function main() {
   }
   const release = createProtectedPreparedRelease(home);
   if (action === "paired-preparation-clean" && args.length === 1) {
-    await release.assertPairedPreparationClean();
+    await release.settlePairedPreparation();
     return;
   }
   if (action === "forward") {

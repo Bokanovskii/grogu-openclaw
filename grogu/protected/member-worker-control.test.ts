@@ -8,9 +8,11 @@ import { test } from "node:test";
 import * as timers from "node:timers/promises";
 import {
   MEMBER_WORKER_CHUNK_BYTES,
+  MEMBER_WORKER_FRAME_BYTES,
   MEMBER_WORKER_VERSION,
   MemberWorkerAdmissionFailure,
   memberWorkerErrorKind,
+  NATIVE_JOURNAL_RESTORE_CHUNK_BYTES,
   parseMemberWorkerJournalRead,
   parseMemberWorkerResponse,
   parseNativeSessionExchange,
@@ -214,7 +216,21 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
     }
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
-    socket.once("data", (frame: Buffer) => {
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let frameLength: number | undefined;
+    const receive = (chunk: Buffer) => {
+      chunks.push(chunk);
+      bytes += chunk.length;
+      if (frameLength === undefined && bytes >= 4) {
+        frameLength = (chunks[0]!.length >= 4 ? chunks[0]! : Buffer.concat(chunks)).readUInt32BE(0);
+      }
+      if (frameLength === undefined || bytes < 4 + frameLength) {
+        return;
+      }
+      assert.equal(bytes, 4 + frameLength);
+      socket.off("data", receive);
+      const frame = Buffer.concat(chunks, bytes);
       writes++;
       if (reply) {
         const request: MemberWorkerRequest = JSON.parse(frame.subarray(4).toString("utf8"));
@@ -232,7 +248,8 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
       } else {
         socket.end(response);
       }
-    });
+    };
+    socket.on("data", receive);
   });
   t.after(async () => {
     for (const socket of sockets) {
@@ -325,6 +342,49 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   };
   assert.deepEqual(await control.exchange(warmRequest, assertCurrent), { ready: true });
   const leaseId = "00000000-0000-4000-8000-000000000002";
+  await t.test("only journal restore can send a full restore frame", async () => {
+    const nextOffset = NATIVE_JOURNAL_RESTORE_CHUNK_BYTES;
+    const restore = {
+      ...warmRequest,
+      op: "native.journal.restore",
+      workspaceId: leaseId,
+      jobId: leaseId,
+      leaseId,
+      name: "events.jsonl",
+      offset: 0,
+      chunk: {
+        data: Buffer.alloc(nextOffset, 0xff).toString("base64"),
+        totalBytes: nextOffset,
+        eof: true,
+      },
+    } as const;
+    const ack = { nextOffset, complete: true };
+    reply = () => ack;
+    assert.deepEqual(await control.exchange(restore, assertCurrent), ack);
+    assert.deepEqual(requests.pop(), restore);
+    const before = writes;
+    const oversizedRead = {
+      ...warmRequest,
+      op: "workspace.read",
+      workspaceId: leaseId,
+      path: "x".repeat(MEMBER_WORKER_FRAME_BYTES),
+      offset: 0,
+      limit: 1,
+    } as const;
+    const log = t.mock.method(process.stderr, "write", (line: string) => {
+      diagnostics.push(line);
+      return true;
+    });
+    try {
+      await assert.rejects(control.exchange(oversizedRead, assertCurrent), {
+        message: "The script request is too large.",
+      });
+      assert.match(diagnostics.pop() ?? "", /"reason":"request-size"/u);
+    } finally {
+      log.mock.restore();
+    }
+    assert.equal(writes, before);
+  });
   const refusal = { ...warmRequest, error: "capacity" };
   reply = () => refusal;
   const stderr = t.mock.method(process.stderr, "write", (line: string) => {

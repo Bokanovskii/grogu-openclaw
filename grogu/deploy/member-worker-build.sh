@@ -14,7 +14,7 @@ source_dir="$(cd "$(dirname "$0")" && pwd)"
 if [ "${2-}" = --retained-proof ]; then
   [ ! -e "$stage/member-worker-retained-proof" ] &&
     [ ! -L "$stage/member-worker-retained-proof" ] || exit 73
-  xcrun swiftc -warnings-as-errors -parse-as-library -D MEMBER_WORKER_TEST \
+  xcrun swiftc -O -warnings-as-errors -parse-as-library -D MEMBER_WORKER_TEST \
     "$source_dir/member-worker.swift" "$source_dir/member-worker-service.swift" \
     "$source_dir/member-worker-network.swift" "$source_dir/member-worker-json.swift" \
     "$source_dir/member-worker-boot.swift" "$source_dir/member-worker-retained-proof.swift" \
@@ -36,7 +36,7 @@ if [ "${2-}" = --tests ]; then
   done
   cp "$source_dir/member-worker-tests.swift" "$stage/main.swift"
   trap 'if [ "$?" -eq 0 ]; then rm -f "$stage/main.swift"; fi' EXIT
-  xcrun swiftc -warnings-as-errors -D MEMBER_WORKER_TEST \
+  xcrun swiftc -O -warnings-as-errors -D MEMBER_WORKER_TEST \
     "$source_dir/member-worker.swift" "$source_dir/member-worker-service.swift" \
     "$source_dir/member-worker-network.swift" \
     "$source_dir/member-worker-json.swift" \
@@ -81,7 +81,7 @@ if [ "${2-}" = --tests ]; then
 fi
 if [ "${2-}" = --service ]; then
   [ ! -e "$stage/worker" ] && [ ! -L "$stage/worker" ] || exit 73
-  xcrun swiftc -warnings-as-errors -parse-as-library -D MEMBER_WORKER_SERVICE \
+  xcrun swiftc -O -warnings-as-errors -parse-as-library -D MEMBER_WORKER_SERVICE \
     "$source_dir/member-worker.swift" "$source_dir/member-worker-service.swift" \
     "$source_dir/member-worker-network.swift" "$source_dir/member-worker-json.swift" \
     "$source_dir/member-worker-boot.swift" -o "$stage/worker"
@@ -91,7 +91,7 @@ if [ "${2-}" = --service ]; then
   exit 0
 fi
 [ ! -e "$stage/member-worker" ] && [ ! -L "$stage/member-worker" ] || exit 73
-xcrun swiftc -warnings-as-errors -parse-as-library \
+xcrun swiftc -O -warnings-as-errors -parse-as-library \
   "$source_dir/member-worker.swift" "$source_dir/member-worker-service.swift" \
   "$source_dir/member-worker-network.swift" "$source_dir/member-worker-json.swift" \
   "$source_dir/member-worker-boot.swift" -o "$stage/member-worker"

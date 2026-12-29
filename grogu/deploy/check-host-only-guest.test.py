@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,7 @@ import unittest
 SCRIPT = Path(__file__).resolve().with_name("check-host-only-guest.py")
 RUNTIME = "grogu/member-runtime/"
 DOCKERIGNORE = RUNTIME + ".dockerignore"
+INSTALLER = "grogu/deploy/member-worker-install.py"
 
 
 class CheckHostOnlyGuestTest(unittest.TestCase):
@@ -73,6 +75,33 @@ class CheckHostOnlyGuestTest(unittest.TestCase):
             result = self.check(self.commit({RUNTIME + "copilot-turn.mjs": "changed"}))
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Unknown guest .dockerignore syntax", result.stderr)
+
+    def test_installer_code_can_change_without_executing_either_revision(self):
+        source = SCRIPT.with_name("member-worker-install.py").read_text()
+        self.base = self.commit({INSTALLER: source + '\nraise RuntimeError("previous ran")\n'})
+        candidate = self.commit({INSTALLER: source + '\nraise RuntimeError("candidate ran")\n'})
+        result = self.check(candidate)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_installer_contract_change_or_unreadable_pins_block(self):
+        source = SCRIPT.with_name("member-worker-install.py").read_text()
+        self.base = self.commit({INSTALLER: source})
+        pin = r'(PRODUCTION_PINS = \{\n    "control.iso": ")[a-f0-9]{64}'
+        for name, changed in (
+            ("pin", re.sub(pin, lambda match: match[1] + "0" * 64, source)),
+            ("disk size", source.replace("DISK_BYTES = 64 *", "DISK_BYTES = 65 *")),
+            ("computed pins", re.sub(r"(PRODUCTION_PINS = )(\{.*?\n\})", r"\1dict(\2)",
+                                     source, count=1, flags=re.DOTALL)),
+            ("syntax error", source + "\nPRODUCTION_PINS = {\n"),
+            ("reassigned pins", source + "\nPRODUCTION_PINS |= {}\n"),
+            ("in-place edit", source + f'\nPRODUCTION_PINS["worker"] = {"0" * 64!r}\n'),
+        ):
+            with self.subTest(name=name):
+                self.git("checkout", "--quiet", "--detach", self.base)
+                self.assertNotEqual(source, changed)
+                result = self.check(self.commit({INSTALLER: changed}))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(INSTALLER, result.stderr)
 
 
 if __name__ == "__main__":

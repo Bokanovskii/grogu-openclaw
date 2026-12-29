@@ -42,9 +42,9 @@ The current backend archive does not need the legacy browser script module.
 The separate worker relay browser qualification fixture is unchanged.
 Installed acceptance and member enablement remain separate gates.
 
-Native Copilot is a separate media selection. `member-worker-media.py` accepts
-`--owner-copilot` only for `service` composition and only with the pinned OCI
-archive. Seed and control must agree on the `ownerCopilot` media bit, which
+Native Copilot is a separate media selection. Use `--owner-copilot` with
+`compose-member-worker-service.py` and the pinned OCI archive.
+Seed and control must agree on the `ownerCopilot` media bit, which
 selects the native runtime warmup, disk reserve, and admission settings.
 Composition does not install these files or switch any chat to the worker.
 For a new runtime release, rebuild and qualify the OCI and refresh the
@@ -56,20 +56,21 @@ from `/private/var/db/ai.grogu.member-worker/payload/control.iso` into
 `--predecessor-control-stdin`. Do not read from the separate
 `ai.grogu.member-worker-payload` installer ingress. Compose before updating
 `PRODUCTION_PINS`, from source whose production pins match the serving worker.
-The composer verifies the ISO against that pin before it reads the image
-digest. It refuses stale media before it builds anything.
+The host build entry point verifies the ISO against that pin before it reads
+the image digest. It refuses stale media before it calls the composer.
 
 ```sh
 set -o pipefail
 ssh -T -o BatchMode=yes root@grogubot \
   'cat /private/var/db/ai.grogu.member-worker/payload/control.iso' |
-  python3 -B -I -S grogu/deploy/member-worker-media.py "$STAGE" service \
+  python3 -B -I -S grogu/deploy/compose-member-worker-service.py "$STAGE" \
     --owner-copilot --inputs "$OCI_ARCHIVE" --inputs-sha256 "$OCI_SHA256" \
     --predecessor-control-stdin
 ```
 
-For a worker with no predecessor, use `--fresh-install` instead. The composer
-uses the target digest for both fields. Compose the seed and control together:
+For a worker with no predecessor, use `--fresh-install --image-digest "$OCI_DIGEST"`
+instead. The composer verifies the target digest against the admitted image
+and uses it for both fields. Compose the seed and control together:
 the seed pins the control manifest, which carries both image digests.
 
 ## Required production cutover

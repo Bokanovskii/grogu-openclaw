@@ -48,7 +48,11 @@ type VerifyJournal = (
   readAppend?: () => AsyncIterable<SdkJournalRecord>,
 ) => Promise<
   | StoredSdkJournal["importedIdentities"]
-  | { append: NonNullable<StoredSdkJournal["importedIdentities"]> }
+  | {
+      append: NonNullable<StoredSdkJournal["importedIdentities"]>;
+      visibleRequestIds?: readonly string[];
+    }
+  | { identities: StoredSdkJournal["importedIdentities"]; visibleRequestIds: readonly string[] }
 >;
 
 function journalDirectory(chatId: string, generation: string) {
@@ -247,11 +251,17 @@ export async function publishSdkJournalSnapshot(options: {
             }
           },
       );
+      const withRequestIds = verified && "visibleRequestIds" in verified ? verified : undefined;
+      const identityChange = verified && "identities" in verified ? verified.identities : verified;
       const identities =
-        verified && "append" in verified
-          ? [...(prior?.importedIdentities ?? []), ...verified.append]
-          : verified;
-      next = { ...next, ...(identities && { importedIdentities: identities }) };
+        identityChange && "append" in identityChange
+          ? [...(prior?.importedIdentities ?? []), ...identityChange.append]
+          : identityChange;
+      next = {
+        ...next,
+        ...(identities && { importedIdentities: identities }),
+        ...(withRequestIds && { visibleRequestIds: withRequestIds.visibleRequestIds }),
+      };
     }
     source.assertCurrent();
     committing = true;

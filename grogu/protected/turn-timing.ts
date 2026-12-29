@@ -188,6 +188,7 @@ export const protectedAdmissionSteps = [
   "storageLimit",
   "storageReservation",
   "sessionEntry",
+  "turnRequestLookup",
   "finalAccess",
   "stagedFileSettlement",
   "firstMessageCommit",
@@ -833,6 +834,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       const sdkSend = guest?.sdkSendStartMs ?? guest?.sdkSendMs;
       const duration = (start: number | undefined, end: number | undefined) =>
         start !== undefined && end !== undefined && end >= start ? end - start : undefined;
+      const requestLookup = admissionSteps.get("turnRequestLookup");
       return {
         ending,
         admission_ms: entryMarks.admissionMs ?? null,
@@ -848,6 +850,8 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         first_text_guest_ms: duration(sdkSend, guest?.firstPublicTextMs),
         sdk_model_settings_ms: guest?.modelSettingsMs,
         sdk_tool_binding_ms: guest?.toolBindingMs,
+        turn_request_lookup_ms:
+          requestLookup && Math.round(requestLookup.end - requestLookup.start),
         last_text_to_done_ms: notes.replyEndToDoneMs,
         journal_publish_ms: duration(marks.journalPublishStarted, marks.journalPublishSettled),
         journal_publish_to_result_ms: duration(marks.journalPublishSettled, marks.resultRead),

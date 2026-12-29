@@ -189,6 +189,7 @@ const turnTimingFacts = z.strictObject({
   first_text_guest_ms: time.optional(),
   last_text_to_done_ms: time.optional(),
   journal_publish_ms: time.optional(),
+  turn_request_lookup_ms: time.optional(),
   journal_publish_to_result_ms: time.optional(),
   finish_artifact_scan_ms: time.optional(),
   outcome_save_ms: time.optional(),

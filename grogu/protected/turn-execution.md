@@ -168,6 +168,10 @@ write receipt and lets the journal flush the staged files together.
 Rewrites, continuations, images in the new
 turn, and records that refer to older replies use full verification. Staging
 still copies the old bytes into the new generation.
+For a retried Send, the host checks the request IDs stored with the committed
+journal. It does not open the journal unless the generation predates those IDs.
+The next verified publication saves a complete list for that chat. Turn
+telemetry records this lookup as `turn_request_lookup_ms`.
 The timing log remains usable after chat deletion.
 The host checks ready warm workers every five seconds until Send takes them or
 they expire. When a status check finds a missing workspace, the broker records

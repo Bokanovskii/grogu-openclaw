@@ -499,6 +499,10 @@ export function createProtectedChats(options: {
     const anchor = history.findIndex(({ id }) => id === fork.messageId);
     return history.slice(anchor === -1 ? fork.messageCount : anchor + 1);
   };
+  const requestIds = (messages: ProtectedMessage[]) =>
+    messages.flatMap(({ requestId }) => (requestId ? [requestId] : []));
+  const visibleRequestIds = (entry: SessionEntry, history: ProtectedMessage[]) =>
+    requestIds(visibleChatMessages(entry, history));
   const removeFiles = async (profileId: string, sessionId: string, assertCurrent: () => void) => {
     const files = await createAuthorizedUserFiles({
       usersRoot: options.usersRoot,
@@ -1279,7 +1283,10 @@ export function createProtectedChats(options: {
           throw new Error("The SDK fork did not preserve the admitted history prefix.");
         }
         await assertParentCurrent();
-        return [...retained];
+        return {
+          identities: [...retained],
+          visibleRequestIds: visibleRequestIds(entry, fork.messages),
+        };
       });
       committed = true;
     } finally {
@@ -1488,6 +1495,21 @@ export function createProtectedChats(options: {
     },
     read: async (authority: ProtectedChatAuthority, id: string) =>
       (await readWithUsage(authority, id)).chat,
+    async hasSavedTurnRequest(
+      authority: ProtectedChatAuthority,
+      entry: SessionEntry,
+      requestId: string,
+    ) {
+      authority.assertCurrent();
+      const id = entry.sessionId;
+      check(authority, id, entry);
+      const journal = entry.protectedSdkJournal;
+      if (journal?.visibleRequestIds && journal.lifecycleRevision === entry.lifecycleRevision) {
+        return journal.visibleRequestIds.includes(requestId);
+      }
+      const { chat } = await readWithUsage(authority, id, entry);
+      return chat.messages.some((message) => message.requestId === requestId);
+    },
     readWithUsage: (authority: ProtectedChatAuthority, id: string) => readWithUsage(authority, id),
     async readCommittedReplyVersion(
       authority: ProtectedChatAuthority,
@@ -1751,7 +1773,7 @@ export function createProtectedChats(options: {
                   );
                 }
                 await authority.revalidate();
-                return [
+                const identities: NonNullable<StoredSdkJournal["importedIdentities"]> = [
                   [
                     event,
                     {
@@ -1774,6 +1796,7 @@ export function createProtectedChats(options: {
                     },
                   ],
                 ];
+                return { identities, visibleRequestIds: [expected.requestId] };
               });
             } finally {
               custody.settle();
@@ -1966,6 +1989,15 @@ export function createProtectedChats(options: {
                     .mainPostSequence
                 : expected.mainPostSequence;
               return {
+                visibleRequestIds:
+                  appended && before && previous?.visibleRequestIds
+                    ? [...previous.visibleRequestIds, ...requestIds(projected.messages)]
+                    : visibleRequestIds(
+                        entry,
+                        appended && before
+                          ? [...before.messages, ...projected.messages]
+                          : projected.messages,
+                      ),
                 append: [
                   ...(!hasAdmittedFirstMessage
                     ? [
@@ -2230,7 +2262,7 @@ export function createProtectedChats(options: {
                     records,
                   });
                   await caller.revalidate();
-                  return identities;
+                  return { identities, visibleRequestIds: visibleRequestIds(entry, source) };
                 };
               } else {
                 if (!custody.truncateBoundary || !session.truncateHistory) {
@@ -2254,7 +2286,10 @@ export function createProtectedChats(options: {
                     );
                   }
                   await caller.revalidate();
-                  return retained;
+                  return {
+                    identities: retained,
+                    visibleRequestIds: visibleRequestIds(entry, projection.messages),
+                  };
                 };
               }
               const sealed = await session.sealJournal();

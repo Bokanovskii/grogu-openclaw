@@ -23,8 +23,12 @@ The build refuses changes to shipped guest inputs. Native activation still verif
 Before building any candidate media, run the host helper's
 `register-candidate-media RELEASE_ID FULL_COMMIT ...` command with the exact source commits
 whose media the release needs (sealed candidate, readiness witness). Renew
-before the six-hour expiration if still in flight, or clear after settlement
-([retire proof and release media](../README.md#retire-proof-and-release-media)).
+before the six-hour expiration if still in flight. Add `"mediaRegistration": "RELEASE_ID"`
+to the backend `release.json` before you hash it. The controller clears that
+registration after settlement, but only if both its ID and candidate commit match.
+Install the storage helper that supports `settle-candidate-media` before preparing
+such a packet. If the build ends before staging, clear its registration as described
+in [retire proof and release media](../README.md#retire-proof-and-release-media).
 Then run the host cleanup step, and select the full source commit
 and exact archive digest. Stop if the cleanup step fails; it means free space
 is below the build floor after cleanup
@@ -48,6 +52,10 @@ each input name and its SHA-256 digest.
 Run the reviewed `alcove-release.py` from a canonical checkout path.
 `prepare --preview` verifies the packet without changing the slots.
 `prepare` stages it in the same fixed slots as a paired release.
+The paired production run consumed 4.888 GiB at peak. The controller reserves
+5 GiB for publication inside the 16 GiB release budget, leaving up to 11 GiB for
+the packet. Build and new publication require at least 37 GiB free to preserve
+the 32 GiB host floor. A native recovery already in progress can finish below that floor.
 For a frontend release, the installed native wrapper must support the backend
 predecessor argument. Synchronize it through the reviewed entry upgrade
 before first use.

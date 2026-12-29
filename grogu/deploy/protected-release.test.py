@@ -100,7 +100,7 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 ' prepare) cat > "$ROOT/input";;\n'
                 'esac\n'
                 f'if [ "$action" = prepare ]; then case "{failure}" in\n'
-                ' INT|TERM) /bin/kill -s "' + failure + '" "$PPID" ;;\n'
+                f' INT|TERM) kill -s "{failure}" "$PPID" || exit 99 ;;\n'
                 'esac; fi\n'
                 f'if [ "$action" = ready ] && [ "{failure}" != "" ] && [ ! -f "$ROOT/readiness-failed" ]; then\n'
                 '  touch "$ROOT/readiness-failed"; exit 1\nfi\n'
@@ -154,7 +154,9 @@ class PreparedReleaseCommandTest(unittest.TestCase):
             )
             reader_control.chmod(0o755)
             script = root / "release"
-            stat = "stat -c '%u:%g:%a:%h'" if sys.platform.startswith("linux") else "stat -f '%u:%g:%Lp:%l'"
+            if sys.platform.startswith("linux"):
+                release = release.replace("stat -f '%u:%g:%Lp:%l'", "stat -c '%u:%g:%a:%h'")
+                release = release.replace("stat -f '%u:%Lp'", "stat -c '%u:%a'")
             script.write_text(
                 release.replace("HOME=/Users/groguProtected", f'HOME="{home}"')
                 .replace("HELPERS=/Library/PrivilegedHelperTools", f'HELPERS="{helpers}"')
@@ -164,7 +166,6 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 .replace("/usr/bin/python3", sys.executable)
                 .replace("/usr/bin/plutil", str(plutil))
                 .replace("/bin/launchctl", str(launchctl))
-                .replace("stat -f '%u:%g:%Lp:%l'", stat)
                 .replace("= 0:0:644:1", f"= {os.getuid()}:{os.getgid()}:644:1")
                 .replace("= 0:0:755:1", f"= {os.getuid()}:{os.getgid()}:755:1")
                 .replace('in / /Library "$HELPERS"', 'in "$HELPERS"')
@@ -449,6 +450,7 @@ class EntryUpgradeFixture:
             source = source.replace('"/usr/lib/libSystem.B.dylib"', '"libc.so.6"')
             source = source.replace(".renameatx_np", ".renameat2").replace("swap(-2,", "swap(-100,")
             source = source.replace("os.fsencode(installed), -2,", "os.fsencode(installed), -100,")
+            source = source.replace("/bin/kill -TERM", "kill -TERM")
         if fault == "exchange":
             source = source.replace(
                 "swap = ctypes.CDLL",

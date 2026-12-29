@@ -47,6 +47,7 @@ class WorkerCustodyTest(unittest.TestCase):
         path.chmod(0o600)
         return path
 
+    @unittest.skipUnless(sys.platform == "darwin", "Native macOS member-files custody")
     def test_member_files_preflight_precedes_group_and_parent_changes(self):
         home = self.path / worker.PROTECTED_ACCOUNT
         state = home / "state"
@@ -501,7 +502,7 @@ class WorkerCustodyTest(unittest.TestCase):
         disk = self.file("disk.img")
         clean_receipt = self.release_receipt(disk, boot)
         other_disk_receipt = self.release_receipt(self.file("other.img"), boot)
-        disk.write_bytes(b"new bytes after shutdown")
+        disk.write_bytes(b"changed disk after shutdown")
         for owner, clean in ((None, None), (b"v2:" + boot, self.release_receipt(disk, boot)),
                              (None, b"old boot"), (None, other_disk_receipt), (None, clean_receipt)):
             with self.subTest(owner=owner, clean=clean), \
@@ -996,7 +997,7 @@ class WorkerCustodyTest(unittest.TestCase):
                     worker.fcntl.flock(independent.fileno(), worker.fcntl.LOCK_EX | worker.fcntl.LOCK_NB)
             calls.append(name)
 
-        def switch_media(*, activate_host, pair):
+        def switch_media(*, activate_host, pair, input_path):
             activate_host()
             record_switch("guest")
 
@@ -1010,7 +1011,8 @@ class WorkerCustodyTest(unittest.TestCase):
                 patch.object(worker, "FSCK_PATH", str(checker)), \
                 patch.object(worker, "FSCK_SHA256", hashlib.sha256(checker.read_bytes()).hexdigest()), \
                 patch.object(worker, "prepared_pair", return_value=("a" * 40, "b" * 64)), \
-                patch.object(worker, "checked", side_effect=lambda *a, **kw: record_switch("host")), \
+                patch.object(worker, "protected_release_phase",
+                             side_effect=lambda *a, **kw: record_switch("host")), \
                 patch.object(worker, "replace_guest_media", side_effect=switch_media):
             worker.activate_paired_release()
             self.assertEqual(calls, ["host", "guest"])

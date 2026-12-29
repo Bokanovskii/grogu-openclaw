@@ -7446,6 +7446,9 @@ export function createProtectedHttp(options: {
             clearInterval(keepalive);
             storage?.release();
             clearInterval(liveCheck);
+            runs.delete(id);
+            run.released.resolve();
+            run.releaseUserDrain();
             for (const queued of run.steering.values()) {
               queued.abort();
             }
@@ -7561,6 +7564,13 @@ export function createProtectedHttp(options: {
             .finally(async () => {
               chatWrite?.release();
               if (
+                chatWrite &&
+                deferredMainPushes.has(profile.id) &&
+                id === mainInboxTarget(profile.id).chatId
+              ) {
+                scheduleIdleMainRecovery(profile.id);
+              }
+              if (
                 (context.automationRunId || toolAccessReleases.size) &&
                 pendingSourceWrites.size
               ) {
@@ -7570,22 +7580,10 @@ export function createProtectedHttp(options: {
               for (const release of toolAccessReleases.values()) {
                 release();
               }
-            })
-            .finally(() => {
-              runs.delete(id);
-              run.releaseUserDrain();
-              run.released.resolve();
-              if (
-                chatWrite &&
-                deferredMainPushes.has(profile.id) &&
-                id === mainInboxTarget(profile.id).chatId
-              ) {
-                scheduleIdleMainRecovery(profile.id);
-              }
             }),
           context.automationRunId ? automationTurnSettlements : undefined,
         );
-        void settled.catch(() => {});
+        void settled.catch(() => run.released.resolve());
       },
       cancel() {
         // Stop is an explicit route. A closed connection only detaches the reader.

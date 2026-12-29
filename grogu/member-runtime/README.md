@@ -272,6 +272,52 @@ only the tools admitted for the current turn; the image alone grants no host
 tools or chat route. Networkless script execution remains a separate worker
 operation.
 
+## Claude prompt cache
+
+The prompt cache lets the provider reuse the start of an earlier request.
+The Copilot SDK places three cache breakpoints in Claude Messages requests.
+A breakpoint marks the end of a part that the provider can cache.
+The SDK marks the last tool, the last system block, and the last conversation
+block. When a Send adds to the conversation, the SDK moves the last marker.
+It does not rewrite the earlier conversation to move that marker.
+
+The synthetic loopback investigation exercised new and restored sessions with text,
+photos, tool results, and reasoning. The ordered tools, system prompt, and
+settled conversation matched across the reopen. Only the marker moved within
+the old prefix. A fresh HTTP connection did not change this result.
+This tests the request that the SDK sends to Copilot, not the cache that
+Copilot or its upstream provider uses.
+The checked-in regression compares the request bytes for text Sends with a
+registered tool across an open session and a reopened session.
+
+The [Claude API cache contract](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)
+looks back at up to 20 block positions from each breakpoint. A photo in the
+fixture added an image and a text block. A large batch put the old conversation
+marker outside that window. The tool and system markers still applied.
+This can explain a partial hit after a large turn, but it does not explain a
+zero-token hit by itself.
+
+Alcove previously dropped account model choices from `automations_propose`
+when its one-minute catalog expired. This changed the request before the
+conversation. In a synthetic Sonnet chat, the next request read about 35,000
+cached tokens after a refresh, and about 27,000 when the catalog expired.
+Refreshing again recovered the earlier conversation prefix. Alcove now keeps
+the [prepared model choices](../protected/automation-authoring.md) separate
+from the timed provider lookup.
+
+Check the prior request's cache writes and the next request's cache reads
+before attributing a miss to worker reopen or expiry. A write count confirms
+what the provider reported, not which cache the next request reached.
+The pinned Copilot SDK exposes breakpoint controls for system blocks, but not
+for conversation messages or cache duration. In the capture, all three
+breakpoints sent `{"type":"ephemeral"}` without a `ttl`. The direct Claude API
+offers `ttl: "1h"`, but GitHub Copilot does not document a control for it.
+A partial hit after four minutes does not establish a shorter cache lifetime
+if the tool schema changed between requests. Do not remove context, tools, or
+permissions to improve reuse.
+
+## Dependency locks
+
 Regenerate locks with normal package managers, then review their complete diff:
 
 ```sh

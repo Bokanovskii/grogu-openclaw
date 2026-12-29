@@ -2383,21 +2383,21 @@ test("Luna can decline a managed notification after Sparky truncation without po
 test("Luna finishes the automation work before deciding whether to notify", (t) =>
   checkSparkyLunaContinuation(t, true, { notify: false, resumeAutomation: true }));
 
-async function captureLunaResponses(
+async function captureCopilotRequests(
   t,
   answer,
   calls = [],
-  { onSession, model = "gpt-6-luna", models = [model], credentialRequests } = {},
+  { onSession, model = "gpt-6-luna", models = [model], credentialRequests, messagesApi } = {},
 ) {
-  const lunaRequests = [];
+  const requests = [];
   const entries = models.map((id) => ({
     id,
     name: "Synthetic Copilot model",
-    vendor: "OpenAI",
+    vendor: messagesApi ? "Anthropic" : "OpenAI",
     model_picker_enabled: true,
-    supported_endpoints: ["/responses"],
+    supported_endpoints: [messagesApi ? "/v1/messages" : "/responses"],
     capabilities: {
-      family: "gpt-6",
+      family: messagesApi ? "claude-sonnet" : "gpt-6",
       type: "chat",
       tokenizer: "o200k_base",
       limits: { max_prompt_tokens: 60000, max_output_tokens: 4096 },
@@ -2412,7 +2412,7 @@ async function captureLunaResponses(
         JSON.stringify(
           req.url === "/models"
             ? { object: "list", data: entries }
-            : req.url === "/meta" && credentialRequests
+            : req.url === "/meta" && (credentialRequests || messagesApi)
               ? { models: { data: entries } }
               : req.url === "/copilot_internal/user" && credentialRequests
                 ? {
@@ -2431,16 +2431,49 @@ async function captureLunaResponses(
     for await (const chunk of req) {
       chunks.push(chunk);
     }
-    lunaRequests.push(JSON.parse(Buffer.concat(chunks)));
-    const request = lunaRequests.at(-1);
-    const call = calls[lunaRequests.length - 1];
+    const request = JSON.parse(Buffer.concat(chunks));
+    requests.push(request);
+    const text = typeof answer === "function" ? answer(requests.length) : answer;
+    if (messagesApi) {
+      assert.equal(req.url, "/v1/messages");
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      for (const [type, data] of [
+        [
+          "message_start",
+          {
+            message: {
+              id: "msg_fixture",
+              type: "message",
+              role: "assistant",
+              content: [],
+              model: request.model,
+              stop_reason: null,
+              stop_sequence: null,
+              usage: { input_tokens: 10, output_tokens: 1 },
+            },
+          },
+        ],
+        ["content_block_start", { index: 0, content_block: { type: "text", text: "" } }],
+        ["content_block_delta", { index: 0, delta: { type: "text_delta", text } }],
+        ["content_block_stop", { index: 0 }],
+        [
+          "message_delta",
+          { delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 5 } },
+        ],
+        ["message_stop", {}],
+      ]) {
+        res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+      }
+      res.end();
+      return;
+    }
+    const call = calls[requests.length - 1];
     const useTool = call && (call.force || request.tools?.some(({ name }) => name === call.name));
-    const text = typeof answer === "function" ? answer(lunaRequests.length) : answer;
     const item = useTool
       ? {
           type: "function_call",
-          id: `fc_fixture_${lunaRequests.length}`,
-          call_id: `call_fixture_${lunaRequests.length}`,
+          id: `fc_fixture_${requests.length}`,
+          call_id: `call_fixture_${requests.length}`,
           name: call.name,
           arguments: JSON.stringify(call.arguments),
           status: "completed",
@@ -2527,8 +2560,84 @@ async function captureLunaResponses(
     const { token, ...github } = config.github;
     return redirect(await resume.call(this, id, { ...config, github }), token);
   });
-  return lunaRequests;
+  return requests;
 }
+
+test("Claude Messages preserves the settled prompt prefix when the worker reopens", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-claude-prefix-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
+  const model = "claude-sonnet-5.6";
+  const sessionId = randomUUID();
+  const signal = new AbortController().signal;
+  const requests = await captureCopilotRequests(t, "PONG", [], {
+    model,
+    messagesApi: true,
+    onSession(session) {
+      t.mock.method(session.rpc.mcp, "list", async () => ({
+        servers: [],
+        host: { mcp3pEnabled: false, filteredServers: ["github-mcp-server"] },
+      }));
+      t.mock.method(session.rpc.tools, "initializeAndValidate", async () => ({}));
+    },
+  });
+  let step = 0;
+  for (const resume of [false, true]) {
+    const session = await createNativeCopilotSession({
+      directory,
+      sessionId,
+      model,
+      signal,
+      prepareSdk: true,
+      github: { kind: "member-oauth", token: "gho_syntheticPrefix" },
+      retainedState: { directory, resume, journal: true },
+    });
+    try {
+      for (let send = 0; send < (resume ? 1 : 2); send++) {
+        const n = ++step;
+        assert.equal(
+          await session.send({
+            model,
+            signal,
+            prompt: `Send ${n}. Reply PONG.`,
+            promptContext: `Turn guidance ${n}.`,
+            clientTurnId: randomUUID(),
+            tools: [
+              {
+                name: "fixture_read",
+                description: "Read a fixture value.",
+                parameters: { type: "object", properties: {}, additionalProperties: false },
+                handler: () => "fixture value",
+              },
+            ],
+          }),
+          "PONG",
+        );
+      }
+    } finally {
+      await session.close();
+    }
+  }
+  assert.equal(requests.length, 3);
+  const withoutCacheMarkers = (value) =>
+    JSON.stringify(value, (key, entry) => (key === "cache_control" ? undefined : entry));
+  for (const [index, request] of requests.entries()) {
+    const prior = requests[index - 1];
+    const last = request.messages.at(-1).content.at(-1);
+    assert.match(last.text, new RegExp(`Turn guidance ${index + 1}\\.`, "u"));
+    assert.deepEqual(last.cache_control, { type: "ephemeral" });
+    if (prior) {
+      assert.equal(JSON.stringify(request.system), JSON.stringify(prior.system));
+      assert.equal(JSON.stringify(request.tools), JSON.stringify(prior.tools));
+      assert.equal(
+        withoutCacheMarkers(request.messages.slice(0, -2)),
+        withoutCacheMarkers(prior.messages),
+      );
+      assert.equal(request.messages.at(-3).content.at(-1).cache_control, undefined);
+      assert.equal(request.messages.at(-2).content.at(-1).text, "PONG");
+    }
+  }
+});
 
 test("Copilot warms the inference catalog for new and reopened chats without requiring it", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "native-warm-inference-"));
@@ -2541,7 +2650,7 @@ test("Copilot warms the inference catalog for new and reopened chats without req
   const pendingCatalog = Promise.withResolvers();
   const outstandingCatalogs = new Map();
   t.after(() => pendingCatalog.resolve());
-  const requests = await captureLunaResponses(t, "PONG", [], {
+  const requests = await captureCopilotRequests(t, "PONG", [], {
     model,
     credentialRequests,
     onSession(session, token) {
@@ -2814,7 +2923,7 @@ test("native grep reports a rejected pattern in a bounded diagnostic", async (t)
   });
   await writeFile(join(workspace, "fixture.txt"), "Synthetic searchable text.");
   const model = "gpt-6-luna";
-  await captureLunaResponses(t, "The search was rejected.", [
+  await captureCopilotRequests(t, "The search was rejected.", [
     { name: "grep", arguments: { pattern: "(synthetic-unclosed-group" }, force: true },
   ]);
   const { send, receive, worker } = await nativeSocketFixture(t);
@@ -2875,7 +2984,7 @@ async function checkWarmAccounts(t, expectedFailure) {
       return deadline.signal;
     });
   }
-  const requests = await captureLunaResponses(t, "PONG", [], {
+  const requests = await captureCopilotRequests(t, "PONG", [], {
     models: [model, selected],
     credentialRequests,
     onSession(session, token) {
@@ -2956,7 +3065,7 @@ async function checkWarmAccounts(t, expectedFailure) {
 test("native image-only turns ask the Copilot provider to describe the attached image", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "native-image-intent-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const requests = await captureLunaResponses(t, "Synthetic photo description.");
+  const requests = await captureCopilotRequests(t, "Synthetic photo description.");
   const sessionId = randomUUID();
   const model = "gpt-6-luna";
   const image =
@@ -3029,7 +3138,7 @@ test("a near-limit image turn compacts history before the image reaches Copilot"
   t.after(() => rm(directory, { recursive: true, force: true }));
   const model = "gpt-6-luna";
   const compactions = [];
-  const requests = await captureLunaResponses(t, "Synthetic reply.", [], {
+  const requests = await captureCopilotRequests(t, "Synthetic reply.", [], {
     onSession(session) {
       // Report the SDK's context as 90% full so only the image turn compacts first.
       t.mock.method(session.rpc.model, "list", async () => ({
@@ -3133,7 +3242,7 @@ test("SDK compaction reports both modes but shows only blocking progress", async
   const directory = await mkdtemp(join(tmpdir(), "native-sdk-compact-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const model = "gpt-6-luna";
-  await captureLunaResponses(t, "Synthetic reply.", [], {
+  await captureCopilotRequests(t, "Synthetic reply.", [], {
     onSession(session) {
       const sendAndWait = session.sendAndWait.bind(session);
       const on = session.on.bind(session);
@@ -3538,7 +3647,7 @@ async function checkSparkyLunaContinuation(
             : []),
         ]),
   ];
-  const lunaRequests = await captureLunaResponses(t, answer, calls, { model: fallbackModel });
+  const lunaRequests = await captureCopilotRequests(t, answer, calls, { model: fallbackModel });
   const { send, receive, worker, disconnect } = await nativeSocketFixture(t, {
     retainedState: { directory, resume: false, journal: true },
   });
@@ -5444,7 +5553,7 @@ test("a native Luna chat finishes after an empty reply without sending twice", a
   const turnId = randomUUID();
   const answer = "The message was sent.";
   const call = { name: "sessions_send", arguments: { text: "Synthetic post." } };
-  const requests = await captureLunaResponses(t, (index) => (index === 2 ? "" : answer), [
+  const requests = await captureCopilotRequests(t, (index) => (index === 2 ? "" : answer), [
     call,
     null,
     { ...call, force: true },

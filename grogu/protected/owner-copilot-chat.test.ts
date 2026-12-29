@@ -163,16 +163,19 @@ async function prepareNativeTurns(
 ) {
   const copilotModel = "gpt-6-luna";
   const otherCopilotModel = "claude-haiku-4.5";
+  let catalogModelIds = [copilotModel, otherCopilotModel];
   const delegationPat = "github_pat_syntheticDedicated";
   let expectSharedWarm = false;
   let catalogLookups = 0;
   let rejectNextCatalog: (() => void) | undefined;
+  let pauseNextCatalog: (() => Promise<void>) | undefined;
   let contextSizes = {
     options: [128_000, 256_000],
     default: 256_000,
     longContextSurcharge: false,
   };
-  let expectPreparedProposalModels = false;
+  let scheduledModelIds: readonly string[] | undefined;
+  const proposalToolLists: string[] = [];
   const timingRecords: Record<string, unknown>[] = [];
   const authoringRecords: Record<string, unknown>[] = [];
   const proposalFailures: Record<string, unknown>[] = [];
@@ -204,13 +207,18 @@ async function prepareNativeTurns(
       },
       async fetchCopilotModelCatalog() {
         catalogLookups++;
+        if (pauseNextCatalog) {
+          const pause = pauseNextCatalog;
+          pauseNextCatalog = undefined;
+          await pause();
+        }
         if (rejectNextCatalog) {
           const rejected = rejectNextCatalog;
           rejectNextCatalog = undefined;
           rejected();
           throw new Error("Synthetic catalog refresh failure");
         }
-        return [copilotModel, otherCopilotModel].map((id) => ({
+        return catalogModelIds.map((id) => ({
           id,
           name: id,
           api: "openai-responses",
@@ -1789,22 +1797,20 @@ async function prepareNativeTurns(
                   });
                   assert.equal(deepContainer(JSON.parse(wire), []), undefined, tool.name);
                 }
-                if (expectPreparedProposalModels) {
+                if (scheduledModelIds) {
                   const proposal = frame.tools.find(({ name }) => name === "automations_propose");
                   assert.partialDeepStrictEqual(proposal?.parameters, {
                     properties: {
                       fields: {
                         properties: {
                           model: {
-                            anyOf: [
-                              { enum: [otherCopilotModel, copilotModel, model.id] },
-                              { type: "object" },
-                            ],
+                            anyOf: [{ enum: scheduledModelIds }, { type: "object" }],
                           },
                         },
                       },
                     },
                   });
+                  proposalToolLists.push(JSON.stringify(frame.tools));
                 }
                 const setup = [
                   editSavedSetup,
@@ -4046,6 +4052,17 @@ async function prepareNativeTurns(
     });
     assert.equal(invalidZone.status, 400);
     assert.equal(await fixture.errorCode(invalidZone), "invalid_time_zone");
+    const prepareProposalModels = async () => {
+      const { models } = await ok(await call("admin", "/automations/catalog"));
+      assert.ok(models.some(({ id }: { id: string }) => id === copilotModel));
+    };
+    const originalNow = Date.now.bind(Date);
+    const clock = t.mock.method(Date, "now", () => originalNow() - 61_000);
+    try {
+      await prepareProposalModels();
+    } finally {
+      clock.mock.restore();
+    }
     let timedChatId: string | undefined;
     for (const text of ["First synthetic question.", "What was the first question?"]) {
       const first = !timedChatId;
@@ -4056,10 +4073,9 @@ async function prepareNativeTurns(
         restoredHistories.length = 0;
         bootGeneration = randomUUID();
         await fixture.restart({ ...connectors, startAutomations: false });
-        const { models } = await ok(await call("admin", "/automations/catalog"));
-        assert.ok(models.some(({ id }: { id: string }) => id === copilotModel));
-        expectPreparedProposalModels = true;
+        await prepareProposalModels();
       }
+      scheduledModelIds = [otherCopilotModel, copilotModel, model.id];
       const lookupsBeforeSend = catalogLookups;
       const response = await call("admin", first ? "/first-turns" : `/chats/${timedChatId}/turns`, {
         method: "POST",
@@ -4078,7 +4094,7 @@ async function prepareNativeTurns(
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line));
-      expectPreparedProposalModels = false;
+      scheduledModelIds = undefined;
       assert.equal(catalogLookups, lookupsBeforeSend, "Send must not discover scheduled models.");
       assert.ifError(failure);
       assert.equal(events.at(-1)?.type, "done", JSON.stringify(events));
@@ -4152,6 +4168,8 @@ async function prepareNativeTurns(
         "Navigation timed out after 5 seconds · Last page: https://example.com",
       );
     }
+    assert.equal(proposalToolLists.length, 2);
+    assert.equal(proposalToolLists[1], proposalToolLists[0]);
     assert.ok(timedChatId);
     const chat = { id: timedChatId };
     assert.equal(interactiveMessagesRead, true);
@@ -6276,5 +6294,66 @@ async function prepareNativeTurns(
     });
     assert.equal(settledToolResults, toolsBeforeOverload + 1);
     settledSparkyFailure = undefined;
+
+    await setPlatformFallback(false);
+    await fixture.stop();
+    journalJobs.clear();
+    claimedJobs.clear();
+    bootGeneration = randomUUID();
+    await fixture.restart({ ...connectors, startAutomations: false });
+    const catalogStarted = Promise.withResolvers<void>();
+    const releaseCatalog = Promise.withResolvers<void>();
+    cleanup.defer(releaseCatalog.resolve);
+    pauseNextCatalog = () => {
+      catalogStarted.resolve();
+      return releaseCatalog.promise;
+    };
+    try {
+      await ok(await call("admin", `/chats/${chat.id}`));
+      await catalogStarted.promise;
+      const coldSend = call("admin", `/chats/${chat.id}/turns`, {
+        method: "POST",
+        body: {
+          provider: model.provider,
+          model: model.id,
+          text: "What was the first question?",
+          requestId: randomUUID(),
+        },
+      });
+      const coldResponse = await coldSend;
+      const coldStream = await coldResponse.text();
+      assert.equal(coldResponse.status, 200, coldStream);
+      assert.match(coldStream, /"type":"done"/u);
+      assert.ifError(failure);
+    } finally {
+      releaseCatalog.resolve();
+    }
+    await prepareProposalModels();
+    catalogModelIds = [copilotModel];
+    const now = Date.now.bind(Date);
+    const refreshClock = t.mock.method(Date, "now", () => now() + 61_000);
+    try {
+      const { models } = await ok(await call("admin", "/automations/catalog"));
+      assert.ok(!models.some(({ id }: { id: string }) => id === otherCopilotModel));
+    } finally {
+      refreshClock.mock.restore();
+    }
+    scheduledModelIds = [copilotModel, model.id];
+    const refreshed = await call("admin", `/chats/${chat.id}/turns`, {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: "What was the first question?",
+        requestId: randomUUID(),
+      },
+    });
+    const refreshedStream = await refreshed.text();
+    scheduledModelIds = undefined;
+    assert.equal(refreshed.status, 200, refreshedStream);
+    assert.match(refreshedStream, /"type":"done"/u);
+    assert.equal(proposalToolLists.length, 3);
+    assert.notEqual(proposalToolLists[2], proposalToolLists[1]);
+    assert.ifError(failure);
   };
 }

@@ -221,9 +221,30 @@ files under the protected state directory's dedicated `member-files` root,
 separate from encrypted journals and attachment metadata. Unsupported text
 formats and binary files are stored unchanged and downloaded as
 `application/octet-stream`.
-Images reach the provider as image parts. HEIC and HEIF are converted to JPEG
-at the original dimensions for model input; the chat retains the original.
-The download sends the unchanged original with the image type detected from its bytes.
+Images reach the provider as image parts. The server makes full-resolution JPEG
+copies for HEIC, HEIF, rotated JPEGs, and JPEGs that need macOS color conversion.
+Copies turn upright and omit metadata. The macOS host converts
+embedded color profiles to sRGB in the JPEG encode, then removes metadata
+without re-encoding. If conversion fails, the server tries the previous
+decode path.
+PNG, WebP, GIF, and
+JPEGs that need neither rotation nor conversion pass through unchanged.
+
+Copies start at quality 95, or at the previous HEIF quality of 85 when the
+incoming HEIF bytes already exceed the model's batch budget. If quality 95
+does not fit, the server tries 85 and then 80 at full size. It only reduces pixel
+dimensions if the previous decode path also exceeds a model image limit.
+It never resizes a pass-through upload or reduces
+a copy below a 2,000-pixel longest side. The previous input is a last resort
+before a refusal.
+Concurrent Sends share two preparation slots. Each Send queues one photo at
+a time. Server shutdown can cancel preparation, but a lost connection cannot.
+
+The SDK can still save both a resized model image and a full-resolution edit
+source. A full-size source preserved fine detail better in repeated edits even
+when both outputs had the same dimensions. Downloads and `/work/uploads` keep
+the original bytes. To edit the original in the upload's chat, the native
+image tool can select its mounted path.
 Interactive native chats
 always declare `attachment_read`; it accepts only server-bound document
 references from this chat, including its inherited side-chat context. It

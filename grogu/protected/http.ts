@@ -4703,6 +4703,7 @@ export function createProtectedHttp(options: {
             upload.attachments,
             protectedAttachmentPolicy(options.maxFileBytes),
             model.attachments ?? protectedModelAttachments(model.provider),
+            shutdown.signal,
           );
         }
         timing.at("turnEntryRead");

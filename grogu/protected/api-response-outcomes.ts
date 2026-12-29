@@ -418,7 +418,7 @@ function routeTemplate(pathname: string) {
 
 // One Alcove failure record: a response or stream it could not read, a request that never reached the server, or an
 // app crash. Fields are reporter codes, static schema text and class names only, never values or chat content.
-type ClientFailure = {
+type ClientFailure = Partial<z.infer<typeof crashLocation>> & {
   id?: string;
   kind: ClientFailureKind;
   reason: string;
@@ -454,6 +454,15 @@ const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 const requestIdPattern = /^[A-Za-z0-9_-]{8,64}$/u;
 const errorClassPattern = /^[A-Z][A-Za-z]{0,39}$/u;
 const schemaSegment = /^[a-z][A-Za-z]{0,39}$/u;
+const crashCoordinate = z.int().min(1).max(9_999_999);
+const crashLocation = z.object({
+  file: z.string().regex(/^[A-Za-z0-9_-]{1,100}\.js$/u),
+  line: crashCoordinate,
+  column: crashCoordinate,
+});
+function clientCrashLocation(input: Record<string, unknown>) {
+  return input.kind === "crash" ? crashLocation.safeParse(input).data : undefined;
+}
 
 // Preserve schema-shaped segments and template array positions and other keys.
 function schemaPathTemplate(value: string) {
@@ -525,6 +534,7 @@ function clientFailure(input: unknown): ClientFailure | undefined {
     ...(id !== undefined && { id }),
     kind,
     reason,
+    ...clientCrashLocation(input),
     error: error.replace(/[^\x20-\x7e]/gu, "?").slice(0, 200),
     ...(route !== undefined && { method: method as string, route }),
     ...(typeof status === "number" && { status }),
@@ -601,12 +611,15 @@ export const protectedFailure = z.discriminatedUnion("kind", [
         .nullable(),
       request_id: z.string().regex(requestIdPattern).nullable(),
       build: z.string().regex(buildPattern),
+      ...crashLocation.partial().shape,
     })
     .refine(
-      ({ kind, reason, error, method, route, status, count, trace_id }) =>
+      ({ kind, reason, error, method, route, status, count, trace_id, file, line, column }) =>
         clientFailureReasons[kind].has(reason) &&
         count <= 10_000 &&
         trace_id === null &&
+        ((file === undefined && line === undefined && column === undefined) ||
+          (kind === "crash" && file !== undefined && line !== undefined && column !== undefined)) &&
         (kind === "crash" ? !method && !route : Boolean(method && route)) &&
         (kind === "crash" || kind === "connection"
           ? status === null && error !== null
@@ -704,6 +717,7 @@ export function protectedAppFailure(
     request_id: value.requestId ?? null,
     build: value.build,
     count: value.count,
+    ...clientCrashLocation(value),
     ...(testTraffic && { test_traffic: 1 }),
   });
   return parsed.data?.kind === "http" || parsed.data?.kind === "host" ? undefined : parsed.data;

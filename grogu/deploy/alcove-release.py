@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Own the fixed on-host ingress slots for an exact paired Alcove release."""
+"""Own the fixed on-host ingress slots for an exact Alcove release."""
 
 import argparse
 import contextlib
@@ -27,6 +27,8 @@ RECEIPT = "receipt.json"
 NATIVE_PREPARATION = "paired-preparation"
 INSTALLER = "member-worker-install.py"
 ARCHIVE = "backend.tgz"
+FRONTEND_ARCHIVE = "frontend.tar"
+NATIVE_RELEASE = "/Library/PrivilegedHelperTools/ai.grogu.protected-release"
 MEDIA = {"control.iso", "initrd", "kernel", "root.img", "seed.iso", "worker"}
 MAX_RECEIPT = 8192
 GIB = 1024**3
@@ -113,24 +115,30 @@ def small(path):
 def validate(packet):
     require(isinstance(packet, dict) and set(packet) == {"commit", "previous", "files"} and
             all(isinstance(packet[key], str) and re.fullmatch(r"[a-f0-9]{40}", packet[key])
-                for key in ("commit", "previous")) and packet["commit"] != packet["previous"],
-            "The packet must pin distinct full commits for the predecessor and candidate.")
+                for key in ("commit", "previous")),
+            "The packet must pin full commits for the predecessor and candidate.")
     files = packet["files"]
-    require(isinstance(files, dict) and {ARCHIVE, INSTALLER} < files.keys() and
-            files.keys() <= {ARCHIVE, INSTALLER, *(f"payload/{name}" for name in MEDIA)} and
+    require(isinstance(files, dict) and
+            (files.keys() == {FRONTEND_ARCHIVE} or
+             {ARCHIVE, INSTALLER} <= files.keys() <=
+             {ARCHIVE, INSTALLER, *(f"payload/{name}" for name in MEDIA)}) and
             all(isinstance(pin, str) and re.fullmatch(r"[a-f0-9]{64}", pin)
                 for pin in files.values()),
-            "The packet must pin the backend, installer, and only the paired media inputs.")
+            "Pin the frontend archive alone, or the backend archive, installer and any changed guest media.")
+    require(FRONTEND_ARCHIVE in files or packet["commit"] != packet["previous"],
+            "A backend packet must pin distinct commits for the predecessor and candidate.")
     return packet
 
 
 def transfer(source, packet, destination=None, limit=SLOT_LIMIT, *, staged=False):
-    require(source.resolve(strict=True) == source and
-            (source / "payload").resolve(strict=True) == source / "payload",
-            "Use a canonical release input directory and payload directory.")
+    folders = [source]
+    if any(name.startswith("payload/") for name in packet["files"]):
+        folders.append(source / "payload")
+    require(all(folder.resolve(strict=True) == folder for folder in folders),
+            "Use canonical release input directories.")
     copied = 0
     if staged:
-        for folder in (source, source / "payload"):
+        for folder in folders:
             os.close(directory_custody(folder, private=True))
     for name, pin in sorted(packet["files"].items()):
         with regular(source / name) as incoming, contextlib.ExitStack() as stack:
@@ -203,21 +211,23 @@ def prepare(root, source, expected, preview=False):
     packet = validate(json.loads(raw))
     if preview:
         size = transfer(source, packet)
-        print(f"Verified paired packet {packet['commit']}: {size} bytes. No slots changed.")
+        print(f"Verified release packet {packet['commit']}: {size} bytes. No slots changed.")
         return
     with locked(root):
         current = read_receipt(root)
         require(current is None or current["phase"] != "applying",
-                "The retained paired release must settle before a new prepare.")
+                "The retained release must settle before a new prepare.")
         clear(root)
         build = root / "build"
         prepared = False
         try:
             build.mkdir(mode=0o700)
-            (build / "payload").mkdir(mode=0o700)
+            if any(name.startswith("payload/") for name in packet["files"]):
+                (build / "payload").mkdir(mode=0o700)
             limit = min(SLOT_LIMIT, shutil.disk_usage(root).free - HOST_FLOOR)
             size = transfer(source, packet, build, limit)
-            sync_directory(build / "payload")
+            if (build / "payload").is_dir():
+                sync_directory(build / "payload")
             sync_directory(build)
             build.rename(root / "staged")
             write_receipt(root, packet, "prepared")
@@ -225,15 +235,17 @@ def prepare(root, source, expected, preview=False):
         finally:
             if not prepared:
                 clear(root)
-    print(f"Prepared paired packet {packet['commit']}: {size} bytes.")
+    print(f"Prepared release packet {packet['commit']}: {size} bytes.")
 
 
 def native_owned(packet):
+    files = packet["files"]
+    if INSTALLER not in files:
+        return False
     try:
         owner = small(NATIVE_LOCK / "paired-controller")
     except FileNotFoundError:
         return False
-    files = packet["files"]
     return owner == f"{packet['commit']} {files[ARCHIVE]} {files[INSTALLER]}\n".encode()
 
 
@@ -256,30 +268,37 @@ def settled_commit():
     return None
 
 
-def apply(root, resume=False):
+def apply(root, expected=None, *, resume=False):
     with locked(root) as lease:
         receipt = read_receipt(root)
-        require(receipt is not None, "Prepare an exact paired packet first.")
+        require(receipt is not None, "Prepare an exact release packet first.")
         packet, phase = receipt["packet"], receipt["phase"]
+        require(resume or packet["commit"] == expected,
+                "The prepared packet does not match the requested commit.")
+        files = packet["files"]
+        backend = INSTALLER in files
+        frontend = FRONTEND_ARCHIVE in files
+        host_only = backend and not any(name.startswith("payload/") for name in files)
         if resume and phase == "settled":
             settle(root, packet)
-            print(f"Settled paired packet {packet['commit']}.")
+            print(f"Settled release packet {packet['commit']}.")
             return
         require(phase == ("applying" if resume else "prepared"),
                 "Use resume only for an interrupted apply; otherwise use apply.")
         staged = root / "staged"
         owned = native_owned(packet)
-        recover = resume and (owned or (
+        recover = backend and resume and (owned or (
             not os.path.lexists(NATIVE_LOCK) and os.path.lexists(staged / NATIVE_PREPARATION)
         ))
         if not owned:
             current = settled_commit()
-            if resume and current == packet["commit"]:
-                worker = plistlib.loads(small(WORKER / "receipt.plist"))
-                require(worker.get("installerSHA256") == packet["files"][INSTALLER],
-                        "The serving guest installer does not match the retained paired packet.")
+            if resume and not frontend and current == packet["commit"]:
+                if not host_only:
+                    worker = plistlib.loads(small(WORKER / "receipt.plist"))
+                    require(worker.get("installerSHA256") == files[INSTALLER],
+                            "The serving guest installer does not match the retained paired packet.")
                 settle(root, packet)
-                print(f"Settled paired packet {packet['commit']}.")
+                print(f"Settled release packet {packet['commit']}.")
                 return
             if current is not None and current != packet["previous"]:
                 settle(root, packet)
@@ -297,24 +316,30 @@ def apply(root, resume=False):
                 clear(root)
             raise
         write_receipt(root, packet, "applying")
-        command = "recover-paired" if recover else "release-paired"
-        files = packet["files"]
-        # Native recovery owns its deadlines. The inherited lease fences this slot if our caller exits.
-        result = subprocess.run(
-            [PYTHON, "-B", "-I", "-S", str(staged / INSTALLER), command,
-             packet["commit"], files[ARCHIVE], files[INSTALLER], packet["previous"]],
-            env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}, stdin=subprocess.DEVNULL,
-            pass_fds=(lease,), check=False,
-        )
+        with contextlib.ExitStack() as stack:
+            if backend:
+                target = "host-only" if host_only else "paired"
+                command = [PYTHON, "-B", "-I", "-S", str(staged / INSTALLER),
+                           f"{'recover' if recover else 'release'}-{target}",
+                           packet["commit"], files[ARCHIVE], files[INSTALLER], packet["previous"]]
+                archive = subprocess.DEVNULL
+            else:
+                command = [NATIVE_RELEASE, "frontend", packet["commit"], files[FRONTEND_ARCHIVE],
+                           packet["previous"]]
+                archive = stack.enter_context(regular(staged / FRONTEND_ARCHIVE))
+            # The inherited lease fences this slot if the caller exits during native publication.
+            result = subprocess.run(command, env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
+                                    stdin=archive, pass_fds=(lease,), check=False)
         if result.returncode:
-            if result.returncode > 0 and not native_owned(packet):
+            frontend_interrupted = frontend and result.returncode in (130, 143)
+            if result.returncode > 0 and not frontend_interrupted and not native_owned(packet):
                 current = settled_commit()
-                if current is not None and current != packet["commit"]:
+                if current is not None and (frontend or current != packet["commit"]):
                     settle(root, packet)
-                    raise ValueError(f"Native paired release refused (exit {result.returncode}); ingress removed.")
-            raise ValueError("Native paired release did not settle. Retained exact slots; use resume.")
+                    raise ValueError(f"Native release refused (exit {result.returncode}); ingress removed.")
+            raise ValueError("Native release did not settle. Retained exact slots; use resume.")
         settle(root, packet)
-        print(f"Settled paired packet {packet['commit']}.")
+        print(f"Settled release packet {packet['commit']}.")
 
 
 def main():
@@ -324,7 +349,7 @@ def main():
     stage.add_argument("source", type=Path)
     stage.add_argument("sha256")
     stage.add_argument("--preview", action="store_true")
-    commands.add_parser("apply")
+    commands.add_parser("apply").add_argument("commit")
     commands.add_parser("resume")
     args = parser.parse_args()
     os.umask(0o077)
@@ -334,8 +359,10 @@ def main():
                     "Run release changes as root on the protected Apple Silicon host.")
         if args.command == "prepare":
             prepare(ROOT, args.source, args.sha256, args.preview)
+        elif args.command == "apply":
+            apply(ROOT, args.commit)
         else:
-            apply(ROOT, resume=args.command == "resume")
+            apply(ROOT, resume=True)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Alcove release stopped: {error}\n")
 

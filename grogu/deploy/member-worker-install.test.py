@@ -568,6 +568,7 @@ class WorkerCustodyTest(unittest.TestCase):
                 patch.object(worker, "paired_release_lock", return_value=contextlib.nullcontext([False])), \
                 patch.object(worker, "locked", return_value=contextlib.nullcontext()), \
                 patch.object(worker, "admission"), \
+                patch.object(worker, "service_disabled", return_value=False), \
                 patch.object(worker, "protected_runtime_loaded", return_value=True), \
                 patch.object(worker, "protected_entry_in_maintenance", return_value=False), \
                 patch.object(worker, "read_prepared_pair", return_value=args[:2]), \
@@ -613,17 +614,31 @@ class WorkerCustodyTest(unittest.TestCase):
         class Interrupted(BaseException):
             pass
 
-        for interruption in (
+        checkpoints = (
                 "marker-write", "partial-preparation", "prepare-checked", "begin", "runtime-stop",
-                "worker-stop-timeout", "worker-stop", "stage-record", "copy", "host-rename",
+                "runtime-inhibit", "worker-shutdown-request", "worker-stop", "stage-record", "copy",
+                "host-rename", "host-promoted",
                 "activate-paired", "swap", "worker-receipt", "start-marker", "media-commit",
-                "resume-check", "enable", "worker-start", "runtime-start", "entry-ready", "resume-paired"):
-            for reboot in (False, True):
-                with self.subTest(interruption=interruption, reboot=reboot), \
-                        tempfile.TemporaryDirectory(dir=self.path) as temporary:
-                    self.exercise_paired_interruption(Path(temporary), interruption, Interrupted, reboot)
+                "resume-check", "enable", "worker-start", "runtime-enable", "runtime-start",
+                "entry-ready", "resume-paired")
+        guest_steps = {"worker-shutdown-request", "worker-stop", "stage-record", "copy", "swap",
+                       "worker-receipt", "start-marker", "media-commit", "enable", "worker-start"}
+        for host_only in (False, True):
+            for interruption in checkpoints:
+                if host_only and interruption in guest_steps:
+                    continue
+                for reboot in (False, True):
+                    with self.subTest(interruption=interruption, reboot=reboot, host_only=host_only), \
+                            tempfile.TemporaryDirectory(dir=self.path) as temporary:
+                        self.exercise_paired_interruption(
+                            Path(temporary), interruption, Interrupted, reboot, host_only=host_only)
 
-    def exercise_paired_interruption(self, root, interruption, interrupted, reboot):
+    @unittest.skipUnless(sys.platform == "darwin", "Native release lock contract")
+    def test_host_only_activation_refusal_restores_the_installed_predecessor(self):
+        self.exercise_paired_interruption(
+            self.path, "activation-refused", subprocess.CalledProcessError, False, host_only=True)
+
+    def exercise_paired_interruption(self, root, interruption, interrupted, reboot, *, host_only=False):
         hold, db, helpers, daemons, run = [root / name for name in
                                           ("hold", "db", "helpers", "daemons", "run")]
         base = db / worker.LABEL
@@ -632,6 +647,12 @@ class WorkerCustodyTest(unittest.TestCase):
         hold.chmod(0o700)
         run.chmod(0o775)
         (base / "payload").chmod(0o750)
+        (base / "state").mkdir(mode=0o750)
+        disk = base / "state/disk.img"
+        disk.touch(mode=0o600)
+        disk_inode = disk.stat().st_ino
+        boot = b"8841CD5C-64F0-471B-834A-35877C5C7D20"
+        clean_receipt = self.release_receipt(disk, boot)
         installer_name = worker.LABEL + "-install.py"
         installer = hold / installer_name
         installer.write_bytes(b"candidate installer")
@@ -651,9 +672,12 @@ class WorkerCustodyTest(unittest.TestCase):
                 path.write_bytes(data)
                 path.chmod(0o550 if name == "worker" else 0o440)
         changed = hold / "payload/control.iso"
-        changed.write_bytes(b"candidate control.iso")
-        changed.chmod(0o600)
-        candidate["control.iso"] = hashlib.sha256(changed.read_bytes()).hexdigest()
+        if host_only:
+            changed.parent.rmdir()
+        else:
+            changed.write_bytes(b"candidate control.iso")
+            changed.chmod(0o600)
+            candidate["control.iso"] = hashlib.sha256(changed.read_bytes()).hexdigest()
         receipt = base / "receipt.plist"
         receipt.write_bytes(plistlib.dumps({
             "contract": worker.CONTRACT, "pins": previous, "protectedPeer": self.peer,
@@ -671,11 +695,12 @@ class WorkerCustodyTest(unittest.TestCase):
         generation = releases / "generation.json"
         temporary_generation = releases / f"generation.json.{uuid.uuid4()}"
         old_service = releases / "previous"
-        state = {"runtime": True, "worker": True, "disabled": False, "maintenance": False}
+        state = {"runtime": True, "runtime_disabled": False, "worker": True,
+                 "disabled": False, "maintenance": False, "disk_owned": True}
         prepared = promoted = settled = False
         starts = []
         fired = False
-        write_new, write = worker.write_new, worker.write_replacement
+        write_new, write, flock = worker.write_new, worker.write_replacement, worker.fcntl.flock
         copy, swap, discard = worker.copy_payload, worker.swap_media_payload, worker.discard
 
         def checkpoint(name):
@@ -697,7 +722,10 @@ class WorkerCustodyTest(unittest.TestCase):
 
         def host(phase, *values, **kwargs):
             nonlocal prepared, promoted, settled
-            if phase == "prepare-checked":
+            if phase in ("prepare-checked", "prepare-host-only"):
+                if host_only:
+                    self.assertEqual(phase, "prepare-host-only")
+                    self.assertEqual(json.loads(values[-1]), previous)
                 (releases / "candidate").mkdir()
                 (releases / "candidate.tar").write_bytes(b"partial candidate")
                 (releases / "preflight-home").mkdir()
@@ -709,10 +737,12 @@ class WorkerCustodyTest(unittest.TestCase):
                     raise subprocess.CalledProcessError(1, phase)
                 generation.write_text(json.dumps({
                     "sourceCommit": pair[0], "transportSha256": pair[1], "predecessor": predecessor,
+                    "phase": "prepared",
                 }))
                 if interruption == "prepare-checked" and not fired:
                     os.link(generation, temporary_generation)
                 prepared = True
+                checkpoint("prepare-checked")
             elif phase == "begin":
                 self.assertFalse(temporary_generation.exists())
                 state["maintenance"] = True
@@ -720,20 +750,33 @@ class WorkerCustodyTest(unittest.TestCase):
                 self.assertTrue(state["runtime"] and manifest.exists())
             elif phase == "paired-preparation-clean":
                 self.assertFalse(list(releases.iterdir()))
-                self.assertTrue(state["runtime"] and state["maintenance"])
+                self.assertTrue(state["runtime"])
+                if not host_only:
+                    self.assertTrue(state["maintenance"])
                 state["maintenance"] = False
             elif phase == "activate-paired":
                 self.assertTrue(prepared and not state["runtime"])
                 self.assertEqual(values, pair)
+                if interruption == "activation-refused":
+                    raise subprocess.CalledProcessError(1, phase)
                 if manifest.exists() and not promoted:
                     service.rename(old_service)
                     checkpoint("host-rename")
                 service.mkdir(exist_ok=True)
                 manifest.write_text(json.dumps({"sourceCommit": pair[0]}))
                 promoted = True
+                checkpoint("host-promoted")
             elif phase == "resume-check":
                 self.assertTrue(promoted and not state["runtime"])
                 self.assertEqual(values, pair)
+                record = json.loads(generation.read_text())
+                record["phase"] = "checked"
+                generation.write_text(json.dumps(record))
+            elif phase == "ready":
+                self.assertTrue(state["runtime"] and not promoted)
+                self.assertEqual(json.loads(manifest.read_text())["sourceCommit"], predecessor)
+                state["maintenance"] = False
+                generation.unlink()
             elif phase == "resume-paired":
                 self.assertTrue(promoted and state["runtime"] and state["worker"])
                 self.assertEqual(values, pair)
@@ -743,20 +786,34 @@ class WorkerCustodyTest(unittest.TestCase):
                 settled = True
             checkpoint(phase)
 
-        def stop_worker(**_options):
-            checkpoint("worker-stop-timeout")
-            state["worker"] = False
-            checkpoint("worker-stop")
+        def lock_disk(fd, flags):
+            if os.fstat(fd).st_ino == disk_inode and state["disk_owned"]:
+                raise BlockingIOError
+            return flock(fd, flags)
+
+        def disk_xattr(_fd, name):
+            if state["disk_owned"]:
+                return b"v2:" + boot if name == worker.OWNER_XATTR else None
+            return clean_receipt if name == worker.CLEAN_STOP_XATTR else None
 
         def set_disabled(value):
             state["disabled"] = value
             if not value:
                 checkpoint("enable")
 
+        def set_runtime_disabled(label, value):
+            self.assertEqual(label, worker.PROTECTED_RUNTIME)
+            self.assertFalse(state["runtime"])
+            if not value and interruption != "activation-refused":
+                self.assertEqual(json.loads(generation.read_text())["phase"], "checked")
+            state["runtime_disabled"] = value
+            checkpoint("runtime-inhibit" if value else "runtime-enable")
+
         def native(command, timeout=15):
             if command[0] == worker.PROTECTED_CONTROL:
                 state["runtime"] = command[1] == "start"
                 if state["runtime"]:
+                    self.assertFalse(state["runtime_disabled"])
                     starts.append("runtime")
                 checkpoint("runtime-" + command[1])
             elif command[1] == "bootstrap":
@@ -764,6 +821,15 @@ class WorkerCustodyTest(unittest.TestCase):
                 state["worker"] = True
                 starts.append("worker")
                 checkpoint("worker-start")
+            elif command[0] == "/bin/launchctl" and command[1] == "kill":
+                self.assertFalse(host_only or state["runtime_disabled"] or state["disabled"])
+                self.assertEqual(command[2:], ["SIGUSR2", "system/" + worker.LABEL])
+                checkpoint("worker-shutdown-request")
+                state["disk_owned"] = False
+            elif command[0] == "/bin/launchctl" and command[1] == "bootout":
+                self.assertFalse(host_only or state["disk_owned"])
+                state["worker"] = False
+                checkpoint("worker-stop")
             elif command[0] == "/usr/bin/sudo":
                 subprocess.run(command[4:], check=True)
             return b""
@@ -803,7 +869,7 @@ class WorkerCustodyTest(unittest.TestCase):
             swap(parent)
             checkpoint("swap")
 
-        with patch.multiple(
+        with patch.object(worker.fcntl, "flock", side_effect=lock_disk), patch.multiple(
                 worker, __file__=str(installer), BASE=str(base), PROTECTED_HOME=str(root),
                 RELEASE_GROUP=os.getgid(),
                 PRODUCTION_PINS=candidate, MEDIA_REPLACEMENT_FROM_PINS=previous,
@@ -812,7 +878,10 @@ class WorkerCustodyTest(unittest.TestCase):
                 protected_entry_in_maintenance=lambda: state["maintenance"],
                 read_prepared_pair=lambda: pair, protected_release_phase=host,
                 loaded=lambda: state["worker"], worker_disabled=lambda: state["disabled"],
-                set_worker_disabled=set_disabled, stop_for_release=stop_worker,
+                service_disabled=lambda label: state["runtime_disabled"],
+                set_service_disabled=set_runtime_disabled,
+                set_worker_disabled=set_disabled, current_host_boot=lambda: boot,
+                disk_xattr=disk_xattr,
                 stopped_release_disk=lambda **_options: contextlib.nullcontext(),
                 checked=native, admission=admitted,
                 verify_identities=lambda _receipt: None, write_new=interrupted_new,
@@ -821,8 +890,16 @@ class WorkerCustodyTest(unittest.TestCase):
             definition = daemons / (worker.LABEL + ".plist")
             definition.write_bytes(worker.daemon(self.peer))
             definition.chmod(0o644)
+            if interruption == "activation-refused":
+                with self.assertRaises(subprocess.CalledProcessError):
+                    worker.paired_release(*args, host_only=True)
+                self.assertTrue(state["runtime"] and state["worker"])
+                self.assertFalse(state["runtime_disabled"] or state["maintenance"])
+                self.assertFalse(generation.exists() or (hold / worker.PAIRED_PREPARATION).exists()
+                                 or (run / worker.RELEASE_LOCK).exists())
+                return
             with self.assertRaisesRegex(interrupted, interruption):
-                worker.paired_release(*args)
+                worker.paired_release(*args, host_only=host_only)
             lock = run / worker.RELEASE_LOCK
             if interruption == "marker-write":
                 self.assertFalse((hold / worker.PAIRED_PREPARATION).exists())
@@ -834,16 +911,18 @@ class WorkerCustodyTest(unittest.TestCase):
                     (lock / worker.RELEASE_OWNER).unlink()
                     lock.rmdir()
                 # Launchd reloads the enabled definitions, including the socket-activated worker.
-                state.update(runtime=True, worker=not state["disabled"],
+                state.update(runtime=not state["runtime_disabled"], worker=not state["disabled"],
                              maintenance=generation.exists() or (releases / "candidate").exists())
+                if promoted and generation.exists() and json.loads(generation.read_text())["phase"] == "prepared":
+                    self.assertFalse(state["runtime"], "launchd admitted an unchecked candidate")
                 if interruption == "partial-preparation":
                     lock.mkdir(mode=0o700)
                     with self.assertRaisesRegex(worker.Refused, "belongs to a different release"):
-                        worker.paired_release(*args, recover=True)
+                        worker.paired_release(*args, recover=True, host_only=host_only)
                     self.assertTrue((releases / "candidate.tar").exists())
                     lock.rmdir()
                     with self.assertRaises(subprocess.CalledProcessError):
-                        worker.paired_release(*args, recover=True)
+                        worker.paired_release(*args, recover=True, host_only=host_only)
                     self.assertFalse(lock.exists())
                     self.assertFalse(state["maintenance"])
                     self.assertTrue(state["runtime"] and state["worker"])
@@ -856,21 +935,23 @@ class WorkerCustodyTest(unittest.TestCase):
                     manifest.write_text(json.dumps({"sourceCommit": newer}))
                     state["maintenance"] = True
                     with self.assertRaisesRegex(worker.Refused, "predecessor changed"):
-                        worker.paired_release(*args, recover=True)
+                        worker.paired_release(*args, recover=True, host_only=host_only)
                     self.assertFalse(lock.exists())
                     self.assertTrue(state["maintenance"] and state["runtime"])
                     self.assertEqual(json.loads(manifest.read_text())["sourceCommit"], newer)
                     return
             retry_native = lock.exists() or (hold / worker.PAIRED_PREPARATION).exists()
-            worker.paired_release(*args, recover=retry_native)
+            worker.paired_release(*args, recover=retry_native, host_only=host_only)
             self.assertFalse(lock.exists())
             self.assertTrue(settled and state["runtime"] and state["worker"])
-            self.assertFalse(state["maintenance"] or state["disabled"])
+            self.assertFalse(state["maintenance"] or state["disabled"] or state["runtime_disabled"])
+            if host_only:
+                self.assertNotIn("worker", starts)
             if not reboot:
-                self.assertEqual(starts, ["worker", "runtime"])
+                self.assertEqual(starts, ["runtime"] if host_only else ["worker", "runtime"])
             self.assertEqual(json.loads(manifest.read_text())["sourceCommit"], pair[0])
             self.assertEqual(admitted()["pins"], candidate)
-            self.assertEqual(set(os.listdir(base)), {"payload", "receipt.plist"})
+            self.assertEqual(set(os.listdir(base)), {"payload", "receipt.plist", "state"})
 
     def release_receipt(self, disk, boot):
         info = disk.stat()

@@ -170,6 +170,7 @@ export async function extractProtectedRelease(
 
 export async function publishProtectedClient(candidate: string, client: string) {
   await regular(path.join(candidate, "index.html"));
+  const staged = path.join(path.dirname(candidate), "client.next");
   const files: string[] = [];
   async function walk(directory: string, prefix = "") {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -206,7 +207,6 @@ export async function publishProtectedClient(candidate: string, client: string) 
         }
       }
     }
-    const staged = `${target}.release`;
     await copyFile(path.join(candidate, name), staged, constants.COPYFILE_EXCL);
     try {
       await rename(staged, target);
@@ -587,7 +587,9 @@ export function createProtectedPreparedRelease(home: string) {
       input: NodeJS.ReadableStream,
       options?: { replaceGeneration?: true; installedGuestPins?: unknown },
     ) {
-      const archive = path.join(releases, "candidate.tar");
+      const frontend = kind === "frontend" ? path.join(home, ".frontend-release") : null;
+      const archive = path.join(frontend ?? releases, "candidate.tar");
+      const unpacked = frontend ? path.join(frontend, "candidate") : candidate;
       await mkdir(releases, { recursive: true, mode: 0o700 });
       const owners: [string, string][] = [
         [candidate, "An existing candidate requires its deployment owner. Do not overwrite it."],
@@ -612,6 +614,11 @@ export function createProtectedPreparedRelease(home: string) {
       // Promotion moves the installed release to previous/; the generation record binds it.
       const predecessor =
         kind === "backend" ? ((await installedManifest(service))?.sourceCommit ?? null) : null;
+      if (frontend) {
+        // The native publication lock owns this slot, outside the backend's maintenance state.
+        await rm(frontend, { recursive: true, force: true });
+        await mkdir(frontend, { mode: 0o700 });
+      }
       const { createWriteStream } = await import("node:fs");
       let ownsArchive = false;
       let ownsCandidate = false;
@@ -621,16 +628,15 @@ export function createProtectedPreparedRelease(home: string) {
       });
       try {
         await pipeline(input, output);
-        const manifest = await extractProtectedRelease(archive, candidate, {
+        const manifest = await extractProtectedRelease(archive, unpacked, {
           kind,
           sourceCommit,
           sha256,
         });
         ownsCandidate = true;
-        if (kind === "frontend") {
-          await publishProtectedClient(candidate, path.join(home, "client"));
-          await rm(candidate, { recursive: true });
-          await rm(archive);
+        if (frontend) {
+          await publishProtectedClient(unpacked, path.join(home, "client"));
+          await rm(frontend, { recursive: true });
           return;
         }
         if (
@@ -764,11 +770,15 @@ export function createProtectedPreparedRelease(home: string) {
           options?.replaceGeneration === true,
         );
       } catch (error) {
-        if (ownsCandidate) {
-          await rm(candidate, { recursive: true, force: true });
-        }
-        if (ownsArchive) {
-          await rm(archive, { force: true });
+        if (frontend) {
+          await rm(frontend, { recursive: true, force: true });
+        } else {
+          if (ownsCandidate) {
+            await rm(candidate, { recursive: true, force: true });
+          }
+          if (ownsArchive) {
+            await rm(archive, { force: true });
+          }
         }
         throw error;
       }

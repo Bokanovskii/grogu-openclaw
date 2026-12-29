@@ -1138,7 +1138,7 @@ its SHA-256. Review and pin the SHA-256 of `release.json` separately.
 ```sh
 /usr/bin/python3 -B -I -S grogu/deploy/alcove-release.py prepare /absolute/input PACKET_SHA256 --preview
 sudo /usr/bin/python3 -B -I -S grogu/deploy/alcove-release.py prepare /absolute/input PACKET_SHA256
-sudo /usr/bin/python3 -B -I -S grogu/deploy/alcove-release.py apply
+sudo /usr/bin/python3 -B -I -S grogu/deploy/alcove-release.py apply FULL_CANDIDATE_COMMIT
 ```
 
 The controller owns `/private/var/db/ai.grogu.release`. It holds one staged
@@ -1150,7 +1150,8 @@ replace the packet. Resume uses the retained preparation record even if a
 reboot removed the release lock. If host preparation did not finish, the
 installer checks the predecessor and retries from the exact staged archive.
 The controller does not change installed entry modules,
-stage host-only or app releases, or stop a guest without native admission.
+stop a guest without native admission. For a host-only or frontend packet, see
+[Release cutover](release-cutover.md#release-through-one-command).
 The ingress cap is 16 GiB. Keep at least 32 GiB free after ingress and before
 apply. This check does not reserve space for native expansion or disk growth.
 

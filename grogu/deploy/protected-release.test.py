@@ -79,17 +79,15 @@ class PreparedReleaseCommandTest(unittest.TestCase):
             (home / "runtime/node/bin").mkdir(parents=True)
             helpers.mkdir()
             log = root / "events"
-            guest = root / "guest"
-            guest.mkdir(mode=0o750)
-            guest_pins = json.dumps({"worker": "c" * 64, "control.iso": "d" * 64})
-            receipt = guest / "receipt.plist"
-            receipt.write_text(guest_pins)
-            receipt.chmod(0o600)
+            installed = home / "service/grogu-release.json"
+            installed.parent.mkdir()
+            installed.write_text("c" * 40)
             plutil = root / "plutil"
             plutil.write_text(
                 "#!/bin/sh\n"
-                '[ "$#" -eq 6 ] && [ "$1 $2 $3 $4 $5" = "-extract pins json -o -" ] || exit 99\n'
-                'cat "$6"\n'
+                'if [ "$#" -eq 4 ] && [ "$1 $2 $3" = "-extract sourceCommit raw" ]; then\n'
+                f'  [ -d "{root}/release-lock" ] || exit 99\n'
+                '  cat "$4"; exit $?\nfi\nexit 99\n'
             )
             plutil.chmod(0o700)
             node = home / "runtime/node/bin/node"
@@ -99,10 +97,11 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 'action="$2"\n'
                 'printf "%s\\n" "$action" >> "$ROOT/events"\n'
                 'case "$action" in\n'
-                " prepare-host-only) [ \"$#\" -eq 6 ] && [ \"$6\" = '" + guest_pins +
-                "' ] || exit 99; cat > \"$ROOT/input\";;\n"
                 ' prepare) cat > "$ROOT/input";;\n'
                 'esac\n'
+                f'if [ "$action" = prepare ]; then case "{failure}" in\n'
+                ' INT|TERM) /bin/kill -s "' + failure + '" "$PPID" ;;\n'
+                'esac; fi\n'
                 f'if [ "$action" = ready ] && [ "{failure}" != "" ] && [ ! -f "$ROOT/readiness-failed" ]; then\n'
                 '  touch "$ROOT/readiness-failed"; exit 1\nfi\n'
                 f'if [ "$action" = recover ] && [ "{failure}" = incompatible ]; then exit 1; fi\n'
@@ -125,6 +124,13 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 'esac\n'
             )
             control.chmod(0o700)
+            launchctl = root / "launchctl"
+            launchctl.write_text(
+                "#!/bin/sh\n"
+                '[ "$*" = "enable system/ai.grogu.protected.runtime" ] || exit 99\n'
+                f'echo launchctl:enable >> "{log}"\n'
+            )
+            launchctl.chmod(0o700)
             sudo = root / "sudo"
             sudo.write_text('#!/bin/sh\nshift 3\nexec "$@"\n')
             sudo.chmod(0o700)
@@ -149,24 +155,18 @@ class PreparedReleaseCommandTest(unittest.TestCase):
             reader_control.chmod(0o755)
             script = root / "release"
             stat = "stat -c '%u:%g:%a:%h'" if sys.platform.startswith("linux") else "stat -f '%u:%g:%Lp:%l'"
-            directory_stat = "stat -c '%u:%a'" if sys.platform.startswith("linux") else "stat -f '%u:%Lp'"
-            receipt_stat = "stat -c '%u:%a:%h'" if sys.platform.startswith("linux") else "stat -f '%u:%Lp:%l'"
             script.write_text(
                 release.replace("HOME=/Users/groguProtected", f'HOME="{home}"')
                 .replace("HELPERS=/Library/PrivilegedHelperTools", f'HELPERS="{helpers}"')
                 .replace('lock="/var/run/$LABEL.release"', f'lock="{root}/release-lock"')
                 .replace('probe=/private/var/db/ai.grogu.calendar-status', f'probe="{root}/calendar-status"')
-                .replace('guest=/private/var/db/ai.grogu.member-worker', f'guest="{guest}"')
                 .replace("/usr/bin/sudo", str(sudo))
                 .replace("/usr/bin/python3", sys.executable)
                 .replace("/usr/bin/plutil", str(plutil))
+                .replace("/bin/launchctl", str(launchctl))
                 .replace("stat -f '%u:%g:%Lp:%l'", stat)
-                .replace("stat -f '%u:%Lp'", directory_stat)
-                .replace("stat -f '%u:%Lp:%l'", receipt_stat)
                 .replace("= 0:0:644:1", f"= {os.getuid()}:{os.getgid()}:644:1")
                 .replace("= 0:0:755:1", f"= {os.getuid()}:{os.getgid()}:755:1")
-                .replace("!= 0:750", f"!= {os.getuid()}:750")
-                .replace("!= 0:600:1", f"!= {os.getuid()}:600:1")
                 .replace('in / /Library "$HELPERS"', 'in "$HELPERS"')
                 .replace("= 0:755", f"= {os.getuid()}:755")
                 .replace("/bin/ls -lde", "/bin/ls -ld" if sys.platform.startswith("linux") else "/bin/ls -lde")
@@ -185,6 +185,8 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 arguments = [] if kind in (
                     "ready", "recover", "seaglass-dry", "calendar-authorization-status",
                 ) else ["a" * 40, "b" * 64]
+                if kind in ("backend", "frontend"):
+                    arguments.append("c" * 40)
             result = subprocess.run(
                 ["/bin/sh", str(script), kind, *arguments],
                 input="synthetic archive",
@@ -232,17 +234,24 @@ class PreparedReleaseCommandTest(unittest.TestCase):
         self.assertEqual(events, ["prepare"])
         self.assertTrue(running)
 
-    def test_backend_prepares_online_before_drain_and_native_stop(self):
-        status, stderr, events, running = self.run_release()
-        self.assertEqual(status, 0, stderr)
-        self.assertEqual(events, ["prepare-host-only", "begin", "control:stop", "activate", "control:start", "ready"])
-        stop_start, stop_end, *start_lines = stderr.splitlines()
-        self.assertRegex(stop_start, r"^protected\.release-timing runtime-stop start [0-9]+$")
-        self.assertRegex(stop_end, r"^protected\.release-timing runtime-stop end [0-9]+$")
-        self.assertLess(int(stop_start.split()[-1]), int(stop_end.split()[-1]))
-        self.assertLess(int(stop_end.split()[-1]), int(start_lines[0].split()[-1]))
-        self.assert_runtime_start_timing("\n".join(start_lines))
+    def test_native_publication_rejects_a_changed_predecessor_before_preparation(self):
+        status, stderr, events, running = self.run_release(
+            "frontend", arguments=["a" * 40, "b" * 64, "d" * 40], observe_lock=True,
+        )
+        self.assertEqual(status, 77, stderr)
+        self.assertIn("predecessor changed before native admission", stderr)
+        self.assertEqual(events, [])
         self.assertTrue(running)
+
+    def test_frontend_interruptions_release_native_lock_without_stopping_the_runtime(self):
+        for interruption, code in (("INT", 130), ("TERM", 143)):
+            with self.subTest(interruption=interruption):
+                status, stderr, events, running = self.run_release(
+                    "frontend", failure=interruption, observe_lock=True,
+                )
+                self.assertEqual(status, code, stderr)
+                self.assertEqual(events, ["prepare"])
+                self.assertTrue(running)
 
     def assert_runtime_start_timing(self, stderr):
         start, call, end = stderr.splitlines()
@@ -254,19 +263,12 @@ class PreparedReleaseCommandTest(unittest.TestCase):
     def test_stopped_resume_preserves_native_start_failure(self):
         status, stderr, events, running = self.run_release("resume", failure="start", runtime_status=113)
         self.assertEqual(status, 74)
-        self.assertEqual(events, ["control:status", "resume-check", "control:start"])
+        self.assertEqual(events, ["control:status", "resume-check", "launchctl:enable", "control:start"])
         self.assert_runtime_start_timing(stderr)
         self.assertFalse(running)
 
-    def test_failed_candidate_recovers_but_command_still_reports_failure(self):
-        status, stderr, events, running = self.run_release(failure="readiness")
-        self.assertEqual(status, 1)
-        self.assertIn("Deployment failed.", stderr)
-        self.assertEqual(events[-5:], ["control:status", "control:stop", "recover", "control:start", "ready"])
-        self.assertTrue(running)
-
     def test_unknown_compatibility_never_restarts_or_reports_ready(self):
-        status, stderr, events, running = self.run_release(failure="incompatible")
+        status, stderr, events, running = self.run_release("recover", failure="incompatible")
         self.assertEqual(status, 1)
         self.assertEqual(events[-3:], ["control:status", "control:stop", "recover"])
         self.assertFalse(running)
@@ -286,7 +288,7 @@ class PreparedReleaseCommandTest(unittest.TestCase):
 
     def test_resume_routes_stopped_and_running_releases_without_stopping_either(self):
         for runtime_status, expected in (
-            (113, ["control:status", "resume-check", "control:start", "resume"]),
+            (113, ["control:status", "resume-check", "launchctl:enable", "control:start", "resume"]),
             (0, ["control:status", "resume-settle"]),
         ):
             with self.subTest(runtime_status=runtime_status):
@@ -458,7 +460,7 @@ class EntryUpgradeFixture:
         previous = prefix + "\n  seaglass-dry)\n" + rest.split("\n  seaglass-dry)\n", 1)[1] if calendar_case else release
         prefix, dry_case, rest = previous.partition("\n  seaglass-dry)\n")
         if dry_case:
-            previous = prefix + "\n  frontend|backend)\n" + rest.split("\n  frontend|backend)\n", 1)[1]
+            previous = prefix + "\n  frontend)\n" + rest.split("\n  frontend)\n", 1)[1]
         before_resume, resume_case, after_resume = previous.partition("\n  resume)\n")
         if resume_case:
             preceding_case, next_case, suffix = after_resume.partition("\n  ready)\n")

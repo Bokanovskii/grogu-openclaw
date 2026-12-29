@@ -33,9 +33,38 @@ is below the build floor after cleanup
 ```sh
 sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
   release charlieward
-sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \
-  frontend <full frontend commit> <archive SHA256> < frontend.tar
 ```
+
+For a frontend release, place `frontend.tar` and `release.json` in a private
+input directory. For a host-only release, include `backend.tgz`, the reviewed
+`member-worker-install.py`, and `release.json`. Do not include a `payload/`
+directory for a host-only release.
+The receipt uses the same keys as a
+[paired packet](member-worker-installation.md#guest-media-and-paired-releases).
+Set `commit` to the artifact's full source commit. Set `previous` to the full
+commit of the running backend, even for a frontend release. Set `files` to
+each input name and its SHA-256 digest.
+
+Run the reviewed `alcove-release.py` from a canonical checkout path.
+`prepare --preview` verifies the packet without changing the slots.
+`prepare` stages it in the same fixed slots as a paired release.
+For a frontend release, the installed native wrapper must support the backend
+predecessor argument. Synchronize it through the reviewed entry upgrade
+before first use.
+
+```sh
+sudo -n /usr/bin/python3 -B -I -S "$CONTROLLER" \
+  prepare "$PACKET_DIR" "$RECEIPT_SHA256"
+sudo -n /usr/bin/python3 -B -I -S "$CONTROLLER" apply "$CANDIDATE_COMMIT"
+```
+
+`$CONTROLLER` is the absolute path to the reviewed `grogu/deploy/alcove-release.py`.
+An interrupted frontend publication does not enter backend maintenance.
+After a reboot, run controller `resume` to republish the retained archive.
+The installed backend must still match `previous`.
+For an interrupted host-only release, use controller `resume` with the same
+staged packet. It uses the paired native recovery record and leaves the worker
+and guest files unchanged.
 
 For every backend release, run backend preflight on the protected Mac from a
 clean checkout of the exact archive commit. It runs the prepared chat Send guards and a hermetic
@@ -58,10 +87,10 @@ or upgrade stops before backend activation.
 bash grogu/deploy/protected-backend-preflight.sh "$BACKEND_COMMIT" \
   --sync-entry "$OPERATOR" "$ENTRY_ARCHIVE" "$ENTRY_ARCHIVE_SHA" \
   "$OLD_ENTRY_SHA" "$OLD_RELEASE_SHA" "$ENTRY_SHA" "$RELEASE_SHA" -- \
-  sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \
-  backend "$BACKEND_COMMIT" "$ARCHIVE_SHA256" < backend.tar
+  sudo -n /usr/bin/python3 -B -I -S "$CONTROLLER" apply "$BACKEND_COMMIT"
 ```
 
+Prepare the exact packet before you run this command.
 The guard refuses a different or dirty checkout, failed tests, or an empty test
 selection. In test-only mode it does not touch any service. The CI job that runs the same tests is
 limited to private repositories, so its absence does not waive this step.
@@ -93,6 +122,12 @@ An unsettled release blocks this deletion. The current `service/` stays intact.
 The publisher then starts maintenance and the bounded user drain.
 After native stop, both installed and candidate code must pass `release-check`.
 The check inspects child recovery without loading the chat runtime.
+If host-only activation refuses the candidate before promotion, the installer
+starts the predecessor and clears the failed preparation.
+For paired and host-only releases, the installer disables automatic runtime
+start in launchd before promotion. It enables start only after `resume-check`.
+If the Mac reboots before that check, run controller `resume` with the retained
+packet. Do not enable or start the runtime by hand.
 Each check uses its release's compiled runtime source when available. Without
 a matching archive, the check runs from source.
 

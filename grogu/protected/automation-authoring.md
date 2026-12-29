@@ -111,14 +111,17 @@ stage, error class, and any HTTP status under `copilot-model-lookup`.
 Pinned private-route qualification keeps its existing behavior.
 
 The `automations_propose` tool shows model choices in a fixed order. The host
-prepares these choices for the acting member before it builds the tool list.
-The one-minute Copilot lookup expiration does not remove choices from a prepared
-list. The host starts with no prepared list after a restart. It discards the
-list when model account access changes or the saved GitHub credential expires.
-Renewing a short-lived inference token does not change the prepared list.
-The host checks current eligibility again when the model makes a proposal. If the provider
-lookup fails before the host has a valid list, the host logs the failure and
-uses the built-in choices for that Send.
+prepares these choices in the background at startup and when the app opens
+or warms a chat. A Send reads the current list without waiting for the provider.
+The host rebuilds the in-memory list after a restart.
+If the host has no valid list yet, the Send uses the built-in choices and starts
+a background lookup. After one minute, the next app hint, chat open, or chat warm
+can start a refresh. Sends that have a valid list do not start a refresh.
+
+A successful refresh can add or remove a model. A failed refresh keeps the last
+valid list. The host discards a list when model account access changes or the
+saved GitHub credential expires. Renewing a short-lived inference token does not
+change the list. The host checks current eligibility when the model makes a proposal.
 See [Claude prompt cache](../member-runtime/README.md#claude-prompt-cache)
 for how a change to this list affects the provider cache.
 

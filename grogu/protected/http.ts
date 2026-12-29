@@ -1499,8 +1499,13 @@ export function createProtectedHttp(options: {
     {
       models: readonly AutomationProposalModelIdentity[];
       isCurrent: () => boolean;
+      refreshAfter: number;
+      sequence: number;
     }
   >();
+  let automationModelPreparationSequence = 0;
+  const automationModelRefreshMs = 60_000;
+  const automationModelWarmTimeoutMs = 10_000;
   const warmingAutomationModels = new Map<string, Promise<void>>();
   const automationModelsKey = (profileId: string, confinedTestTurn: boolean) =>
     JSON.stringify([profileId, confinedTestTurn]);
@@ -1519,10 +1524,10 @@ export function createProtectedHttp(options: {
     signal: AbortSignal,
   ) => {
     const key = automationModelsKey(authority.profileId, confinedTestTurn);
-    const capture =
-      modelAccounts.available() && !readPreparedAutomationModels(key)
-        ? modelAccounts.captureCatalogAuthority(authority.profileId)
-        : undefined;
+    const sequence = ++automationModelPreparationSequence;
+    const capture = modelAccounts.available()
+      ? modelAccounts.captureCatalogAuthority(authority.profileId)
+      : undefined;
     return memberAutomationCatalog(request, authority, confinedTestTurn, {
       signal,
       onPrepared(models, credentialValidUntil) {
@@ -1531,20 +1536,28 @@ export function createProtectedHttp(options: {
         );
         const isCurrent = () =>
           Date.now() < credentialValidUntil && accountAccessCurrent?.() === true;
-        if (isCurrent() && !readPreparedAutomationModels(key)) {
+        const prior = preparedAutomationModels.get(key);
+        if (isCurrent() && (!prior || prior.sequence < sequence)) {
+          const byIdentity = new Map(
+            models.map(({ id, provider, accountGrantId }) => [
+              JSON.stringify([id, provider, accountGrantId]),
+              { id, provider, accountGrantId },
+            ]),
+          );
+          const identities = [...byIdentity]
+            .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+            .map(([, identity]) => identity);
           preparedAutomationModels.set(key, {
-            models: models.map(({ id, provider, accountGrantId }) => ({
-              id,
-              provider,
-              accountGrantId,
-            })),
+            models: identities,
             isCurrent,
+            refreshAfter: Date.now() + automationModelRefreshMs,
+            sequence,
           });
         }
       },
     });
   };
-  const ensurePreparedAutomationModels = async (
+  const refreshPreparedAutomationModels = (
     request: Request,
     authority: Parameters<typeof memberAutomationCatalog>[1],
     confinedTestTurn: boolean,
@@ -1554,32 +1567,27 @@ export function createProtectedHttp(options: {
     }
     const key = automationModelsKey(authority.profileId, confinedTestTurn);
     const known = readPreparedAutomationModels(key);
-    if (known) {
-      return known;
+    if (known && known.refreshAfter > Date.now()) {
+      return;
     }
     let loading = warmingAutomationModels.get(key);
     if (!loading) {
       loading = track(
-        prepareAutomationModelCatalog(request, authority, confinedTestTurn, shutdown.signal),
+        prepareAutomationModelCatalog(
+          request,
+          authority,
+          confinedTestTurn,
+          AbortSignal.any([shutdown.signal, AbortSignal.timeout(automationModelWarmTimeoutMs)]),
+        ),
       )
         .then(() => undefined)
+        .catch((error: unknown) => {
+          console.warn("[protected-automation-model-catalog-warm]", publicError(error).code);
+        })
         .finally(() => warmingAutomationModels.delete(key));
       warmingAutomationModels.set(key, loading);
     }
-    try {
-      await loading;
-    } catch (error) {
-      const prepared = readPreparedAutomationModels(key);
-      if (prepared) {
-        return prepared;
-      }
-      throw error;
-    }
-    const prepared = readPreparedAutomationModels(key);
-    if (!prepared) {
-      throw new ProtectedError(503, "unavailable", "Automation model access changed. Try again.");
-    }
-    return prepared;
+    return loading;
   };
   const assertQuietHoursAvailable = (
     catalog: AutomationValidationCatalog | undefined,
@@ -4663,40 +4671,21 @@ export function createProtectedHttp(options: {
           !context.automationId && automationCatalog?.capabilities.automations.list
             ? automationCatalog
             : undefined;
-        const preparedProposalModels = proposalCatalog
-          ? await ensurePreparedAutomationModels(
-              request,
-              {
-                profileId: signInProfileId,
-                assertCurrent: assertGrant,
-                revalidate: () => checkGrant(assertGrant),
-              },
-              confinedAutomationModels,
-            ).catch((error: unknown) => {
-              if (
-                !(error instanceof ProtectedError) ||
-                ![
-                  "provider_failed",
-                  "provider_auth_failed",
-                  "provider_credential_expired",
-                  "model_account_reconnect_required",
-                  "model_account_grant_unavailable",
-                ].includes(error.code)
-              ) {
-                throw error;
-              }
-              // No authorized snapshot exists yet. Keep the same base choices as an unprepared Send.
-              console.warn("[protected-automation-model-catalog-cold]", error.code);
-              return undefined;
-            })
-          : undefined;
         await timing.admissionStep("finalAccess", revalidate);
         profileAuthority.assertCurrent();
-        if (preparedProposalModels && !preparedProposalModels.isCurrent()) {
-          throw new ProtectedError(
-            503,
-            "unavailable",
-            "Automation model access changed. Try again.",
+        const proposalModelKey = automationModelsKey(signInProfileId, confinedAutomationModels);
+        const preparedProposalModels = proposalCatalog
+          ? readPreparedAutomationModels(proposalModelKey)
+          : undefined;
+        if (proposalCatalog && !preparedProposalModels) {
+          void refreshPreparedAutomationModels(
+            request,
+            {
+              profileId: signInProfileId,
+              assertCurrent: assertGrant,
+              revalidate: () => checkGrant(assertGrant),
+            },
+            confinedAutomationModels,
           );
         }
         const proposalModelIds =
@@ -15679,6 +15668,7 @@ export function createProtectedHttp(options: {
         const journalGeneration = entry
           ? (entry.protectedSdkJournal?.generation ?? null)
           : undefined;
+        void warmAutomationModels();
         await Promise.all([
           warmChatProjection(),
           warmChatStorage(
@@ -15686,7 +15676,6 @@ export function createProtectedHttp(options: {
             id ?? protectedConversationId(profile.id, "main"),
             assertGrant,
           ),
-          warmAutomationModels(),
           prepareChatWarm(
             { provider: input.provider, accountGrantId: input.accountGrantId },
             id,
@@ -15700,15 +15689,11 @@ export function createProtectedHttp(options: {
         if (!modelAccounts.available() || !catalogFor()?.capabilities.automations.list) {
           return;
         }
-        return ensurePreparedAutomationModels(
+        return refreshPreparedAutomationModels(
           request,
           { profileId: principal.id, assertCurrent: assertGrant, revalidate: checkGrant },
           confinedAutomationModels,
-        )
-          .then(() => undefined)
-          .catch((error: unknown) => {
-            console.warn("[protected-automation-model-catalog-warm]", publicError(error).code);
-          });
+        );
       }
       function warmOwnCopilotCatalog(primeSpare?: true) {
         if (identity.kind !== "human" || !modelAccounts.available()) {
@@ -18382,6 +18367,22 @@ export function createProtectedHttp(options: {
         await automationStorageRecovery.reconcile();
         automationStorageRecovery.assertSettled();
         recordStep?.("storageRecoveryMs");
+        if (catalogFor()?.capabilities.automations.list && modelAccounts.available()) {
+          const request = new Request(options.origin);
+          void track(
+            runTasksWithConcurrency({
+              tasks: Array.from(members.values(), (member) => async () => {
+                const authority = automationAuthority(member);
+                await refreshPreparedAutomationModels(
+                  request,
+                  { ...authority.authority, revalidate: authority.revalidate },
+                  false,
+                );
+              }),
+              limit: 4,
+            }),
+          );
+        }
         // Start the spare during recovery, before scheduled work can compete for admission.
         const startupChatWarm = track(
           runTasksWithConcurrency({

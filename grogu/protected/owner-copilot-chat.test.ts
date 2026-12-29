@@ -161,16 +161,18 @@ async function prepareNativeTurns(
 ) {
   const copilotModel = "gpt-6-luna";
   const otherCopilotModel = "claude-haiku-4.5";
+  let catalogModelIds = [copilotModel, otherCopilotModel];
   const delegationPat = "github_pat_syntheticDedicated";
   let expectSharedWarm = false;
   let catalogLookups = 0;
   let rejectNextCatalog: (() => void) | undefined;
+  let pauseNextCatalog: (() => Promise<void>) | undefined;
   let contextSizes = {
     options: [128_000, 256_000],
     default: 256_000,
     longContextSurcharge: false,
   };
-  let expectPreparedProposalModels = false;
+  let scheduledModelIds: readonly string[] | undefined;
   const proposalToolLists: string[] = [];
   const timingRecords: Record<string, unknown>[] = [];
   const authoringRecords: Record<string, unknown>[] = [];
@@ -203,13 +205,18 @@ async function prepareNativeTurns(
       },
       async fetchCopilotModelCatalog() {
         catalogLookups++;
+        if (pauseNextCatalog) {
+          const pause = pauseNextCatalog;
+          pauseNextCatalog = undefined;
+          await pause();
+        }
         if (rejectNextCatalog) {
           const rejected = rejectNextCatalog;
           rejectNextCatalog = undefined;
           rejected();
           throw new Error("Synthetic catalog refresh failure");
         }
-        return [copilotModel, otherCopilotModel].map((id) => ({
+        return catalogModelIds.map((id) => ({
           id,
           name: id,
           api: "openai-responses",
@@ -1772,17 +1779,14 @@ async function prepareNativeTurns(
                   });
                   assert.equal(deepContainer(JSON.parse(wire), []), undefined, tool.name);
                 }
-                if (expectPreparedProposalModels) {
+                if (scheduledModelIds) {
                   const proposal = frame.tools.find(({ name }) => name === "automations_propose");
                   assert.partialDeepStrictEqual(proposal?.parameters, {
                     properties: {
                       fields: {
                         properties: {
                           model: {
-                            anyOf: [
-                              { enum: [otherCopilotModel, copilotModel, model.id] },
-                              { type: "object" },
-                            ],
+                            anyOf: [{ enum: scheduledModelIds }, { type: "object" }],
                           },
                         },
                       },
@@ -3960,7 +3964,7 @@ async function prepareNativeTurns(
         await fixture.restart({ ...connectors, startAutomations: false });
         await prepareProposalModels();
       }
-      expectPreparedProposalModels = true;
+      scheduledModelIds = [otherCopilotModel, copilotModel, model.id];
       const lookupsBeforeSend = catalogLookups;
       const response = await call("admin", first ? "/first-turns" : `/chats/${timedChatId}/turns`, {
         method: "POST",
@@ -3979,7 +3983,7 @@ async function prepareNativeTurns(
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line));
-      expectPreparedProposalModels = false;
+      scheduledModelIds = undefined;
       assert.equal(catalogLookups, lookupsBeforeSend, "Send must not discover scheduled models.");
       assert.ifError(failure);
       assert.equal(events.at(-1)?.type, "done", JSON.stringify(events));
@@ -6237,11 +6241,44 @@ async function prepareNativeTurns(
     claimedJobs.clear();
     bootGeneration = randomUUID();
     await fixture.restart({ ...connectors, startAutomations: false });
-    let coldLookupFailed = false;
-    rejectNextCatalog = () => {
-      coldLookupFailed = true;
+    const catalogStarted = Promise.withResolvers<void>();
+    const releaseCatalog = Promise.withResolvers<void>();
+    cleanup.defer(releaseCatalog.resolve);
+    pauseNextCatalog = () => {
+      catalogStarted.resolve();
+      return releaseCatalog.promise;
     };
-    const coldSend = await call("admin", `/chats/${chat.id}/turns`, {
+    try {
+      const coldSend = call("admin", `/chats/${chat.id}/turns`, {
+        method: "POST",
+        body: {
+          provider: model.provider,
+          model: model.id,
+          text: "What was the first question?",
+          requestId: randomUUID(),
+        },
+      });
+      await catalogStarted.promise;
+      const coldResponse = await coldSend;
+      const coldStream = await coldResponse.text();
+      assert.equal(coldResponse.status, 200, coldStream);
+      assert.match(coldStream, /"type":"done"/u);
+      assert.ifError(failure);
+    } finally {
+      releaseCatalog.resolve();
+    }
+    await prepareProposalModels();
+    catalogModelIds = [copilotModel];
+    const now = Date.now.bind(Date);
+    const refreshClock = t.mock.method(Date, "now", () => now() + 61_000);
+    try {
+      const { models } = await ok(await call("admin", "/automations/catalog"));
+      assert.ok(!models.some(({ id }: { id: string }) => id === otherCopilotModel));
+    } finally {
+      refreshClock.mock.restore();
+    }
+    scheduledModelIds = [copilotModel, model.id];
+    const refreshed = await call("admin", `/chats/${chat.id}/turns`, {
       method: "POST",
       body: {
         provider: model.provider,
@@ -6250,10 +6287,12 @@ async function prepareNativeTurns(
         requestId: randomUUID(),
       },
     });
-    const coldStream = await coldSend.text();
-    assert.equal(coldSend.status, 200, coldStream);
-    assert.equal(coldLookupFailed, true);
-    assert.match(coldStream, /"type":"done"/u);
+    const refreshedStream = await refreshed.text();
+    scheduledModelIds = undefined;
+    assert.equal(refreshed.status, 200, refreshedStream);
+    assert.match(refreshedStream, /"type":"done"/u);
+    assert.equal(proposalToolLists.length, 3);
+    assert.notEqual(proposalToolLists[2], proposalToolLists[1]);
     assert.ifError(failure);
   };
 }

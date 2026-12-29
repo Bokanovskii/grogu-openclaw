@@ -47,7 +47,7 @@ const automationDefinitions = {
   },
   propose: {
     name: AUTOMATIONS_PROPOSE_TOOL_NAME,
-    description: `Show a review card for a recurring check once its goal is clear. Use saved context for personal scope. Ask one question with a default only if no useful draft is possible. Leave the search to the run. Create: name the exact goal. Say what to watch, how to check, and when to notify. Omit the schedule to check every 24 hours. Cron uses ${defaultAutomationTimeZone}; ask before using it instead of a different named zone. For edit, read the saved automation first and send its ID and changed fields only. The member reviews and saves.`,
+    description: `Show a review card once the recurring goal is clear. Use saved context for personal scope. Ask one question with a default only if no useful draft is possible. Leave the search to the run. Create: keep the requested criterion in the name (latest, nearest, cheapest). Say what to watch, how to check, and when to notify. Omit the schedule to check every 24 hours. Cron uses ${defaultAutomationTimeZone}; ask before using it instead of a different named zone. For edit, read first and send only its ID and changes. The member reviews and saves.`,
     parameters: AutomationsChatProposeParametersSchema,
   },
 };

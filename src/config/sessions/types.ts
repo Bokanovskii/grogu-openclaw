@@ -561,6 +561,8 @@ type SessionEntryCore = SessionRestartRecoveryState &
       files: { name: "events.jsonl" | "workspace.yaml"; bytes: number; sha256: string }[];
       chunkBytes?: number;
       importedIdentities?: readonly (readonly [string, ProtectedSdkJournalMessage])[];
+      /** Complete request IDs for messages visible in this generation. Absent for older journals. */
+      visibleRequestIds?: readonly string[];
     };
     /** Protected side chat: the owner's main chat it was forked from; one level only. */
     protectedSideParentId?: string;

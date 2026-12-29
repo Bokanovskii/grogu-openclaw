@@ -196,9 +196,10 @@ test("turn facts distinguish a late app hint from an earlier hint that is still 
   }
 });
 
-test("System telemetry separates guest reasoning, host text, and the finish delay", () => {
+test("System telemetry separates retry lookup, guest reasoning, host text, and finish", async () => {
   const startedAt = performance.now() - 300;
   const timing = createProtectedTurnTiming(startedAt);
+  await timing.admissionStep("turnRequestLookup", async () => false);
   timing.nativeSdk(
     {
       status: "boundaries",
@@ -253,13 +254,17 @@ test("System telemetry separates guest reasoning, host text, and the finish dela
     outcome_save_ms: 19,
     result_to_done_ms: 25,
   };
+  assert.equal(event.type, "turn.timing");
   assert.partialDeepStrictEqual(event.facts, expected);
+  assert.equal(typeof event.facts.turn_request_lookup_ms, "number");
   const fields: readonly string[] | undefined = telemetryCatalog.find(
     ([kind, name]) => kind === "event" && name === "turn.timing",
   )?.[3];
   assert.ok(Object.keys(expected).every((key) => fields?.includes(key)));
+  assert.ok(fields?.includes("turn_request_lookup_ms"));
   const unobserved = createProtectedTurnTiming(startedAt).turnTiming("failed", false);
   assert.ok(Object.keys(expected).every((key) => Reflect.get(unobserved, key) === undefined));
+  assert.equal(unobserved.turn_request_lookup_ms, undefined);
 });
 
 test("the Send trace keeps tool receipts beyond the legacy limit and records an upstream gap", () => {

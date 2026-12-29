@@ -67,6 +67,7 @@ export type StoredSdkJournal = SdkJournalGeneration &
     /** Bytes per stored file; absent on generations stored one worker chunk per file. */
     chunkBytes?: number;
     importedIdentities?: readonly (readonly [string, SdkJournalImportedMessage])[];
+    visibleRequestIds?: readonly string[];
   };
 type JournalName = Static<typeof journalFile>["name"];
 

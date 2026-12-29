@@ -4582,12 +4582,13 @@ export function createProtectedHttp(options: {
             "The SDK journal is unavailable for this chat.",
           );
         }
+        const requestId = data.requestId;
         if (
           !context.first &&
-          data.requestId &&
-          (await chats.read(authority, id)).messages.some(
-            (message) => message.requestId === data.requestId,
-          )
+          requestId &&
+          (await timing.admissionStep("turnRequestLookup", () =>
+            chats.hasSavedTurnRequest(authority, currentEntry, requestId),
+          ))
         ) {
           throw new ProtectedError(
             409,

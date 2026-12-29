@@ -151,6 +151,8 @@ or the app's render time. Missing guest measurements are absent.
 inference. The model measurement is absent when the worker keeps its current
 settings. Neither measurement includes time inside the SDK after Send.
 Update the listener before a worker that reports new timing fields.
+`turn_request_lookup_ms` measures the host's duplicate Send check, including
+any journal read needed for a generation without saved request IDs.
 `last_text_to_done_ms` measures the host finish delay.
 `journal_publish_ms` covers staged journal verification and commit.
 `journal_publish_to_result_ms` covers the work between publication and the

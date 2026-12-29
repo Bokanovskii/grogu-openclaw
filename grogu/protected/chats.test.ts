@@ -267,6 +267,25 @@ test("a first SDK message creates the recoverable chat before its reply is publi
     "First-message acknowledgment must not read back the verified checkpoint.",
   );
   const savedCheckpoint = await chats.readEntry(authority, chatId);
+  const legacyEntry = structuredClone(savedCheckpoint);
+  assert.ok(legacyEntry.protectedSdkJournal);
+  delete legacyEntry.protectedSdkJournal.visibleRequestIds;
+  assert.equal(await chats.reopen().hasSavedTurnRequest(authority, legacyEntry, requestId), true);
+  const checkReopenedRequest = async () => {
+    const reopened = chats.reopen();
+    const entry = await reopened.readEntry(authority, chatId);
+    // Opening the journal's file scope is the first step of any journal read.
+    const fileScope = t.mock.method(chats.usersRoot, "stat", () =>
+      assert.fail("Retry lookup must not open the saved journal."),
+    );
+    try {
+      assert.equal(await reopened.hasSavedTurnRequest(authority, entry, requestId), true);
+      assert.equal(await reopened.hasSavedTurnRequest(authority, entry, randomUUID()), false);
+    } finally {
+      fileScope.mock.restore();
+    }
+  };
+  await checkReopenedRequest();
   const highWaterMark = savedCheckpoint.protectedSdkJournal?.importedIdentities?.find(
     ([, item]) => item.id === messageId,
   )?.[1].mainPostSequence;
@@ -313,7 +332,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   const preamble = "I’ll check the source.";
   const toolTurnId = randomUUID();
   const forkTail = [
-    { type: "session.resume", id: randomUUID(), data: {} },
+    { type: "session.resume", id: randomUUID(), data: { fixture: "x".repeat(12_000) } },
     { type: "assistant.turn_start", id: randomUUID(), data: { turnId: toolTurnId } },
     {
       type: "assistant.message",
@@ -332,6 +351,8 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   ];
   const completed = snapshot(admitted.opening.leaseId, image, user, ...forkTail);
   await admitted.publish(completed.manifest, completed.read, { requestId, userText, answer });
+  assert.ok(completed.manifest.files[0]!.bytes >= first.manifest.files[0]!.bytes * 10);
+  await checkReopenedRequest();
   assert.deepEqual(
     (await chats.read(authority, chatId)).messages.map(({ role, text }) => ({ role, text })),
     [
@@ -424,6 +445,8 @@ test("a first SDK message creates the recoverable chat before its reply is publi
     const committed = await chats.readEntry(authority, chat.id);
     assert.equal(committed.protectedSideParentId, chatId);
     assert.ok(committed.protectedSdkJournal);
+    assert.deepEqual(committed.protectedSdkJournal.visibleRequestIds, []);
+    assert.equal(await chats.reopen().hasSavedTurnRequest(authority, committed, requestId), false);
     await new Promise((resolve) => {
       setImmediate(resolve);
     });

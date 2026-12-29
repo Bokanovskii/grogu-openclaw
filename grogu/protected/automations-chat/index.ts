@@ -47,7 +47,7 @@ const automationDefinitions = {
   },
   propose: {
     name: AUTOMATIONS_PROPOSE_TOOL_NAME,
-    description: `Show a review card for a recurring check as soon as its goal is clear. Use saved context for personal scope. Ask one question with a default only if no useful draft is possible. Leave the full search to the run. For create or unsaved revisions, give name, instructions, howToCheck, and whenToNotify. Set a schedule if needed; omission means every 24 hours. For cron, omit an unknown tz to use ${defaultAutomationTimeZone}. For saved edits, read first and send the ID, version, and changed fields only. Use a model ID for create and a model object for edit. Only edit can clear nullable fields. Only create can set context access. The member reviews and saves.`,
+    description: `Show a review card for a recurring check as soon as its goal is clear. Use saved context for personal scope. Ask one question with a default only if no useful draft is possible. Leave the full search to the run. Use create for drafts: say what to watch, how to check it, and when to notify. Omit the schedule for a check every 24 hours. Cron uses ${defaultAutomationTimeZone}; ask before using it instead of a different named zone. For edit, read the saved automation first and send its ID and changed fields only. The member reviews and saves.`,
     parameters: AutomationsChatProposeParametersSchema,
   },
 };
@@ -129,7 +129,7 @@ function createChatTools(
             : invoke(() => bindings.proposePatch(proposal.edit));
         }
         return textResult(
-          "For create, provide name, instructions, howToCheck, and whenToNotify. For edit, provide the saved automation ID, version, and changes.",
+          "For create, provide name, instructions, and howToCheck. For edit, provide the saved automation ID and changes.",
           {
             status: "invalid",
             reason: "proposal_input",

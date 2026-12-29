@@ -433,6 +433,17 @@ void test("protected automation records are private, bound to revisions, and sur
   assert.equal(child.status, 0, child.stderr);
   assert.equal(JSON.parse(child.stdout).id, created.automation.id);
 
+  const chat = (profileId: string) =>
+    createProtectedAutomationsChatBindings({
+      stateDir,
+      authority: authority(profileId),
+      revalidate: async () => {},
+      proposalModelIds: [],
+      modelDefault: async () => undefined,
+      validationCatalog: async () => assert.fail("A refused edit must not validate a draft."),
+      publishProposal: async () => assert.fail("A refused edit must not produce a card."),
+      present: (automation) => ({ ...automation, nextCheckAt: null }),
+    });
   const isolated = await createProtectedAutomationWithAdmission(
     context(),
     {
@@ -446,6 +457,16 @@ void test("protected automation records are private, bound to revisions, and sur
   if (isolated.status !== "created") {
     return;
   }
+  const observations = chat(ownerProfileId);
+  const proposal = {
+    automationId: isolated.automation.id,
+    patch: { name: "Synthetic chat edit" },
+  };
+  assert.partialDeepStrictEqual(await observations.proposePatch(proposal), {
+    status: "invalid",
+    writeApplied: false,
+  });
+  assert.equal((await observations.read({ automationId: proposal.automationId })).status, "found");
   const edited = await patchProtectedAutomationWithAdmission(
     context(),
     {
@@ -464,6 +485,11 @@ void test("protected automation records are private, bound to revisions, and sur
   if (edited.status !== "updated") {
     return;
   }
+  assert.deepEqual(await observations.proposePatch(proposal), {
+    status: "version_mismatch",
+    writeApplied: false,
+    currentVersion: "2",
+  });
   const upgraded = await patchProtectedAutomationWithAdmission(
     context(),
     {
@@ -503,17 +529,6 @@ void test("protected automation records are private, bound to revisions, and sur
     ).status,
     "created",
   );
-  const chat = (profileId: string) =>
-    createProtectedAutomationsChatBindings({
-      stateDir,
-      authority: authority(profileId),
-      revalidate: async () => {},
-      proposalModelIds: [],
-      modelDefault: async () => undefined,
-      validationCatalog: async () => assert.fail("A managed job must not be editable in chat."),
-      publishProposal: async () => assert.fail("A managed job must not produce an edit card."),
-      present: (automation) => ({ ...automation, nextCheckAt: null }),
-    });
   const mine = await chat(ownerProfileId).list({ limit: 1 });
   assert.partialDeepStrictEqual(mine, {
     managedAutomations: [{ name: "Personal Connections", enabled: false }],
@@ -525,7 +540,6 @@ void test("protected automation records are private, bound to revisions, and sur
   assert.deepEqual(
     await chat(ownerProfileId).proposePatch({
       automationId: managedId,
-      expectedVersion: "1",
       patch: { whenToNotify: "Never." },
     }),
     { status: "not_found", writeApplied: false },

@@ -1,7 +1,6 @@
 import {
   ProtectedAutomationCreateRequestSchema,
   ProtectedAutomationIdSchema,
-  ProtectedAutomationModelSchema,
   ProtectedAutomationPatchRequestSchema,
   ProtectedAutomationScheduleSchema,
   type ProtectedAutomationDraft,
@@ -100,92 +99,84 @@ export const AutomationsChatProposalPatchSchema = Type.Omit(
   ["enabled", "quietHours", "contextAccess", "topicMoves"],
   { additionalProperties: false },
 );
-const AutomationsChatProposalEditSchema = node({
-  automationId: ProtectedAutomationIdSchema,
-  expectedVersion: Type.String({ minLength: 1, maxLength: 16, pattern: "^[1-9]\\d*$" }),
-  patch: AutomationsChatProposalPatchSchema,
-});
 const fallbackPatchModel = AutomationsChatProposalPatchSchema.properties.fallbackModel;
 const createModel = Type.String({ minLength: 1, maxLength: 256 });
-const automationProposalEnvelope = {
-  mode: Type.Enum(["create", "edit"]),
-  automationId: Type.Optional(AutomationsChatProposalEditSchema.properties.automationId),
-  expectedVersion: Type.Optional(AutomationsChatProposalEditSchema.properties.expectedVersion),
-};
-const proposalEnvelopeSchema = node({ ...automationProposalEnvelope, fields: Type.Unknown() });
-const createProposalSchema = node({
-  mode: Type.Literal("create"),
-  fields: node({
+function createProposal<M extends TSchema, S extends TSchema>(model: M, schedule: S) {
+  return node({
     ...AutomationsChatDraftSchema.properties,
-    schedule: Type.Optional(chatSchedule),
+    model: Type.Optional(model),
+    schedule: Type.Optional(schedule),
     whenToNotify: Type.Optional(automationCreateFields.whenToNotify),
-  }),
-});
-const editProposalSchema = node({
-  mode: Type.Literal("edit"),
-  automationId: AutomationsChatProposalEditSchema.properties.automationId,
-  expectedVersion: AutomationsChatProposalEditSchema.properties.expectedVersion,
-  fields: Type.Object(
-    { ...AutomationsChatProposalPatchSchema.properties, schedule: Type.Optional(chatSchedule) },
+  });
+}
+
+function editProposal<S extends TSchema, F extends TSchema>(schedule: S, fallbackModel: F) {
+  return Type.Object(
     {
-      additionalProperties: false,
-      minProperties: 1,
+      automationId: ProtectedAutomationIdSchema,
+      ...AutomationsChatProposalPatchSchema.properties,
+      schedule: Type.Optional(schedule),
+      fallbackModel: Type.Optional(fallbackModel),
     },
-  ),
-});
+    { additionalProperties: false, minProperties: 2 },
+  );
+}
+
+const createProposalSchema = node({ create: createProposal(createModel, chatSchedule) });
+const editProposalSchema = node({ edit: editProposal(chatSchedule, fallbackPatchModel) });
+function proposalActions<C extends TSchema, E extends TSchema>(create: C, edit: E) {
+  return Type.Object(
+    { create: Type.Optional(create), edit: Type.Optional(edit) },
+    { additionalProperties: false, minProperties: 1, maxProperties: 1 },
+  );
+}
+const proposalEnvelopeSchema = proposalActions(Type.Unknown(), Type.Unknown());
+
+export function automationProposalAction(value: unknown) {
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  if (Object.hasOwn(value, "create")) {
+    return Object.hasOwn(value, "edit") ? undefined : "create";
+  }
+  return Object.hasOwn(value, "edit") ? "edit" : undefined;
+}
 
 export function automationProposalValidationParameters(value: unknown) {
-  const mode =
-    typeof value === "object" && value !== null && "mode" in value ? value.mode : undefined;
-  return mode === "create"
+  const action = automationProposalAction(value);
+  return action === "create"
     ? createProposalSchema
-    : mode === "edit"
+    : action === "edit"
       ? editProposalSchema
       : proposalEnvelopeSchema;
 }
 
+const modelSchedule = Type.Union([
+  intervalSchedule,
+  node({
+    ...cronSchedule.properties,
+    tz: Type.Optional(
+      Type.Literal(defaultAutomationTimeZone, { description: "Set only if the member names it." }),
+    ),
+  }),
+]);
 function proposalParameters(model: TSchema) {
-  const fields = AutomationsChatProposalPatchSchema.properties;
-  return node({
-    ...automationProposalEnvelope,
-    fields: node({
-      ...fields,
-      instructions: Object.assign(Value.Clone(fields.instructions), {
-        description: "What to watch and report, not lookup steps.",
-      }),
-      howToCheck: Object.assign(Value.Clone(fields.howToCheck), {
-        description: "Required for create. Give sources or steps to find and verify them.",
-      }),
-      whenToNotify: Object.assign(Value.Clone(fields.whenToNotify), {
-        description: "Honor the requested alert rule. For change watches, stay quiet if unchanged.",
-      }),
-      schedule: Type.Optional(chatSchedule),
-      contextAccess: automationCreateFields.contextAccess,
-      model: Type.Optional(model),
-      // The native worker allows 16 JSON containers. Flatten the nullable object
-      // here without changing the validator used for submitted proposals.
-      fallbackModel: Type.Optional(
-        Type.Unsafe<Static<typeof fallbackPatchModel>>({
-          ...fallbackPatchModel.anyOf[0],
-          type: ["object", "null"],
-        }),
-      ),
-    }),
+  // Flatten the nullable object to stay within the native worker's schema depth.
+  const fallback = Type.Unsafe<Static<typeof fallbackPatchModel>>({
+    ...fallbackPatchModel.anyOf[0],
+    type: ["object", "null"],
   });
+  return proposalActions(
+    createProposal(model, modelSchedule),
+    editProposal(modelSchedule, fallback),
+  );
 }
-export const AutomationsChatProposeParametersSchema = proposalParameters(
-  Type.Union([createModel, ProtectedAutomationModelSchema]),
-);
+export const AutomationsChatProposeParametersSchema = proposalParameters(createModel);
 export function automationProposalParameters(modelIds: readonly string[]) {
   return proposalParameters(
     modelIds.length
-      ? Type.Union([
-          Type.Enum([...modelIds], {
-            description: "Scheduled model ID for create. Omit to use the member's default.",
-          }),
-          ProtectedAutomationModelSchema,
-        ])
-      : ProtectedAutomationModelSchema,
+      ? Type.Enum([...modelIds], { description: "Omit to use the member's default model." })
+      : createModel,
   );
 }
 
@@ -235,7 +226,7 @@ export type AutomationsChatBindings = {
       }
     | InvalidProposal
   >;
-  proposePatch: (input: Static<typeof AutomationsChatProposalEditSchema>) => Promise<
+  proposePatch: (input: { automationId: string; patch: AutomationsChatProposalPatch }) => Promise<
     | {
         status: "proposed";
         writeApplied: false;
@@ -264,9 +255,9 @@ export function isAutomationsChatReadParameters(
 export function parseAutomationProposalParameters(value: unknown) {
   const schema = automationProposalValidationParameters(value);
   if (schema === createProposalSchema && Value.Check(createProposalSchema, value)) {
-    const { schedule, whenToNotify, ...fields } = value.fields;
+    const { schedule, whenToNotify, ...fields } = value.create;
     return {
-      mode: value.mode,
+      mode: "create" as const,
       draft: {
         ...fields,
         whenToNotify:
@@ -278,14 +269,9 @@ export function parseAutomationProposalParameters(value: unknown) {
     };
   }
   if (schema === editProposalSchema && Value.Check(editProposalSchema, value)) {
-    const {
-      mode,
-      automationId,
-      expectedVersion,
-      fields: { schedule, ...fields },
-    } = value;
+    const { automationId, schedule, ...fields } = value.edit;
     const patch = schedule ? { ...fields, schedule: resolveChatSchedule(schedule) } : fields;
-    return { mode, edit: { automationId, expectedVersion, patch } };
+    return { mode: "edit" as const, edit: { automationId, patch } };
   }
   return undefined;
 }

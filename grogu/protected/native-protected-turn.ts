@@ -60,6 +60,7 @@ import {
 import { AutomationHostToolsFailed, automationReplyFinalization } from "./automation-run-tools.js";
 import {
   AUTOMATIONS_PROPOSE_TOOL_NAME,
+  automationProposalAction,
   automationProposalValidationParameters,
 } from "./automations-chat/contract.js";
 import {
@@ -738,29 +739,28 @@ function automationProposalRejection(
   input: unknown,
   validation: ReturnType<typeof describeHostToolValidation> | undefined,
 ) {
-  const mode =
-    isRecord(input) && (input.mode === "create" || input.mode === "edit") ? input.mode : undefined;
+  const action = automationProposalAction(input);
   const location = validation?.validationIssue?.fieldPath ?? validation?.field;
   const rule = validation?.validationIssue?.rule;
-  if (!mode) {
-    return "mode: choose create for a draft or edit for a saved automation.";
+  if (!action) {
+    return "Provide exactly one of create for a draft or edit for a saved automation.";
   }
-  const prefix = `${location ?? "fields"}: `;
+  const prefix = `${location ?? "arguments"}: `;
   if (rule === "additionalProperties") {
-    return `${prefix}remove properties not supported when mode is ${mode}.`;
+    return `${prefix}remove properties not supported for ${action}.`;
   }
   if (rule === "required") {
-    return `${prefix}this field is required when mode is ${mode}.`;
+    return `${prefix}this field is required for ${action}.`;
   }
-  if (location === "fields.model" && rule === "type") {
+  if (location === `${action}.model` && rule === "type") {
     return (
-      prefix + (mode === "edit" ? "use a model object for edit." : "use a model ID for create.")
+      prefix + (action === "edit" ? "use a model object for edit." : "use a model ID for create.")
     );
   }
   if (rule === "minProperties") {
     return `${prefix}provide at least one field to edit.`;
   }
-  return `${prefix}check the ${rule && rule !== "other" ? `${rule} rule in the` : "requirements in the"} tool schema for ${mode}.`;
+  return `${prefix}check the ${rule && rule !== "other" ? `${rule} rule in the` : "requirements in the"} tool schema for ${action}.`;
 }
 
 function hostToolSchemaFields(path: string): string[] {
@@ -1470,12 +1470,9 @@ export async function runNativeProtectedTurn(options: {
           ),
         });
       }
-      if (
-        proposalParameters &&
-        isRecord(toolInput) &&
-        (toolInput.mode === "create" || toolInput.mode === "edit")
-      ) {
-        toolEvidence?.noteAction(evidenceId, toolInput.mode);
+      const proposalAction = proposalParameters && automationProposalAction(toolInput);
+      if (proposalAction) {
+        toolEvidence?.noteAction(evidenceId, proposalAction);
       }
       if (
         toolEvidence &&

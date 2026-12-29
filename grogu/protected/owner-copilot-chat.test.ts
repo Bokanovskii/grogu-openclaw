@@ -535,6 +535,7 @@ async function prepareNativeTurns(
   let failFallbackOpen = false;
   let failSearchStartup = false;
   let stallSearchStartup = false;
+  let retainSearchWorkspace = false;
   let stalledSearchOpen: { workspaceId: string; sessionId: string; retired: boolean } | undefined;
   const emptySparkyPrompt = "Synthetic native empty Sparky question.";
   const emptySparkyJobs = new Set<string>();
@@ -1516,7 +1517,7 @@ async function prepareNativeTurns(
                   frame.githubSearchStartup === "bounded" &&
                   (failSearchStartup || stallSearchStartup)
                 ) {
-                  const startupFailure = failSearchStartup
+                  const startupFailure: NativeSessionEvent = failSearchStartup
                     ? { type: "githubToolsUnavailable" }
                     : {
                         type: "githubSearchStartupTimeout",
@@ -1533,6 +1534,9 @@ async function prepareNativeTurns(
                     sessionId: frame.sessionId,
                     retired: false,
                   };
+                  if (retainSearchWorkspace) {
+                    retainedFailureWorkspace = request.workspaceId;
+                  }
                   return {
                     ...base,
                     admitted: true,
@@ -3173,7 +3177,7 @@ async function prepareNativeTurns(
   ) {
     if (searchStartupOnly) {
       const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
-      const send = async (text: string, requestId = randomUUID()) => {
+      const sendTerminal = async (text: string, requestId: string = randomUUID()) => {
         const reply = await call("admin", `/chats/${chat.id}/turns`, {
           method: "POST",
           body: {
@@ -3184,11 +3188,14 @@ async function prepareNativeTurns(
             account: "server",
           },
         });
-        const done = (await reply.text())
+        return (await reply.text())
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line))
           .at(-1);
+      };
+      const send = async (text: string, requestId?: string) => {
+        const done = await sendTerminal(text, requestId);
         assert.ifError(failure);
         assert.equal(done.type, "done");
         return done;
@@ -3230,6 +3237,33 @@ async function prepareNativeTurns(
       const healthy = await send("Read with GitHub search after startup recovers.");
       assert.equal(healthy.diagnostics?.missingTools, undefined);
       assert.equal((await ok(await call("admin", `/chats/${chat.id}`))).latestTurnIssue, null);
+
+      const beforeRetained = copilotTurns;
+      const retainedRequestId = randomUUID();
+      stallSearchStartup = true;
+      retainSearchWorkspace = true;
+      try {
+        const retained = await sendTerminal(
+          "Do not reopen after unconfirmed cleanup.",
+          retainedRequestId,
+        );
+        assert.equal(retained.type, "error");
+        assert.equal(copilotTurns, beforeRetained);
+        assert.equal(stalledSearchOpen?.retired, false);
+        await waitForTelemetry(stateDir, { requestId: retainedRequestId }, "turn.diagnostics");
+        const health = await ok(
+          await call("admin", `/admin/health?requestId=${retainedRequestId}`),
+        );
+        const detail = health.events.find(
+          (event: { type: string }) => event.type === "turn.diagnostics",
+        );
+        assert.equal(detail?.facts.worker_cleanup, "workspace_scratch_retained");
+      } finally {
+        retainSearchWorkspace = false;
+        retainedFailureWorkspace = undefined;
+        stalledSearchOpen = undefined;
+        failure = undefined;
+      }
       return;
     }
     if (telemetryOnly) {
@@ -3395,6 +3429,7 @@ async function prepareNativeTurns(
       } finally {
         nativeWorkerFailureCase = undefined;
         retainedFailureWorkspace = undefined;
+        failure = undefined;
       }
       return;
     }

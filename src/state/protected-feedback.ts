@@ -12,6 +12,7 @@ import {
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
 import { sdkErrorDiagnosticPrefix, uuidPattern } from "./protected-feedback-contract.js";
+import type { ProtectedReportFailure } from "./protected-report-failure.js";
 import {
   isProtectedRunDetails,
   storedRunFacts,
@@ -25,13 +26,6 @@ import {
 } from "./protected-tool-telemetry.js";
 
 export type ProtectedFeedbackRating = "up" | "down";
-export type ProtectedFeedbackCategory =
-  | "wrong"
-  | "ignored"
-  | "broken"
-  | "slow"
-  | "unsafe"
-  | "other";
 export type ProtectedFeedbackStatus = "open" | "reviewed";
 export type ProtectedFeedbackEvidenceState = "available" | "deleted" | "member_removed";
 
@@ -96,7 +90,8 @@ export type FeedbackDatabase = {
     provider: string | null;
     model: string | null;
     agent_id: string | null;
-    category: ProtectedFeedbackCategory;
+    category: string;
+    failure_json: string | null;
     description: string;
     status: ProtectedFeedbackStatus;
     evidence_state: ProtectedFeedbackEvidenceState;
@@ -119,7 +114,11 @@ export type FeedbackDatabase = {
 
 const ensureSchema = createOpenClawStateSchemaEnsurer({
   table: "protected_feedback_runs",
-  migrateExistingTables: ["protected_feedback_runs", "protected_feedback_requests"],
+  migrateExistingTables: [
+    "protected_feedback_runs",
+    "protected_feedback_requests",
+    "protected_feedback_reports",
+  ],
   additionalTables: [
     "protected_feedback_requests",
     "protected_feedback_reports",
@@ -170,7 +169,8 @@ export type ProtectedProducedFile = {
 };
 
 export type ProtectedReportChatReference = {
-  source?: "sdk-journal";
+  source?: "sdk-journal" | "saved-chat";
+  journalCount?: number;
   title: string;
   eventCount: number;
   digest: string;
@@ -181,6 +181,7 @@ export type ProtectedReportChatReference = {
 export type ProtectedTurnTelemetryInput = {
   id: string;
   requestId?: string;
+  refusedModel?: { provider: string; id: string };
   runDetails?: ProtectedRunDetails;
   profileId: string;
   memberLabel: string;
@@ -237,7 +238,6 @@ export type ProtectedFeedbackValue = {
 export type ProtectedReportSummary = {
   id: string;
   status: ProtectedFeedbackStatus;
-  category: ProtectedFeedbackCategory;
   excerpt: string;
   createdAt: number;
   reviewedAt: number | null;
@@ -251,7 +251,8 @@ export type ProtectedReportSummary = {
 export type ProtectedReportRecord = ProtectedReportSummary & {
   description: string;
   chatId: string;
-  responseId: string;
+  responseId: string | null;
+  failure?: ProtectedReportFailure;
   runId: string | null;
   automation?: { automationId: string; runId: string };
   metrics: ProtectedTelemetryRun | null;
@@ -448,8 +449,8 @@ export function insertProtectedTurnTelemetry(
       feature: "chat",
       origin: input.origin ?? null,
       agent_id: input.agentId,
-      provider: attribution.provider,
-      model: attribution.model,
+      provider: attribution.provider ?? input.refusedModel?.provider ?? null,
+      model: attribution.model ?? input.refusedModel?.id ?? null,
       status: input.status,
       chat_id: input.chatId,
       response_id: input.responseId,

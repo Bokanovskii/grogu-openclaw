@@ -282,7 +282,7 @@ const protectedTemplates = [
   "/chats/:chat/files",
   "/chats/:chat/messages/tail",
   "/chats/:chat/responses/:response/feedback",
-  "/chats/:chat/responses/:response/reports",
+  "/reports",
   "/chats/:chat/runs/:run/private-connection-read",
   "/chats/:chat/runs/:run/steer",
   "/chats/:chat/runs/:run/steer/:request",

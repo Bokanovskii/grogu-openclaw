@@ -9919,7 +9919,6 @@ void test("the revocable reports grant reads all members' reports and the owner'
       chatId,
       responseId,
       submissionId: randomUUID(),
-      category: "other",
       description: reportDescription,
       now: Date.now(),
       storageOverheadBytes: 1024,
@@ -10062,7 +10061,6 @@ void test("the reports grant can review and reopen a member report without retur
     chatId: chat.id,
     responseId: randomUUID(),
     submissionId: randomUUID(),
-    category: "other",
     description: "Synthetic report",
     now: Date.now(),
     storageOverheadBytes: 1024,
@@ -10106,8 +10104,16 @@ void test("the reports grant can review and reopen a member report without retur
   assert.equal(reopened.reports[0].id, reportId);
 });
 
-void test("admin feedback reads only the journal prefix attached by the member", async (t) => {
-  const { call, ok, useCanonicalTurns } = await createSharingFixture(t);
+void test("admin feedback and the owner grant read only the reported journal prefix", async (t) => {
+  const testClientId = "d".repeat(32) + ".access";
+  const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
+  const { call, ok, useCanonicalTurns } = await createSharingFixture(t, undefined, undefined, {
+    reportReader: createProtectedReportReader({
+      digest,
+      ownerSubject: subjects.admin,
+      testClientId,
+    }),
+  });
   useCanonicalTurns({
     models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
     run: (turn) => publishSyntheticReply(turn, `Reply to ${turn.input.text}`),
@@ -10115,10 +10121,10 @@ void test("admin feedback reads only the journal prefix attached by the member",
       assert.fail("This fixture does not steer turns.");
     },
   });
-  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
   const route = `/chats/${chat.id}`;
   const send = async (text: string) => {
-    const response = await call("owner", `${route}/turns`, {
+    const response = await call("admin", `${route}/turns`, {
       method: "POST",
       body: { provider: "sparky", model: "synthetic", text, requestId: randomUUID() },
     });
@@ -10126,18 +10132,17 @@ void test("admin feedback reads only the journal prefix attached by the member",
     assert.match(await response.text(), /"type":"done"/u);
   };
   await send("Synthetic reported question");
-  const { chat: saved } = await ok(await call("owner", route));
+  const { chat: saved } = await ok(await call("admin", route));
   const reply = saved.messages.at(-1);
   assert.equal(reply?.role, "assistant");
   const { report } = await ok(
-    await call("owner", `${route}/responses/${reply.id}/reports`, {
+    await call("admin", "/reports", {
       method: "POST",
       body: {
         submissionId: randomUUID(),
-        category: "other",
+        chatId: chat.id,
+        responseId: reply.id,
         description: "Synthetic journal report.",
-        includeEvidence: true,
-        includeChat: true,
       },
     }),
     201,
@@ -10149,6 +10154,133 @@ void test("admin feedback reads only the journal prefix attached by the member",
   const retained = await ok(await call("admin", `${adminRoute}/chat`, {}));
   assert.match(JSON.stringify(retained), /Reply to Synthetic reported question/u);
   assert.doesNotMatch(JSON.stringify(retained), /Synthetic later private message/u);
+  const reader = await ok(
+    await call("development", `/report-reader/reports/${report.id}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+  );
+  assert.match(JSON.stringify(reader.chat), /Reply to Synthetic reported question/u);
+  assert.doesNotMatch(JSON.stringify(reader.chat), /Synthetic later private message/u);
+});
+
+void test("Send reports retain owned refusal and failure facts without exposing foreign attempts", async (t) => {
+  const { call, ok, stateDir, stop } = await createSharingFixture(
+    t,
+    async (turn) => {
+      if (turn.input.text === "Synthetic failed turn") {
+        throw new ProtectedError(502, "provider_failed", "Synthetic provider failure.");
+      }
+    },
+    undefined,
+    { maxFileBytes: 4096 },
+  );
+  const me = await ok(await call("owner", "/me"));
+  assert.match(me.disclosure, /it includes the full saved chat up to that point/u);
+  const createChat = async (member: Member) =>
+    (await ok(await call(member, "/chats", { method: "POST", body: {} }))).chat.id;
+  const chatId = await createChat("owner");
+  const turnRoute = `/chats/${chatId}/turns`;
+  const send = (requestId: string, text: string) => ({
+    provider: "sparky",
+    model: "synthetic",
+    requestId,
+    text,
+  });
+  const refusePhoto = async (route: string, requestId: string) => {
+    const photo = new FormData();
+    photo.set("turn", JSON.stringify(send(requestId, "")));
+    photo.set("file", new File([new Uint8Array(4097)], "photo.jpg", { type: "image/jpeg" }));
+    const refusal = await call("owner", route, { method: "POST", body: photo });
+    assert.equal(refusal.status, 413, await refusal.clone().text());
+    assert.equal((await refusal.json()).error.code, "attachment_too_large");
+  };
+  const refuseId = randomUUID();
+  await refusePhoto(turnRoute, refuseId);
+  const firstRefuseId = randomUUID();
+  await refusePhoto("/first-turns", firstRefuseId);
+
+  const failedId = randomUUID();
+  const failure = await call("owner", turnRoute, {
+    method: "POST",
+    body: send(failedId, "Synthetic failed turn"),
+  });
+  const stream = await failure.text();
+  assert.equal(failure.status, 200, stream);
+  assert.match(stream, /"type":"error"/u);
+  const { runId } = JSON.parse(stream.split("\n", 1)[0]!);
+  await waitForTelemetry(stateDir, runId);
+
+  const post = (
+    member: Member,
+    requestId: string,
+    linkedChat?: string,
+    submissionId = randomUUID(),
+  ) =>
+    call(member, "/reports", {
+      method: "POST",
+      body: { requestId, submissionId, ...(linkedChat && { chatId: linkedChat }) },
+    });
+  const submissionId = randomUUID();
+  const refused = await ok(await post("owner", refuseId, chatId, submissionId), 201);
+  assert.equal(refused.feedback, null);
+  assert.deepEqual(await ok(await post("owner", refuseId, chatId, submissionId)), refused);
+  assert.deepEqual(await ok(await post("owner", refuseId), 409), { error: "already_reported" });
+  const failed = await ok(await post("owner", failedId, chatId), 201);
+  const lostId = randomUUID();
+  const lost = await ok(await post("owner", lostId, chatId), 201);
+  const first = await ok(await post("owner", firstRefuseId), 201);
+  const foreign = await ok(await post("recipient", refuseId, chatId), 201);
+  const unseen = await ok(await post("recipient", randomUUID(), randomUUID()), 201);
+  const detail = async (id: string) =>
+    (await ok(await call("admin", `/admin/reports/${id}`))).report;
+  const refusalReport = await detail(refused.report.id);
+  assert.equal(refusalReport.failure.outcome, "refused");
+  assert.equal(refusalReport.failure.code, "attachment_too_large");
+  assert.equal(refusalReport.httpStatus, 413);
+  assert.equal(refusalReport.requestId, refuseId);
+  assert.ok(refusalReport.traceId);
+  assert.equal(refusalReport.description, "");
+  assert.equal(refusalReport.excerpt, "No details provided.");
+  const failedReport = await detail(failed.report.id);
+  assert.equal(failedReport.failure.outcome, "failed");
+  assert.equal(failedReport.traceId, runId);
+  const lostReport = await detail(lost.report.id);
+  assert.equal(lostReport.chatId, chatId);
+  assert.equal(lostReport.evidence.prompt, "");
+  assert.equal(lostReport.evidence.response, "");
+  assert.equal(lostReport.excerpt, "No server record for this Send.");
+  const chat = await ok(await call("admin", `/admin/reports/${lost.report.id}/chat`));
+  assert.equal(chat.chat.state, "available");
+  const firstReport = await detail(first.report.id);
+  assert.equal(firstReport.failure.outcome, "refused");
+  assert.equal(firstReport.httpStatus, 413);
+  assert.equal(firstReport.chatId, null);
+  assert.deepEqual((await ok(await call("admin", `/admin/reports/${first.report.id}/chat`))).chat, {
+    state: "unavailable",
+    reason: "no_chat",
+  });
+  const foreignReport = await detail(foreign.report.id);
+  const unseenReport = await detail(unseen.report.id);
+  assert.deepEqual(foreignReport.failure, unseenReport.failure);
+  assert.equal(foreignReport.chatId, null);
+  assert.equal(foreignReport.traceId, null);
+  assert.equal(foreignReport.metrics, null);
+  const list = await ok(await call("admin", "/admin/reports"));
+  assert.deepEqual(
+    list.reports.find((item: { id: string }) => item.id === refused.report.id).failure,
+    refusalReport.failure,
+  );
+  await stop();
+  using telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+    readOnly: true,
+  });
+  const event = telemetry
+    .prepare(
+      "SELECT http_status, facts_json FROM events WHERE trace_id = ? AND type = 'report.failure'",
+    )
+    .get(refused.report.id);
+  assert.equal(event?.http_status, 413);
+  assert.equal(JSON.parse(String(event?.facts_json)).attempt_trace_id, refusalReport.traceId);
 });
 
 void test("the reports grant returns only the member chat prefix they attached", async (t) => {
@@ -10262,7 +10394,6 @@ void test("the reports grant returns only the member chat prefix they attached",
     chatId,
     responseId,
     submissionId: randomUUID(),
-    category: "other",
     description: "Synthetic member report",
     now,
     storageOverheadBytes: 1024,
@@ -10295,7 +10426,6 @@ void test("the reports grant returns only the member chat prefix they attached",
     chatId,
     responseId: laterReply.id,
     submissionId: randomUUID(),
-    category: "other",
     description: "Synthetic report with a previous transcript digest",
     now,
     storageOverheadBytes: 1024,
@@ -10459,7 +10589,6 @@ void test("owner chat activity appears in reports, telemetry, Health, and Usage"
       chatId,
       responseId,
       submissionId: randomUUID(),
-      category: "other",
       description,
       now: member === "owner" ? now - 1 : now,
       storageOverheadBytes: 0,
@@ -10580,7 +10709,6 @@ void test("report lists and descriptions hold the exact chat through HTTP cancel
     responseId: randomUUID(),
     submissionId: randomUUID(),
     memberLabel: "Synthetic member",
-    category: "other",
     description: "Synthetic retained description",
     now: Date.now() - 91 * 24 * 60 * 60_000,
     storageOverheadBytes: 0,
@@ -11048,14 +11176,13 @@ void test("Main reports retain automation context when the run chat is gone", as
       postId = receipt.messageId;
     }
     const response = await ok(
-      await call("admin", `/chats/${main.chatId}/responses/${postId}/reports`, {
+      await call("admin", "/reports", {
         method: "POST",
         body: {
           submissionId: randomUUID(),
-          category: "other",
+          chatId: main.chatId,
+          responseId: postId,
           description: "Explain the finding.",
-          includeEvidence: true,
-          includeChat: true,
         },
       }),
       201,
@@ -11076,17 +11203,21 @@ void test("Main reports retain automation context when the run chat is gone", as
         headers: { Authorization: `Bearer ${token}` },
       }),
     );
-    return { route, detail, ownerDetail };
+    const retained = await ok(await call("admin", `${route}/chat`, {}));
+    assert.equal(retained.chat.state, "available");
+    assert.ok(
+      retained.chat.items.some(
+        (item: { responseId?: string; text?: string }) =>
+          item.responseId === postId && item.text?.includes("A synthetic Research finding."),
+      ),
+    );
+    return { route, detail, ownerDetail, postId };
   };
   const { route, detail, ownerDetail } = await reportAlert(runId);
   assert.equal(detail.report.metrics.id, runId);
   assert.equal(detail.report.evidence.prompt, "");
   assert.equal(detail.report.evidence.response, "A synthetic Research finding.");
   assert.equal(detail.report.evidence.automationName, "Synthetic report automation");
-  assert.deepEqual((await ok(await call("admin", `${route}/chat`, {}))).chat, {
-    state: "unavailable",
-    reason: "not_included",
-  });
   assert.deepEqual(ownerDetail.report.automation, { automationId, runId });
   assert.equal(ownerDetail.mainPost.automationAlert.runId, runId);
   assert.equal(ownerDetail.mainPost.automationAlert.automationName, "Synthetic report automation");
@@ -11103,6 +11234,10 @@ void test("Main reports retain automation context when the run chat is gone", as
   assert.equal(reviewed.report.status, "reviewed");
   assert.equal((await ok(await call("admin", "/admin/reports?status=open", {}))).openCount, 0);
   const unrelated = await reportAlert(chatRunId);
+  const retained = await ok(await call("admin", `${route}/chat`, {}));
+  assert.equal(retained.chat.state, "available");
+  assert.match(JSON.stringify(retained.chat.items), /A synthetic Research finding\./u);
+  assert.doesNotMatch(JSON.stringify(retained.chat.items), new RegExp(unrelated.postId, "u"));
   assert.equal(unrelated.detail.report.metrics, null);
   assert.deepEqual(unrelated.ownerDetail.telemetry.runs, []);
   assert.equal(unrelated.ownerDetail.automationRun.run, null);
@@ -11124,13 +11259,13 @@ void test("Main reports retain automation context when the run chat is gone", as
   const reply = chat.messages.at(-1);
   assert.ok(reply);
   const submitted = await ok(
-    await call("admin", `/chats/${runChatId}/responses/${reply.id}/reports`, {
+    await call("admin", "/reports", {
       method: "POST",
       body: {
         submissionId: randomUUID(),
-        category: "other",
+        chatId: runChatId,
+        responseId: reply.id,
         description: "Explain the run chat reply.",
-        includeEvidence: true,
       },
     }),
     201,

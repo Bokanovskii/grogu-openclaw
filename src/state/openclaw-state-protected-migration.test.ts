@@ -84,6 +84,7 @@ it.each([
                 request_id: _requestId,
                 run_details_json: _runDetails,
                 output_limit_stops: _outputLimitStops,
+                failure_json: _failure,
                 ...existing
               } = row;
               return existing;
@@ -121,6 +122,7 @@ it.each([
         ALTER TABLE protected_feedback_runs DROP COLUMN tool_calls_json;
         ALTER TABLE protected_feedback_runs DROP COLUMN request_id;
         ALTER TABLE protected_feedback_runs DROP COLUMN run_details_json;
+        ALTER TABLE protected_feedback_reports DROP COLUMN failure_json;
         ALTER TABLE protected_feedback_requests DROP COLUMN output_limit_stops;
         ALTER TABLE protected_automation_run_lifecycle DROP COLUMN run_chat_id;
       `);

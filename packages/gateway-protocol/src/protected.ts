@@ -78,6 +78,9 @@ export {
   isProtectedAgentSelection,
   ProtectedRenewSchema,
   isProtectedRenew,
+  ProtectedReportSubmissionSchema,
+  type ProtectedReportSubmission,
+  isProtectedReportSubmission,
 } from "./protected-fields.js";
 export * from "./protected-turn-diagnostics.js";
 export * from "./protected-model-accounts.js";

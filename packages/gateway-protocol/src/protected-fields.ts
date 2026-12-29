@@ -6,6 +6,29 @@ export const protectedAgentId = Type.String({ pattern: "^[a-z][a-z0-9-]{0,47}$" 
 export const researchTopicShortTitle = Type.String({ minLength: 1, maxLength: 40, pattern: "\\S" });
 export const node = <T extends TProperties>(properties: T) =>
   Type.Object(properties, { additionalProperties: false });
+const reportUuid = Type.String({
+  pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+});
+const reportSubmissionFields = {
+  submissionId: reportUuid,
+  description: Type.Optional(Type.String({ maxLength: 2000 })),
+};
+export const ProtectedReportSubmissionSchema = Type.Union([
+  node({
+    ...reportSubmissionFields,
+    chatId: reportUuid,
+    responseId: Type.String({ pattern: "^[A-Za-z0-9._:-]{1,200}$" }),
+  }),
+  node({
+    ...reportSubmissionFields,
+    chatId: Type.Optional(reportUuid),
+    requestId: reportUuid,
+  }),
+]);
+export type ProtectedReportSubmission = Static<typeof ProtectedReportSubmissionSchema>;
+export function isProtectedReportSubmission(value: unknown): value is ProtectedReportSubmission {
+  return Value.Check(ProtectedReportSubmissionSchema, value);
+}
 export const ProtectedProviderSchema = Type.Union([
   Type.Literal("sparky"),
   Type.Literal("github-copilot"),

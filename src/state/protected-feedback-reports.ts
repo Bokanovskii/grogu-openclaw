@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { sql } from "kysely";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
+import { requestSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import {
   hasSqliteStorageValueEncryption,
   openSqliteStorageText,
@@ -27,7 +28,6 @@ import {
   protectedFeedbackRetentionMs,
   toRun,
   type FeedbackDatabase,
-  type ProtectedFeedbackCategory,
   type ProtectedFeedbackRating,
   type ProtectedFeedbackStatus,
   type ProtectedFeedbackValue,
@@ -37,10 +37,32 @@ import {
   type ProtectedStoredDataEntry,
   type ProtectedStoredDataRetirement,
 } from "./protected-feedback.js";
+import {
+  readReportAttempt,
+  reportFailure,
+  protectedReportFailureSchema,
+  type ProtectedReportFailure,
+} from "./protected-report-failure.js";
 import { isActiveMember } from "./protected-sharing.js";
 
 type StoredReport = FeedbackDatabase["protected_feedback_reports"];
 type Db = ReturnType<typeof getNodeSqliteKysely<FeedbackDatabase>>;
+type ReportTarget =
+  | { responseId: string; requestId?: never }
+  | { requestId: string; responseId?: never };
+
+export function protectedFeedbackTargetKey(target: ReportTarget) {
+  // A saved reply ID is a single URL path segment and cannot use this namespace.
+  return target.responseId ?? `/request/${target.requestId}`;
+}
+
+export function findProtectedFeedbackRequestChat(
+  database: OpenClawStateDatabase,
+  input: { profileId: string; requestId: string },
+): string | null {
+  ensureProtectedFeedbackSchema(database);
+  return readReportAttempt(database.db, input)?.chat_id ?? null;
+}
 
 export function protectedFeedbackRows(
   database: OpenClawStateDatabase,
@@ -214,67 +236,54 @@ export function findProtectedFeedbackSubmission(
     : undefined;
 }
 
-export function findProtectedFeedbackForResponse(
-  database: OpenClawStateDatabase,
-  input: { profileId: string; chatId: string; responseId: string },
-): string | undefined {
-  ensureProtectedFeedbackSchema(database);
-  const row = executeSqliteQuerySync(
-    database.db,
-    getNodeSqliteKysely<FeedbackDatabase>(database.db)
-      .selectFrom("protected_feedback_reports")
-      .select("id")
-      .where("profile_id", "=", input.profileId)
-      .where("chat_id", "=", input.chatId)
-      .where("response_id", "=", input.responseId),
-  ).rows[0];
-  return row?.id;
-}
-
 export function submitProtectedFeedbackReport(
   database: OpenClawStateDatabase,
   input: {
     profileId: string;
     memberLabel: string;
     chatId: string;
-    responseId: string;
     submissionId: string;
-    category: ProtectedFeedbackCategory;
     description: string;
     now: number;
     storageOverheadBytes: number;
     requireActiveMember?: boolean;
     automation?: ProtectedReportRecord["automation"];
     chatReference?: ProtectedReportChatReference;
-  },
+    savedFailure?: { outcome: "failed" | "stopped"; at: number | null };
+  } & ReportTarget,
 ):
   | {
       kind: "created" | "replayed";
-      report: { id: string; status: "open"; createdAt: number };
-      feedback: ProtectedFeedbackValue;
+      report: { id: string; status: ProtectedFeedbackStatus; createdAt: number };
+      feedback: ProtectedFeedbackValue | null;
       entries: ProtectedStoredDataEntry[];
+      failure?: ProtectedReportFailure;
+      model?: string | null;
     }
   | { kind: "already_reported" }
+  | { kind: "rate_limit" }
   | { kind: "submission_conflict" } {
   ensureProtectedFeedbackSchema(database);
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
+      requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: input.submissionId });
       if (input.requireActiveMember && !isActiveMember(db, input.profileId)) {
         throw new Error("Protected member is no longer active.");
       }
       const queries = getNodeSqliteKysely<FeedbackDatabase>(db);
+      const target = protectedFeedbackTargetKey(input);
       const bySubmission = executeSqliteQuerySync(
         db,
         queries
           .selectFrom("protected_feedback_reports")
-          .select(["id", "chat_id", "response_id", "created_at"])
+          .select(["id", "chat_id", "response_id", "status", "created_at"])
           .where("profile_id", "=", input.profileId)
           .where("submission_id", "=", input.submissionId),
       ).rows[0];
       if (bySubmission) {
         if (
-          bySubmission.chat_id !== input.chatId ||
-          bySubmission.response_id !== input.responseId
+          bySubmission.response_id !== target ||
+          (!input.requestId && bySubmission.chat_id !== input.chatId)
         ) {
           return { kind: "submission_conflict" as const };
         }
@@ -282,14 +291,16 @@ export function submitProtectedFeedbackReport(
           kind: "replayed" as const,
           report: {
             id: bySubmission.id,
-            status: "open" as const,
+            status: bySubmission.status,
             createdAt: bySubmission.created_at,
           },
-          feedback: {
-            responseId: input.responseId,
-            rating: "down" as const,
-            reportId: bySubmission.id,
-          },
+          feedback: input.responseId
+            ? {
+                responseId: input.responseId,
+                rating: "down" as const,
+                reportId: bySubmission.id,
+              }
+            : null,
           entries: [],
         };
       }
@@ -299,11 +310,25 @@ export function submitProtectedFeedbackReport(
           .selectFrom("protected_feedback_reports")
           .select("id")
           .where("profile_id", "=", input.profileId)
-          .where("chat_id", "=", input.chatId)
-          .where("response_id", "=", input.responseId),
+          .where("response_id", "=", target)
+          .$if(!input.requestId, (query) => query.where("chat_id", "=", input.chatId)),
       ).rows[0];
       if (byResponse) {
         return { kind: "already_reported" as const };
+      }
+      if (
+        input.requestId &&
+        executeSqliteQuerySync(
+          db,
+          queries
+            .selectFrom("protected_feedback_reports")
+            .select("id")
+            .where("profile_id", "=", input.profileId)
+            .where("created_at", ">", input.now - 60 * 60_000)
+            .limit(30),
+        ).rows.length === 30
+      ) {
+        return { kind: "rate_limit" as const };
       }
       if (!hasSqliteStorageValueEncryption(db)) {
         throw new Error("Protected report descriptions require the protected storage key.");
@@ -313,20 +338,47 @@ export function submitProtectedFeedbackReport(
       const storedDescription = sealSqliteStorageText(db, input.description, context);
       const telemetry = queries
         .selectFrom("protected_feedback_runs")
-        .select(["id", "provider", "model", "agent_id"])
+        .select([
+          "id",
+          "provider",
+          "model",
+          "agent_id",
+          "created_at",
+          "status",
+          "error_code",
+          "diagnostics_json",
+        ])
         .where("profile_id", "=", input.profileId);
-      const run = executeSqliteQuerySync(
-        db,
-        (input.automation
-          ? telemetry
-              .where("id", "=", input.automation.runId)
-              .where("origin", "in", ["automation", "research"])
-          : telemetry
-              .where("chat_id", "=", input.chatId)
-              .where("response_id", "=", input.responseId)
-              .orderBy("created_at", "desc")
-        ).limit(1),
-      ).rows[0];
+      const run = input.requestId
+        ? readReportAttempt(db, {
+            profileId: input.profileId,
+            requestId: input.requestId,
+            chatId: input.chatId || undefined,
+          })
+        : executeSqliteQuerySync(
+            db,
+            (input.automation
+              ? telemetry
+                  .where("id", "=", input.automation.runId)
+                  .where("origin", "in", ["automation", "research"])
+              : telemetry
+                  .where("chat_id", "=", input.chatId)
+                  .where("response_id", "=", target)
+                  .orderBy("created_at", "desc")
+            ).limit(1),
+          ).rows[0];
+      const failure =
+        reportFailure(run, input.requestId ?? null) ??
+        (input.savedFailure && {
+          ...input.savedFailure,
+          requestId: null,
+          code: null,
+          summary:
+            input.savedFailure.outcome === "stopped" ? "This Send stopped." : "This Send failed.",
+          httpStatus: null,
+          traceId: null,
+        });
+      const storedFailure = failure ? JSON.stringify(failure) : null;
       executeSqliteQuerySync(
         db,
         queries.insertInto("protected_feedback_reports").values({
@@ -334,14 +386,16 @@ export function submitProtectedFeedbackReport(
           submission_id: input.submissionId,
           profile_id: input.profileId,
           chat_id: input.chatId,
-          response_id: input.responseId,
+          response_id: target,
           run_id: run?.id ?? null,
           automation_id: input.automation?.automationId ?? null,
           automation_run_id: input.automation?.runId ?? null,
           provider: run?.provider ?? null,
           model: run?.model ?? null,
           agent_id: run?.agent_id ?? null,
-          category: input.category,
+          // This legacy NOT NULL column remains in place to preserve old rows.
+          category: "other",
+          failure_json: storedFailure,
           description: storedDescription,
           status: "open",
           evidence_state: "available",
@@ -364,37 +418,44 @@ export function submitProtectedFeedbackReport(
             .values({ report_id: reportId, reference: storedReference }),
         );
       }
-      const priorFeedback = executeSqliteQuerySync(
-        db,
-        queries
-          .selectFrom("protected_response_feedback")
-          .select("response_id")
-          .where("profile_id", "=", input.profileId)
-          .where("chat_id", "=", input.chatId)
-          .where("response_id", "=", input.responseId),
-      ).rows[0];
-      executeSqliteQuerySync(
-        db,
-        queries
-          .insertInto("protected_response_feedback")
-          .values({
-            profile_id: input.profileId,
-            chat_id: input.chatId,
-            response_id: input.responseId,
-            rating: "down",
-            report_id: reportId,
-            updated_at: input.now,
-          })
-          .onConflict((conflict) =>
-            conflict
-              .columns(["profile_id", "chat_id", "response_id"])
-              .doUpdateSet({ rating: "down", report_id: reportId, updated_at: input.now }),
-          ),
-      );
+      const responseId = input.responseId;
+      const priorFeedback =
+        responseId &&
+        executeSqliteQuerySync(
+          db,
+          queries
+            .selectFrom("protected_response_feedback")
+            .select("response_id")
+            .where("profile_id", "=", input.profileId)
+            .where("chat_id", "=", input.chatId)
+            .where("response_id", "=", responseId),
+        ).rows[0];
+      if (responseId) {
+        executeSqliteQuerySync(
+          db,
+          queries
+            .insertInto("protected_response_feedback")
+            .values({
+              profile_id: input.profileId,
+              chat_id: input.chatId,
+              response_id: responseId,
+              rating: "down",
+              report_id: reportId,
+              updated_at: input.now,
+            })
+            .onConflict((conflict) =>
+              conflict
+                .columns(["profile_id", "chat_id", "response_id"])
+                .doUpdateSet({ rating: "down", report_id: reportId, updated_at: input.now }),
+            ),
+        );
+      }
+      requestSqliteWorkerOperationAdmission({ stage: "commit", facts: input.submissionId });
       return {
         kind: "created" as const,
         report: { id: reportId, status: "open" as const, createdAt: input.now },
-        feedback: { responseId: input.responseId, rating: "down" as const, reportId },
+        feedback: responseId ? { responseId, rating: "down" as const, reportId } : null,
+        ...(failure && { failure, model: run?.model ?? null }),
         entries: [
           {
             id: `report:${reportId}`,
@@ -402,7 +463,8 @@ export function submitProtectedFeedbackReport(
             bytes:
               input.storageOverheadBytes +
               Buffer.byteLength(storedDescription, "utf8") +
-              Buffer.byteLength(input.category, "utf8") +
+              Buffer.byteLength("other") +
+              Buffer.byteLength(storedFailure ?? "") +
               160,
           },
           ...(storedReference !== undefined
@@ -414,7 +476,9 @@ export function submitProtectedFeedbackReport(
                 },
               ]
             : []),
-          ...(!priorFeedback ? [protectedRatingStorageEntry(input)] : []),
+          ...(responseId && !priorFeedback
+            ? [protectedRatingStorageEntry({ ...input, responseId })]
+            : []),
         ],
       };
     },
@@ -446,7 +510,6 @@ function reportRecord(
   return {
     id: row.id,
     status: row.status,
-    category: row.category,
     excerpt: "",
     createdAt: row.created_at,
     reviewedAt: row.reviewed_at,
@@ -463,7 +526,10 @@ function reportRecord(
     evidence,
     description: openReportDescription(db, row),
     chatId: row.chat_id,
-    responseId: row.response_id,
+    responseId: row.response_id.startsWith("/request/") ? null : row.response_id,
+    ...(row.failure_json && row.evidence_state !== "member_removed"
+      ? { failure: protectedReportFailureSchema.parse(JSON.parse(row.failure_json)) }
+      : {}),
     runId: row.run_id,
     ...(row.automation_id && row.automation_run_id
       ? { automation: { automationId: row.automation_id, runId: row.automation_run_id } }
@@ -518,10 +584,12 @@ export function listProtectedFeedbackReports(
   return {
     reports: page.map((row) => reportRecord(database.db, row, input.now)),
     openCount: openGroups.reduce((count, row) => count + row.count, 0),
-    targets: [...openGroups, ...rows].map(({ profile_id: ownerProfileId, chat_id: chatId }) => ({
-      ownerProfileId,
-      chatId,
-    })),
+    targets: [...openGroups, ...rows]
+      .filter(({ chat_id }) => chat_id)
+      .map(({ profile_id: ownerProfileId, chat_id: chatId }) => ({
+        ownerProfileId,
+        chatId,
+      })),
     nextCursor:
       last && rows.length > page.length
         ? Buffer.from(`${last.created_at}:${last.id}`, "utf8").toString("base64url")
@@ -608,7 +676,7 @@ export function removeProtectedMemberFeedbackRows(
     db,
     queries
       .updateTable("protected_feedback_reports")
-      .set({ evidence_state: "member_removed" })
+      .set({ evidence_state: "member_removed", failure_json: null })
       .where("profile_id", "=", profileId),
   );
   executeSqliteQuerySync(

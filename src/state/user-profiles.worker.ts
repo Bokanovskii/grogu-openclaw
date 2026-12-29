@@ -37,7 +37,7 @@ import {
 } from "./protected-feedback-chat.js";
 import {
   findProtectedFeedbackSubmission,
-  findProtectedFeedbackForResponse,
+  findProtectedFeedbackRequestChat,
   listProtectedFeedbackReports,
   protectedFeedbackRows,
   readProtectedFeedbackReport,
@@ -498,10 +498,10 @@ export const userProfileOperations = {
     input: Parameters<typeof findProtectedFeedbackSubmission>[1],
     { open },
   ) => findProtectedFeedbackSubmission(open(), input),
-  "protectedFeedback.findForResponse": (
-    input: Parameters<typeof findProtectedFeedbackForResponse>[1],
+  "protectedFeedback.findRequestChat": (
+    input: Parameters<typeof findProtectedFeedbackRequestChat>[1],
     { open },
-  ) => findProtectedFeedbackForResponse(open(), input),
+  ) => findProtectedFeedbackRequestChat(open(), input),
   "protectedFeedback.submitReport": (
     input: Parameters<typeof submitProtectedFeedbackReport>[1],
     { open },

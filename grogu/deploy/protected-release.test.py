@@ -79,13 +79,30 @@ class PreparedReleaseCommandTest(unittest.TestCase):
             (home / "runtime/node/bin").mkdir(parents=True)
             helpers.mkdir()
             log = root / "events"
+            guest = root / "guest"
+            guest.mkdir(mode=0o750)
+            guest_pins = json.dumps({"worker": "c" * 64, "control.iso": "d" * 64})
+            receipt = guest / "receipt.plist"
+            receipt.write_text(guest_pins)
+            receipt.chmod(0o600)
+            plutil = root / "plutil"
+            plutil.write_text(
+                "#!/bin/sh\n"
+                '[ "$#" -eq 6 ] && [ "$1 $2 $3 $4 $5" = "-extract pins json -o -" ] || exit 99\n'
+                'cat "$6"\n'
+            )
+            plutil.chmod(0o700)
             node = home / "runtime/node/bin/node"
             node.write_text(
                 "#!/bin/sh\n"
                 f'ROOT="{root}"\n'
                 'action="$2"\n'
                 'printf "%s\\n" "$action" >> "$ROOT/events"\n'
-                'case "$action" in prepare|prepare-checked) cat > "$ROOT/input";; esac\n'
+                'case "$action" in\n'
+                " prepare-host-only) [ \"$#\" -eq 6 ] && [ \"$6\" = '" + guest_pins +
+                "' ] || exit 99; cat > \"$ROOT/input\";;\n"
+                ' prepare) cat > "$ROOT/input";;\n'
+                'esac\n'
                 f'if [ "$action" = ready ] && [ "{failure}" != "" ] && [ ! -f "$ROOT/readiness-failed" ]; then\n'
                 '  touch "$ROOT/readiness-failed"; exit 1\nfi\n'
                 f'if [ "$action" = recover ] && [ "{failure}" = incompatible ]; then exit 1; fi\n'
@@ -133,17 +150,23 @@ class PreparedReleaseCommandTest(unittest.TestCase):
             script = root / "release"
             stat = "stat -c '%u:%g:%a:%h'" if sys.platform.startswith("linux") else "stat -f '%u:%g:%Lp:%l'"
             directory_stat = "stat -c '%u:%a'" if sys.platform.startswith("linux") else "stat -f '%u:%Lp'"
+            receipt_stat = "stat -c '%u:%a:%h'" if sys.platform.startswith("linux") else "stat -f '%u:%Lp:%l'"
             script.write_text(
                 release.replace("HOME=/Users/groguProtected", f'HOME="{home}"')
                 .replace("HELPERS=/Library/PrivilegedHelperTools", f'HELPERS="{helpers}"')
                 .replace('lock="/var/run/$LABEL.release"', f'lock="{root}/release-lock"')
                 .replace('probe=/private/var/db/ai.grogu.calendar-status', f'probe="{root}/calendar-status"')
+                .replace('guest=/private/var/db/ai.grogu.member-worker', f'guest="{guest}"')
                 .replace("/usr/bin/sudo", str(sudo))
                 .replace("/usr/bin/python3", sys.executable)
+                .replace("/usr/bin/plutil", str(plutil))
                 .replace("stat -f '%u:%g:%Lp:%l'", stat)
                 .replace("stat -f '%u:%Lp'", directory_stat)
+                .replace("stat -f '%u:%Lp:%l'", receipt_stat)
                 .replace("= 0:0:644:1", f"= {os.getuid()}:{os.getgid()}:644:1")
                 .replace("= 0:0:755:1", f"= {os.getuid()}:{os.getgid()}:755:1")
+                .replace("!= 0:750", f"!= {os.getuid()}:750")
+                .replace("!= 0:600:1", f"!= {os.getuid()}:600:1")
                 .replace('in / /Library "$HELPERS"', 'in "$HELPERS"')
                 .replace("= 0:755", f"= {os.getuid()}:755")
                 .replace("/bin/ls -lde", "/bin/ls -ld" if sys.platform.startswith("linux") else "/bin/ls -lde")
@@ -212,7 +235,7 @@ class PreparedReleaseCommandTest(unittest.TestCase):
     def test_backend_prepares_online_before_drain_and_native_stop(self):
         status, stderr, events, running = self.run_release()
         self.assertEqual(status, 0, stderr)
-        self.assertEqual(events, ["prepare-checked", "begin", "control:stop", "activate", "control:start", "ready"])
+        self.assertEqual(events, ["prepare-host-only", "begin", "control:stop", "activate", "control:start", "ready"])
         self.assert_runtime_start_timing(stderr)
         self.assertTrue(running)
 

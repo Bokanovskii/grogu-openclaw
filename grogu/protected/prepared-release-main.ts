@@ -53,6 +53,18 @@ async function main() {
     return;
   }
   if (
+    action === "prepare-host-only" &&
+    kind === "backend" &&
+    sourceCommit &&
+    sha256 &&
+    extra.length === 1 &&
+    extra[0]
+  ) {
+    const installedGuestPins: unknown = JSON.parse(extra[0]);
+    await release.prepare(kind, sourceCommit, sha256, process.stdin, { installedGuestPins });
+    return;
+  }
+  if (
     ((action === "prepare" && (kind === "backend" || kind === "frontend")) ||
       (action === "prepare-checked" && kind === "backend")) &&
     sourceCommit &&

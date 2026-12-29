@@ -31,6 +31,29 @@ import {
 const execute = promisify(execFile);
 const sourcePattern = /^[a-f0-9]{40}$/u;
 const digestPattern = /^[a-f0-9]{64}$/u;
+
+function guestPinsMatch(candidate: unknown, installed: unknown): boolean {
+  if (
+    typeof candidate !== "object" ||
+    candidate === null ||
+    Array.isArray(candidate) ||
+    typeof installed !== "object" ||
+    installed === null ||
+    Array.isArray(installed)
+  ) {
+    return false;
+  }
+  const expected = new Map<string, unknown>(Object.entries(candidate));
+  const actual: [string, unknown][] = Object.entries(installed);
+  return (
+    actual.length > 0 &&
+    actual.length === expected.size &&
+    actual.every(
+      ([name, pin]) =>
+        typeof pin === "string" && digestPattern.test(pin) && expected.get(name) === pin,
+    )
+  );
+}
 const readOptions = { encoding: "utf8" } as const;
 const generationOperation = "backend-generation-v1";
 // Entries a promoted backend generation may leave in releases/ before it settles.
@@ -545,7 +568,7 @@ export function createProtectedPreparedRelease(home: string) {
       sourceCommit: string,
       sha256: string,
       input: NodeJS.ReadableStream,
-      options?: { replaceGeneration?: true },
+      options?: { replaceGeneration?: true; installedGuestPins?: unknown },
     ) {
       const archive = path.join(releases, "candidate.tar");
       await mkdir(releases, { recursive: true, mode: 0o700 });
@@ -592,6 +615,18 @@ export function createProtectedPreparedRelease(home: string) {
           await rm(candidate, { recursive: true });
           await rm(archive);
           return;
+        }
+        if (
+          options &&
+          "installedGuestPins" in options &&
+          !guestPinsMatch(
+            "guestPins" in manifest ? manifest.guestPins : undefined,
+            options.installedGuestPins,
+          )
+        ) {
+          throw new Error(
+            "The candidate guest pins do not match the installed guest. Use a paired release.",
+          );
         }
         // Both native activation paths hold the deployment lock here, unlike operator preflight.
         const pins = "entry" in manifest ? manifest.entry : undefined;

@@ -55,8 +55,20 @@ done
 entry="$(tail -n +2 "$out/entry/entry.mjs" | shasum -a 256 | cut -d ' ' -f 1)"
 release="$(tail -n +2 "$out/entry/release.mjs" | shasum -a 256 | cut -d ' ' -f 1)"
 COPYFILE_DISABLE=1 tar --format ustar -cf "$out/entry.tar" -C "$out/entry" entry.mjs release.mjs
-printf '{"kind":"backend","sourceCommit":"%s","entry":{"entrySha256":"%s","releaseSha256":"%s"}}\n' \
-  "$commit" "$entry" "$release" > "$out/grogu-release.json"
+/usr/bin/python3 -B -I -S - "$commit" "$entry" "$release" > "$out/grogu-release.json" <<'PY'
+import json
+import runpy
+import sys
+
+commit, entry, release = sys.argv[1:]
+installer = runpy.run_path("grogu/deploy/member-worker-install.py")
+print(json.dumps({
+    "kind": "backend",
+    "sourceCommit": commit,
+    "entry": {"entrySha256": entry, "releaseSha256": release},
+    "guestPins": installer["production_pins"](),
+}))
+PY
 
 git archive --format=tar --output="$out/source.tar" "$commit"
 excludes=()

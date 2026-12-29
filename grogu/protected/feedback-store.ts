@@ -1,15 +1,15 @@
+import { createSqliteWorkerOperationAdmission } from "../../src/infra/sqlite-worker-operation-admission.js";
 import {
   executeOpenClawStateWorker,
   runOpenClawStateWorkerOperation,
 } from "../../src/state/openclaw-state-worker-store.js";
+import type { submitProtectedFeedbackReport as submitReport } from "../../src/state/protected-feedback-reports.js";
 import type { AdminTelemetryQuery } from "../../src/state/protected-feedback-telemetry.js";
 import type {
-  ProtectedFeedbackCategory,
   ProtectedFeedbackRating,
   ProtectedFeedbackStatus,
   ProtectedProducedFile,
   ProtectedReportRecord,
-  ProtectedReportChatReference,
   ProtectedReportSummary,
   ProtectedTelemetryRun,
   ProtectedStoredDataEntry,
@@ -64,39 +64,46 @@ export function findProtectedFeedbackSubmission(
   });
 }
 
-export function findProtectedFeedbackForResponse(
+export function findProtectedFeedbackRequestChat(
   stateDir: string,
   profileId: string,
-  chatId: string,
-  responseId: string,
+  requestId: string,
 ) {
   return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
-    type: "protectedFeedback.findForResponse",
-    input: { profileId, chatId, responseId },
+    type: "protectedFeedback.findRequestChat",
+    input: { profileId, requestId },
   });
 }
 
 export function submitProtectedFeedbackReport(
   stateDir: string,
-  input: {
-    profileId: string;
-    memberLabel: string;
-    chatId: string;
-    responseId: string;
-    submissionId: string;
-    category: ProtectedFeedbackCategory;
-    description: string;
-    now: number;
-    storageOverheadBytes: number;
-    requireActiveMember?: boolean;
-    automation?: ProtectedReportRecord["automation"];
-    chatReference?: ProtectedReportChatReference;
-  },
+  input: Parameters<typeof submitReport>[1],
+  assertCurrent?: () => void,
 ) {
-  return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
-    type: "protectedFeedback.submitReport",
-    input,
-  });
+  const context = captureProtectedStateWorkerContext(stateDir);
+  const check = () => {
+    context.admission.assertCurrent();
+    assertCurrent?.();
+  };
+  return runOpenClawStateWorkerOperation(
+    context,
+    (scope) => scope.execute({ type: "protectedFeedback.submitReport", input }),
+    {
+      assertCurrent: check,
+      createAdmission: () => ({
+        nativeLocations: [context.admission.databasePath],
+        admission: createSqliteWorkerOperationAdmission(({ stage, facts }, grant) => {
+          if ((stage !== "transaction" && stage !== "commit") || facts !== input.submissionId) {
+            throw new Error("Protected report write admission is invalid.");
+          }
+          check();
+          if (!grant()) {
+            throw new Error("Protected report write admission expired.");
+          }
+        }),
+      }),
+    },
+  );
 }
 
 export function listProtectedFeedbackReports(

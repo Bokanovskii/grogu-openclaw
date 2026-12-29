@@ -49,8 +49,9 @@ measurements separately for each other feature, such as automation and
 research. It lists timed, measured and unsettled runs, p95, maximum and samples
 above 1 second, so slow automation compaction is visible.
 
-Pass a report ID to read its description and retained evidence. The owner gets
-the full saved transcript and linked automation result for their own reports.
+Pass a report ID to read its description and retained evidence. New reports
+show the saved chat up to submission time, even for the owner's own chat.
+The owner can read a linked automation result for their own reports.
 For a saved automation post in Main, the owner reader returns the exact
 `mainPost` from Main's delivery ledger. It does not need the run chat.
 For other members, the response includes the transcript only if the member
@@ -284,20 +285,29 @@ outcomes without the token or transcript.
 To revoke access, stop the listener, run `report-reader revoke`, then restart
 the listener. Issuing another grant replaces the old token.
 
-New reports on Main automation alerts retain the automation ID and run ID
-from the alert. The report links telemetry only for the same member's exact
-run. Main alert reports do not capture a full chat or a preceding user prompt.
-For older reports, the owner can see the source when the exact original
-alert remains available; the service does not backfill old rows.
+The app asks for consent before it submits a report. It sends
+`POST /api/protected/v1/reports` with `submissionId` and optional `description`.
+For a saved reply, it also sends `chatId` and `responseId`. For a failed Send,
+it sends `requestId` instead of `responseId` and includes `chatId` if known.
+Repeating the same submission returns the first receipt. A second report on
+the same target returns `already_reported`.
 
-The admin feedback view omits existing reports from marked chats from its lists
-and counts without deleting them. New turns on those chats do not contribute
-to protected Usage. Detailed Usage omits retained runs with
-an exact match; historical daily totals and runs whose chat IDs were already
-cleared cannot be separated by chat and remain unchanged.
+The server attaches the full saved chat as it was at submission time. This
+includes reports on Main automation alerts, which also keep the exact
+automation and run IDs. A report does not include later messages.
+Existing reports stay readable and keep their original evidence.
+
+The server looks for a Send only in the member's own records. A request ID from
+another member and an unknown request ID both return no server facts. A member
+can report a first Send even if the server did not save the chat. The report
+chat route returns `no_chat` in that case. If the server cannot read the saved
+chat, it accepts a report on the Send without attaching the chat. The report
+chat route returns `not_retained`. If the server records the outcome later,
+it saves the outcome with the report. Storage limits
+still apply. A member can file up to 30 request reports in an hour.
+
 Report responses hold their exact chat targets at the runtime and public entry
-until delivery finishes or is canceled. Detailed Usage reads apply the marker
-at query time; they are not a drain for an existing-chat privacy transition.
+until delivery finishes or is canceled.
 
 ### Member telemetry access
 
@@ -312,6 +322,11 @@ WHERE at_ms >= unixepoch('now', '-1 hour') * 1000
 GROUP BY kind, reason
 ORDER BY occurrences DESC;
 ```
+
+Find reported Send failures in `events` with `type = 'report.failure'`. The
+event contains the recorded outcome, code, HTTP status, model, time, and
+attempt trace ID when known. It does not contain the report text, message text,
+chat ID, or member ID.
 
 In **System admin → People**, the owner can give an approved member access to
 the `system-admin` skill and its read-only SQL tool. The grant is off by

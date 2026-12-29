@@ -20,6 +20,7 @@ import {
   isProtectedModelDefaultsPatch,
   type ProtectedModelDefaults,
   isProtectedRenew,
+  isProtectedReportSubmission,
   isProtectedReturnSideChat,
   isProtectedSteer,
   isProtectedTurnRequest,
@@ -146,7 +147,10 @@ import type { ProtectedAutomationCheckDecision } from "../../src/state/protected
 import type { ProtectedAutomationResultAdmission } from "../../src/state/protected-automation-results.types.js";
 import type { ProtectedDelegatedModelUsage } from "../../src/state/protected-delegated-model-usage.js";
 import { uuidPattern } from "../../src/state/protected-feedback-contract.js";
-import { protectedRatingStorageEntry } from "../../src/state/protected-feedback.js";
+import {
+  protectedRatingStorageEntry,
+  protectedReportRequestTarget,
+} from "../../src/state/protected-feedback.js";
 import type { ProtectedSharingWorkerOperations } from "../../src/state/protected-sharing.worker.js";
 import {
   isGmailReadFailureCode,
@@ -384,7 +388,7 @@ import { ProtectedError, ProtectedRequestFieldError, publicError, unavailable } 
 import {
   expireProtectedReportEvidence,
   findProtectedFeedbackSubmission,
-  findProtectedFeedbackForResponse,
+  findProtectedFeedbackRequestChat,
   listProtectedFeedback,
   listProtectedFeedbackReports,
   listProtectedTelemetry,
@@ -549,6 +553,7 @@ import {
   projectReportReaderActivity,
   redactReportReaderResponse,
   withoutToolDetails,
+  projectReportReaderSnapshot,
 } from "./report-chat.js";
 import { maskProtectedReportReaderTokens } from "./report-reader.js";
 import {
@@ -779,24 +784,29 @@ function assistantResponse(messages: readonly ProtectedMessage[], id: string) {
     (message) => message.id === id && message.role === "assistant" && message.status === "complete",
   );
 }
-const feedbackCategories = new Set(["wrong", "ignored", "broken", "slow", "unsafe", "other"]);
 function isFeedbackRating(value: unknown): value is "up" | "down" | null {
   return value === null || value === "up" || value === "down";
-}
-function isFeedbackCategory(
-  value: unknown,
-): value is "wrong" | "ignored" | "broken" | "slow" | "unsafe" | "other" {
-  return typeof value === "string" && feedbackCategories.has(value);
 }
 function redactFeedbackText(value: string) {
   return redactSensitiveText(value, { mode: "tools" });
 }
 function feedbackReportSummary(report: ProtectedReportRecord) {
+  const failure = report.failure;
   return {
     id: report.id,
     status: report.status,
-    category: report.category,
-    excerpt: redactFeedbackText(report.description).slice(0, 160),
+    excerpt:
+      redactFeedbackText(report.description).trim().slice(0, 160) ||
+      (failure?.outcome === "unknown" && failure.at === null ? failure.summary : null) ||
+      "No details provided.",
+    failure: failure
+      ? {
+          outcome: failure.outcome,
+          code: failure.code ? telemetryTurnErrorCode(failure.code) : null,
+          summary: failure.summary,
+          at: failure.at,
+        }
+      : null,
     createdAt: report.createdAt,
     member: {
       personId: report.member.personId,
@@ -808,38 +818,39 @@ function feedbackReportSummary(report: ProtectedReportRecord) {
     evidence: report.evidence,
   };
 }
-type FeedbackReportInput = Pick<
-  Parameters<typeof submitProtectedFeedbackReport>[1],
-  "submissionId" | "category" | "description"
-> & { includeChat: boolean };
-function parseFeedbackReportInput(input: Record<string, unknown>): FeedbackReportInput {
-  const includeChat = input.includeChat === true;
-  if (
-    Object.keys(input).length !== (includeChat ? 5 : 4) ||
-    (!includeChat && input.includeChat !== undefined) ||
-    typeof input.submissionId !== "string" ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(
-      input.submissionId,
-    ) ||
-    !isFeedbackCategory(input.category) ||
-    typeof input.description !== "string" ||
-    input.description.length > 2000 ||
-    (input.category === "other" && !input.description.trim()) ||
-    input.includeEvidence !== true
-  ) {
-    invalid();
-  }
+function feedbackReportFailureDetails(report: ProtectedReportRecord) {
   return {
-    submissionId: input.submissionId,
-    category: input.category,
-    description: input.description,
-    includeChat,
+    requestId: report.failure?.requestId ?? null,
+    httpStatus: report.failure?.httpStatus ?? null,
+    traceId: report.failure?.traceId ?? null,
   };
 }
-function replayFeedbackReport(responseId: string, prior: { id: string; createdAt: number }) {
+function parseFeedbackReportInput(input: unknown): {
+  submissionId: string;
+  description: string;
+} & (
+  | { chatId: string; responseId: string; requestId?: never }
+  | { chatId?: string; requestId: string; responseId?: never }
+) {
+  if (!isProtectedReportSubmission(input)) {
+    invalid();
+  }
+  const common = {
+    submissionId: input.submissionId,
+    description: input.description?.trim() ?? "",
+    chatId: input.chatId,
+  };
+  return "responseId" in input
+    ? { ...common, chatId: input.chatId, responseId: input.responseId }
+    : { ...common, requestId: input.requestId };
+}
+function replayFeedbackReport(
+  responseId: string | undefined,
+  prior: { id: string; createdAt: number; status: "open" | "reviewed" },
+) {
   return json({
-    report: { id: prior.id, status: "open", createdAt: prior.createdAt },
-    feedback: { responseId, rating: "down", reportId: prior.id },
+    report: { id: prior.id, status: prior.status, createdAt: prior.createdAt },
+    feedback: responseId ? { responseId, rating: "down", reportId: prior.id } : null,
   });
 }
 function multipartContentType(request: Request) {
@@ -4175,6 +4186,7 @@ export function createProtectedHttp(options: {
     replySource: {
       validTurn?: true;
       requestId?: string;
+      model?: ProtectedTurnTelemetryInput["refusedModel"];
       diagnostics?: ProtectedTurnDiagnostics;
     };
   }): Promise<{
@@ -4430,6 +4442,7 @@ export function createProtectedHttp(options: {
     if (!model) {
       throw new ProtectedError(422, "model_unavailable", "This model is not available.");
     }
+    context.replySource.model = { provider: model.provider, id: model.id };
     const defaults = usesSharedChatDefault ? sharedChatCapabilities(model) : model;
     const sharedChatChoices = usesSharedChatDefault
       ? memberSharedChatChoices(savedSharedChatChoices, model)
@@ -7507,8 +7520,10 @@ export function createProtectedHttp(options: {
         if (hasAdmissionDiagnostics) {
           try {
             await recordProtectedAdmissionDiagnostics(
-              { ...context, requestId: replySource.requestId },
-              diagnostics,
+              { ...context, requestId: replySource.requestId, refusedModel: replySource.model },
+              diagnostics.outcome === "complete"
+                ? diagnostics
+                : { ...diagnostics, issue: { ...diagnostics.issue, httpStatus: issue.status } },
               issue.code,
               error instanceof ProtectedCopilotLookupError ? error.diagnostic : undefined,
             );
@@ -7580,7 +7595,11 @@ export function createProtectedHttp(options: {
     context: Pick<
       Parameters<typeof prepareProtectedTurn>[0],
       "profile" | "assertCurrent" | "storageLimit" | "automationId" | "automationRunId"
-    > & { id: string | null; requestId?: string },
+    > & {
+      id: string | null;
+      requestId?: string;
+      refusedModel?: ProtectedTurnTelemetryInput["refusedModel"];
+    },
     diagnostics: ProtectedTurnDiagnostics,
     errorCode: string,
     errorDiagnostic?: string,
@@ -7604,6 +7623,7 @@ export function createProtectedHttp(options: {
         {
           id: diagnostics.runId,
           requestId: context.requestId,
+          refusedModel: context.refusedModel,
           profileId: profile.id,
           memberLabel,
           createdAt: Date.now(),
@@ -10454,13 +10474,7 @@ export function createProtectedHttp(options: {
         );
       }
     };
-    let reportPhase:
-      | "chat_lookup"
-      | "submission"
-      | "reply_lookup"
-      | "evidence"
-      | "write"
-      | undefined;
+    let reportPhase: "chat_lookup" | "submission" | "evidence" | "write" | undefined;
     let reportTarget: { profileId: string; chatId?: string; responseId?: string } | undefined;
     const finishReport = (reason: string, status: number) => {
       if (reportPhase) {
@@ -11181,7 +11195,7 @@ export function createProtectedHttp(options: {
           const readTelemetryActivity = async (
             telemetry: Awaited<ReturnType<typeof readProtectedOwnerReportTelemetry>>,
             exactOwnerChat?: string,
-            reportChat?: { profileId: string; chatId: string; responseId: string },
+            reportChat?: { profileId: string; chatId: string; responseId?: string },
           ) => {
             const targets = new Map<
               string,
@@ -11247,7 +11261,7 @@ export function createProtectedHttp(options: {
           const readTelemetry = async (
             input: Parameters<typeof readProtectedOwnerReportTelemetry>[1],
             exactOwnerChat?: string,
-            reportChat?: { profileId: string; chatId: string; responseId: string },
+            reportChat?: { profileId: string; chatId: string; responseId?: string },
           ) => {
             const initial = await readProtectedOwnerReportTelemetry(options.stateDir, input);
             await revalidateReport();
@@ -11291,6 +11305,7 @@ export function createProtectedHttp(options: {
           const summary = (current: ProtectedReportRecord) => ({
             report: {
               ...reportSummary(current),
+              ...feedbackReportFailureDetails(current),
               description: redactFeedbackText(
                 maskProtectedReportReaderTokens(current.description),
               ).slice(0, 2000),
@@ -11303,29 +11318,56 @@ export function createProtectedHttp(options: {
             reports.audit("read");
             return reply(summary(report));
           }
+          if (!report.responseId) {
+            const reference = report.chatReference;
+            const retained = reference
+              ? await readAvailable(() =>
+                  chats.readRetainedReportChatSource(authority, report.chatId, reference),
+                )
+              : undefined;
+            const current = await readProtectedFeedbackReport(options.stateDir, report.id);
+            await authority.revalidate();
+            if (!current) {
+              return notFound();
+            }
+            reports.audit("read");
+            return reply({
+              ...summary(current),
+              ...(retained &&
+                reference &&
+                current.evidence === "available" &&
+                current.chatId === report.chatId &&
+                current.member.personId === profileId &&
+                current.chatReference?.digest === reference?.digest && {
+                  chat: projectReportReaderSnapshot(retained.chat, reference),
+                  transcript: retained.events,
+                }),
+            });
+          }
           const entry = own
             ? await readAvailable(() => chats.readEntry(authority, report.chatId))
             : null;
           const mainPost =
-            entry && isExactProtectedMainChat(entry, profileId)
+            entry && report.responseId && isExactProtectedMainChat(entry, profileId)
               ? await readSavedConversationPost(authority, report.chatId, report.responseId)
               : undefined;
           const source = mainPost
             ? null
             : await readAvailable(() =>
-                chats.readOwnerReportChat(authority, report.chatId, report.responseId),
+                chats.readOwnerReportChat(authority, report.chatId, report.responseId ?? undefined),
               );
           await authority.revalidate();
           const reference = report.chatReference;
+          const snapshot = reference?.source === "saved-chat";
           const retained =
-            (!own || !source) && report.chatIncluded && reference
+            (snapshot || !own || !source) && report.chatIncluded && reference
               ? await readAvailable(() =>
                   chats.readRetainedReportChatSource(authority, report.chatId, reference),
                 )
               : undefined;
           const alert =
             mainPost?.automationAlert ??
-            (source?.chat.main
+            (source?.chat.main && report.responseId
               ? assistantResponse(source.chat.messages, report.responseId)?.automationAlert
               : undefined);
           const reportedAutomation =
@@ -11340,7 +11382,7 @@ export function createProtectedHttp(options: {
               ...(exactRunId ? { automationRunId: exactRunId } : {}),
             },
             undefined,
-            { profileId, chatId: report.chatId, responseId: report.responseId },
+            { profileId, chatId: report.chatId, responseId: report.responseId ?? undefined },
           );
           const automationId = source?.chat.automationRun?.automationId;
           const linkedRunId =
@@ -11403,10 +11445,16 @@ export function createProtectedHttp(options: {
           }
           const chatEvidence = mainPost
             ? { mainPost }
-            : own && source
+            : own && source && !snapshot
               ? { chat: withoutToolDetails(source.chat), usage: source.usage }
               : retained
-                ? { chat: retained.chat, usage: retained.usage, transcript: retained.events }
+                ? {
+                    chat: snapshot
+                      ? projectReportReaderSnapshot(retained.chat, reference)
+                      : retained.chat,
+                    usage: retained.usage,
+                    transcript: retained.events,
+                  }
                 : {};
           const metrics = current.metrics;
           const traceAt =
@@ -11420,6 +11468,7 @@ export function createProtectedHttp(options: {
               ...(automation ? { automation } : {}),
             },
             ...chatEvidence,
+            ...(mainPost && retained && { transcript: retained.events }),
             telemetry: {
               ...telemetry,
               ...(traceAt !== undefined &&
@@ -11894,8 +11943,16 @@ export function createProtectedHttp(options: {
         if (report.evidence !== "available") {
           return json({ chat: { state: report.evidence } });
         }
+        if (!report.chatId) {
+          return json({ chat: { state: "unavailable", reason: "no_chat" } });
+        }
         if (report.chatIncluded !== true) {
-          return json({ chat: { state: "unavailable", reason: "not_included" } });
+          return json({
+            chat: {
+              state: "unavailable",
+              reason: report.responseId ? "not_included" : "not_retained",
+            },
+          });
         }
         if (!report.chatReference) {
           return json({ chat: { state: "unavailable", reason: "not_retained" } });
@@ -11999,28 +12056,60 @@ export function createProtectedHttp(options: {
           | { state: "deleted" | "member_removed" | "expired" };
         let evidenceState = report.evidence;
         let automation = report.automation;
-        if (report.evidence === "available") {
+        if (report.evidence === "available" && !report.responseId) {
           try {
-            const owner = { profileId: report.member.personId, assertCurrent };
+            const retained =
+              report.chatId && report.chatReference
+                ? await chats.readRetainedReportChatSource(
+                    { profileId: report.member.personId, assertCurrent, revalidate },
+                    report.chatId,
+                    report.chatReference,
+                  )
+                : undefined;
+            await revalidate();
+            const prompt = retained?.chat.messages.find(
+              (message) =>
+                message.role === "user" && message.requestId === report.failure?.requestId,
+            );
+            const response = retained?.chat.messages.find(
+              (message) =>
+                message.role === "assistant" && message.id === report.metrics?.responseId,
+            );
+            evidence = {
+              state: "available",
+              prompt: redactFeedbackText(prompt?.text ?? ""),
+              response: redactFeedbackText(response?.text ?? ""),
+              sources: [],
+              widgets: [],
+              files: [],
+            };
+          } catch (error) {
+            if (!(error instanceof ProtectedError && error.status === 404)) {
+              throw error;
+            }
+            await revalidate();
+            evidenceState = "deleted";
+            evidence = { state: "deleted" };
+          }
+        } else if (report.evidence === "available" && report.responseId) {
+          try {
+            const owner = { profileId: report.member.personId, assertCurrent, revalidate };
             const entry = await chats.readEntry(owner, report.chatId);
             const main = isExactProtectedMainChat(entry, owner.profileId);
-            const mainPost = main
-              ? await readSavedConversationPost(
-                  { ...owner, revalidate },
-                  report.chatId,
-                  report.responseId,
-                )
-              : undefined;
+            const mainPost =
+              main && report.chatReference?.source !== "saved-chat"
+                ? await readSavedConversationPost(owner, report.chatId, report.responseId)
+                : undefined;
             const evidenceSource = mainPost
               ? undefined
-              : entry.protectedSdkJournal
-                ? await chats.readWithUsage(owner, report.chatId)
-                : report.chatReference
-                  ? await chats.readRetainedReportChatSource(
-                      owner,
-                      report.chatId,
-                      report.chatReference,
-                    )
+              : report.chatReference?.source
+                ? await chats.readRetainedReportChatSource(
+                    owner,
+                    report.chatId,
+                    report.chatReference,
+                  )
+                : entry.protectedSdkJournal
+                  ? await chats.readWithPosts(owner, report.chatId)
                   : undefined;
             await revalidate();
             const current = await readProtectedFeedbackReport(options.stateDir, reportId);
@@ -12032,6 +12121,7 @@ export function createProtectedHttp(options: {
               return json({
                 report: {
                   ...feedbackReportSummary(current),
+                  ...feedbackReportFailureDetails(current),
                   description: redactFeedbackText(current.description).slice(0, 2000),
                   chatId: null,
                   responseId: null,
@@ -12042,10 +12132,7 @@ export function createProtectedHttp(options: {
             }
             const messages = evidenceSource?.chat.messages ?? [];
             const responseIndex = messages.findIndex(
-              (message) =>
-                message.id === report.responseId &&
-                message.role === "assistant" &&
-                message.status === "complete",
+              (message) => message.id === report.responseId && message.role === "assistant",
             );
             const response = mainPost ?? messages[responseIndex];
             const alert = main ? response?.automationAlert : undefined;
@@ -12056,13 +12143,13 @@ export function createProtectedHttp(options: {
               .slice(0, responseIndex)
               .toReversed()
               .find((message) => message.role === "user");
-            if (!response || (!prompt && !alert)) {
+            if (!response) {
               evidenceState = "deleted";
               evidence = { state: "deleted" };
             } else {
               evidence = {
                 state: "available",
-                prompt: alert ? "" : redactFeedbackText(prompt?.text ?? ""),
+                prompt: alert || response.postSource ? "" : redactFeedbackText(prompt?.text ?? ""),
                 response: redactFeedbackText(
                   alert ? withoutAutomationNoticeMarkers(response.text) : response.text,
                 ),
@@ -12093,16 +12180,19 @@ export function createProtectedHttp(options: {
             evidenceState = "deleted";
             evidence = { state: "deleted" };
           }
-        } else {
+        } else if (report.evidence !== "available") {
           evidence = { state: report.evidence };
+        } else {
+          throw new Error("Protected report evidence target is invalid.");
         }
         const summary = feedbackReportSummary({ ...report, evidence: evidenceState });
         return json({
           report: {
             ...summary,
+            ...feedbackReportFailureDetails(report),
             description: redactFeedbackText(report.description).slice(0, 2000),
             ...(automation && evidenceState !== "member_removed" ? { automation } : {}),
-            chatId: evidenceState !== "available" ? null : report.chatId,
+            chatId: evidenceState !== "available" ? null : report.chatId || null,
             responseId: evidenceState !== "available" ? null : report.responseId,
             metrics:
               evidenceState !== "available" && report.metrics
@@ -13142,26 +13232,10 @@ export function createProtectedHttp(options: {
       ) => {
         const artifactReadScope = (owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) =>
           artifactScope(owned, id, owner, sharedCheck);
-        const { chat, usage, entry } = await chats.readWithUsage(owner, id);
-        if (!chat.automationRun && !chat.authoring) {
-          const posts = await listProtectedMainPostHistory(
-            options.stateDir,
-            {
-              ...owner,
-              revalidate: sharedCheck ?? revalidate,
-            },
-            id,
-          );
-          chat.messages = [
-            ...chat.messages,
-            ...posts.map(({ message, postedAt }) => {
-              if (!chat.main) {
-                delete message.automationAlert;
-              }
-              return Object.assign(message, { createdAt: postedAt });
-            }),
-          ].toSorted((left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0));
-        }
+        const { chat, usage, entry } = await chats.readWithPosts(
+          { ...owner, revalidate: sharedCheck ?? revalidate },
+          id,
+        );
         if (chat.automationRun) {
           for (const message of chat.messages) {
             message.text = withoutAutomationNoticeMarkers(message.text);
@@ -13545,7 +13619,7 @@ export function createProtectedHttp(options: {
           "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can fetch public URLs. GitHub Copilot or a public search site receives the words used for web searches.";
         return json({
           user: accountUser(profile.displayName, await readAccountIcon()),
-          disclosure: `${disclosure} If you submit a feedback report, it links to the prompt and response, their sources and widgets, files created during that turn, and request metadata. If you explicitly include the full chat, the admin can also read retained messages, tool inputs and outputs, compaction summaries, model metadata and file references up to submission time, never later additions. Secrets and private model reasoning are excluded; file references do not provide downloads. Report descriptions and full-chat references are encrypted at rest. Reports and detailed per-turn metadata do not expire. Report evidence expires after 90 days. Chat deletion or member removal makes evidence unavailable sooner and removes ratings. The admin can still read the report description.`,
+          disclosure: `${disclosure} If you submit a feedback report, it includes the full saved chat up to that point, not later messages. The admin can also see evidence for the selected reply or records about a failed Send, if available. Reports exclude secrets and private model reasoning. File references do not provide downloads. The server encrypts report descriptions and chat references. Report evidence expires after 90 days. Chat deletion or member removal makes evidence unavailable sooner and removes ratings. The admin can still read the report description.`,
           models: chatModels.map((model) => {
             const value = withThinking(model);
             return Object.assign({}, value, {
@@ -13575,7 +13649,6 @@ export function createProtectedHttp(options: {
             reportRecordRetention: "no_expiry",
             reportEvidenceRetentionDays: 90,
             ...(isOwner ? { ownerUsageV2: true, ownerAutomationInventory: true } : {}),
-            reportChat: true,
             sharing: identity.kind !== "development",
             sideChats: true,
             firstTurn: true,
@@ -16662,6 +16735,287 @@ export function createProtectedHttp(options: {
         await holdOrdinaryOwnerRead(privateWidget[1]);
         return await widgetResponse(privateWidget[1], privateWidget[2]);
       }
+      if (pathname === "/reports" && method === "POST") {
+        reportPhase = "submission";
+        const input = parseFeedbackReportInput(await body(request));
+        const { responseId, requestId, submissionId } = input;
+        const matchesSubmission = (prior: { chatId: string; responseId: string }) =>
+          requestId
+            ? prior.responseId === protectedReportRequestTarget(requestId)
+            : prior.chatId === input.chatId && prior.responseId === responseId;
+        const readSubmission = () =>
+          findProtectedFeedbackSubmission(options.stateDir, profile.id, submissionId);
+        const prior = await readSubmission();
+        await revalidate();
+        if (prior) {
+          if (!matchesSubmission(prior)) {
+            finishReport("submission_conflict", 409);
+            return json({ error: "submission_conflict" }, 409);
+          }
+          finishReport("replayed", 200);
+          return replayFeedbackReport(responseId, prior);
+        }
+        reportPhase = "chat_lookup";
+        const ownChatOrMissing = async <T>(read: () => Promise<T>) => {
+          try {
+            return await read();
+          } catch (error) {
+            if (!(error instanceof ProtectedError && error.status === 404)) {
+              throw error;
+            }
+            return undefined;
+          }
+        };
+        const candidate =
+          input.chatId ??
+          (requestId
+            ? ((await findProtectedFeedbackRequestChat(options.stateDir, profile.id, requestId)) ??
+              (await ownChatOrMissing(() => chats.findFirstTurnChat(authority, requestId))))
+            : undefined);
+        const entry = candidate
+          ? await ownChatOrMissing(() => chats.readEntry(authority, candidate))
+          : undefined;
+        await revalidate();
+        if (responseId && !entry) {
+          return notFound();
+        }
+        const chatId = entry ? candidate : undefined;
+        reportTarget = { profileId: profile.id, chatId, responseId };
+        if (chatId) {
+          await holdChatDisclosure(profile.id, chatId);
+        }
+        const assertReportCurrent = () => {
+          assertCurrent();
+          if (retiringProfiles.has(profile.id)) {
+            unauthorized();
+          }
+        };
+        const write = async () => {
+          await revalidate();
+          reportPhase = "evidence";
+          let savedChatId = chatId;
+          let chatReference: ReturnType<typeof captureProtectedReportChatReference> | undefined;
+          let source: Awaited<ReturnType<typeof chats.readReportChatSource>> | undefined;
+          if (chatId) {
+            try {
+              source = await chats.readReportChatSource({ ...authority, revalidate }, chatId, {
+                submitting: true,
+              });
+              chatReference = captureProtectedReportChatReference(
+                source.events,
+                await files((owned) => listChatArtifactFiles(owned, chatId, options.maxFileBytes)),
+                Date.now(),
+                source.chat.title,
+                source.source,
+                source.journalCount,
+              );
+            } catch (error) {
+              const { code, status } = publicError(error);
+              if (
+                !requestId ||
+                (status !== 404 && code !== "chat_conflict" && code !== "operation_failed")
+              ) {
+                throw error;
+              }
+              await revalidate();
+              if (status === 404) {
+                savedChatId = undefined;
+              } else {
+                console.warn("[protected-report-chat-unavailable]", { code, status });
+              }
+            }
+          }
+          const savedReply = responseId
+            ? source?.chat.messages.find(
+                (message) => message.id === responseId && message.role === "assistant",
+              )
+            : undefined;
+          if (responseId && !savedReply) {
+            throw new ProtectedError(
+              404,
+              "report_reply_unavailable",
+              "Alcove could not find this reply in the saved chat.",
+            );
+          }
+          const alert =
+            entry && isExactProtectedMainChat(entry, profile.id)
+              ? savedReply?.automationAlert
+              : undefined;
+          const savedFailure =
+            savedReply && (savedReply.status === "failed" || savedReply.status === "interrupted")
+              ? {
+                  outcome:
+                    savedReply.status === "failed" ? ("failed" as const) : ("stopped" as const),
+                  at: savedReply.createdAt ?? null,
+                }
+              : undefined;
+          await revalidate();
+          let storage: StorageAdmission | undefined;
+          let reservation: ReturnType<StorageAdmission["reserveStoredData"]> | undefined;
+          let hadRating = false;
+          reportPhase = "write";
+          try {
+            if (admitStorage && responseId && chatId) {
+              const ratings = await listProtectedFeedback(options.stateDir, profile.id, chatId);
+              assertReportCurrent();
+              hadRating = ratings.some((rating) => rating.responseId === responseId);
+              if (!hadRating) {
+                admitStorage.retiredStoredData([
+                  {
+                    removed: protectedRatingStorageEntry({
+                      profileId: profile.id,
+                      chatId,
+                      responseId,
+                      storageOverheadBytes: storageEntryOverheadBytes,
+                    }),
+                    reusable: true,
+                  },
+                ]);
+              }
+            }
+            storage = await admitStorage?.(
+              profile.id,
+              assertReportCurrent,
+              "stored-data",
+              await storageLimit(assertCurrent),
+            );
+            const referenceBytes = chatReference
+              ? Math.ceil((Buffer.byteLength(JSON.stringify(chatReference)) * 4) / 3) + 1024
+              : 0;
+            await revalidate();
+            assertReportCurrent();
+            reservation = storage?.reserveStoredData(16 * 1024 + referenceBytes);
+            const result = await submitProtectedFeedbackReport(
+              options.stateDir,
+              {
+                ...input,
+                profileId: profile.id,
+                memberLabel: redactFeedbackText(profile.displayName?.trim() || "User"),
+                chatId: savedChatId ?? "",
+                now: Date.now(),
+                storageOverheadBytes: storageEntryOverheadBytes,
+                requireActiveMember: identity.kind === "human",
+                ...(alert && {
+                  automation: { automationId: alert.automationId, runId: alert.runId },
+                }),
+                ...(chatReference && { chatReference }),
+                ...(savedFailure && { savedFailure }),
+              },
+              assertReportCurrent,
+            );
+            if (result.kind !== "created" && result.kind !== "replayed") {
+              reservation?.release();
+              reservation = undefined;
+              const status = result.kind === "rate_limit" ? 429 : 409;
+              finishReport(result.kind, status);
+              return json({ error: result.kind }, status);
+            }
+            reservation?.settle({ created: result.kind === "created", entries: result.entries });
+            reservation = undefined;
+            await revalidate();
+            if (result.kind === "created") {
+              if (result.failure) {
+                const { failure, report, model } = result;
+                void track(
+                  writeTraceTelemetry(() => ({
+                    traces: [
+                      {
+                        trace_id: report.id,
+                        request_id: null,
+                        feature: "report",
+                        trigger: "report",
+                        started_at_ms: report.createdAt,
+                        ended_at_ms: report.createdAt,
+                        outcome: "complete",
+                      },
+                    ],
+                    spans: [],
+                    events: [
+                      {
+                        event_id: randomUUID(),
+                        trace_id: report.id,
+                        span_id: null,
+                        at_ms: report.createdAt,
+                        recorded_at_ms: Date.now(),
+                        source: "protected-report",
+                        type: "report.failure",
+                        schema_version: 1,
+                        phase: null,
+                        reason: null,
+                        http_status: failure.httpStatus,
+                        facts: {
+                          outcome: failure.outcome,
+                          error_code: failure.code ? telemetryTurnErrorCode(failure.code) : null,
+                          attempt_at_ms: failure.at,
+                          attempt_trace_id: failure.traceId,
+                          model: model && /^[A-Za-z0-9._:/-]{1,128}$/u.test(model) ? model : null,
+                        },
+                      },
+                    ],
+                  })),
+                );
+              }
+              void track(
+                loadProtectedPush()
+                  .then(({ notifyProtectedIssueReport }) =>
+                    notifyProtectedIssueReport({
+                      stateDir: options.stateDir,
+                      issuer: options.accessIssuer,
+                      ownerSubject: options.ownerSubject,
+                    }),
+                  )
+                  .catch(() => {
+                    process.stderr.write("Alcove could not deliver a report notification.\n");
+                  }),
+              );
+            }
+            const status = result.kind === "created" ? 201 : 200;
+            finishReport(result.kind, status);
+            return json({ report: result.report, feedback: result.feedback }, status);
+          } catch (error) {
+            if (reservation) {
+              try {
+                const committed = await readSubmission();
+                if (committed && matchesSubmission(committed)) {
+                  const stored = await readProtectedFeedbackStorageUsage(
+                    options.stateDir,
+                    storageEntryOverheadBytes,
+                    () => assertStorageHostCurrent?.(),
+                  );
+                  reservation.settle({
+                    created: true,
+                    entries: stored.filter(
+                      (item) =>
+                        item.profileId === profile.id &&
+                        (item.id === `report:${committed.id}` ||
+                          item.id === `report-chat:${committed.id}` ||
+                          (responseId &&
+                            !hadRating &&
+                            item.id === `feedback:${chatId}:${responseId}`)),
+                    ),
+                  });
+                } else if (!hasSqliteWorkerOutcomeUnknown(error)) {
+                  reservation.release();
+                } else {
+                  process.stderr.write(
+                    "Protected report write outcome is unknown; its storage reservation remains held.\n",
+                  );
+                }
+              } catch {
+                process.stderr.write(
+                  "Protected report write outcome is unknown; its storage reservation remains held.\n",
+                );
+              }
+            }
+            throw error;
+          } finally {
+            storage?.release();
+          }
+        };
+        return await (chatId
+          ? chats.withFeedbackWrite(authority, chatId, request.signal, write)
+          : write());
+      }
       const recoveryRequest =
         method === "GET" ? /^\/first-turns\/([^/]+)$/u.exec(pathname)?.[1] : undefined;
       let chatPath = pathname;
@@ -16693,56 +17047,8 @@ export function createProtectedHttp(options: {
         return notFound();
       }
       const [, id, rest] = match;
-      const feedbackReport = /^responses\/([^/]+)\/reports$/u.exec(rest ?? "");
-      if (feedbackReport && method === "POST") {
-        reportPhase = "chat_lookup";
-        const responseId = feedbackReport[1]!;
-        reportTarget = {
-          profileId: profile.id,
-          ...(uuidPattern.test(id) && { chatId: id }),
-          ...(/^[A-Za-z0-9._:-]{1,200}$/u.test(responseId) && { responseId }),
-        };
-      }
-      let chatEntry: Awaited<ReturnType<typeof chats.readEntry>>;
-      try {
-        chatEntry = await chats.readEntry(authority, id);
-        timing.at("chatEntryRead");
-      } catch (error) {
-        const responseId = feedbackReport?.[1];
-        if (
-          !(error instanceof ProtectedError && error.status === 404) ||
-          method !== "POST" ||
-          !responseId ||
-          responseId.length > 200
-        ) {
-          throw error;
-        }
-        let input: FeedbackReportInput;
-        try {
-          input = parseFeedbackReportInput(await body(request));
-        } catch (inputError) {
-          if (
-            inputError instanceof ProtectedError &&
-            (inputError.status === 400 || inputError.status === 413)
-          ) {
-            throw error;
-          }
-          throw inputError;
-        }
-        await revalidate();
-        await holdChatDisclosure(profile.id, id);
-        const prior = await findProtectedFeedbackSubmission(
-          options.stateDir,
-          profile.id,
-          input.submissionId,
-        );
-        await revalidate();
-        if (prior?.chatId === id && prior.responseId === responseId) {
-          finishReport("replayed", 200);
-          return replayFeedbackReport(responseId, prior);
-        }
-        throw error;
-      }
+      const chatEntry = await chats.readEntry(authority, id);
+      timing.at("chatEntryRead");
       await revalidate();
       timing.at("routeGrantChecked");
       if (
@@ -16933,217 +17239,6 @@ export function createProtectedHttp(options: {
               } catch {
                 process.stderr.write(
                   "Protected feedback write outcome is unknown; its storage reservation remains held.\n",
-                );
-              }
-            }
-            throw error;
-          } finally {
-            storage?.release();
-          }
-        });
-      }
-      if (feedbackReport && method === "POST") {
-        reportPhase = "submission";
-        await holdChatDisclosure(profile.id, id);
-        const responseId = feedbackReport[1]!;
-        if (responseId.length > 200) {
-          return notFound();
-        }
-        const input = parseFeedbackReportInput(await body(request));
-        return await chats.withFeedbackWrite(authority, id, request.signal, async () => {
-          await revalidate();
-          const priorSubmission = await findProtectedFeedbackSubmission(
-            options.stateDir,
-            profile.id,
-            input.submissionId,
-          );
-          await revalidate();
-          if (priorSubmission) {
-            if (priorSubmission.chatId !== id || priorSubmission.responseId !== responseId) {
-              finishReport("submission_conflict", 409);
-              return json({ error: "submission_conflict" }, 409);
-            }
-            finishReport("replayed", 200);
-            return replayFeedbackReport(responseId, priorSubmission);
-          }
-          reportPhase = "reply_lookup";
-          const main = isExactProtectedMainChat(chatEntry, profile.id);
-          const mainPost = main
-            ? await readSavedConversationPost({ ...authority, revalidate }, id, responseId)
-            : undefined;
-          const messages = mainPost ? [] : (await chats.read(authority, id)).messages;
-          const responseIndex = messages.findIndex(
-            (message) =>
-              message.id === responseId &&
-              message.role === "assistant" &&
-              message.status === "complete",
-          );
-          const response = mainPost ?? messages[responseIndex];
-          const alert = main ? response?.automationAlert : undefined;
-          const prompt = messages
-            .slice(0, responseIndex)
-            .toReversed()
-            .find((message) => message.role === "user");
-          if (!response || (!prompt && !alert)) {
-            throw new ProtectedError(
-              404,
-              "report_reply_unavailable",
-              "Alcove could not find this reply and its context in the saved chat.",
-            );
-          }
-          await revalidate();
-          const priorReport = await findProtectedFeedbackForResponse(
-            options.stateDir,
-            profile.id,
-            id,
-            responseId,
-          );
-          await revalidate();
-          if (priorReport) {
-            finishReport("already_reported", 409);
-            return json({ error: "already_reported" }, 409);
-          }
-          reportPhase = "evidence";
-          let chatReference: Parameters<typeof submitProtectedFeedbackReport>[1]["chatReference"];
-          if (input.includeChat && !alert) {
-            const artifacts = await files((owned) =>
-              listChatArtifactFiles(owned, id, options.maxFileBytes),
-            );
-            await revalidate();
-            const source = await chats.readReportChatSource(authority, id, { submitting: true });
-            if (
-              !source.chat.messages.some(
-                ({ id: messageId, role, status }) =>
-                  messageId === responseId && role === "assistant" && status === "complete",
-              )
-            ) {
-              throw new ProtectedError(
-                409,
-                "report_chat_unavailable",
-                "The reported reply is no longer available.",
-              );
-            }
-            await revalidate();
-            const capturedAt = Date.now();
-            chatReference = captureProtectedReportChatReference(
-              source.events,
-              artifacts,
-              capturedAt,
-              source.chat.title,
-              source.source,
-            );
-          }
-          let storage: StorageAdmission | undefined;
-          let reservation: ReturnType<StorageAdmission["reserveStoredData"]> | undefined;
-          let reservationSettled = false;
-          let hadRating = false;
-          reportPhase = "write";
-          try {
-            if (admitStorage) {
-              const ratings = await listProtectedFeedback(options.stateDir, profile.id, id);
-              assertFeedbackCurrent();
-              hadRating = ratings.some((entry) => entry.responseId === responseId);
-              if (!hadRating) {
-                admitStorage.retiredStoredData([ratingRetirement(responseId)]);
-              }
-            }
-            storage = await admitStorage?.(
-              profile.id,
-              assertFeedbackCurrent,
-              "stored-data",
-              await storageLimit(assertCurrent),
-            );
-            const referenceBytes = chatReference
-              ? Math.ceil((Buffer.byteLength(JSON.stringify(chatReference)) * 4) / 3) + 1024
-              : 0;
-            reservation = storage?.reserveStoredData(16 * 1024 + referenceBytes);
-            assertFeedbackCurrent();
-            const result = await submitProtectedFeedbackReport(options.stateDir, {
-              profileId: profile.id,
-              memberLabel: redactFeedbackText(profile.displayName?.trim() || "User"),
-              chatId: id,
-              responseId,
-              submissionId: input.submissionId,
-              category: input.category,
-              description: input.description,
-              now: Date.now(),
-              storageOverheadBytes: storageEntryOverheadBytes,
-              requireActiveMember: identity.kind === "human",
-              ...(alert
-                ? { automation: { automationId: alert.automationId, runId: alert.runId } }
-                : {}),
-              ...(chatReference ? { chatReference } : {}),
-            });
-            if (result.kind === "already_reported") {
-              reservation?.settle({ created: false, entries: [] });
-              reservationSettled = reservation !== undefined;
-              finishReport("already_reported", 409);
-              return json({ error: "already_reported" }, 409);
-            }
-            if (result.kind === "submission_conflict") {
-              reservation?.settle({ created: false, entries: [] });
-              reservationSettled = reservation !== undefined;
-              finishReport("submission_conflict", 409);
-              return json({ error: "submission_conflict" }, 409);
-            }
-            reservation?.settle({
-              created: result.kind === "created",
-              entries: result.entries,
-            });
-            reservationSettled = reservation !== undefined;
-            await revalidate();
-            if (result.kind === "created") {
-              void track(
-                loadProtectedPush()
-                  .then(({ notifyProtectedIssueReport }) =>
-                    notifyProtectedIssueReport({
-                      stateDir: options.stateDir,
-                      issuer: options.accessIssuer,
-                      ownerSubject: options.ownerSubject,
-                    }),
-                  )
-                  .catch(() => {
-                    process.stderr.write("Alcove could not deliver a report notification.\n");
-                  }),
-              );
-            }
-            const status = result.kind === "created" ? 201 : 200;
-            finishReport(result.kind, status);
-            return json({ report: result.report, feedback: result.feedback }, status);
-          } catch (error) {
-            if (reservation && !reservationSettled) {
-              try {
-                const committed = await findProtectedFeedbackSubmission(
-                  options.stateDir,
-                  profile.id,
-                  input.submissionId,
-                );
-                await revalidate();
-                const stored = await readProtectedFeedbackStorageUsage(
-                  options.stateDir,
-                  storageEntryOverheadBytes,
-                  assertCurrent,
-                );
-                const entries =
-                  committed?.chatId === id && committed.responseId === responseId
-                    ? stored.filter(
-                        (entry) =>
-                          entry.profileId === profile.id &&
-                          (entry.id === `report:${committed.id}` ||
-                            entry.id === `report-chat:${committed.id}` ||
-                            (!hadRating && entry.id === `feedback:${id}:${responseId}`)),
-                      )
-                    : [];
-                if (entries.length > 0) {
-                  reservation.settle({ created: true, entries });
-                  reservationSettled = true;
-                } else {
-                  reservation.release();
-                  reservationSettled = true;
-                }
-              } catch {
-                process.stderr.write(
-                  "Protected report write outcome is unknown; its storage reservation remains held.\n",
                 );
               }
             }
@@ -17800,7 +17895,7 @@ export function createProtectedHttp(options: {
         );
       }
       if (
-        /^\/api\/protected\/v1\/(?:chats\/[^/]+\/(?:feedback|responses\/[^/]+\/(?:feedback|reports))|admin\/(?:reports(?:\/[^/]+)?|telemetry))$/u.test(
+        /^\/api\/protected\/v1\/(?:reports|chats\/[^/]+\/(?:feedback|responses\/[^/]+\/feedback)|admin\/(?:reports(?:\/[^/]+)?|telemetry))$/u.test(
           path,
         ) &&
         ["already_reported", "not_found", "owner_required"].includes(issue.code)

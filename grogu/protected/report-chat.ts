@@ -33,6 +33,18 @@ export function withoutToolDetails(chat: ProtectedChat): ProtectedChat {
   };
 }
 
+export function projectReportReaderSnapshot(
+  chat: ProtectedChat,
+  reference: ProtectedReportChatReference,
+) {
+  return {
+    id: chat.id,
+    title: reference.title,
+    updatedAt: reference.capturedAt,
+    messages: chat.messages.map(({ id, role, text, status }) => ({ id, role, text, status })),
+  };
+}
+
 export function projectReportReaderActivity(chat: ProtectedChat, responseIds: ReadonlySet<string>) {
   return chat.messages
     .filter(({ id }) => responseIds.has(id))
@@ -122,10 +134,12 @@ export function captureProtectedReportChatReference(
   capturedAt: number,
   title: string,
   source?: ProtectedReportChatReference["source"],
+  journalCount?: number,
 ): ProtectedReportChatReference {
   return {
     title,
     ...(source && { source }),
+    ...(journalCount !== undefined && { journalCount }),
     eventCount: events.length,
     digest: digestTranscriptRecords(events),
     files,
@@ -137,7 +151,7 @@ export function projectProtectedReportChat(input: {
   events: readonly unknown[];
   chat: ProtectedChat;
   reference: ProtectedReportChatReference;
-  responseId: string;
+  responseId: string | null;
   reportedFileIds: readonly string[];
   cursor?: string;
 }) {

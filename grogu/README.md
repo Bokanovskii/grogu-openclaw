@@ -40,10 +40,10 @@ Clone with `git clone --filter=blob:none` to skip downloading historical file co
 ## Alcove feedback and usage
 
 Alcove members can rate their own saved replies and privately report a problem.
-A report requires explicit evidence consent, sets the reply's rating to down,
-and notifies the configured owner with only `{tag:"issue-report"}`. Submitting
-the same report ID again returns the original report; a second report for the
-same reply is rejected.
+The app asks for consent before it sends a report. A reply report sets the
+reply's rating to down. A Send report does not change ratings. The owner gets
+only `{tag:"issue-report"}` in the notification. Repeating a submission returns
+the original report. The server rejects a second report on the same target.
 
 The runtime stores the report description with the existing protected-storage
 codec. It stores evidence references, not copied prompts, replies, sources,
@@ -97,16 +97,18 @@ database and applying their 90-day pruning rule. The startup worker updates
 the version markers without rewriting retained records. Only roll back to
 a compatible build that keeps these records.
 
-Full-chat reports additionally require explicit `includeChat:true` alongside
-`includeEvidence:true`.
+New reports attach the full saved chat as it was at submission time. The app
+asks for consent before it sends a report.
 `GET /admin/reports/<id>/chat?cursor=<opaque>` returns up to 128 items per page;
-continue with `nextCursor` until it is `null`. The existing report-detail shape
-does not change. `capturedAt` identifies server capture time; an encrypted
+continue with `nextCursor` until it is `null`. `capturedAt` identifies server
+capture time. An encrypted
 reference pins the exact transcript prefix and file metadata, excluding later
 additions. A rewritten or unavailable prefix returns `not_retained`, never a
-live-chat fallback. Reports without this consent return `not_included`.
-Tool inputs/results and compaction summaries are included, but secrets, private
-reasoning and replay fields are excluded. `redactions:null` means the exact
+live-chat fallback. A report without a saved chat returns `no_chat`. An older
+report that did not include the chat returns `not_included`.
+Old transcript evidence can contain tool inputs, tool results, and compaction
+summaries. Reports exclude secrets, private reasoning, and replay fields.
+`redactions:null` means the exact
 redaction count is unavailable. Files are produced-file metadata only with
 `readable:false`; this does not add uploads or owner downloads. References count
 toward storage quotas and clear on chat/member deletion; consent remains until

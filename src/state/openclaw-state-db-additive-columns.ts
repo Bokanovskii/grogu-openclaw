@@ -23,6 +23,7 @@ const lazyColumns = [
   ["protected_feedback_requests", "output_limit_stops", "INTEGER", true],
   ["protected_feedback_reports", "automation_id", "TEXT", true],
   ["protected_feedback_reports", "automation_run_id", "TEXT", true],
+  ["protected_feedback_reports", "failure_json", "TEXT", true],
   ["protected_automations", "pacing_max_ms", "INTEGER", true],
   ["protected_automations", "completed_at_ms", "INTEGER", true],
   ["protected_automation_run_chats", "pacing_revision", "INTEGER", true],

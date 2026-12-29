@@ -11,7 +11,11 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
-import { sdkErrorDiagnosticPrefix, uuidPattern } from "./protected-feedback-contract.js";
+import * as feedbackContract from "./protected-feedback-contract.js";
+import {
+  linkProtectedReportRun,
+  type ProtectedReportFailure,
+} from "./protected-report-failure.worker.js";
 import {
   isProtectedRunDetails,
   storedRunFacts,
@@ -25,13 +29,6 @@ import {
 } from "./protected-tool-telemetry.js";
 
 export type ProtectedFeedbackRating = "up" | "down";
-export type ProtectedFeedbackCategory =
-  | "wrong"
-  | "ignored"
-  | "broken"
-  | "slow"
-  | "unsafe"
-  | "other";
 export type ProtectedFeedbackStatus = "open" | "reviewed";
 export type ProtectedFeedbackEvidenceState = "available" | "deleted" | "member_removed";
 
@@ -96,7 +93,8 @@ export type FeedbackDatabase = {
     provider: string | null;
     model: string | null;
     agent_id: string | null;
-    category: ProtectedFeedbackCategory;
+    category: string;
+    failure_json: string | null;
     description: string;
     status: ProtectedFeedbackStatus;
     evidence_state: ProtectedFeedbackEvidenceState;
@@ -119,7 +117,11 @@ export type FeedbackDatabase = {
 
 const ensureSchema = createOpenClawStateSchemaEnsurer({
   table: "protected_feedback_runs",
-  migrateExistingTables: ["protected_feedback_runs", "protected_feedback_requests"],
+  migrateExistingTables: [
+    "protected_feedback_runs",
+    "protected_feedback_requests",
+    "protected_feedback_reports",
+  ],
   additionalTables: [
     "protected_feedback_requests",
     "protected_feedback_reports",
@@ -170,7 +172,8 @@ export type ProtectedProducedFile = {
 };
 
 export type ProtectedReportChatReference = {
-  source?: "sdk-journal";
+  source?: "sdk-journal" | "saved-chat";
+  journalCount?: number;
   title: string;
   eventCount: number;
   digest: string;
@@ -181,6 +184,7 @@ export type ProtectedReportChatReference = {
 export type ProtectedTurnTelemetryInput = {
   id: string;
   requestId?: string;
+  refusedModel?: { provider: string; id: string };
   runDetails?: ProtectedRunDetails;
   profileId: string;
   memberLabel: string;
@@ -237,7 +241,6 @@ export type ProtectedFeedbackValue = {
 export type ProtectedReportSummary = {
   id: string;
   status: ProtectedFeedbackStatus;
-  category: ProtectedFeedbackCategory;
   excerpt: string;
   createdAt: number;
   reviewedAt: number | null;
@@ -251,7 +254,8 @@ export type ProtectedReportSummary = {
 export type ProtectedReportRecord = ProtectedReportSummary & {
   description: string;
   chatId: string;
-  responseId: string;
+  responseId: string | null;
+  failure?: ProtectedReportFailure;
   runId: string | null;
   automation?: { automationId: string; runId: string };
   metrics: ProtectedTelemetryRun | null;
@@ -327,7 +331,7 @@ export function readRetainedProtectedTurnEvidence(db: DatabaseSync, runId: strin
   const sdkErrorDiagnostic =
     row?.status === "failed" &&
     row.chat_id &&
-    row.error_diagnostic?.startsWith(sdkErrorDiagnosticPrefix)
+    row.error_diagnostic?.startsWith(feedbackContract.sdkErrorDiagnosticPrefix)
       ? row.error_diagnostic
       : undefined;
   return toolEvidence || sdkErrorDiagnostic ? { toolEvidence, sdkErrorDiagnostic } : undefined;
@@ -351,8 +355,8 @@ function assertTelemetry(input: ProtectedTurnTelemetryInput) {
     }
   }
   if (
-    !uuidPattern.test(input.id) ||
-    (input.requestId !== undefined && !uuidPattern.test(input.requestId)) ||
+    !feedbackContract.uuidPattern.test(input.id) ||
+    (input.requestId !== undefined && !feedbackContract.uuidPattern.test(input.requestId)) ||
     (input.runDetails !== undefined && !isProtectedRunDetails(input.runDetails)) ||
     !input.profileId ||
     input.memberLabel.length > 200 ||
@@ -369,7 +373,7 @@ function assertTelemetry(input: ProtectedTurnTelemetryInput) {
     Buffer.byteLength(input.errorDiagnostic ?? "", "utf8") > 1024 ||
     input.requests.some(
       (request) =>
-        !uuidPattern.test(request.requestId) ||
+        !feedbackContract.uuidPattern.test(request.requestId) ||
         !nonNegativeInteger(request.wallDurationMs) ||
         !nonNegativeInteger(request.inputTokens) ||
         !nonNegativeInteger(request.outputTokens) ||
@@ -417,6 +421,11 @@ function uniqueAttribution(requests: readonly ProtectedModelRequestMetadata[]) {
   return { provider: first.provider, model: first.model };
 }
 
+export {
+  parseProtectedTurnDiagnostics,
+  protectedReportRequestTarget,
+} from "./protected-feedback-contract.js";
+
 export function insertProtectedTurnTelemetry(
   db: DatabaseSync,
   input: ProtectedTurnTelemetryInput,
@@ -448,8 +457,8 @@ export function insertProtectedTurnTelemetry(
       feature: "chat",
       origin: input.origin ?? null,
       agent_id: input.agentId,
-      provider: attribution.provider,
-      model: attribution.model,
+      provider: attribution.provider ?? input.refusedModel?.provider ?? null,
+      model: attribution.model ?? input.refusedModel?.id ?? null,
       status: input.status,
       chat_id: input.chatId,
       response_id: input.responseId,
@@ -502,21 +511,7 @@ export function insertProtectedTurnTelemetry(
         request.requestId.length,
     });
   }
-  executeSqliteQuerySync(
-    db,
-    queries
-      .updateTable("protected_feedback_reports")
-      .set({
-        run_id: input.id,
-        provider: attribution.provider,
-        model: attribution.model,
-        agent_id: input.agentId,
-      })
-      .where("profile_id", "=", input.profileId)
-      .where("chat_id", "=", input.chatId ?? "")
-      .where("response_id", "=", input.responseId ?? "")
-      .where("run_id", "is", null),
-  );
+  linkProtectedReportRun(db, input, attribution);
   return [
     {
       id: `run:${input.id}`,
@@ -534,19 +529,6 @@ export function insertProtectedTurnTelemetry(
     },
     ...requestEntries,
   ];
-}
-
-export function parseProtectedTurnDiagnostics(
-  value: string | null,
-): ProtectedTurnDiagnostics | undefined {
-  if (value === null) {
-    return;
-  }
-  const diagnostics: unknown = JSON.parse(value);
-  if (!isProtectedTurnDiagnostics(diagnostics)) {
-    throw new Error("Stored protected turn diagnostics are invalid.");
-  }
-  return diagnostics;
 }
 
 type TurnDiagnosticsIdentity = { profileId: string; runId: string };
@@ -575,7 +557,9 @@ export function readProtectedStoredTurnDiagnostics(
       "run_details_json",
     ]),
   ).rows[0];
-  const diagnostics = row ? parseProtectedTurnDiagnostics(row.diagnostics_json) : undefined;
+  const diagnostics = row
+    ? feedbackContract.parseProtectedTurnDiagnostics(row.diagnostics_json)
+    : undefined;
   const attempts =
     row && !diagnostics
       ? executeSqliteQuerySync(
@@ -678,7 +662,8 @@ export function readProtectedChatTurnDiagnostics(
       .limit(50),
   ).rows;
   return rows.flatMap(
-    ({ diagnostics_json }) => parseProtectedTurnDiagnostics(diagnostics_json) ?? [],
+    ({ diagnostics_json }) =>
+      feedbackContract.parseProtectedTurnDiagnostics(diagnostics_json) ?? [],
   );
 }
 

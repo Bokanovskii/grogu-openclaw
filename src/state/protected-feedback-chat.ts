@@ -246,11 +246,18 @@ export function openReportChatReference(
   );
   if (
     !isRecord(value) ||
-    (value.source !== undefined && value.source !== "sdk-journal") ||
+    (value.source !== undefined &&
+      value.source !== "sdk-journal" &&
+      value.source !== "saved-chat") ||
     typeof value.title !== "string" ||
     typeof value.eventCount !== "number" ||
     !Number.isSafeInteger(value.eventCount) ||
     value.eventCount < 0 ||
+    (value.source === "saved-chat" &&
+      (typeof value.journalCount !== "number" ||
+        !Number.isSafeInteger(value.journalCount) ||
+        value.journalCount < 0 ||
+        value.journalCount > value.eventCount)) ||
     typeof value.digest !== "string" ||
     !/^[a-f0-9]{64}$/u.test(value.digest) ||
     typeof value.capturedAt !== "number" ||
@@ -276,7 +283,8 @@ export function openReportChatReference(
     files.push({ id: file.id, name: file.name, size: file.size, origin: file.origin });
   }
   return {
-    ...(value.source === "sdk-journal" && { source: value.source }),
+    ...(value.source !== undefined && { source: value.source }),
+    ...(typeof value.journalCount === "number" && { journalCount: value.journalCount }),
     title: value.title,
     eventCount: value.eventCount,
     digest: value.digest,

@@ -56,6 +56,7 @@ import { escapeMarkdownText } from "../../src/shared/text/escape-markdown.js";
 import { stripMarkdown } from "../../src/shared/text/strip-markdown.js";
 import type { ProtectedAgentCatalog } from "./agents.js";
 import { protectedAttachmentPolicy } from "./attachments.js";
+import { listProtectedMainPostHistory } from "./automation-lifecycle-store.js";
 import { extractAutomationNotice } from "./automation-notification-text.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
 import type {
@@ -1175,6 +1176,38 @@ export function createProtectedChats(options: {
       type: "message",
       message: { role, content: text, status },
     }));
+  const mergeChatPosts = (messages: ProtectedMessage[], posts: ProtectedMessage[]) =>
+    [...messages, ...posts].toSorted(
+      (left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0),
+    );
+  const readWithPosts = async (
+    authority: ProtectedChatAuthority & { revalidate?: () => Promise<void> },
+    id: string,
+    admitted?: SessionEntry,
+  ) => {
+    const result = await readWithUsage(authority, id, admitted);
+    const { chat } = result;
+    const messages = chat.messages;
+    let postMessages: ProtectedMessage[] = [];
+    if (!chat.automationRun && !chat.authoring) {
+      const posts = await listProtectedMainPostHistory(
+        options.stateDir,
+        {
+          ...authority,
+          revalidate: authority.revalidate ?? (async () => authority.assertCurrent()),
+        },
+        id,
+      );
+      postMessages = posts.map(({ message, postedAt }) => {
+        if (!chat.main) {
+          delete message.automationAlert;
+        }
+        return Object.assign(message, { createdAt: postedAt });
+      });
+      chat.messages = mergeChatPosts(messages, postMessages);
+    }
+    return { ...result, messages, postMessages };
+  };
   const forkSdkJournal = async (input: {
     authority: ProtectedChatAuthority & { revalidate(): Promise<void>; signal: AbortSignal };
     parent: SessionEntry;
@@ -2698,8 +2731,9 @@ export function createProtectedChats(options: {
       }
       return undefined;
     },
+    readWithPosts,
     async readReportChatSource(
-      authority: ProtectedChatAuthority,
+      authority: ProtectedChatAuthority & { revalidate?: () => Promise<void> },
       id: string,
       reportAccess?: { submitting: true },
     ) {
@@ -2707,35 +2741,62 @@ export function createProtectedChats(options: {
       if (!reportAccess?.submitting && !current.protectedSdkJournal) {
         return missing();
       }
-      const { chat, usage } = await readWithUsage(authority, id, current);
+      const saved = reportAccess?.submitting
+        ? await readWithPosts(authority, id, current)
+        : undefined;
+      const { chat, usage } = saved ?? (await readWithUsage(authority, id, current));
       return {
         chat,
         usage,
         events: journalReportEvents(chat.messages),
-        source: "sdk-journal" as const,
+        source: saved ? ("saved-chat" as const) : ("sdk-journal" as const),
+        journalCount: saved?.messages.length,
       };
     },
     async readRetainedReportChatSource(
-      authority: ProtectedChatAuthority,
+      authority: ProtectedChatAuthority & { revalidate?: () => Promise<void> },
       id: string,
-      reference: TranscriptPrefix & { title: string; source?: "sdk-journal" },
+      reference: TranscriptPrefix & {
+        title: string;
+        source?: "sdk-journal" | "saved-chat";
+        journalCount?: number;
+      },
     ) {
-      const current = await readEntry(authority, id);
-      if (reference.source !== "sdk-journal" || !current.protectedSdkJournal) {
+      if (reference.source === undefined) {
         return undefined;
       }
-      const { chat } = await readWithUsage(authority, id, current);
-      const events = readVerifiedTranscriptPrefix(journalReportEvents(chat.messages), reference);
+      const current = await readEntry(authority, id);
+      const saved =
+        reference.source === "saved-chat" ? await readWithPosts(authority, id, current) : undefined;
+      const { chat } = saved ?? (await readWithUsage(authority, id, current));
+      let messages = chat.messages.slice(0, reference.eventCount);
+      if (saved) {
+        const { journalCount } = reference;
+        if (journalCount === undefined) {
+          return undefined;
+        }
+        const postCount = reference.eventCount - journalCount;
+        if (saved.messages.length < journalCount || saved.postMessages.length < postCount) {
+          return undefined;
+        }
+        // Each store can append a message that sorts before a message already in the report.
+        messages = mergeChatPosts(
+          saved.messages.slice(0, journalCount),
+          saved.postMessages.slice(0, postCount),
+        );
+      }
+      const events = readVerifiedTranscriptPrefix(journalReportEvents(messages), reference);
       if (!events) {
         return undefined;
       }
-      const messages = chat.messages.slice(0, events.length);
       return {
         chat: { ...chat, title: reference.title, messages },
-        usage: sdkJournalReplyUsage(
-          current.protectedSdkJournal,
-          new Set(messages.map((message) => message.id)),
-        ),
+        usage: current.protectedSdkJournal
+          ? sdkJournalReplyUsage(
+              current.protectedSdkJournal,
+              new Set(messages.map((message) => message.id)),
+            )
+          : undefined,
         events,
       };
     },

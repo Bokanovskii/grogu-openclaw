@@ -544,7 +544,6 @@ void test("report records outlive their evidence without restoring revoked chat 
       responseId,
       submissionId: randomUUID(),
       memberLabel: "Synthetic member",
-      category: "slow",
       description: "Synthetic description",
       now: createdAt,
       storageOverheadBytes: 0,

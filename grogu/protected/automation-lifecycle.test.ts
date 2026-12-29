@@ -3822,7 +3822,6 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
         chatId: randomUUID(),
         responseId: randomUUID(),
         submissionId: randomUUID(),
-        category: "other" as const,
         description: "Synthetic retained report",
         now: 5_005,
         storageOverheadBytes: 4096,

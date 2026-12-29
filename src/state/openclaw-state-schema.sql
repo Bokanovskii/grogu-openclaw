@@ -2847,6 +2847,7 @@ CREATE TABLE IF NOT EXISTS protected_feedback_reports (
   model TEXT,
   agent_id TEXT,
   category TEXT NOT NULL CHECK (category IN ('wrong', 'ignored', 'broken', 'slow', 'unsafe', 'other')),
+  failure_json TEXT,
   description TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('open', 'reviewed')),
   evidence_state TEXT NOT NULL CHECK (evidence_state IN ('available', 'deleted', 'member_removed')),

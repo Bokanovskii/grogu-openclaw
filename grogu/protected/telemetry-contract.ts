@@ -357,6 +357,31 @@ const browserFailure = ProtectedBrowserFailureEvidenceSchema.properties;
 export const telemetryEvent = z.discriminatedUnion("type", [
   z.strictObject({
     ...eventIdentity,
+    type: z
+      .literal("report.failure")
+      .describe(
+        "A report was submitted about a failed or disconnected Send. No report text or chat content is recorded.",
+      ),
+    schema_version: z.literal(1),
+    phase: z.null(),
+    reason: z.null(),
+    http_status: z.int().min(400).max(599).nullable(),
+    facts: z.strictObject({
+      outcome: z.enum(["failed", "refused", "stopped", "unknown"]),
+      error_code: z
+        .string()
+        .regex(/^[a-z][a-z0-9_]{0,99}$/u)
+        .nullable(),
+      attempt_at_ms: time.nullable(),
+      attempt_trace_id: id.nullable(),
+      model: z
+        .string()
+        .regex(/^[A-Za-z0-9._:/-]{1,128}$/u)
+        .nullable(),
+    }),
+  }),
+  z.strictObject({
+    ...eventIdentity,
     type: z.literal("worker.warm_retired").describe("A warm worker was retired."),
     schema_version: z.literal(1),
     phase: z.null(),

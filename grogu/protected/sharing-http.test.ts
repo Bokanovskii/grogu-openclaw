@@ -11129,7 +11129,7 @@ void test("report lists and descriptions hold the exact chat through HTTP cancel
     submissionId: randomUUID(),
     memberLabel: "Synthetic member",
     description: "Synthetic retained description",
-    now: Date.now() - 91 * 24 * 60 * 60_000,
+    now: Date.now(),
     storageOverheadBytes: 0,
   });
   assert.equal(report.kind, "created");

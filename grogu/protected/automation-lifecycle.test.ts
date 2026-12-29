@@ -3848,8 +3848,7 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
           (owner.ledger.users.get(entry.profileId) ?? 0) + entry.bytes,
         );
       }
-      const description = feedback.find((entry) => entry.id === `report:${report.report.id}`);
-      assert.ok(description);
+      assert.ok(feedback.some((entry) => entry.id === `report:${report.report.id}`));
       const before = [
         ...(await readProtectedAutomationLifecycleStorageUsage(f.stateDir, assertOperator)),
         ...(await readProtectedAutomationResultStorageUsage(f.stateDir, assertOperator)),
@@ -3959,10 +3958,12 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
       assert.deepEqual(await recovery.reconcile(), { resolved: 1, pending: 0 });
       recovery.assertSettled();
       recovery.reopen();
-      assert.equal(owner.ledger.globalBytes, description.bytes + 4096 + 64);
-      assert.deepEqual(await readProtectedFeedbackStorageUsage(f.stateDir, 4096, assertOperator), [
-        ...owner.ledger.storedEntries.values(),
-      ]);
+      assert.equal(owner.ledger.globalBytes, 0);
+      assert.deepEqual(
+        await readProtectedFeedbackStorageUsage(f.stateDir, 4096, assertOperator),
+        [],
+      );
+      assert.equal(owner.ledger.storedEntries.size, 0);
       assert.equal(owner.pending(), 0);
       assert.deepEqual(
         await readProtectedAutomationLifecycleStorageUsage(f.stateDir, () => {}),
@@ -4013,7 +4014,7 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
         (await listProtectedAdmissions(f.stateDir)).find((entry) => entry.id === member.id)?.status,
         "removed",
       );
-      assert.equal(owner.ledger.globalBytes, description.bytes + 4096 + 64);
+      assert.equal(owner.ledger.globalBytes, 0);
       recovery.assertSettled();
       recovery.reopen();
       assert.deepEqual(

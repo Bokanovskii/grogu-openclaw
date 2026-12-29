@@ -396,6 +396,29 @@ test("the native SDK projection separates Research edits, checks, and monitoring
 });
 
 test("invalid research arguments name the failing field of the requested action", () => {
+  const singleton = { action: "lookup", ids: ["topic-1"], full: true };
+  assert.equal(Check(memberToolSchema, singleton), true);
+  assert.deepEqual(parseRequest(singleton, true), { action: "lookup", id: "topic-1", full: true });
+  const batch = { ...singleton, ids: ["topic-1", "topic-2"] };
+  assert.equal(Check(memberToolSchema, batch), false);
+  assert.throws(() => parseRequest(batch, true), /Invalid: full .*For full:true, send one ID/u);
+  assert.deepEqual(
+    describeHostToolValidation(
+      memberToolSchema,
+      batch,
+      (facts) => assert.equal(facts.argument_field, "full"),
+      undefined,
+      undefined,
+      true,
+    ),
+    { field: "full", validationIssue: { rule: "const" } },
+  );
+  const empty = { action: "lookup", ids: [] };
+  assert.equal(
+    describeHostToolValidation(memberToolSchema, empty, undefined, undefined, undefined, true)
+      .field,
+    "ids",
+  );
   const update = {
     action: "update",
     updates: [{ id: "topic-1", expectedRevision: 1, changes: { observation: "x".repeat(2_001) } }],

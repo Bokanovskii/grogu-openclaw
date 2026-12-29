@@ -132,6 +132,12 @@ const exactLookup = object({
 const exactLookupBatch = object({
   action: Type.Literal("lookup"),
   ids: Type.Array(id, { minItems: 1, maxItems: 24, uniqueItems: true }),
+  full: Type.Optional(Type.Literal(false)),
+});
+const fullLookupByIds = object({
+  action: Type.Literal("lookup"),
+  ids: Type.Tuple([id]),
+  full: Type.Literal(true),
 });
 const lookupBrowsePage = object({
   action: Type.Literal("lookup"),
@@ -160,6 +166,7 @@ export const requestSchema = Type.Union([
   }),
   exactLookup,
   exactLookupBatch,
+  fullLookupByIds,
   lookupBrowsePage,
   object({ action: Type.Literal("add"), id, ...topicFields, title: nonblank(240) }),
   object({
@@ -378,7 +385,10 @@ export const producerResearchModelParameters = Type.Union(
   { properties: { updates: memberUpdates }, additionalProperties: false },
 );
 
-export type Request = Exclude<Static<typeof requestSchema>, Static<typeof lookupBrowsePage>>;
+export type Request = Exclude<
+  Static<typeof requestSchema>,
+  Static<typeof lookupBrowsePage> | Static<typeof fullLookupByIds>
+>;
 const shortTitleGuidance =
   "Use a plain Research title of 2–5 words, such as Fed December decision. Put longer descriptions in brief.";
 
@@ -984,6 +994,25 @@ const categoryHint = "it only filters lookup and due; label a topic with tags";
 const unknownNameLimit = 8;
 const unknownNameLength = 64;
 
+export function researchLookupIdsSchema(input: unknown) {
+  if (
+    typeof input !== "object" ||
+    input === null ||
+    !("action" in input) ||
+    input.action !== "lookup" ||
+    Object.hasOwn(input, "id") ||
+    !("ids" in input)
+  ) {
+    return undefined;
+  }
+  return "full" in input &&
+    input.full === true &&
+    Array.isArray(input.ids) &&
+    input.ids.length === 1
+    ? fullLookupByIds
+    : exactLookupBatch;
+}
+
 // The provider schema is flat and cannot show per-action requirements, so a rejection names the repair.
 // The validator stops after a few errors per call and a flat call with many wrong fields uses them all
 // before it reports the summary, so missing and unknown fields come from the action's own property list
@@ -1011,11 +1040,12 @@ export function describeInvalidRequest(
             ? checkBatch
             : action === "lookup" && input && Object.hasOwn(input, "id")
               ? exactLookup
-              : action === "lookup" && input && Object.hasOwn(input, "ids")
-                ? exactLookupBatch
-                : action === "lookup" && input && Object.hasOwn(input, "after")
+              : (researchLookupIdsSchema(input) ??
+                (action === "lookup" && input && Object.hasOwn(input, "after")
                   ? lookupBrowsePage
-                  : actionSchemas.find((candidate) => candidate.properties.action.const === action);
+                  : actionSchemas.find(
+                      (candidate) => candidate.properties.action.const === action,
+                    )));
   if (!input || !schema) {
     const names = new Set(actionSchemas.map((candidate) => candidate.properties.action.const));
     return `Invalid research_topics arguments: action must be one of ${[...names].join(", ")}.`;
@@ -1154,6 +1184,9 @@ export function describeInvalidRequest(
   if (batchCheck) {
     parts.push(`Send ${checkShape}. Put check fields directly in each item, not inside changes.`);
   }
+  if (schema === exactLookupBatch && "full" in input && input.full === true) {
+    parts.push("For full:true, send one ID. For several summaries, omit full.");
+  }
   return parts.join(" ");
 }
 
@@ -1186,7 +1219,7 @@ export function parseRequest(input: unknown, member = false): Request {
       return value;
     }
     if ("ids" in value) {
-      return value;
+      return value.full ? { action: "lookup", id: value.ids[0], full: true } : value;
     }
     if ("after" in value) {
       return { action: "list", status: value.status, limit: value.limit, after: value.after };

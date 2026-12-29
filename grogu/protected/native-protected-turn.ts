@@ -101,7 +101,10 @@ import {
 } from "./member-worker-native-session.js";
 import { sdkFailureClasses, sdkFailureCodes } from "./native-diagnostic-codes.js";
 import { nativeClaimRefusalMarks } from "./native-warm-marks.js";
-import { messagesReadPhaseObserver } from "./personal-mcp-foreground-admission.js";
+import {
+  connectorReadFailureStage,
+  messagesReadPhaseObserver,
+} from "./personal-mcp-foreground-admission.js";
 import { sparkyStreamProviderError } from "./reply-repeat-evidence.js";
 import {
   compactResearchReadReply,
@@ -1661,6 +1664,12 @@ export async function runNativeProtectedTurn(options: {
       const code = postRefusal?.code ?? researchRefusal?.code ?? diagnostic.code;
       const sourceFrame = frames[0]?.replace(/:\d+$/u, "");
       toolEvidence?.start(evidenceId, event.name);
+      if (isMessagesReadTool(toolName)) {
+        const stage = connectorReadFailureStage(error);
+        if (stage !== "unclassified") {
+          toolEvidence?.noteConnectorReadStage(evidenceId, stage);
+        }
+      }
       noteFailure(
         failureReason,
         errorClass,

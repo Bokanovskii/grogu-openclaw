@@ -325,6 +325,35 @@ test("native host dispatch records wait from the first start without marking gue
   assert.equal(guest.facts.dispatch_wait_ms, undefined);
 });
 
+test("connector tool events keep exact reader reasons without recording error text", () => {
+  const timing = createProtectedTurnTiming(performance.now());
+  timing.toolCalls.retainForTrace();
+  for (const [tool, stage, code] of [
+    ["search_messages", "reader-not-ready", "unexpected_error"],
+    ["gmail_read_thread", "read-failed", "gmail-read-http-403"],
+    ["gmail_read_thread", undefined, "gmail-invalid-request"],
+  ] as const) {
+    const id = `${tool}:${code}`;
+    timing.toolCalls.start(id, tool);
+    if (stage) {
+      timing.toolCalls.noteConnectorReadStage(id, stage);
+    }
+    timing.toolCalls.noteHostFailure(id, { operation: tool, errorClass: "Error", code });
+    timing.toolCalls.finish(id, {
+      status: "failed",
+      toolFailure: { stage: "host", errorClass: "Error", reason: "error_result" },
+    });
+  }
+  assert.deepEqual(
+    timing.qualificationSpans("send").toolEvents.map((row) => {
+      const event = telemetryEvent.parse(row);
+      assert.equal(event.type, "tool.call");
+      return event.facts.cause_code;
+    }),
+    ["reader-not-ready", "gmail-read-http-403", "gmail-invalid-request"],
+  );
+});
+
 test("a live trace receives each call as it ends and the turn end sends only unwritten calls", () => {
   const timing = createProtectedTurnTiming(performance.now());
   const live: { id: string; status: string }[] = [];

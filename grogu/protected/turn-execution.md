@@ -178,6 +178,9 @@ they expire. When a status check finds a missing workspace, the broker records
 `worker.warm_retired` with reason `workspace_missing`. It refills a draft slot
 after the old workspace settles. It does not refill a saved chat slot on a
 status check. A timeout or temporary refusal leaves the worker in place.
+The host expires a ready lease 10 seconds before the guest's 600-second idle
+limit. `nativeHotMissNoLeaseWorkspaceLost` means the host found the workspace
+missing. It does not mean another chat or a newer lease replaced it.
 
 When a turn takes a warm spare, `nativeWarmPreparationMs` measures its full
 background preparation; the worker launch and SDK open notes describe that

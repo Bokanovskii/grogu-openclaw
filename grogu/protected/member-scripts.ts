@@ -188,6 +188,7 @@ type HotMissReason =
   | "expired"
   | "revoked"
   | "replaced"
+  | "workspace-lost"
   | "not-requested";
 type HotMismatch = "other-chat" | "journal-generation" | "binding" | "github" | "trace" | "model";
 type HotKeyParts = {
@@ -199,10 +200,11 @@ type HotKeyParts = {
 type WarmSetupNote = Parameters<ProtectedTurnTimer["note"]>;
 // Queued replacements expire; recorded lease outcomes do not, so every cold Send has a reason.
 const HOT_MISS_MS = 30_000;
-// Bound host custody to the guest's native idle lifecycle, not a separate warm window.
-const HOT_LEASE_MS = 600_000;
-const DRAFT_RENEW_MS = 480_000;
 const HOT_STATUS_MS = 5_000;
+// Keep two probe intervals between host expiry and the relay's native idle limit.
+const NATIVE_WORKSPACE_IDLE_MS = 600_000;
+const HOT_LEASE_MS = NATIVE_WORKSPACE_IDLE_MS - 2 * HOT_STATUS_MS;
+const DRAFT_RENEW_MS = NATIVE_WORKSPACE_IDLE_MS - 120_000;
 const DRAFT_RETRY_BACKOFF_MS = 60_000;
 const HOT_MISS_LIMIT = 64;
 type HotLease = {
@@ -2133,7 +2135,7 @@ export function createProtectedScriptBroker(options: {
               if (!(error instanceof MemberWorkerFailure)) {
                 options.onCleanupError(error);
               }
-              expire(true, true);
+              expire("renewal-failed");
             })
             .finally(() => {
               renewing = undefined;
@@ -2186,25 +2188,37 @@ export function createProtectedScriptBroker(options: {
         noteMiss("revoked");
         lease.retire(reason);
       };
-      const expire = (workspaceMissing = false, replaceAfterRenewal = false) => {
+      const expire = (cause?: "workspace-lost" | "renewal-failed") => {
         if (hotLeases.get(target) !== lease) {
           return;
         }
-        noteMiss(workspaceMissing ? "replaced" : "expired");
+        noteMiss(cause === "renewal-failed" ? "not-ready" : (cause ?? "expired"));
         if (
-          (replaceAfterRenewal ||
-            (workspaceMissing ? !chatId && lease.accountCurrent() : draftActive)) &&
+          (cause === "renewal-failed" ||
+            (cause === "workspace-lost" ? !chatId && lease.accountCurrent() : draftActive)) &&
           !deferredHot.has(target)
         ) {
           deferredHot.set(target, {
             key,
-            start: workspaceMissing
-              ? () => refill(lease.prime === "startup" ? true : lease.prime, true, "workspace-lost")
-              : () => lease.refill("lease-expiry"),
+            start:
+              cause === undefined
+                ? () => lease.refill("lease-expiry")
+                : () =>
+                    refill(
+                      lease.prime === "startup" ? true : lease.prime,
+                      true,
+                      cause === "workspace-lost" ? "workspace-lost" : "lease-expiry",
+                    ),
             expires: performance.now() + HOT_MISS_MS,
           });
         }
-        lease.retire(workspaceMissing ? "workspace_missing" : "expired");
+        lease.retire(
+          cause === "workspace-lost"
+            ? "workspace_missing"
+            : cause === "renewal-failed"
+              ? "renewal_failed"
+              : "expired",
+        );
         drainDeferredHot();
       };
       const armExpiry = () => {
@@ -2257,7 +2271,7 @@ export function createProtectedScriptBroker(options: {
                 return;
               }
               if (settled) {
-                expire(true);
+                expire("workspace-lost");
               } else {
                 monitor(probe);
               }
@@ -2267,8 +2281,7 @@ export function createProtectedScriptBroker(options: {
         statusTimer.unref();
       };
       hotLeases.set(target, lease);
-      // Later lifecycle steps overwrite this; a lease that ends without one was replaced.
-      noteMiss("replaced");
+      noteMiss(existing ? "replaced" : "not-ready");
       const started = lease.startedAt;
       const setupNotes: WarmSetupNote[] = [];
       const openingMarks = new Set<string>();

@@ -45,7 +45,8 @@ class FixedReleaseSlots(unittest.TestCase):
         response = self.stack.enter_context(patch.object(release.urllib.request, "urlopen"))
         running = response.return_value.__enter__.return_value
         running.status = 200
-        running.read.return_value = b'{"status":"ready"}'
+        self.entry_status = "ready"
+        running.read.side_effect = lambda _: json.dumps({"status": self.entry_status}).encode()
         self.native = self.stack.enter_context(patch.object(release.subprocess, "run"))
 
     @property
@@ -161,9 +162,48 @@ class FixedReleaseSlots(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Retained exact slots"):
             release.apply(self.root)
         self.live = newer
+        self.entry_status = "maintenance"
+
+        def refuse_stale_recovery(command, **_kwargs):
+            self.assertEqual(command[5], "recover-paired")
+            return SimpleNamespace(returncode=1)
+
+        self.native.side_effect = refuse_stale_recovery
+        with self.assertRaisesRegex(ValueError, "Retained exact slots"):
+            release.apply(self.root, resume=True)
+        self.entry_status = "ready"
         release.apply(self.root, resume=True)
-        self.native.assert_called_once()
+        self.assertEqual(self.native.call_count, 2)
         self.assertEqual(self.live, newer)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_refused_preparation_releases_its_slot_after_the_predecessor_reopens(self):
+        previous = self.live
+        sha = self.seal(previous, "b" * 40)
+        release.prepare(self.root, self.packet, sha)
+        marker = self.service / "releases/candidate.tar"
+
+        def partial_preparation(command, **_kwargs):
+            marker.touch()
+            (self.root / "staged" / release.NATIVE_PREPARATION).write_text(
+                " ".join(command[6:9]) + "\n" + command[9] + "\n")
+            return SimpleNamespace(returncode=-9)
+
+        self.native.side_effect = partial_preparation
+        with self.assertRaisesRegex(ValueError, "Retained exact slots"):
+            release.apply(self.root)
+        self.entry_status = "maintenance"
+
+        def refused_preparation(command, **_kwargs):
+            self.assertEqual(command[5], "recover-paired")
+            marker.unlink()
+            self.entry_status = "ready"
+            return SimpleNamespace(returncode=1)
+
+        self.native.side_effect = refused_preparation
+        with self.assertRaisesRegex(ValueError, "ingress removed"):
+            release.apply(self.root, resume=True)
+        self.assertEqual(self.live, previous)
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_resume_uses_the_durable_preparation_after_the_native_lock_disappears(self):

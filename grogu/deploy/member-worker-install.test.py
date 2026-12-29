@@ -842,6 +842,16 @@ class WorkerCustodyTest(unittest.TestCase):
                     self.assertFalse((hold / worker.PAIRED_PREPARATION).exists())
                     self.assertEqual(admitted(previous)["pins"], previous)
                     return
+                if interruption == "resume-paired":
+                    newer = "c" * 40
+                    manifest.write_text(json.dumps({"sourceCommit": newer}))
+                    state["maintenance"] = True
+                    with self.assertRaisesRegex(worker.Refused, "predecessor changed"):
+                        worker.paired_release(*args, recover=True)
+                    self.assertFalse(lock.exists())
+                    self.assertTrue(state["maintenance"] and state["runtime"])
+                    self.assertEqual(json.loads(manifest.read_text())["sourceCommit"], newer)
+                    return
             retry_native = lock.exists() or (hold / worker.PAIRED_PREPARATION).exists()
             worker.paired_release(*args, recover=retry_native)
             self.assertFalse(lock.exists())
@@ -1117,7 +1127,9 @@ class WorkerCustodyTest(unittest.TestCase):
         disk = self.file("disk.img")
         previous_boot = b"8841CD5C-64F0-471B-834A-35877C5C7D20"
         boot = b"8C9498B2-67B2-4BE4-A18E-85896E2C9DFD"
-        receipt = self.release_receipt(disk, previous_boot)
+        parts = self.release_receipt(disk, previous_boot).split(b":")
+        parts[1] = str(disk.stat().st_dev + 1).encode("ascii")
+        receipt = b":".join(parts)
         with patch.object(worker, "directory", return_value=contextlib.nullcontext(self.fd)), \
                 patch.object(worker, "current_host_boot", return_value=boot), \
                 patch.object(worker, "disk_xattr", side_effect=lambda _fd, name:
@@ -1130,6 +1142,11 @@ class WorkerCustodyTest(unittest.TestCase):
                     self.fail("An ordinary switch accepted a prior boot's receipt.")
             with worker.stopped_release_disk(allow_prior_boot=True):
                 check.assert_called_once()
+            receipt = b":".join([boot, *parts[1:]])
+            with self.assertRaisesRegex(worker.Refused, "No clean guest shutdown receipt"):
+                with worker.stopped_release_disk(allow_prior_boot=True):
+                    self.fail("Recovery ignored a changed device number on the current boot.")
+            receipt = b":".join(parts)
             disk.write_bytes(b"changed disk")
             with self.assertRaisesRegex(worker.Refused, "No clean guest shutdown receipt"):
                 with worker.stopped_release_disk(allow_prior_boot=True):

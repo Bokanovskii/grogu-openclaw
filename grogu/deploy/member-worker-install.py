@@ -767,13 +767,18 @@ def disk_volume_uuid(fd):
 def confirm_clean_shutdown(fd, boot, *, allow_prior_boot=False):
     info = os.fstat(fd)
     sec, ns = divmod(info.st_mtime_ns, 10**9)
-    fingerprint = f":{info.st_dev}:{info.st_ino}:{info.st_size}:{sec}:{ns}".encode("ascii")
+    device = str(info.st_dev).encode("ascii")
     receipt = disk_xattr(fd, CLEAN_STOP_XATTR)
     if allow_prior_boot and receipt is not None:
-        recorded_boot, _, _ = receipt.partition(b":")
+        recorded_boot, _, tail = receipt.partition(b":")
         require(re.fullmatch(rb"[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}", recorded_boot),
                 "The retained clean guest shutdown receipt has an invalid boot identifier.")
-        boot = recorded_boot
+        if recorded_boot != boot:
+            recorded_device, _, _ = tail.partition(b":")
+            if re.fullmatch(rb"-?[0-9]+", recorded_device):
+                # Darwin can renumber the device at boot; the mounted inode must still match.
+                boot, device = recorded_boot, recorded_device
+    fingerprint = b":" + device + f":{info.st_ino}:{info.st_size}:{sec}:{ns}".encode("ascii")
     require(disk_xattr(fd, OWNER_XATTR) is None
             and receipt == boot + fingerprint,
             "No clean guest shutdown receipt for this disk and host boot. Retain maintenance. "
@@ -1806,6 +1811,7 @@ def stop_for_release(*, on_timeout=None, allow_prior_boot=False):
 def paired_release_lock(owner, recover, durable=False):
     with directory("/private/var") as var, release_run_directory(var) as run:
         deadline = time.monotonic() + 60
+        created = False
         while True:
             if recover:
                 try:
@@ -1827,7 +1833,7 @@ def paired_release_lock(owner, recover, durable=False):
                 write_new(fd, RELEASE_OWNER, owner)
                 try:
                     rename_entries(run, temporary, run, RELEASE_LOCK, RENAME_EXCL)
-                    published = True
+                    published = created = True
                     break
                 except FileExistsError:
                     require(time.monotonic() < deadline,
@@ -1846,7 +1852,7 @@ def paired_release_lock(owner, recover, durable=False):
                     and RELEASE_OWNER in os.listdir(fd)
                     and read_small(fd, RELEASE_OWNER, 0o600) == owner,
                     "The native deployment lock belongs to a different release.")
-            hold = [recover]
+            hold = [recover and not created]
             try:
                 yield hold
             finally:
@@ -1936,6 +1942,22 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *, re
                             (generation["sourceCommit"], generation["transportSha256"],
                              generation["predecessor"]) == (*pair, expected_predecessor),
                             "The prepared host generation does not belong to this paired release.")
+                service = PROTECTED_HOME + "/service"
+                installed = paired_host_record(service + "/grogu-release.json")
+                installed_host = installed["sourceCommit"] if installed is not None else None
+                prepare = generation is None and (not recover or installed_host != host)
+                if prepare:
+                    require(installed_host == expected_predecessor,
+                            "The reviewed host predecessor changed before native admission.")
+                    require(not entries.intersection({PAIRED_STAGE, MEDIA_STAGE, MEDIA_START}),
+                            "Another worker release needs recovery.")
+                else:
+                    require(installed_host in (expected_predecessor, host) or (
+                        installed_host is None and PAIRED_STAGE in entries
+                        and not os.path.lexists(service)),
+                        "The reviewed host generation changed before native admission.")
+                if recover:
+                    retain[0] = True
                 temporary = ()
                 if os.path.isdir(releases):
                     temporary = tuple(name for name in os.listdir(releases) if re.fullmatch(
@@ -1944,13 +1966,7 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *, re
                     # A stop between link and unlink can leave a second name for the record.
                     checked(["/usr/bin/sudo", "-n", "-u", PROTECTED_ACCOUNT, "/bin/rm", "-f",
                              *(releases + "/" + name for name in temporary)], timeout=30)
-                installed = paired_host_record(PROTECTED_HOME + "/service/grogu-release.json")
-                installed_host = installed["sourceCommit"] if installed is not None else None
-                if generation is None and (not recover or installed_host != host):
-                    require(installed_host == expected_predecessor,
-                            "The reviewed host predecessor changed before native admission.")
-                    require(not entries.intersection({PAIRED_STAGE, MEDIA_STAGE, MEDIA_START}),
-                            "Another worker release needs recovery.")
+                if prepare:
                     admission(previous, disk_headroom=MEDIA_METADATA_HEADROOM)
                     protected_release_phase("entry-pin-check", "paired-release-v1")
                     names = ("candidate", "candidate.tar", "preflight-home")
@@ -1983,8 +1999,7 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *, re
                     require(protected_entry_in_maintenance(),
                             "The pending paired release requires entry maintenance.")
                     # The predecessor may have moved before the candidate took its name.
-                    if installed_host is not None or os.path.lexists(
-                            PROTECTED_HOME + "/config/runtime-control.sock"):
+                    if installed_host is not None:
                         protected_release_phase("drain")
                     checked([PROTECTED_CONTROL, "stop", "runtime"], timeout=180)
                     runtime_loaded = False

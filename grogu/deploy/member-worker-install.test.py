@@ -1,12 +1,14 @@
 """Synthetic custody tests. No root, accounts, sudo, service, or VM operations."""
 
 import contextlib
+import fcntl
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 from types import SimpleNamespace
 import plistlib
@@ -255,6 +257,7 @@ class WorkerCustodyTest(unittest.TestCase):
     def test_disk_recovery_preserves_original_inode_and_bytes(self):
         for interrupted, prior, rebooted in ((False, None, False), (True, None, False),
                                              (False, "settled", False), (False, "unsettled", False),
+                                             (False, "copy-interrupted", False),
                                              (False, "rebooted", True)):
             with self.subTest(interrupted=interrupted, prior=prior, rebooted=rebooted):
                 self.check_disk_recovery(interrupted, prior, rebooted)
@@ -279,10 +282,10 @@ class WorkerCustodyTest(unittest.TestCase):
         start = base / worker.MEDIA_START
         older = quarantine / "disk.img"
         older_bytes = b"previously recovered guest disk".ljust(size, b"\0")
-        if prior and not rebooted:
+        if prior in ("settled", "unsettled"):
             quarantine.mkdir(mode=0o700)
             older.write_bytes(older_bytes)
-            older.chmod(0o400 if prior == "settled" else 0o600)
+            older.chmod(0o400 if prior == "settled" else 0o644)
             older_inode = older.stat().st_ino
 
         @contextlib.contextmanager
@@ -341,7 +344,8 @@ class WorkerCustodyTest(unittest.TestCase):
                 with patch.object(worker, "available_disk_bytes",
                                   return_value=worker.DISK_FREE_FLOOR + len(pristine)):
                     with self.assertRaisesRegex(worker.Refused, "Not enough free host space"):
-                        worker.recover_disk(f"{original.st_dev}:{original.st_ino}", pins)
+                        worker.recover_disk(f"{original.st_dev}:{original.st_ino}",
+                                            {"root.img": hashlib.sha256(pristine).hexdigest()})
                 self.assertFalse((base / worker.RECOVERY_ROOT).exists())
                 self.assertFalse(quarantine.exists())
                 self.assertFalse(start.exists())
@@ -388,9 +392,26 @@ class WorkerCustodyTest(unittest.TestCase):
                 self.assertEqual(disk.stat().st_ino, original.st_ino)
                 self.assertEqual(disk.read_bytes(), damaged)
                 return
+            if prior == "copy-interrupted":
+                with fixture_directory(str(base)) as base_fd, fixture_directory(str(source)) as source_fd:
+                    worker.retain_recovery_root(base_fd, source_fd, pins["root.img"])
+                real_write = os.write
+
+                def interrupt_copy(fd, chunk):
+                    real_write(fd, chunk[:4])
+                    raise OSError("copy interrupted")
+
+                with patch.object(worker.os, "write", side_effect=interrupt_copy):
+                    with self.assertRaisesRegex(OSError, "copy interrupted"):
+                        worker.recover_disk(f"{original.st_dev}:{original.st_ino}", pins)
+                self.assertTrue(inhibited)
+                self.assertEqual(older.stat().st_size, 4)
+                self.assertEqual(disk.stat().st_ino, original.st_ino)
+                self.assertFalse(start.exists())
             worker.recover_disk(f"{original.st_dev}:{original.st_ino}", pins)
 
         self.assertTrue(inhibited)
+        self.assertFalse((base / worker.DISK_RECOVERY).exists())
         self.assertEqual(start.read_bytes(), b"start\n")
         retained = quarantine / "disk.img"
         self.assertEqual(retained.stat().st_ino, original.st_ino)
@@ -404,14 +425,57 @@ class WorkerCustodyTest(unittest.TestCase):
         self.assertEqual(recovery_root.read_bytes(), pristine)
         self.assertEqual(recovery_root.stat().st_mode & 0o777, 0o400)
         if prior == "settled":
-            archives = list(base.glob(".quarantined-disk-*"))
-            self.assertEqual(len(archives), 1)
-            self.assertRegex(archives[0].name, r"^\.quarantined-disk-\d{8}T\d{6}Z-\d+$")
-            self.assertEqual(archives[0].stat().st_mode & 0o777, 0o700)
-            archived = archives[0] / "disk.img"
-            self.assertEqual(archived.stat().st_ino, older_inode)
-            self.assertEqual(archived.stat().st_mode & 0o777, 0o400)
-            self.assertEqual(archived.read_bytes(), older_bytes)
+            self.assertEqual(list(base.glob(".quarantined-disk*")), [quarantine])
+            receipt = plistlib.loads((base / worker.DISK_QUARANTINE_RECEIPT).read_bytes())
+            self.assertEqual(receipt["inode"], older_inode)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Native quarantine custody")
+    def test_expired_quarantine_waits_for_cold_pair_and_disk_lease_then_finishes_removal(self):
+        state = self.path / "state"
+        state.mkdir(mode=0o700)
+        live = state / "disk.img"
+        live.write_bytes(b"new")
+        live.chmod(0o600)
+        quarantine = self.path / worker.DISK_QUARANTINE
+        quarantine.mkdir(mode=0o700)
+        disk = quarantine / "disk.img"
+        disk.write_bytes(b"old")
+        subprocess.run(["/usr/bin/xattr", "-wx", "com.grogu.member-worker.root-check-failed",
+                        "01", disk], check=True)
+        fault = "v1:cd5dc521-4d4b-4b61-9169-87153c461fbc:1797552787:journal-abort"
+        subprocess.run(["/usr/bin/xattr", "-w", "com.grogu.member-worker.last-storage-journal-abort",
+                        fault, disk], check=True)
+        disk.chmod(0o400)
+        marker = self.path / worker.COLD_PAIR
+        clock = disk.stat().st_ctime_ns
+
+        with patch.object(worker, "BASE", str(self.path)), \
+                patch.object(worker, "DISK_BYTES", disk.stat().st_size), \
+                patch.object(worker.time, "time_ns", return_value=clock) as now:
+            worker.retire_disk_quarantine(self.fd, live.stat())
+            self.assertTrue(disk.exists())
+            now.return_value += worker.DISK_QUARANTINE_GRACE_NS
+            marker.touch()
+            worker.retire_disk_quarantine(self.fd, live.stat(), early=True)
+            self.assertTrue(disk.exists())
+            marker.unlink()
+            with disk.open("rb") as held:
+                fcntl.flock(held, fcntl.LOCK_SH)
+                with self.assertRaises(BlockingIOError):
+                    worker.retire_disk_quarantine(self.fd, live.stat())
+                self.assertTrue(disk.exists())
+            now.return_value = clock
+            with patch.object(worker.os, "rmdir", side_effect=OSError("interrupted cleanup")):
+                with self.assertRaisesRegex(OSError, "interrupted cleanup"):
+                    worker.retire_disk_quarantine(self.fd, live.stat(), early=True)
+            self.assertTrue(quarantine.is_dir())
+            self.assertFalse(disk.exists())
+            worker.retire_disk_quarantine(self.fd, live.stat())
+        self.assertFalse(quarantine.exists())
+        self.assertEqual(live.read_bytes(), b"new")
+        receipt = plistlib.loads((self.path / worker.DISK_QUARANTINE_RECEIPT).read_bytes())
+        self.assertEqual(receipt["root-check-failed"], b"\x01")
+        self.assertEqual(receipt["last-storage-journal-abort"], fault.encode("ascii"))
 
     def test_guest_media_requires_a_reviewed_transition_before_the_host_lock(self):
         with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
@@ -620,7 +684,7 @@ class WorkerCustodyTest(unittest.TestCase):
                 "host-rename", "host-promoted",
                 "activate-paired", "swap", "worker-receipt", "start-marker", "media-commit",
                 "resume-check", "enable", "worker-start", "runtime-enable", "runtime-start",
-                "entry-ready", "resume-paired")
+                "entry-ready", "resume-paired", "checked-never-ready")
         guest_steps = {"worker-shutdown-request", "worker-stop", "stage-record", "copy", "swap",
                        "worker-receipt", "start-marker", "media-commit", "enable", "worker-start"}
         for host_only in (False, True):
@@ -628,6 +692,8 @@ class WorkerCustodyTest(unittest.TestCase):
                 if host_only and interruption in guest_steps:
                     continue
                 for reboot in (False, True):
+                    if interruption == "checked-never-ready" and (not host_only or not reboot):
+                        continue
                     with self.subTest(interruption=interruption, reboot=reboot, host_only=host_only), \
                             tempfile.TemporaryDirectory(dir=self.path) as temporary:
                         self.exercise_paired_interruption(
@@ -637,6 +703,16 @@ class WorkerCustodyTest(unittest.TestCase):
     def test_host_only_activation_refusal_restores_the_installed_predecessor(self):
         self.exercise_paired_interruption(
             self.path, "activation-refused", subprocess.CalledProcessError, False, host_only=True)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Native release lock contract")
+    def test_host_only_resume_check_refusal_allows_forward_and_native_resume(self):
+        self.exercise_paired_interruption(
+            self.path, "check-refused", subprocess.CalledProcessError, False, host_only=True)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Native release lock contract")
+    def test_host_only_readiness_refusal_allows_forward_without_reboot(self):
+        self.exercise_paired_interruption(
+            self.path, "readiness-refused", subprocess.CalledProcessError, False, host_only=True)
 
     def exercise_paired_interruption(self, root, interruption, interrupted, reboot, *, host_only=False):
         hold, db, helpers, daemons, run = [root / name for name in
@@ -694,7 +770,7 @@ class WorkerCustodyTest(unittest.TestCase):
         manifest.write_text(json.dumps({"sourceCommit": predecessor}))
         generation = releases / "generation.json"
         temporary_generation = releases / f"generation.json.{uuid.uuid4()}"
-        old_service = releases / "previous"
+        old_service = releases / "displaced"
         state = {"runtime": True, "runtime_disabled": False, "worker": True,
                  "disabled": False, "maintenance": False, "disk_owned": True}
         prepared = promoted = settled = False
@@ -769,6 +845,8 @@ class WorkerCustodyTest(unittest.TestCase):
             elif phase == "resume-check":
                 self.assertTrue(promoted and not state["runtime"])
                 self.assertEqual(values, pair)
+                if interruption == "check-refused":
+                    raise subprocess.CalledProcessError(1, phase)
                 record = json.loads(generation.read_text())
                 record["phase"] = "checked"
                 generation.write_text(json.dumps(record))
@@ -780,6 +858,9 @@ class WorkerCustodyTest(unittest.TestCase):
             elif phase == "resume-paired":
                 self.assertTrue(promoted and state["runtime"] and state["worker"])
                 self.assertEqual(values, pair)
+                if interruption == "readiness-refused":
+                    raise subprocess.CalledProcessError(1, phase)
+                checkpoint("checked-never-ready")
                 state["maintenance"] = False
                 generation.unlink(missing_ok=True)
                 checkpoint("entry-ready")
@@ -898,9 +979,44 @@ class WorkerCustodyTest(unittest.TestCase):
                 self.assertFalse(generation.exists() or (hold / worker.PAIRED_PREPARATION).exists()
                                  or (run / worker.RELEASE_LOCK).exists())
                 return
-            with self.assertRaisesRegex(interrupted, interruption):
+            expected_failure = {"check-refused": "resume-check",
+                                "readiness-refused": "resume-paired"}.get(interruption, interruption)
+            with self.assertRaisesRegex(interrupted, expected_failure):
                 worker.paired_release(*args, host_only=host_only)
             lock = run / worker.RELEASE_LOCK
+            if interruption in ("check-refused", "readiness-refused", "checked-never-ready"):
+                record = json.loads(generation.read_text())
+                self.assertEqual(record["phase"], "prepared" if interruption == "check-refused" else "checked")
+                if reboot:
+                    self.assertTrue(lock.is_dir())
+                    (lock / worker.RELEASE_OWNER).unlink()
+                    lock.rmdir()
+                    state["runtime"] = not state["runtime_disabled"]
+                self.assertFalse(lock.exists())
+                if interruption != "check-refused":
+                    # Disable first so KeepAlive cannot load another runtime during promotion.
+                    state["runtime_disabled"] = True
+                    worker.transition_protected_runtime("stop")
+                self.assertTrue(state["maintenance"] and state["worker"])
+                self.assertFalse(state["runtime"] or lock.exists())
+                successor = ["c" * 40, "e" * 64]
+                # The prepared-release suite exercises the real forward promotion.
+                manifest.write_text(json.dumps({"sourceCommit": successor[0]}))
+                generation.write_text(json.dumps({
+                    "sourceCommit": successor[0], "transportSha256": successor[1],
+                    "predecessor": pair[0], "phase": "prepared",
+                }))
+                wrapper = runpy.run_path(str(SOURCE.with_name("protected-release.test.py")))
+                result, stderr, events, running = wrapper["PreparedReleaseCommandTest"]().run_release(
+                    "resume", arguments=successor, runtime_status=113, release_lock=lock,
+                    observe_lock=True)
+                self.assertEqual(result, 0, stderr)
+                self.assertEqual(events, ["control:status", "resume-check", "launchctl:enable",
+                                          "control:start", "resume"])
+                self.assertTrue(running and state["worker"])
+                self.assertFalse(lock.exists())
+                self.assertEqual(admitted()["pins"], previous)
+                return
             if interruption == "marker-write":
                 self.assertFalse((hold / worker.PAIRED_PREPARATION).exists())
             else:
@@ -1115,6 +1231,20 @@ class WorkerCustodyTest(unittest.TestCase):
             with old.open("rb") as admitted:
                 self.assertEqual(worker.disk_xattr(admitted.fileno(), worker.OWNER_XATTR), owner.encode())
             self.assertEqual(events, [identity[1]])
+            events.clear()
+            real_write = os.write
+
+            def interrupt_copy(fd, chunk):
+                real_write(fd, chunk[:4])
+                raise OSError("copy interrupted")
+
+            with patch.object(worker.os, "write", side_effect=interrupt_copy):
+                with self.assertRaisesRegex(OSError, "copy interrupted"):
+                    with worker.cold_release_disk(base_fd, pins, boot, identity, None, recover=True):
+                        self.fail("An incomplete copy allowed promotion.")
+            self.assertEqual((base / worker.DISK_QUARANTINE / "disk.img").stat().st_size, 4)
+            self.assertEqual((base / worker.COLD_PAIR).read_bytes(), checkpoint)
+            self.assertEqual(old.stat().st_ino, identity[1])
             events.clear()
             with worker.cold_release_disk(base_fd, pins, boot, identity, None, recover=True):
                 retained = base / worker.DISK_QUARANTINE / "disk.img"
@@ -1652,6 +1782,10 @@ class WorkerCustodyTest(unittest.TestCase):
             elif args[0] == "/usr/bin/codesign":
                 if "--display" in args:
                     output = plistlib.dumps({"com.apple.security.virtualization": True})
+            elif args[0] == "/usr/sbin/lsof":
+                self.assertEqual(args, ["/usr/sbin/lsof", "-Fp", "--",
+                                        worker.BASE + "/" + worker.DISK_QUARANTINE + "/disk.img"])
+                return subprocess.CompletedProcess(args, 1, b"", b"")
             elif args[0] == "/bin/launchctl":
                 nonlocal service_loaded, service_disabled
                 if args[1] == "print":
@@ -1727,6 +1861,20 @@ class WorkerCustodyTest(unittest.TestCase):
             self.assertEqual((installed / "state/disk.img").stat().st_size, 1024 * 1024)
 
             extra_group = False
+            quarantine = installed / worker.DISK_QUARANTINE
+            quarantine.mkdir(mode=0o700)
+            quarantined = quarantine / "disk.img"
+            quarantined.touch(mode=0o600)
+            os.truncate(quarantined, worker.DISK_BYTES)
+            quarantined.chmod(0o400)
+            expired = quarantined.stat().st_ctime_ns + worker.DISK_QUARANTINE_GRACE_NS
+            with patch.object(worker, "disk_xattr", return_value=None), \
+                    patch.object(worker.time, "time_ns", return_value=expired), \
+                    patch.object(worker, "available_disk_bytes",
+                                 side_effect=lambda fd: 0 if quarantined.exists() else old_floor):
+                worker.lifecycle("start")
+            self.assertTrue(service_loaded)
+            self.assertFalse(quarantine.exists())
             service_loaded = True
             replacement = struct.pack("<II", 0xFEEDFACF, 0x0100000C) + b"repaired binary"
             (roots["inputs"] / "worker").write_bytes(replacement)

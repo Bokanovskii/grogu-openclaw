@@ -50,6 +50,14 @@ FSCK_SHA256 = "054a43f3bf750ea15863c0c844fbd97ab251f126ce9ee5b104f6249c731e4211"
 PAIRED_STAGE = ".paired-host"
 COLD_PAIR = ".cold-paired-host"
 DISK_QUARANTINE = ".quarantined-disk"
+DISK_RECOVERY = ".disk-recovery"
+DISK_QUARANTINE_GRACE_NS = 7 * 24 * 3600 * 10**9
+DISK_QUARANTINE_RECEIPT = "retired-quarantine.plist"
+DISK_FAULT_RECEIPTS = (
+    "last-panic", "root-check-failed", "last-storage-image-open-io", "last-storage-image-unlink-io",
+    "last-storage-block-io", "last-storage-buffer-io", "last-storage-ext4-error",
+    "last-storage-journal-abort",
+)
 RECOVERY_ROOT = "recovery-root.img"
 RENAME_SWAP = 0x00000002
 RENAME_EXCL = 0x00000004
@@ -673,13 +681,13 @@ def require_disk_reservation_space(fd, *, extra=0):
             f"The worker volume needs {required:,} free bytes but has {available:,}.")
 
 
-def recovery_root_size(source, *, retained=False):
-    root = open_file(source, RECOVERY_ROOT if retained else "root.img",
-                     ROOT, 0o400 if retained else 0o600)
+def recovery_root_size(source, pin):
+    root = open_file(source, "root.img", ROOT, 0o600)
     try:
         size = os.fstat(root).st_size
         require(0 < size <= min(LIMITS["root.img"], DISK_BYTES),
                 "Root image is empty or exceeds its fixed limit.")
+        require(digest(root, LIMITS["root.img"]) == pin, "Root image failed its source pin.")
         return size
     finally:
         os.close(root)
@@ -720,9 +728,8 @@ def reserve_disk(state, source, pin, *, retained=False):
 
 def verify_disk(fd, headroom=0):
     info = inspect(fd, IDENTITY, 0o600)
-    available = available_disk_bytes(fd)
     require(info.st_size in (LEGACY_DISK_BYTES, DISK_BYTES)
-            and available >= DISK_FREE_FLOOR + headroom,
+            and (headroom is None or available_disk_bytes(fd) >= DISK_FREE_FLOOR + headroom),
             "The worker disk has an unexpected size or lacks host space for the operating floor.")
 
 
@@ -1055,7 +1062,7 @@ def cold_release_disk(base, pins, old_boot, old_identity, replacement, *, recove
         fd = open_file(state, "disk.img", IDENTITY, 0o600)
         held.callback(os.close, fd)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        verify_disk(fd, MEDIA_METADATA_HEADROOM)
+        verify_disk(fd, None)
         if replacement is not None:
             identity = replacement
             with directory(BASE + "/" + DISK_QUARANTINE) as quarantine:
@@ -1082,10 +1089,11 @@ def cold_release_disk(base, pins, old_boot, old_identity, replacement, *, recove
                     "The old disk changed during the filesystem check.")
             with directory(INPUT) as source:
                 inspect(source, ROOT, 0o700, True)
-                require_disk_reservation_space(state, extra=recovery_root_size(source))
+                size = recovery_root_size(source, pins["root.img"])
+                retire_disk_quarantine(base, before, replacing=True)
+                require_disk_reservation_space(state, extra=size)
                 clear_rebooted_owner(fd, old_boot)
                 cleared = verify_cold_disk(state, fd, old_identity)
-                archive_disk_quarantine(base, cleared)
                 os.mkdir(DISK_QUARANTINE, 0o700, dir_fd=base)
                 os.fsync(base)
                 quarantine = held.enter_context(directory(BASE + "/" + DISK_QUARANTINE))
@@ -1112,6 +1120,7 @@ def cold_release_disk(base, pins, old_boot, old_identity, replacement, *, recove
         else:
             require(disk_identity(verify_cold_disk(state, fd, identity)) == disk_identity(before),
                     "The disk changed during the filesystem check.")
+            verify_disk(fd, MEDIA_METADATA_HEADROOM)
             clear_rebooted_owner(fd, old_boot)
         yield
 
@@ -1384,7 +1393,7 @@ def payload_hashes(payload):
     return result
 
 
-def admission(pins=None, *, disk_headroom=0):
+def admission(pins=None, *, disk_headroom=0, expire_quarantine=False, quarantine_floor=0):
     if pins is None:
         pins = production_pins()
     with directory(BASE) as base:
@@ -1397,16 +1406,10 @@ def admission(pins=None, *, disk_headroom=0):
         require(receipt["protectedPeer"] == peer
                 and plistlib.loads(read_small(base, "protected-peer.plist", 0o440)) == peer,
                 "Protected peer identity differs from installed custody.")
-        with directory(BASE + "/payload") as payload, directory(BASE + "/state") as state:
-            inspect(state, ROOT, 0o750, True)
+        with directory(BASE + "/payload") as payload:
             require(payload_hashes(payload) == payload_pins(pins),
                     "Installed payload failed its source pin.")
             verify_native_worker(payload, 0o550)
-            fd = open_file(state, "disk.img", IDENTITY, 0o600)
-            try:
-                verify_disk(fd, disk_headroom)
-            finally:
-                os.close(fd)
         socket_directory()
         with directory("/Library/LaunchDaemons") as daemons, \
                 directory("/Library/PrivilegedHelperTools") as helpers:
@@ -1416,6 +1419,18 @@ def admission(pins=None, *, disk_headroom=0):
                                     (LABEL + "-control", "helperSHA256", 0o755)):
                 require(hashlib.sha256(read_small(helpers, name, mode)).hexdigest() == receipt[key],
                         "Installed helper differs from its custody receipt.")
+        with directory(BASE + "/state") as state:
+            inspect(state, ROOT, 0o750, True)
+            fd = open_file(state, "disk.img", IDENTITY, 0o600)
+            try:
+                # The expired image may be the reason the volume is below the admission floor.
+                if expire_quarantine:
+                    expire_disk_quarantine(
+                        base, os.fstat(fd),
+                        early=quarantine_floor > 0 and available_disk_bytes(fd) < quarantine_floor)
+                verify_disk(fd, disk_headroom)
+            finally:
+                os.close(fd)
     return receipt
 
 
@@ -1432,7 +1447,11 @@ def swap_media_payload(base):
     rename_entries(base, "payload", base, MEDIA_STAGE, RENAME_SWAP)
 
 
-def archive_disk_quarantine(base, live_disk):
+def retire_disk_quarantine(base, live_disk, *, replacing=False, early=False):
+    # Age-based retirement cannot take the disk that an unfinished pair witnesses.
+    # Replacement callers have already admitted the exact stopped disk and checkpoint.
+    if not replacing and {COLD_PAIR, DISK_RECOVERY, MEDIA_STAGE, PAIRED_STAGE} & set(os.listdir(base)):
+        return
     try:
         quarantine = os.open(DISK_QUARANTINE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
                              dir_fd=base)
@@ -1440,30 +1459,71 @@ def archive_disk_quarantine(base, live_disk):
         return
     try:
         inspect(quarantine, ROOT, 0o700, True)
-        require(os.listdir(quarantine) == ["disk.img"],
+        entries = os.listdir(quarantine)
+        require(entries in ([], ["disk.img"]),
                 "Incomplete disk quarantine needs administrator inspection.")
-        retained = open_file(quarantine, "disk.img", ROOT, 0o400)
-        try:
-            previous = os.fstat(retained)
-            require(previous.st_dev == live_disk.st_dev and previous.st_ino != live_disk.st_ino
-                    and previous.st_size in (LEGACY_DISK_BYTES, DISK_BYTES)
-                    and disk_xattr(retained, OWNER_XATTR) is None,
-                    "Unsettled disk quarantine needs administrator inspection.")
-            timestamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-            archived = f"{DISK_QUARANTINE}-{timestamp}-{previous.st_ino}"
-            rename_entries(base, DISK_QUARANTINE, base, archived, RENAME_EXCL)
-            os.fsync(base)
-        finally:
-            os.close(retained)
+        original = os.fstat(quarantine)
+        if entries:
+            observed = os.stat("disk.img", dir_fd=quarantine, follow_symlinks=False)
+            partial = (replacing and observed.st_uid in (ROOT, IDENTITY)
+                       and stat.S_IMODE(observed.st_mode) == 0o600)
+            retained = open_file(quarantine, "disk.img",
+                                 observed.st_uid if partial else ROOT, 0o600 if partial else 0o400)
+            try:
+                previous = os.fstat(retained)
+                if not (replacing or early) and time.time_ns() - previous.st_ctime_ns < DISK_QUARANTINE_GRACE_NS:
+                    return
+                fcntl.flock(retained, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                require(previous.st_dev == live_disk.st_dev == original.st_dev
+                        and previous.st_ino != live_disk.st_ino
+                        and (partial or previous.st_size in (LEGACY_DISK_BYTES, DISK_BYTES))
+                        and live_disk.st_size in (LEGACY_DISK_BYTES, DISK_BYTES)
+                        and disk_xattr(retained, OWNER_XATTR) is None,
+                        "Unsettled disk quarantine needs administrator inspection.")
+                probe = command(["/usr/sbin/lsof", "-Fp", "--",
+                                 BASE + "/" + DISK_QUARANTINE + "/disk.img"])
+                holders = {line[1:] for line in probe.stdout.splitlines() if line.startswith(b"p")}
+                require(probe.returncode in (0, 1) and not probe.stderr
+                        and not holders - {str(os.getpid()).encode("ascii")},
+                        "A process holds the quarantined disk or its custody is unknown.")
+                if not partial:
+                    receipt = {"device": previous.st_dev, "inode": previous.st_ino,
+                               "logicalSize": previous.st_size, "diskChangedAtNs": previous.st_ctime_ns}
+                    for key in DISK_FAULT_RECEIPTS:
+                        value = disk_xattr(retained, b"com.grogu.member-worker." + key.encode("ascii"))
+                        if value is not None:
+                            receipt[key] = value
+                    write_replacement(base, DISK_QUARANTINE_RECEIPT, plistlib.dumps(receipt), 0o600)
+                require(disk_identity(previous) == disk_identity(os.stat(
+                    "disk.img", dir_fd=quarantine, follow_symlinks=False))
+                    and os.path.samestat(original, os.stat(
+                        DISK_QUARANTINE, dir_fd=base, follow_symlinks=False)),
+                    "Quarantine custody changed during retirement.")
+                os.unlink("disk.img", dir_fd=quarantine)
+                os.fsync(quarantine)
+                print(f"Retired quarantined worker disk inode {previous.st_ino}.")
+            finally:
+                os.close(retained)
+        require(os.path.samestat(original, os.stat(
+            DISK_QUARANTINE, dir_fd=base, follow_symlinks=False)),
+                "Quarantine directory changed during retirement.")
+        os.rmdir(DISK_QUARANTINE, dir_fd=base)
+        os.fsync(base)
     finally:
         os.close(quarantine)
-    print(f"Previous quarantined disk retained in {archived}.")
+
+
+def expire_disk_quarantine(base, live_disk, *, early=False):
+    try:
+        retire_disk_quarantine(base, live_disk, early=early)
+    except (Refused, OSError, subprocess.SubprocessError) as error:
+        print(f"Quarantined disk retained: {error}", file=sys.stderr)
 
 
 def recover_disk(expected, pins):
     require(not loaded(), "Recovery requires an unloaded worker.")
     inhibited = worker_disabled()
-    admission(pins)
+    admission(pins, disk_headroom=None)
     with directory(BASE) as base, directory(BASE + "/state") as state:
         require(not {COLD_PAIR, MEDIA_STAGE, PAIRED_STAGE, MEDIA_START} & set(os.listdir(base)),
                 "Existing disk or release recovery needs administrator inspection.")
@@ -1475,31 +1535,42 @@ def recover_disk(expected, pins):
             require(f"{before.st_dev}:{before.st_ino}" == expected
                     and before.st_size in (LEGACY_DISK_BYTES, DISK_BYTES),
                     "The named disk is not the stopped, settled worker disk.")
+            witness = expected.encode("ascii") + b"\n"
+            continuing = DISK_RECOVERY in os.listdir(base)
+            if continuing:
+                require(read_small(base, DISK_RECOVERY, 0o600) == witness,
+                        "A different stopped disk owns recovery.")
             if inhibited:
-                require(owner is not None
+                require((continuing and owner is None) or (owner is not None
                         and re.fullmatch(rb"v2:[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}", owner)
-                        and owner != b"v2:" + current_host_boot(),
-                        "Inhibited recovery requires the worker disk's previous host boot owner.")
+                        and owner != b"v2:" + current_host_boot()),
+                        "Inhibited recovery requires its own record or the previous host boot's disk owner.")
             else:
                 require(owner is None, "The named disk still has a VM owner.")
-            try:
-                root = open_file(base, RECOVERY_ROOT, ROOT, 0o400)
-            except FileNotFoundError:
-                with directory(INPUT) as source:
-                    inspect(source, ROOT, 0o700, True)
-                    require_disk_reservation_space(state, extra=2 * recovery_root_size(source))
-                    retain_recovery_root(base, source, pins["root.img"])
-            else:
+            with contextlib.ExitStack() as held:
+                source = None
                 try:
-                    require(digest(root, LIMITS["root.img"]) == pins["root.img"],
-                            "Retained recovery root failed its installed pin.")
-                    require_disk_reservation_space(state, extra=os.fstat(root).st_size)
-                finally:
-                    os.close(root)
+                    root = open_file(base, RECOVERY_ROOT, ROOT, 0o400)
+                except FileNotFoundError:
+                    source = held.enter_context(directory(INPUT))
+                    inspect(source, ROOT, 0o700, True)
+                    root = open_file(source, "root.img", ROOT, 0o600)
+                held.callback(os.close, root)
+                require(digest(root, LIMITS["root.img"]) == pins["root.img"],
+                        "Retained recovery root failed its installed pin." if source is None
+                        else "Payload does not match its source pin.")
+                require(not loaded() and worker_disabled() == inhibited
+                        and disk_xattr(fd, OWNER_XATTR) == owner,
+                        "Worker startup state changed during recovery.")
+                retire_disk_quarantine(base, before, replacing=True)
+                require_disk_reservation_space(state, extra=os.fstat(root).st_size * (1 if source is None else 2))
+                if source is not None:
+                    retain_recovery_root(base, source, pins["root.img"])
             require(not loaded() and worker_disabled() == inhibited
                     and disk_xattr(fd, OWNER_XATTR) == owner,
                     "Worker startup state changed during recovery.")
-            archive_disk_quarantine(base, before)
+            if not continuing:
+                write_new(base, DISK_RECOVERY, witness, 0o600)
             if not inhibited:
                 set_worker_disabled(True)
             require(not loaded(), "Worker was loaded during recovery. Retain the launchd inhibit.")
@@ -1520,6 +1591,7 @@ def recover_disk(expected, pins):
             os.close(fd)
         admission(pins)
         write_new(base, MEDIA_START, b"start\n")
+        discard(base, DISK_RECOVERY)
         os.fsync(base)
     print("Old disk quarantined. Fresh disk admitted; start and qualify separately.")
 
@@ -1763,7 +1835,7 @@ def start_worker():
 
 def lifecycle(action):
     if action in ("start", "verify"):
-        admission()
+        admission(expire_quarantine=action == "start")
         if action == "verify":
             print("Worker custody verified. This is not member readiness.")
             return
@@ -1777,6 +1849,7 @@ def lifecycle(action):
                     if worker_disabled():
                         set_worker_disabled(False)
                     start_worker()
+                discard(base, DISK_RECOVERY)
                 discard(base, MEDIA_START)
                 os.fsync(base)
     elif action == "stop":
@@ -1968,7 +2041,8 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *,
             with paired_release_lock(release_id, recover, durable) as retain, locked(), directory(BASE) as base:
                 preflight_paired_stage(hold, archive, archive_sha, installer_sha, pins, changed)
                 entries = set(os.listdir(base))
-                require(COLD_PAIR not in entries, "A cold release already owns the worker.")
+                require(not entries.intersection({COLD_PAIR, DISK_RECOVERY}),
+                        "A cold release or stopped-disk recovery already owns the worker.")
                 if host_only:
                     require(not entries.intersection({PAIRED_STAGE, MEDIA_STAGE, MEDIA_START}),
                             "A guest release needs recovery before host-only publication.")
@@ -2003,7 +2077,7 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *,
                     checked(["/usr/bin/sudo", "-n", "-u", PROTECTED_ACCOUNT, "/bin/rm", "-f",
                              *(releases + "/" + name for name in temporary)], timeout=30)
                 if prepare:
-                    admission(previous, disk_headroom=MEDIA_IMPORT_HEADROOM)
+                    admission(previous, disk_headroom=MEDIA_IMPORT_HEADROOM, expire_quarantine=True)
                     protected_release_phase("entry-pin-check", "paired-release-v1")
                     names = ("candidate", "candidate.tar", "preflight-home")
                     if not durable:
@@ -2070,7 +2144,18 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *,
                                 retain[0] = False
                             raise
                     if not runtime_loaded and (needs_check or generation is not None):
-                        protected_release_phase("resume-check", *pair)
+                        try:
+                            protected_release_phase("resume-check", *pair)
+                        except subprocess.CalledProcessError as error:
+                            current = paired_host_record(service + "/grogu-release.json")
+                            if (error.returncode == 1 and current is not None
+                                    and current["sourceCommit"] == host
+                                    and service_disabled(PROTECTED_RUNTIME)
+                                    and not protected_runtime_loaded()
+                                    and protected_entry_in_maintenance()):
+                                # Forward recovery needs to take custody of this stopped release.
+                                retain[0] = False
+                            raise
                     resume_checked = True
                 elif runtime_loaded and entries.intersection({PAIRED_STAGE, MEDIA_START}):
                     require(protected_entry_in_maintenance(),
@@ -2119,7 +2204,17 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *,
                     if service_disabled(PROTECTED_RUNTIME):
                         set_service_disabled(PROTECTED_RUNTIME, False)
                     transition_protected_runtime("start")
-                protected_release_phase("resume-paired", *pair, timeout=1250)
+                try:
+                    protected_release_phase("resume-paired", *pair, timeout=1250)
+                except subprocess.CalledProcessError as error:
+                    if host_only and error.returncode == 1:
+                        retained = paired_host_record(releases + "/generation.json")
+                        if (retained is not None and retained.get("phase") == "checked"
+                                and retained.get("sourceCommit") == host
+                                and retained.get("transportSha256") == archive_sha
+                                and protected_entry_in_maintenance()):
+                            retain[0] = False
+                    raise
                 retain[0] = False
 
 
@@ -2136,7 +2231,9 @@ def main(arguments):
         return
     recovering_disk = (len(arguments) == 2 and arguments[0] == "recover-disk"
                        and re.fullmatch(r"[0-9]+:[1-9][0-9]*", arguments[1]))
-    require(recovering_disk or len(arguments) == 1 and arguments[0] in (
+    reclaiming = (len(arguments) == 2 and arguments[0] == "expire-quarantine"
+                  and re.fullmatch(r"[0-9]{1,11}", arguments[1]) and int(arguments[1]) <= DISK_BYTES)
+    require(recovering_disk or reclaiming or len(arguments) == 1 and arguments[0] in (
         "bootstrap", "verify", "start", "stop", "stop-for-release", "status", "replace-worker",
         "activate-paired-release", "prepare-cold-paired-release", "activate-cold-paired-release",
         "resume-paired-release-media", "replace-guest-media", "rollback-guest-media",
@@ -2145,9 +2242,10 @@ def main(arguments):
             "bootstrap|verify|start|stop|stop-for-release|status|replace-worker|"
             "activate-paired-release|prepare-cold-paired-release|activate-cold-paired-release|"
             "resume-paired-release-media|replace-guest-media|rollback-guest-media|"
-            "retain-recovery-root|preflight-member-files|prepare-member-files|recover-disk DEVICE:INODE")
+            "retain-recovery-root|preflight-member-files|prepare-member-files|"
+            "recover-disk DEVICE:INODE|expire-quarantine FREE_BYTES")
     # Refuse absent production before any lock, account, directory, disk, or launchd mutation.
-    if recovering_disk or arguments[0] in (
+    if recovering_disk or reclaiming or arguments[0] in (
             "bootstrap", "verify", "start", "replace-worker", "retain-recovery-root",
             "preflight-member-files", "prepare-member-files"):
         production_pins()
@@ -2178,8 +2276,12 @@ def main(arguments):
                 require(MEDIA_STAGE not in entries and PAIRED_STAGE not in entries and COLD_PAIR not in entries
                         and (arguments[0] != "replace-worker" or MEDIA_START not in entries),
                         "Previous media replacement needs recovery.")
+                require(DISK_RECOVERY not in entries or arguments[0] == "start" and MEDIA_START in entries,
+                        "Resume the stopped-disk recovery before starting or changing the worker.")
         if recovering_disk:
             recover_disk(arguments[1], production_pins())
+        elif reclaiming:
+            admission(disk_headroom=None, expire_quarantine=True, quarantine_floor=int(arguments[1]))
         elif arguments[0] == "retain-recovery-root":
             pins = production_pins()
             admission(pins)

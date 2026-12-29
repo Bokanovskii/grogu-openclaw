@@ -72,5 +72,4 @@ Find the operating guide or API contract for the task at hand.
 
 These pages are not the current release path.
 
-- [Legacy artifact restore](legacy-artifact-restore.md): Restore parked artifacts for a rollback.
 - [Legacy web_fetch cleanup](legacy-fetch-cleanup.md): Remove legacy fetch files without changing chat data.

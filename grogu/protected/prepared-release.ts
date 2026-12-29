@@ -8,6 +8,7 @@ import {
   link,
   lstat,
   mkdir,
+  open,
   readFile,
   readdir,
   rename,
@@ -25,12 +26,6 @@ import {
   stampReleaseTiming,
   timeReleasePhase,
 } from "./release-timing.js";
-import {
-  parseRollbackPreparation,
-  parseRollbackPreparationReceipt,
-  releaseEntryCapabilitiesVariable,
-  rollbackPreparation,
-} from "./rollback-preparation.js";
 
 const execute = promisify(execFile);
 const sourcePattern = /^[a-f0-9]{40}$/u;
@@ -60,16 +55,56 @@ function guestPinsMatch(candidate: unknown, installed: unknown): boolean {
 }
 const readOptions = { encoding: "utf8" } as const;
 const generationOperation = "backend-generation-v1";
+const runtimeLaunchdLabel = "ai.grogu.protected.runtime";
 // Entries a promoted backend generation may leave in releases/ before it settles.
 const promotedEntries = new Set([
-  "previous",
+  "displaced",
+  "forward-displaced",
   "candidate.tar",
-  "rollback-preparation.json",
   "generation.json",
 ]);
 
 function missing(error: unknown) {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+function launchctl(args: string[]) {
+  return execute("/bin/launchctl", args, {
+    timeout: 5_000,
+    env: { PATH: "/usr/bin:/bin", LC_ALL: "C" },
+  });
+}
+
+async function requireForwardRuntimeStopped(run: (args: string[]) => Promise<{ stdout: string }>) {
+  const { stdout } = await run(["print-disabled", "system"]);
+  const disabled = stdout.trim();
+  const rows = [
+    ...disabled.matchAll(/^[ \t]*"ai\.grogu\.protected\.runtime"[ \t]*=>[ \t]*(.*)$/gmu),
+  ];
+  if (
+    !disabled.startsWith("disabled services = {") ||
+    !disabled.endsWith("}") ||
+    rows.length !== 1 ||
+    rows[0]?.[1] !== "disabled"
+  ) {
+    throw new Error("Disable the protected runtime in launchd before forward recovery.");
+  }
+  try {
+    await run(["print", `system/${runtimeLaunchdLabel}`]);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      error.code === 113 &&
+      "stderr" in error &&
+      typeof error.stderr === "string" &&
+      error.stderr.includes(`Could not find service "${runtimeLaunchdLabel}" in domain for system`)
+    ) {
+      return;
+    }
+    throw error;
+  }
+  throw new Error("Stop the protected runtime in launchd before forward recovery.");
 }
 
 function pause() {
@@ -217,11 +252,19 @@ export async function publishProtectedClient(candidate: string, client: string) 
   }
 }
 
-export function createProtectedPreparedRelease(home: string) {
+export function createProtectedPreparedRelease(
+  home: string,
+  runLaunchctl: (args: string[]) => Promise<{ stdout: string }> = launchctl,
+) {
   const service = path.join(home, "service");
   const releases = path.join(home, "releases");
   const candidate = path.join(releases, "candidate");
-  const previous = path.join(releases, "previous");
+  const displaced = path.join(releases, "displaced");
+  const forwardDisplaced = path.join(releases, "forward-displaced");
+  const legacyReleaseFiles = [
+    path.join(releases, "previous"),
+    path.join(releases, "rollback-preparation.json"),
+  ] as const;
   const node = path.join(home, "runtime/node/bin/node");
   const environment: NodeJS.ProcessEnv = {
     HOME: home,
@@ -229,11 +272,17 @@ export function createProtectedPreparedRelease(home: string) {
     OPENCLAW_STATE_DIR: path.join(home, "state"),
     OPENCLAW_CONFIG_PATH: path.join(home, "config/openclaw.json"),
     OPENCLAW_PROTECTED_STORAGE_KEY_FILE: path.join(home, "secrets/storage-key"),
-    // A candidate that declares rollbackPreparation refuses activation by an entry without this.
-    [releaseEntryCapabilitiesVariable]: rollbackPreparation,
+  };
+  const syncReleaseDirectory = async (target = releases) => {
+    const directory = await open(target, constants.O_RDONLY | constants.O_DIRECTORY);
+    try {
+      await directory.sync();
+    } finally {
+      await directory.close();
+    }
   };
   const check = async (
-    phase: "activate-installed" | "activate-candidate" | "forward" | "recover" | "resume",
+    phase: "activate-installed" | "activate-candidate" | "forward" | "resume",
     directory: string,
   ) => {
     stampReleaseTiming(phase, "start");
@@ -277,63 +326,10 @@ export function createProtectedPreparedRelease(home: string) {
   };
   const metadata = async (directory: string) =>
     parsePackageMetadata(JSON.parse(await readFile(path.join(directory, "package.json"), "utf8")));
-  // The installed code returns member state to the layout the predecessor reads. The command is
-  // fixed here; the manifest only selects this one supported version.
-  const prepareRollback = async (candidateCommit: string, predecessor: string) => {
-    const receiptFile = path.join(releases, "rollback-preparation.json");
-    await rm(receiptFile, { force: true });
-    let stdout: string;
-    try {
-      ({ stdout } = await execute(
-        node,
-        [
-          "--import",
-          path.join(service, "scripts/tsx.mjs"),
-          path.join(service, "grogu/protected/maintain.ts"),
-          "rollback-prepare",
-          "--predecessor",
-          predecessor,
-        ],
-        { cwd: service, env: environment, timeout: 30 * 60_000, maxBuffer: 1024 * 1024 },
-      ));
-    } catch (error) {
-      if (error instanceof Error && "stderr" in error && typeof error.stderr === "string") {
-        process.stderr.write(error.stderr);
-      }
-      throw new Error(
-        "Rollback preparation did not finish. The current release stays installed. Keep maintenance active.",
-        { cause: error },
-      );
-    }
-    let output: unknown;
-    try {
-      output = JSON.parse(stdout.trimEnd().split("\n").at(-1) ?? "");
-    } catch {
-      output = undefined;
-    }
-    const record = {
-      schemaVersion: 1,
-      preparation: rollbackPreparation,
-      candidate: candidateCommit,
-      predecessor,
-      completedAt: new Date().toISOString(),
-      receipt: parseRollbackPreparationReceipt(output, predecessor),
-    };
-    const staged = `${receiptFile}.${randomUUID()}`;
-    await writeFile(staged, `${JSON.stringify(record)}\n`, { mode: 0o600, flag: "wx" });
-    try {
-      await rename(staged, receiptFile);
-    } catch (error) {
-      await rm(staged, { force: true });
-      throw error;
-    }
-    if (!isDeepStrictEqual(JSON.parse(await readFile(receiptFile, "utf8")), record)) {
-      throw new Error("Rollback preparation receipt did not persist. Keep maintenance active.");
-    }
-    process.stdout.write(`${JSON.stringify(record)}\n`);
-  };
   const entrySocket = path.join(home, "config/entry-control.sock");
   const generationFile = path.join(releases, "generation.json");
+  const forwardArchive = path.join(releases, "failed-candidate.tar");
+  const forwardRecord = path.join(releases, "forward-generation.next");
   type Generation = { sourceCommit: string; transportSha256: string; predecessor: string | null };
   type GenerationPhase = "prepared" | "checked" | "retiring";
   const generationRecord = (generation: Generation, phase: GenerationPhase) => ({
@@ -378,7 +374,7 @@ export function createProtectedPreparedRelease(home: string) {
   };
   // Only the record that preparation wrote for this exact generation is accepted. Resume never
   // creates one, so staging from an unrecorded preparation stays outside its custody.
-  const readGeneration = async (sourceCommit: string, transportSha256: string) => {
+  const readGeneration = async () => {
     let value: unknown;
     try {
       await regular(generationFile);
@@ -397,9 +393,18 @@ export function createProtectedPreparedRelease(home: string) {
         ? value.predecessor
         : undefined;
     if (
-      predecessor === null ||
-      (typeof predecessor === "string" && sourcePattern.test(predecessor))
+      (predecessor === null ||
+        (typeof predecessor === "string" && sourcePattern.test(predecessor))) &&
+      typeof value === "object" &&
+      value !== null &&
+      "sourceCommit" in value &&
+      typeof value.sourceCommit === "string" &&
+      sourcePattern.test(value.sourceCommit) &&
+      "transportSha256" in value &&
+      typeof value.transportSha256 === "string" &&
+      digestPattern.test(value.transportSha256)
     ) {
+      const { sourceCommit, transportSha256 } = value;
       const generation = { sourceCommit, transportSha256, predecessor };
       for (const phase of ["prepared", "checked", "retiring"] as const) {
         if (isDeepStrictEqual(value, generationRecord(generation, phase))) {
@@ -411,12 +416,28 @@ export function createProtectedPreparedRelease(home: string) {
       "A different or invalid generation record requires its deployment owner. Keep maintenance active.",
     );
   };
+  const pinnedGeneration = async (sourceCommit: string, transportSha256: string) => {
+    const record = await readGeneration();
+    if (
+      record.generation.sourceCommit !== sourceCommit ||
+      record.generation.transportSha256 !== transportSha256
+    ) {
+      throw new Error(
+        "A different or invalid generation record requires its deployment owner. Keep maintenance active.",
+      );
+    }
+    return record;
+  };
   const persistGeneration = async (
     record: ReturnType<typeof generationRecord>,
     replace: boolean,
+    staged = `${generationFile}.${randomUUID()}`,
   ) => {
-    const staged = `${generationFile}.${randomUUID()}`;
-    await writeFile(staged, `${JSON.stringify(record)}\n`, { mode: 0o600, flag: "wx" });
+    await writeFile(staged, `${JSON.stringify(record)}\n`, {
+      mode: 0o600,
+      flag: "wx",
+      flush: true,
+    });
     try {
       if (replace) {
         await rename(staged, generationFile);
@@ -429,6 +450,7 @@ export function createProtectedPreparedRelease(home: string) {
       await rm(staged, { force: true });
       throw error;
     }
+    await syncReleaseDirectory();
     if (!isDeepStrictEqual(JSON.parse(await readFile(generationFile, "utf8")), record)) {
       throw new Error("The generation record did not persist. Keep maintenance active.");
     }
@@ -436,8 +458,8 @@ export function createProtectedPreparedRelease(home: string) {
   // Revalidates the prepared record against the promoted layout. archived is true while the exact
   // transport archive remains to be retired.
   const verifyGeneration = async (sourceCommit: string, transportSha256: string) => {
-    const { generation, phase } = await readGeneration(sourceCommit, transportSha256);
-    for (const directory of [releases, service, previous]) {
+    const { generation, phase } = await pinnedGeneration(sourceCommit, transportSha256);
+    for (const directory of [releases, service]) {
       if (!(await lstat(directory)).isDirectory()) {
         throw new Error("The release layout is not a settled promotion. Keep maintenance active.");
       }
@@ -453,9 +475,17 @@ export function createProtectedPreparedRelease(home: string) {
         "The installed release is not the exact promoted generation. Keep maintenance active.",
       );
     }
-    if (((await installedManifest(previous))?.sourceCommit ?? null) !== generation.predecessor) {
+    const retiredLayout = await releaseLayout(displaced);
+    const forwardLayout = await releaseLayout(forwardDisplaced);
+    if (
+      (retiredLayout && !retiredLayout.isDirectory()) ||
+      (forwardLayout && !forwardLayout.isDirectory()) ||
+      (phase !== "retiring" &&
+        (!retiredLayout ||
+          ((await installedManifest(displaced))?.sourceCommit ?? null) !== generation.predecessor))
+    ) {
       throw new Error(
-        "The retained previous release differs from the prepared generation. Keep maintenance active.",
+        "The displaced release differs from the prepared generation. Keep maintenance active.",
       );
     }
     const archive = path.join(releases, "candidate.tar");
@@ -494,26 +524,29 @@ export function createProtectedPreparedRelease(home: string) {
     }
     return { maintenance: result.maintenance, runtimeReady: result.runtime === "ready" };
   };
-  const retainedPrevious = () =>
-    lstat(previous).catch((error: unknown) => {
+  const releaseLayout = (directory: string) =>
+    lstat(directory).catch((error: unknown) => {
       if (!missing(error)) {
         throw error;
       }
       return undefined;
     });
-  const removePrevious = () =>
-    timeReleasePhase("remove-previous", () => rm(previous, { recursive: true, force: true }));
-  // Only settled code releases rotate. Member state never moves or gets copied.
+  const removeDisplaced = () =>
+    timeReleasePhase("remove-displaced", async () => {
+      await rm(displaced, { recursive: true, force: true });
+      await rm(forwardDisplaced, { recursive: true, force: true });
+    });
+  // The predecessor is needed only until the promoted generation is ready.
   const promote = async () => {
-    if (await retainedPrevious()) {
-      await removePrevious();
+    if (await releaseLayout(displaced)) {
+      throw new Error("Unsettled displaced code blocks backend promotion.");
     }
     await timeReleasePhase("promote-renames", async () => {
-      await rename(service, previous);
+      await rename(service, displaced);
       try {
         await rename(candidate, service);
       } catch (error) {
-        await rename(previous, service);
+        await rename(displaced, service);
         throw error;
       }
     });
@@ -536,8 +569,7 @@ export function createProtectedPreparedRelease(home: string) {
     }
   };
   return {
-    // Replaces a promoted generation that never passed its check. The installed failed code never
-    // runs; the successor is prepared and checked first, and leaves a prepared record for resume.
+    // Checks the successor without running a check against the failed installation.
     async forward(
       failedSource: string,
       failedSha256: string,
@@ -556,36 +588,124 @@ export function createProtectedPreparedRelease(home: string) {
           "Forward recovery requires active maintenance and a stopped runtime. Inspect the release first.",
         );
       }
-      const { generation, phase } = await verifyGeneration(failedSource, failedSha256);
-      if (phase !== "prepared") {
-        throw new Error(
-          "Only a promoted generation that never passed its check can be replaced. Use resume.",
-        );
+      await requireForwardRuntimeStopped(runLaunchctl);
+      const { generation, phase } = await readGeneration();
+      if (phase === "retiring") {
+        throw new Error("A generation that reached retirement must finish with resume.");
       }
       const archive = path.join(releases, "candidate.tar");
-      // verifyGeneration refuses any other entry, so this name is free.
-      const setAside = path.join(releases, "failed-candidate.tar");
-      await rename(archive, setAside);
-      try {
-        await this.prepare("backend", sourceCommit, sha256, input, { replaceGeneration: true });
-        await check("forward", candidate);
-      } catch (error) {
-        // Leaves the exact failed layout, so the command can run again.
-        await rm(candidate, { recursive: true, force: true });
-        await rm(archive, { force: true });
-        await rename(setAside, archive);
-        await persistGeneration(generationRecord(generation, "prepared"), true);
-        throw error;
+      const preflightHome = path.join(releases, "preflight-home");
+      const entries = await readdir(releases);
+      const setAside = entries.includes(path.basename(forwardArchive));
+      const allowed = setAside
+        ? new Set([
+            ...promotedEntries,
+            "candidate",
+            path.basename(forwardArchive),
+            path.basename(forwardRecord),
+            path.basename(preflightHome),
+          ])
+        : promotedEntries;
+      if (entries.some((name) => !allowed.has(name))) {
+        throw new Error("Unrelated release staging prevents forward recovery.");
       }
-      await promote();
-      await rm(setAside);
+      const successor = { sourceCommit, transportSha256: sha256, predecessor: failedSource };
+      const recordedSuccessor = isDeepStrictEqual(generation, successor);
+      if (
+        !recordedSuccessor &&
+        (generation.sourceCommit !== failedSource || generation.transportSha256 !== failedSha256)
+      ) {
+        throw new Error("The retained generation does not match the forward recovery pins.");
+      }
+      if (setAside) {
+        await regular(forwardArchive);
+        if ((await digest(forwardArchive)) !== failedSha256) {
+          throw new Error("The retained failed archive does not match forward recovery.");
+        }
+      } else {
+        await verifyGeneration(generation.sourceCommit, generation.transportSha256);
+        if (recordedSuccessor) {
+          return;
+        }
+        await rename(archive, forwardArchive);
+        await syncReleaseDirectory();
+      }
+      const installed = (await installedManifest(service))?.sourceCommit;
+      if (installed === failedSource && !recordedSuccessor) {
+        // Restart preparation from the pinned input while the failed code is still installed.
+        await rm(candidate, { recursive: true, force: true });
+        await rm(preflightHome, { recursive: true, force: true });
+        await rm(archive, { force: true });
+        try {
+          await this.prepare("backend", sourceCommit, sha256, input, { forward: true });
+          await check("forward", candidate);
+        } catch (error) {
+          await rm(candidate, { recursive: true, force: true });
+          await rm(archive, { force: true });
+          // A prior interrupted swap can already have retired the older predecessor.
+          if (
+            (await releaseLayout(displaced)) &&
+            ((await installedManifest(displaced))?.sourceCommit ?? null) === generation.predecessor
+          ) {
+            await rename(forwardArchive, archive);
+            await syncReleaseDirectory();
+          }
+          throw error;
+        }
+        if (await releaseLayout(displaced)) {
+          const retained = await releaseLayout(forwardDisplaced);
+          if (!retained) {
+            await mkdir(forwardDisplaced, { mode: 0o700 });
+          } else if (!retained.isDirectory()) {
+            throw new Error("The forward retirement directory is not a directory.");
+          }
+          const replaced = path.join(forwardDisplaced, failedSource);
+          if (await releaseLayout(replaced)) {
+            throw new Error("The failed generation already holds displaced code.");
+          }
+          await rename(displaced, replaced);
+          await syncReleaseDirectory(forwardDisplaced);
+          await syncReleaseDirectory();
+        }
+        await promote();
+      } else if (!(await releaseLayout(service)) && !recordedSuccessor) {
+        if (
+          (await installedManifest(displaced))?.sourceCommit !== failedSource ||
+          (await installedManifest(candidate))?.sourceCommit !== sourceCommit
+        ) {
+          throw new Error("The interrupted forward swap does not match the retained releases.");
+        }
+        await regular(archive);
+        if ((await digest(archive)) !== sha256) {
+          throw new Error("The staged successor archive does not match forward recovery.");
+        }
+        await rename(candidate, service);
+      } else if (installed !== sourceCommit) {
+        throw new Error("The installed backend does not match the forward recovery pins.");
+      }
+      await regular(archive);
+      if (
+        (await digest(archive)) !== sha256 ||
+        (await installedManifest(displaced))?.sourceCommit !== failedSource ||
+        (await releaseLayout(candidate)) ||
+        (await releaseLayout(preflightHome))
+      ) {
+        throw new Error("The promoted successor does not match the forward recovery pins.");
+      }
+      await rm(forwardRecord, { force: true });
+      if (!recordedSuccessor) {
+        await syncReleaseDirectory(home);
+        await persistGeneration(generationRecord(successor, "prepared"), true, forwardRecord);
+      }
+      await rm(forwardArchive);
+      await syncReleaseDirectory();
     },
     async prepare(
       kind: "backend" | "frontend",
       sourceCommit: string,
       sha256: string,
       input: NodeJS.ReadableStream,
-      options?: { replaceGeneration?: true; installedGuestPins?: unknown },
+      options?: { forward?: true; installedGuestPins?: unknown },
     ) {
       const frontend = kind === "frontend" ? path.join(home, ".frontend-release") : null;
       const archive = path.join(frontend ?? releases, "candidate.tar");
@@ -594,12 +714,18 @@ export function createProtectedPreparedRelease(home: string) {
       const owners: [string, string][] = [
         [candidate, "An existing candidate requires its deployment owner. Do not overwrite it."],
       ];
-      // Forward recovery replaces the failed generation's record only once the successor is ready.
-      if (!options?.replaceGeneration) {
+      if (!options?.forward) {
         owners.push([
           generationFile,
           "An unsettled backend generation requires its deployment owner. Do not overwrite it.",
         ]);
+        if (!frontend) {
+          owners.push([displaced, "An unsettled displaced backend requires its deployment owner."]);
+          owners.push([
+            forwardDisplaced,
+            "An unsettled forward release requires its deployment owner.",
+          ]);
+        }
       }
       for (const [owned, message] of owners) {
         try {
@@ -611,7 +737,7 @@ export function createProtectedPreparedRelease(home: string) {
           }
         }
       }
-      // Promotion moves the installed release to previous/; the generation record binds it.
+      // The generation record binds the installed release before promotion displaces it.
       const predecessor =
         kind === "backend" ? ((await installedManifest(service))?.sourceCommit ?? null) : null;
       if (frontend) {
@@ -753,22 +879,30 @@ export function createProtectedPreparedRelease(home: string) {
             maxBuffer: 1024 * 1024,
           },
         );
-        if (options && "installedGuestPins" in options) {
-          const retained = await retainedPrevious();
-          if (retained) {
-            const state = await probe();
-            if (!retained.isDirectory() || state.maintenance || !state.runtimeReady) {
-              throw new Error("Cannot retire old code before a settled host-only release.");
-            }
-            // `service`, not the older tree, is the prepared generation's rollback target.
-            await removePrevious();
+        const [legacyPrevious, legacyReceipt] = legacyReleaseFiles;
+        const oldCode = await releaseLayout(legacyPrevious);
+        const oldReceipt = await releaseLayout(legacyReceipt);
+        if (oldCode || oldReceipt) {
+          const state = await probe();
+          if (
+            (oldCode && !oldCode.isDirectory()) ||
+            (oldReceipt && !oldReceipt.isFile()) ||
+            state.maintenance ||
+            !state.runtimeReady
+          ) {
+            throw new Error(
+              "Cannot retire legacy release files while the installed backend is unsettled.",
+            );
           }
+          await rm(legacyPrevious, { recursive: true, force: true });
+          await rm(legacyReceipt, { force: true });
         }
-        // The admitted generation. Only its exact layout and archive can later resume.
-        await persistGeneration(
-          generationRecord({ sourceCommit, transportSha256: sha256, predecessor }, "prepared"),
-          options?.replaceGeneration === true,
-        );
+        if (!options?.forward) {
+          await persistGeneration(
+            generationRecord({ sourceCommit, transportSha256: sha256, predecessor }, "prepared"),
+            false,
+          );
+        }
       } catch (error) {
         if (frontend) {
           await rm(frontend, { recursive: true, force: true });
@@ -797,10 +931,13 @@ export function createProtectedPreparedRelease(home: string) {
       );
       process.stdout.write(`${JSON.stringify(result)}\n`);
     },
-    async activate(previousMoved = false) {
-      const installedTiming = await check("activate-installed", previousMoved ? previous : service);
+    async activate(predecessorMoved = false) {
+      const installedTiming = await check(
+        "activate-installed",
+        predecessorMoved ? displaced : service,
+      );
       const candidateTiming = await check("activate-candidate", candidate);
-      if (previousMoved) {
+      if (predecessorMoved) {
         await timeReleasePhase("promote-renames", () => rename(candidate, service));
       } else {
         await promote();
@@ -831,7 +968,7 @@ export function createProtectedPreparedRelease(home: string) {
         await verifyGeneration(sourceCommit, transportSha256);
         return;
       }
-      const { generation, phase } = await readGeneration(sourceCommit, transportSha256);
+      const { generation, phase } = await pinnedGeneration(sourceCommit, transportSha256);
       const next = await installedManifest(candidate);
       const archive = path.join(releases, "candidate.tar");
       await regular(archive);
@@ -841,9 +978,10 @@ export function createProtectedPreparedRelease(home: string) {
         }
         throw error;
       });
-      const previousMoved = serviceLayout === undefined;
-      const predecessor = previousMoved
-        ? (await lstat(previous)).isDirectory() && (await installedManifest(previous))?.sourceCommit
+      const predecessorMoved = serviceLayout === undefined;
+      const predecessor = predecessorMoved
+        ? (await lstat(displaced)).isDirectory() &&
+          (await installedManifest(displaced))?.sourceCommit
         : serviceLayout.isDirectory() && (installed?.sourceCommit ?? null);
       if (
         phase !== "prepared" ||
@@ -855,56 +993,16 @@ export function createProtectedPreparedRelease(home: string) {
       ) {
         throw new Error("Paired promotion does not match the retained candidate and predecessor.");
       }
-      await this.activate(previousMoved);
-    },
-    async recover() {
-      const installed = await metadata(service);
-      const retained = await metadata(previous);
-      const candidateManifest: unknown = JSON.parse(
-        await readFile(path.join(service, "grogu-release.json"), "utf8"),
-      );
-      const previousManifest: unknown = JSON.parse(
-        await readFile(path.join(previous, "grogu-release.json"), "utf8"),
-      );
-      if (
-        typeof candidateManifest !== "object" ||
-        candidateManifest === null ||
-        !("rollbackCompatibleWith" in candidateManifest) ||
-        typeof previousManifest !== "object" ||
-        previousManifest === null ||
-        !("sourceCommit" in previousManifest) ||
-        typeof previousManifest.sourceCommit !== "string" ||
-        !sourcePattern.test(previousManifest.sourceCommit) ||
-        typeof candidateManifest.rollbackCompatibleWith !== "string" ||
-        candidateManifest.rollbackCompatibleWith !== previousManifest.sourceCommit ||
-        installed.stateSchemaVersion !== retained.stateSchemaVersion ||
-        installed.agentSchemaVersion !== retained.agentSchemaVersion ||
-        installed.updateAdmissionProtocol !== retained.updateAdmissionProtocol
-      ) {
-        throw new Error(
-          "Previous code is not compatible with current storage. Keep maintenance active.",
-        );
-      }
-      if (parseRollbackPreparation(candidateManifest)) {
-        if (
-          !("sourceCommit" in candidateManifest) ||
-          typeof candidateManifest.sourceCommit !== "string" ||
-          !sourcePattern.test(candidateManifest.sourceCommit)
-        ) {
-          throw new Error("Installed release manifest is invalid. Keep maintenance active.");
-        }
-        await prepareRollback(candidateManifest.sourceCommit, previousManifest.sourceCommit);
-      }
-      await check("recover", previous);
-      await rename(service, candidate);
-      try {
-        await rename(previous, service);
-      } catch (error) {
-        await rename(candidate, service);
-        throw error;
-      }
+      await this.activate(predecessorMoved);
     },
     async ready() {
+      if (
+        (await releaseLayout(displaced)) ||
+        (await releaseLayout(forwardDisplaced)) ||
+        (await releaseLayout(forwardArchive))
+      ) {
+        throw new Error("Resume the promoted backend before clearing maintenance.");
+      }
       await clearMaintenance();
       await rm(path.join(releases, "candidate.tar"), { force: true });
       await rm(candidate, { recursive: true, force: true });
@@ -929,7 +1027,7 @@ export function createProtectedPreparedRelease(home: string) {
       }
       process.stdout.write(`${JSON.stringify(generationRecord(generation, next))}\n`);
     },
-    // Started phase: waits for actual readiness, retires only the exact archive, then admits.
+    // Started phase: wait for readiness before retiring the exact release inputs.
     async resume(sourceCommit: string, transportSha256: string) {
       generationPins(sourceCommit, transportSha256);
       const { generation, phase } = await verifyGeneration(sourceCommit, transportSha256);
@@ -941,7 +1039,7 @@ export function createProtectedPreparedRelease(home: string) {
         const state = await probe().catch(() => undefined);
         if (state && !state.maintenance) {
           throw new Error(
-            "Maintenance is not active. Use resume-settle only for a retired generation; otherwise inspect the release.",
+            "Maintenance is not active. Use the native resume command or inspect the release.",
           );
         }
         if (state?.runtimeReady) {
@@ -958,9 +1056,11 @@ export function createProtectedPreparedRelease(home: string) {
       if (phase === "checked") {
         await persistGeneration(retiring, true);
       }
+      await removeDisplaced();
       if ((await verifyGeneration(sourceCommit, transportSha256)).archived) {
         await rm(path.join(releases, "candidate.tar"));
       }
+      await syncReleaseDirectory();
       await clearMaintenance();
       await rm(generationFile);
       process.stdout.write(`${JSON.stringify({ ...retiring, phase: "ready" })}\n`);
@@ -970,7 +1070,12 @@ export function createProtectedPreparedRelease(home: string) {
     async resumeSettle(sourceCommit: string, transportSha256: string) {
       generationPins(sourceCommit, transportSha256);
       const { generation, phase, archived } = await verifyGeneration(sourceCommit, transportSha256);
-      if (phase !== "retiring" || archived) {
+      if (
+        phase !== "retiring" ||
+        archived ||
+        (await releaseLayout(displaced)) ||
+        (await releaseLayout(forwardDisplaced))
+      ) {
         throw new Error(
           "Only a retired generation can settle while the runtime runs. Inspect the release.",
         );
@@ -986,6 +1091,12 @@ export function createProtectedPreparedRelease(home: string) {
         `${JSON.stringify({ ...generationRecord(generation, "retiring"), phase: "ready" })}\n`,
       );
     },
+    async resumeLoaded(sourceCommit: string, transportSha256: string) {
+      if ((await probe()).maintenance) {
+        return await this.resume(sourceCommit, transportSha256);
+      }
+      return await this.resumeSettle(sourceCommit, transportSha256);
+    },
     async resumePaired(sourceCommit: string, transportSha256: string) {
       generationPins(sourceCommit, transportSha256);
       const retained = await lstat(generationFile).catch((error: unknown) => {
@@ -995,11 +1106,7 @@ export function createProtectedPreparedRelease(home: string) {
         throw error;
       });
       if (retained) {
-        if ((await probe()).maintenance) {
-          await this.resume(sourceCommit, transportSha256);
-        } else {
-          await this.resumeSettle(sourceCommit, transportSha256);
-        }
+        await this.resumeLoaded(sourceCommit, transportSha256);
         return;
       }
       // The paired lock still binds the artifact after resume retires its generation record.

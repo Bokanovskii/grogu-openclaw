@@ -6,14 +6,13 @@ export type ReleaseTimingPhase =
   | "activate-installed-body"
   | "activate-candidate-body"
   | "drain"
-  | "remove-previous"
+  | "remove-displaced"
   | "promote-renames"
   | "artifact-recovery"
   | "storage-measurement"
   | "listener-ready"
   | "first-send"
   | "forward"
-  | "recover"
   | "resume"
   | "release-check-body";
 

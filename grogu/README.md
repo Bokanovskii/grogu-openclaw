@@ -185,9 +185,9 @@ and leased run media without an age wait. Leases are the custody record:
 the job removes a directory only when no process holds its lease. Legacy
 release media has a one-hour grace period.
 
-Quarantined worker disks have a seven-day grace period. The host job removes
-them only after release and recovery settle and no process holds the disk.
-It logs the quarantine name, inode, and size and saves any panic or root-check
+The worker installer owns the current disk quarantine. The host job removes
+only historical quarantine archives after their seven-day grace period. It
+logs the archive name, inode, and size and saves any panic or root-check
 receipt. See [worker disk recovery](protected/member-worker-installation.md#recover-a-stopped-worker-disk).
 
 The job sends a warning after two hours of readings below 30 GiB. A reading
@@ -311,12 +311,13 @@ builds after the release-media grace period. It requires a matching backend
 release manifest and keeps builds that are pinned, leased, or open. Unknown
 proof and worker recovery directories are not covered by this rule.
 
-The job keeps release media for every commit that the live and predecessor
-releases name: `/Users/groguProtected/service` and `releases/previous`.
+The job keeps release media for every commit that the live release names.
+It also protects a legacy `releases/previous` tree until release preparation
+removes it. An active release protects its own recovery inputs.
 A release names its host commit in `grogu-release.json`
 and its guest, relay and seal commits in the worker media pins it ships
 (`grogu/deploy/member-worker-media.py`). Host-only releases move the host commit
-but not the guest, so the job reads every full commit from both files.
+but not the guest, so the job reads every full commit from the manifest and pins.
 
 Before building a candidate, the release owner registers the full commits
 whose media the operation still needs, including its readiness witness:

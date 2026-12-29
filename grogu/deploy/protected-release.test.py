@@ -70,12 +70,16 @@ class PreparedReleaseCommandTest(unittest.TestCase):
             self.assertNotIn("SPARKY_API_KEY", environment)
 
     def run_release(self, kind="backend", failure="", unsettled=False, *, runtime_status=0,
-                    arguments=None, entry_unsettled=False, locked=False, observe_lock=False):
+                    arguments=None, entry_unsettled=False, locked=False, observe_lock=False,
+                    release_lock=None):
         source = Path(__file__).with_name("protected-release-bootstrap-macos.sh").read_text()
         release = source.split('cat > "$stage/release" <<\'SCRIPT\'\n', 1)[1].split("\nSCRIPT\n", 1)[0]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             home, helpers = root / "home", root / "helpers"
+            lock = release_lock if release_lock is not None else root / "release-lock"
+            pair = arguments if kind == "resume" and arguments and len(arguments) == 2 else (
+                "a" * 40, "b" * 64)
             (home / "runtime/node/bin").mkdir(parents=True)
             helpers.mkdir()
             log = root / "events"
@@ -86,7 +90,7 @@ class PreparedReleaseCommandTest(unittest.TestCase):
             plutil.write_text(
                 "#!/bin/sh\n"
                 'if [ "$#" -eq 4 ] && [ "$1 $2 $3" = "-extract sourceCommit raw" ]; then\n'
-                f'  [ -d "{root}/release-lock" ] || exit 99\n'
+                f'  [ -d "{lock}" ] || exit 99\n'
                 '  cat "$4"; exit $?\nfi\nexit 99\n'
             )
             plutil.chmod(0o700)
@@ -106,8 +110,8 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 '  touch "$ROOT/readiness-failed"; exit 1\nfi\n'
                 f'if [ "$action" = recover ] && [ "{failure}" = incompatible ]; then exit 1; fi\n'
                 'case "$action" in\n'
-                ' resume*) [ "$#" -eq 4 ] && [ "$3" = "' + ("a" * 40) +
-                '" ] && [ "$4" = "' + ("b" * 64) + '" ] || exit 99 ;;\nesac\n'
+                f' resume*) [ "$#" -eq 4 ] && [ "$3" = "{pair[0]}" ] '
+                f'&& [ "$4" = "{pair[1]}" ] || exit 99 ;;\nesac\n'
                 f'if [ "$action" = resume-check ] && [ "{failure}" = resume-check ]; then exit 1; fi\n'
             )
             node.chmod(0o700)
@@ -138,7 +142,7 @@ class PreparedReleaseCommandTest(unittest.TestCase):
             dry.write_text(
                 "import sys\nfrom pathlib import Path\n"
                 "assert len(sys.argv) == 1 and not sys.stdin.buffer.read()\n"
-                f"assert Path({str(root / 'release-lock')!r}).is_dir()\n"
+                f"assert Path({str(lock)!r}).is_dir()\n"
                 f"Path({str(log)!r}).write_text('dry\\n')\n"
             )
             reader_control = helpers / "ai.grogu.personal-reader-control"
@@ -146,7 +150,7 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 "import sys\nfrom pathlib import Path\n"
                 "assert sys.argv[1:] == ['--release-calendar-authorization-status']\n"
                 "assert not sys.stdin.buffer.read()\n"
-                f"assert Path({str(root / 'release-lock')!r}).is_dir()\n"
+                f"assert Path({str(lock)!r}).is_dir()\n"
                 f"Path({str(log)!r}).write_text('calendar-status\\n')\n"
                 f"if {failure!r} == 'calendar-unsettled':\n"
                 f"    Path({str(root / 'calendar-status')!r}).mkdir()\n"
@@ -160,7 +164,7 @@ class PreparedReleaseCommandTest(unittest.TestCase):
             script.write_text(
                 release.replace("HOME=/Users/groguProtected", f'HOME="{home}"')
                 .replace("HELPERS=/Library/PrivilegedHelperTools", f'HELPERS="{helpers}"')
-                .replace('lock="/var/run/$LABEL.release"', f'lock="{root}/release-lock"')
+                .replace('lock="/var/run/$LABEL.release"', f'lock="{lock}"')
                 .replace('probe=/private/var/db/ai.grogu.calendar-status', f'probe="{root}/calendar-status"')
                 .replace("/usr/bin/sudo", str(sudo))
                 .replace("/usr/bin/python3", sys.executable)
@@ -181,7 +185,7 @@ class PreparedReleaseCommandTest(unittest.TestCase):
             if entry_unsettled:
                 (helpers / ".ai.grogu.protected.entry-upgrade").mkdir()
             if locked:
-                (root / "release-lock").mkdir()
+                lock.mkdir()
             if arguments is None:
                 arguments = [] if kind in (
                     "ready", "recover", "seaglass-dry", "calendar-authorization-status",
@@ -195,7 +199,7 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 env={**os.environ},
             )
             events = log.read_text().splitlines() if log.exists() else []
-            if observe_lock and (root / "release-lock").exists():
+            if observe_lock and lock.exists():
                 events.append("lock:retained")
             return (
                 result.returncode,
@@ -268,11 +272,11 @@ class PreparedReleaseCommandTest(unittest.TestCase):
         self.assert_runtime_start_timing(stderr)
         self.assertFalse(running)
 
-    def test_unknown_compatibility_never_restarts_or_reports_ready(self):
-        status, stderr, events, running = self.run_release("recover", failure="incompatible")
-        self.assertEqual(status, 1)
-        self.assertEqual(events[-3:], ["control:status", "control:stop", "recover"])
-        self.assertFalse(running)
+    def test_retired_reverse_activation_never_stops_the_runtime(self):
+        status, stderr, events, running = self.run_release("recover")
+        self.assertEqual(status, 64)
+        self.assertEqual(events, [])
+        self.assertTrue(running)
 
     def test_entry_restart_can_verify_current_runtime_without_deploying(self):
         status, stderr, events, running = self.run_release("ready")
@@ -290,7 +294,7 @@ class PreparedReleaseCommandTest(unittest.TestCase):
     def test_resume_routes_stopped_and_running_releases_without_stopping_either(self):
         for runtime_status, expected in (
             (113, ["control:status", "resume-check", "launchctl:enable", "control:start", "resume"]),
-            (0, ["control:status", "resume-settle"]),
+            (0, ["control:status", "resume-loaded"]),
         ):
             with self.subTest(runtime_status=runtime_status):
                 status, stderr, events, running = self.run_release("resume", runtime_status=runtime_status)

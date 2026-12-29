@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -118,6 +118,61 @@ void test("member artifact lifecycle keeps exact bytes, stable identities, and i
     t.after(() => freshFiles.dispose());
     return { ...scope, profileId: freshProfile.id, files: freshFiles };
   };
+
+  await t.test("forward recovery keeps edits made to a parked legacy artifact", async () => {
+    const source = await freshScope();
+    const id = `artifact-${randomUUID()}`;
+    const removeLocation = `chats/${chatId}/artifacts/legacy.txt`;
+    const location = `artifacts/${id}/content`;
+    const old = "original";
+    const edited = Buffer.from("edited by the older release");
+    const sha = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+    await source.files.create(removeLocation, edited);
+    await runProtectedArtifacts(
+      stateDir,
+      "protectedArtifacts.commit",
+      {
+        profileId: source.profileId,
+        id,
+        expectedGeneration: null,
+        generation: randomUUID(),
+        current: null,
+        pending: {
+          kind: "move",
+          restored: true,
+          restoredSha256: sha(old),
+          removeLocation,
+          next: {
+            artifact: {
+              kind: "file",
+              id,
+              name: "legacy.txt",
+              size: old.length,
+              version: sha(old),
+              updatedAt: 1,
+              chatIds: [chatId],
+            },
+            location,
+            layout: "legacy",
+            aliases: [],
+            payloadBytes: source.files.storedSize(old.length) + 8192,
+          },
+        },
+      },
+      source.assertCurrent,
+    );
+
+    const result = await owner.execute(source, {
+      action: "read",
+      id,
+      expectedVersion: sha(edited),
+      offset: 0,
+      length: edited.length,
+    });
+    assert.ok("content" in result);
+    assert.deepEqual(Buffer.from(result.content, "base64"), edited);
+    await assert.rejects(source.files.stat(removeLocation), { code: "not-found" });
+  });
 
   await t.test(
     "empty, text, and binary deliverables preserve bytes above the former file ceiling",

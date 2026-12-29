@@ -32,7 +32,7 @@ async function main() {
     action === "resume-check" ||
     action === "resume-paired" ||
     action === "resume" ||
-    action === "resume-settle"
+    action === "resume-loaded"
   ) {
     // The exact generation is only the full source commit and transport SHA256.
     const [, resumeSource, resumeSha256, ...resumeExtra] = args;
@@ -48,7 +48,7 @@ async function main() {
     } else if (action === "resume-paired") {
       await release.resumePaired(resumeSource, resumeSha256);
     } else {
-      await release.resumeSettle(resumeSource, resumeSha256);
+      await release.resumeLoaded(resumeSource, resumeSha256);
     }
     return;
   }
@@ -74,11 +74,7 @@ async function main() {
     await release.prepare(kind, sourceCommit, sha256, process.stdin);
     return;
   }
-  if (
-    kind !== undefined ||
-    !action ||
-    !["begin", "drain", "activate", "recover", "ready"].includes(action)
-  ) {
+  if (kind !== undefined || !action || !["begin", "drain", "activate", "ready"].includes(action)) {
     throw new Error("Unknown prepared release operation.");
   }
   if (action === "begin") {
@@ -89,9 +85,6 @@ async function main() {
   }
   if (action === "activate") {
     await release.activate();
-  }
-  if (action === "recover") {
-    await release.recover();
   }
   if (action === "ready") {
     await release.ready();

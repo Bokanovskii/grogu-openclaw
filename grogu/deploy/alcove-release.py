@@ -30,6 +30,7 @@ ARCHIVE = "backend.tgz"
 FRONTEND_ARCHIVE = "frontend.tar"
 NATIVE_RELEASE = "/Library/PrivilegedHelperTools/ai.grogu.protected-release"
 HOST_STORAGE = "/Library/PrivilegedHelperTools/ai.grogu.host-storage.py"
+INSTALLED_WORKER = "/Library/PrivilegedHelperTools/ai.grogu.member-worker-install.py"
 MEDIA = {"control.iso", "initrd", "kernel", "root.img", "seed.iso", "worker"}
 MAX_RECEIPT = 8192
 GIB = 1024**3
@@ -219,6 +220,16 @@ def settle(root, packet):
     clear(root)
 
 
+def reclaim_quarantine(floor):
+    result = subprocess.run(
+        [PYTHON, "-B", "-I", "-S", INSTALLED_WORKER, "expire-quarantine", str(floor)],
+        env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}, stdin=subprocess.DEVNULL,
+        check=False, timeout=60)
+    if result.returncode:
+        print("Installed worker could not reclaim its quarantine. The release floor still applies.",
+              file=sys.stderr)
+
+
 def prepare(root, source, expected, preview=False):
     require(source.resolve(strict=True) == source and not source.is_relative_to(root),
             "Supply the reviewed packet at a canonical path outside the fixed slots.")
@@ -241,6 +252,9 @@ def prepare(root, source, expected, preview=False):
             settle(root, current["packet"])
         else:
             clear(root)
+        if os.path.lexists(WORKER / ".quarantined-disk"):
+            size = transfer(source, packet, limit=SLOT_LIMIT - RELEASE_HEADROOM)
+            reclaim_quarantine(HOST_FLOOR + RELEASE_HEADROOM + size)
         build = root / "build"
         prepared = False
         try:
@@ -277,9 +291,11 @@ def settled_commit():
         return None
     paths = [
         *(SERVICE / "releases" / name
-          for name in ("generation.json", "candidate", "candidate.tar", "preflight-home")),
+          for name in ("generation.json", "candidate", "candidate.tar", "preflight-home",
+                       "displaced", "forward-displaced", "failed-candidate.tar")),
         *(WORKER / name
-          for name in (".paired-host", ".cold-paired-host", ".payload-media-next", ".guest-media-start")),
+          for name in (".paired-host", ".cold-paired-host", ".disk-recovery",
+                       ".payload-media-next", ".guest-media-start")),
     ]
     if any(os.path.lexists(path) for path in paths):
         return None
@@ -333,6 +349,8 @@ def apply(root, expected=None, *, resume=False):
         try:
             transfer(staged, packet, staged=True)
             if not recover:
+                if os.path.lexists(WORKER / ".quarantined-disk"):
+                    reclaim_quarantine(HOST_FLOOR + RELEASE_HEADROOM)
                 require(shutil.disk_usage(root).free >= HOST_FLOOR + RELEASE_HEADROOM,
                         "A new release needs 32 GiB free plus 5 GiB publication headroom.")
         except (ValueError, OSError):

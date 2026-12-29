@@ -922,7 +922,8 @@ class HostStorageCleanup(unittest.TestCase):
             image.chmod(0o400)
             return image
 
-        eligible = quarantine(".quarantined-disk")
+        canonical = quarantine(".quarantined-disk")
+        eligible = quarantine(".quarantined-disk-20261209")
         leased = quarantine(".quarantined-disk-20261210")
         owned = quarantine(".quarantined-disk-20261211")
         wrong_inode = quarantine(".quarantined-disk-20261218T013616Z-1")
@@ -985,7 +986,7 @@ class HostStorageCleanup(unittest.TestCase):
         saved = state / f"worker-disk-{info.st_ino}-{info.st_ctime_ns}.json"
         self.assertEqual(json.loads(saved.read_text())["last-panic"], receipt)
         self.assertFalse(archived.parent.exists())
-        self.assertTrue(all(path.exists() for path in (live, leased, owned, wrong_inode, held)))
+        self.assertTrue(all(path.exists() for path in (live, canonical, leased, owned, wrong_inode, held)))
 
     def test_cleanup_retires_only_settled_paired_previous_input(self):
         state = self.home / "state"

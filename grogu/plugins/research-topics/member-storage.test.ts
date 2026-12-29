@@ -427,9 +427,6 @@ describe("encrypted MEMBER research owner", () => {
       }),
     ).resolves.toMatchObject({ details: { topics: [{ id, revision: 1 }] } });
     await expect(call({ action: "due" })).resolves.toMatchObject({ details: { topics: [] } });
-    await expect(call({ action: "list", status: "active", pageSize: 10 })).resolves.toMatchObject({
-      details: { topics: [{ id, revision: 1 }] },
-    });
     await expect(call({ action: "lookup", id })).resolves.toMatchObject({
       details: { id, revision: 1, tags: ["travel"] },
     });

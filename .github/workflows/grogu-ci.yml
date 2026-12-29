@@ -232,6 +232,8 @@ jobs:
           pnpm install --frozen-lockfile
       - name: Research topics ledger and tool contract
         run: pnpm test test/scripts/grogu-research-topics.test.ts
+      - name: Research member storage and SQLite runtime
+        run: node scripts/run-vitest.mjs --config grogu/plugins/research-topics/vitest.config.ts --maxWorkers=1
   # The offline gate runs as parallel shards so the slowest finishes in about ten minutes.
   # Each `pnpm check` stage runs in exactly one shard (test/scripts/check.test.ts enforces it).
   offline-shard:

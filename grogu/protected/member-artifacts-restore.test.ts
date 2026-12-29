@@ -23,7 +23,10 @@ import { createStorageAdmission, measureProtectedStorage } from "./capacity.js";
 import { createProtectedChats } from "./chats.js";
 import { createProtectedMemberArtifacts, runProtectedArtifacts } from "./member-artifacts.js";
 import { parseRollbackPreparationReceipt } from "./rollback-preparation.js";
-import { prepareProtectedSharedState } from "./state-worker-context.js";
+import {
+  captureProtectedStateWorkerContext,
+  prepareProtectedSharedState,
+} from "./state-worker-context.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
 
@@ -50,9 +53,10 @@ void test("rollback restore returns migrated chat files and widgets to the older
   t.after(removeState(stateDir, stateDir));
   await useTestStorageKey(t, stateDir);
   await prepareProtectedSharedState(stateDir, () => {});
+  const { environment: env } = captureProtectedStateWorkerContext(stateDir);
   const { id: profileId } = await ensureCanonicalUserProfileForVerifiedIdentity(
     { issuer: "https://synthetic.example", subject: randomUUID() },
-    { env: { OPENCLAW_STATE_DIR: stateDir } },
+    { env },
   );
   const usersRoot = await root(stateDir);
   const encryption = createStorageValueEncryption(await readFile(`${stateDir}.key`));
@@ -444,7 +448,6 @@ void test("rollback restore returns migrated chat files and widgets to the older
   // A second restore and roll-forward cycle is idempotent: same rows and no quota drift.
   assert.deepEqual(await restore(false), { ...settledPlan, migrationMarkerCleared: true });
   await olderStartupRead();
-  const startup = listener();
   const interruptedProfiles = () =>
     runProtectedArtifacts(
       stateDir,
@@ -453,12 +456,43 @@ void test("rollback restore returns migrated chat files and widgets to the older
       scope.assertCurrent,
     );
   assert.deepEqual(await interruptedProfiles(), [profileId]);
-  await startup.owner.recover(scope);
-  assert.deepEqual(await interruptedProfiles(), []);
-  assert.deepEqual(
-    new Map((await rows()).map((row) => [row.id, row.current])),
-    new Map(rolled.map((row) => [row.id, row.current])),
-  );
+  await closeDatabases(stateDir);
+  const { createProtectedHttp } = await import("./http.js");
+  const origin = "https://synthetic.example";
+  const app = createProtectedHttp({
+    origin,
+    accessIssuer: origin,
+    stateDir,
+    directory: { issuer: origin, allowedSubjects: [] },
+    usersRoot,
+    encryption,
+    maxChatsPerUser: 10,
+    maxFileBytes: limit,
+    storageLimits: { userBytes: limit, globalBytes: 100 * limit, freeFloorBytes: 1 },
+    assertStorageHostCurrent: scope.assertCurrent,
+    async verifyIdentity() {
+      assert.fail("Artifact recovery must not need an active member request.");
+    },
+    turns: {
+      models: [],
+      async run() {
+        assert.fail("Artifact recovery must not run a turn.");
+      },
+      async steer() {
+        assert.fail("Artifact recovery must not steer a turn.");
+      },
+    },
+  });
+  try {
+    await app.recoverInterruptedArtifacts();
+    assert.deepEqual(await interruptedProfiles(), []);
+    assert.deepEqual(
+      new Map((await rows()).map((row) => [row.id, row.current])),
+      new Map(rolled.map((row) => [row.id, row.current])),
+    );
+  } finally {
+    await app.shutdown();
+  }
 });
 
 void test("rollback preparation refuses before any change when the older release cannot start, then converts saved files", async (t) => {

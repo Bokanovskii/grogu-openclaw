@@ -514,28 +514,48 @@ void test("startup and Alcove open prepare storage before the first and later re
   let background = Promise.resolve();
   let reads = 0;
   let now = 0;
+  const measurementStarted = Promise.withResolvers<void>();
+  const measuredBytes = Promise.withResolvers<number>();
+  const userBytes = 16 * 1024 * 1024;
   t.mock.method(performance, "now", () => now);
   const admit = createStorageAdmission({
     stateDir,
     usersRoot: await root(stateDir),
     maxFileBytes: 1024,
-    limits: { userBytes: 16 * 1024 * 1024, globalBytes: 32 * 1024 * 1024, freeFloorBytes: 1 },
+    limits: { userBytes, globalBytes: 32 * 1024 * 1024, freeFloorBytes: 1 },
     chats: {
       capacityEntries: async () => [
         { profileId: "member", id: "chat", sessionKey: "key", updatedAt: 0, transient: false },
       ],
       transcriptBytes: async () => {
         reads++;
-        return 1024;
+        measurementStarted.resolve();
+        return measuredBytes.promise;
       },
     },
     idleMeasurement: { assertCurrent: () => {}, track: (work) => (background = work) },
   });
-  await admit.initializeMeasurement();
-  const first = await admit("member", () => {}, "turn");
+  const startup = admit.initializeMeasurement();
+  await measurementStarted.promise;
+  const charge = 64 * 1024;
+  let limit = userBytes;
+  let checkedLimit = false;
+  const send = (async () => {
+    const measurement = admit.waitForStartupMeasurement();
+    if (measurement) {
+      await measurement;
+    }
+    checkedLimit = true;
+    return admit("member", () => {}, "turn", limit);
+  })();
+  assert.equal(checkedLimit, false, "the Send has not read quota while storage is warming");
+  limit -= charge;
+  measuredBytes.resolve(userBytes - 2 * charge);
+  const [first] = await Promise.all([send, startup]);
   try {
     assert.equal(first.scanReason, undefined);
-    assert.equal(reads, 1, "the turn used the startup measurement");
+    assert.equal(reads, 1, "the racing Send used the startup measurement");
+    assert.throws(() => first.charge(charge), { code: "quota_exceeded" });
   } finally {
     first.release();
     await background;

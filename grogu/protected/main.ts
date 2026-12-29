@@ -673,8 +673,8 @@ async function startProtectedRuntimeWithEntries({
     });
   await Promise.race([recoveryReady.promise, schedulerStartup]);
   startupTrace.mark("protected.scheduler-recovery");
-  await app.initializeStorageMeasurement(timeReleasePhase);
-  startupTrace.mark("protected.storage-measurement");
+  await timeReleasePhase("artifact-recovery", () => app.recoverInterruptedArtifacts());
+  startupTrace.mark("protected.artifact-recovery");
   const retention = await startProtectedUsageRetention(stateDir, app.expireRetainedEvidence);
   const tokenAlerts = startProtectedCopilotTokenAlerts(stateDir, accessIssuer);
   scheduler.record("usageRetentionMs");
@@ -899,6 +899,15 @@ async function startProtectedRuntimeWithEntries({
       scheduler.record("listenerMs");
       startupTrace.mark("ready");
       stampReleaseTiming("listener-ready", "end");
+      void timeReleasePhase("storage-measurement", () => app.initializeStorageMeasurement()).catch(
+        (error: unknown) => {
+          if (!runtimeLifetime.signal.aborted) {
+            process.stderr.write(
+              `Protected startup storage measurement failed (${publicError(error).code}); storage admission will measure on demand.\n`,
+            );
+          }
+        },
+      );
       listenerReady.resolve();
       void ingestFailureLoop();
     },

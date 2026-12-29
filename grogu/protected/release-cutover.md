@@ -154,8 +154,8 @@ the same macOS boot. An end marker records settlement, not success. The markers
 contain no member data. The publisher, entry bundle, and backend must each
 contain the instrumentation for a complete receipt.
 
-The runtime writes `artifact-recovery` and `storage-measurement` intervals
-to its startup error log. `listener-ready` marks the internal socket bind,
+The runtime logs `artifact-recovery` before it opens the listener. It starts
+`storage-measurement` after the listener opens. `listener-ready` marks the internal socket bind,
 not the end of public maintenance. `first-send` marks the first foreground
 chat turn admitted by that process. It does not mean that the reply is saved.
 

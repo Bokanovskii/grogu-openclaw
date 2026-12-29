@@ -70,11 +70,11 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
-    "control.iso": "c5d9e0bb1e7594490eb1813a1550a812df31c4c8735e8b838c906810482b5115",
+    "control.iso": "9433b1395783932ab8e4a9ea91ba55c26c0c09d06fd628799cea2b752c939c5b",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
-    "seed.iso": "f114e724f67a06a4e412339abd105be26e8e7377d4ff7430483eb472e3850bcf",
+    "seed.iso": "f91c1eb35429e69a28cc01108ab196fd456df4b73df556a52ef6c26a09b6f52f",
     "worker": "bb9becb0f9e1cb78c766fc3d0d7a3a80605761cb24f7e85ca30f47277bc1274a",
 }
 # The guest media and native worker activate with the protected host.

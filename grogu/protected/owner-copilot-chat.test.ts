@@ -794,7 +794,7 @@ async function prepareNativeTurns(
                 ...base,
                 error: "storage-full",
                 workspaceOpenDiagnostic: "admission:journal-limit",
-                scratchBytes: 1225 * 1024 ** 2,
+                scratchBytes: 615 * 1024 ** 2,
               };
             }
             if (workspaceOpenAttempts !== undefined && !request.priority) {

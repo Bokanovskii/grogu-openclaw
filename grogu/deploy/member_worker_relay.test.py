@@ -484,7 +484,7 @@ class FramingTest(unittest.TestCase):
 
     def test_native_journal_scratch_distinguishes_pending_reservations_from_full_disk(self):
         engine = sys.modules["member_worker_relay_engine"]
-        journal = 1024**3
+        journal = 450 * 1024**2
         reserved = relay_module.native_journal_scratch_bytes(journal, False)
         opening = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID,
                           journalBytes=journal)

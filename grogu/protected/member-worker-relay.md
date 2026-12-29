@@ -261,8 +261,12 @@ Journal images use 4 KiB blocks and one 256-byte inode per 16 KiB. No blocks are
 The formatter keeps the space that the guest allocated to the image.
 The guest checks the actual free space after it mounts the image.
 Restore and seal use the same limit, with the work allowance and any source copy deducted.
-The guest refuses a saved journal above 1 GiB before inference.
-At 1 GiB, a normal Send needs 1,224 MiB of scratch. A fork needs 2,312 MiB for both copies.
+The guest refuses a saved journal above 450 MiB before inference. This limit applies at Send.
+An admitted reply can grow past the limit and still save. Readers can still open the saved history.
+At 450 MiB, a normal Send needs 615 MiB of scratch. A fork needs 1,093 MiB for both copies.
+The guest ran out of memory when the SDK opened a 768 MiB test journal. That can also stop another member's worker.
+The signed guest saved concurrent replies for 1, 300, and 450 MiB journals.
+That test did not establish that two 450 MiB journals can run at once.
 The guest applies one free-space floor and one workspace count across all members.
 If other workspaces hold the space, the host can wait and the guest can retire idle workspaces.
 If the request cannot fit after those workspaces release space, the guest reports `storage_full`.

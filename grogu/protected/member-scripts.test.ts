@@ -264,8 +264,8 @@ test("native journal routing refuses unsupported, older or replaced media before
 test("native journal rejects failed preparation and a later Send when scratch is full", async (t) => {
   const bootGeneration = randomUUID();
   const { scope } = invocation();
-  const journalBytes = 1024 ** 3 + 1;
-  const scratchBytes = 1225 * 1024 ** 2;
+  const journalBytes = 450 * 1024 ** 2 + 1;
+  const scratchBytes = 615 * 1024 ** 2;
   const notes: Record<string, number> = {};
   const { broker, calls } = fixture(async (request) => {
     if (request.op === "readiness.native") {

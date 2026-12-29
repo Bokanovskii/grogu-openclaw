@@ -8734,6 +8734,7 @@ void test("chat links grant live read-only access until revoked", async (t) => {
     ]);
     const renamed = await ok(await rename(chat.version, "Manual first title"));
     assert.equal(renamed.chat.title, "Manual first title");
+    assert.equal(renamed.chat.version, String(renamed.chat.updatedAt));
   } finally {
     finishFirstReply.resolve();
   }
@@ -8958,7 +8959,6 @@ void test("chat links grant live read-only access until revoked", async (t) => {
   // Renaming keeps the link and every grant.
   const renamed = await ok(await rename(raced.chat.version, "Renamed synthetic chat"));
   assert.equal(renamed.chat.messages.at(-1)?.text, returned.text);
-  assert.equal((await rename(raced.chat.version, "Stale title")).status, 412);
   assert.equal(
     (await ok(await call("recipient", "/shared/chats"))).chats[0].title,
     "Renamed synthetic chat",

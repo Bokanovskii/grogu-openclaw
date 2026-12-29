@@ -67,7 +67,6 @@ import type {
 import { removeChatFilesDirectory } from "./chat-files.js";
 import { createProtectedChatSearch } from "./chat-search.js";
 import {
-  protectedChatVersion,
   protectedChatSessionStore,
   validProtectedChatId as validId,
 } from "./chat-session-store.js";
@@ -429,7 +428,7 @@ function summarizeChat(entry: SessionEntry, selectedAgentId: string): ProtectedC
   return {
     id: entry.sessionId,
     title: entry.displayName ?? "New chat",
-    version: protectedChatVersion(entry),
+    version: String(entry.updatedAt),
     updatedAt: entry.updatedAt,
     selectedAgentId,
     ...(entry.protectedAutomationRunId
@@ -875,7 +874,7 @@ export function createProtectedChats(options: {
     conflict: ProtectedError,
   ): Promise<ProtectedChatSummary> => {
     const current = await readEntry(authority, id);
-    if (protectedChatVersion(current) !== version) {
+    if (String(current.updatedAt) !== version) {
       throw conflict;
     }
     if (current.protectedAuthoringKind && patch.protectedAgentId !== undefined) {
@@ -1027,7 +1026,6 @@ export function createProtectedChats(options: {
       updatedAt: number;
       transient: boolean;
       title?: string;
-      protectedTitleRevision?: string;
       authoringDraftBytes?: number;
     }>(({ sessionKey, entry }) => {
       const internal: InternalSessionEntry = entry;
@@ -1076,7 +1074,6 @@ export function createProtectedChats(options: {
           updatedAt: entry.updatedAt,
           transient: false,
           title: entry.displayName,
-          protectedTitleRevision: entry.protectedTitleRevision,
           ...(entry.protectedAuthoringKind
             ? { authoringDraftBytes: draftBytes(readAuthoringDraft(entry)) }
             : {}),
@@ -1580,7 +1577,7 @@ export function createProtectedChats(options: {
       if (entry.protectedSdkJournal?.generation !== generation) {
         throw new ProtectedError(409, "chat_conflict", "The saved reply's chat changed.");
       }
-      return protectedChatVersion(entry);
+      return String(entry.updatedAt);
     },
     async readCommittedToolTranscript(
       authority: ProtectedChatAuthority,
@@ -2240,7 +2237,7 @@ export function createProtectedChats(options: {
             if (
               edit.type !== "append" &&
               edit.version !== undefined &&
-              edit.version !== protectedChatVersion(entry)
+              edit.version !== String(entry.updatedAt)
             ) {
               throw new ProtectedError(
                 412,
@@ -3250,8 +3247,7 @@ export function createProtectedChats(options: {
       if (isSessionLifecycleMutationActive(storePath, identities)) {
         throw new ProtectedError(409, "busy", "Wait for the chat change before renaming.");
       }
-      const protectedTitleRevision = randomUUID();
-      const updatedAt = Number(version.split(":", 1)[0]);
+      const updatedAt = Number(version);
       const entry = await withTrackedChatWrite(authority, current, () =>
         runExclusiveSessionLifecycle({
           scope: storePath,
@@ -3261,25 +3257,21 @@ export function createProtectedChats(options: {
               target,
               (candidate) => {
                 const latest = check(authority, id, candidate);
-                // Match the title revision, not the activity timestamp advanced by a reply.
+                // A reply can advance the version without replacing the chat.
                 if (
                   latest.lifecycleRevision !== current.lifecycleRevision ||
                   !Number.isSafeInteger(updatedAt) ||
                   updatedAt < (latest.createdAt ?? 0) ||
                   updatedAt > latest.updatedAt ||
-                  version !==
-                    protectedChatVersion({
-                      updatedAt,
-                      protectedTitleRevision: latest.protectedTitleRevision,
-                    })
+                  String(updatedAt) !== version
                 ) {
                   throw new ProtectedError(
                     412,
                     "version_conflict",
-                    "Reload the chat before renaming. The title or chat changed.",
+                    "Reload the chat before renaming. The chat version does not match.",
                   );
                 }
-                return { displayName: title, protectedTitlePending: false, protectedTitleRevision };
+                return { displayName: title, protectedTitlePending: false };
               },
               {
                 workerGuard: { assertCurrent: authority.assertCurrent },
@@ -3341,7 +3333,7 @@ export function createProtectedChats(options: {
               "version_conflict",
               "This chat changed. Reload before deleting.",
             );
-          if (version !== protectedChatVersion(entry)) {
+          if (version !== String(entry.updatedAt)) {
             throw conflict();
           }
           const selectedEntries = [{ id, entry }];
@@ -3350,7 +3342,7 @@ export function createProtectedChats(options: {
               throw conflict();
             }
             const sideEntry = await readEntry(authority, side.id);
-            if (side.version !== protectedChatVersion(sideEntry)) {
+            if (side.version !== String(sideEntry.updatedAt)) {
               throw conflict();
             }
             selectedEntries.push({ id: side.id, entry: sideEntry });

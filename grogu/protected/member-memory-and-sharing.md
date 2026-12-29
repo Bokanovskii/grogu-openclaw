@@ -87,10 +87,10 @@ Naming does not call a model or change the chat ID. Manual titles and existing
 conversations keep their names. Side chats and automation chats are unchanged.
 
 The route returns 428 without `If-Match` and 422 `invalid_title` for an invalid
-title. A saved reply does not invalidate the version for renaming. Another
-manual rename does: the route returns 412 `version_conflict`. A lifecycle
-change, such as deletion, can block a rename with 409 `busy`. A missing chat
-or another member's chat returns 404.
+title. The version stays numeric. A saved reply does not invalidate an older
+version of the same chat for renaming. If the owner renames the chat from two
+devices, the last saved title wins. A lifecycle change, such as deletion, can
+block a rename with 409 `busy`. A missing chat or another member's chat returns 404.
 
 ### Chat sharing
 

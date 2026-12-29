@@ -541,8 +541,6 @@ type SessionEntryCore = SessionRestartRecoveryState &
     protectedAgentId?: string;
     /** A starter title can be replaced once; manual titles and older chats have no pending flag. */
     protectedTitlePending?: boolean;
-    /** Changes only when a member edits the protected chat title. */
-    protectedTitleRevision?: string;
     /** Protected Family authoring chat kind; fixed when the chat is created. */
     protectedAuthoringKind?: "automation";
     /** Saved protected automation bound to an authoring chat; set at most once, never changed. */

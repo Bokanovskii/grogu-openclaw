@@ -3,18 +3,10 @@ import { sessionCreatorProfileId } from "../../src/config/sessions/session-entry
 import { projectionLane } from "../../src/config/sessions/session-transcript-worker-resources.js";
 import { prewarmSessionHistoryWorker } from "../../src/config/sessions/session-transcript-worker-runtime.js";
 import type { inspectTransientSessionEntries } from "../../src/config/sessions/session-transient-recovery.js";
-import type { SessionEntry } from "../../src/config/sessions/types.js";
 import { PROTECTED_STORAGE_KEY_FILE_ENV } from "../../src/storage/sqlite-encryption.js";
 
 export function validProtectedChatId(id: string) {
   return /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(id);
-}
-
-export function protectedChatVersion({
-  updatedAt,
-  protectedTitleRevision,
-}: Pick<SessionEntry, "updatedAt" | "protectedTitleRevision">): string {
-  return protectedTitleRevision ? `${updatedAt}:${protectedTitleRevision}` : String(updatedAt);
 }
 
 export function protectedChatSessionStore(stateDir: string) {

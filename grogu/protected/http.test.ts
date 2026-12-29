@@ -3935,7 +3935,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   assert.equal(chat.selectedAgentId, "grogu");
   const route = `/chats/${chat.id}`;
   await t.test(
-    "renames only an owned chat, rejects overlapping title changes, and persists on reload",
+    "renames only an owned chat, lets the last title win, and persists on reload",
     async () => {
       const rename = (
         subject: string,
@@ -3980,17 +3980,17 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
         releaseRename.resolve();
       }
       assert.equal(renamed.status, 200, await renamed.clone().text());
-      const staleRename = await competing;
-      assert.equal(staleRename.status, 412);
-      assert.equal((await staleRename.json()).error.code, "version_conflict");
       const updated = (await renamed.json()).chat;
       assert.equal(updated.title, "Alice renamed");
-      assert.notEqual(updated.version, chat.version);
+      assert.equal(updated.version, String(chat.updatedAt));
+      assert.equal(updated.version, chat.version);
       assert.equal(updated.updatedAt, chat.updatedAt);
       assert.deepEqual(updated.messages, chat.messages);
       assert.equal(updated.selectedAgentId, chat.selectedAgentId);
-      assert.equal((await rename("alice", "Old version")).status, 412);
-      chat = updated;
+      const laterRename = await competing;
+      assert.equal(laterRename.status, 200);
+      chat = (await laterRename.json()).chat;
+      assert.equal(chat.title, "Concurrent");
       const reload = await open(1, catalogExtensions);
       try {
         assert.deepEqual((await (await reload.call("alice", route)).json()).chat, chat);
@@ -4003,7 +4003,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
         );
         const renamedEntry = listing.chats.find((entry) => entry.id === chat.id);
         assert.ok(renamedEntry);
-        assert.equal(renamedEntry.title, chat.title);
+        assert.equal(renamedEntry.title, "Concurrent");
         assert.equal(renamedEntry.version, chat.version);
         assert.equal(listing.chats.find((entry) => entry.id === aliceMain.id)?.title, "Main");
       } finally {

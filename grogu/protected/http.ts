@@ -361,7 +361,7 @@ import {
   isChatModelFallbackSettings,
 } from "./chat-model-fallback.js";
 import { pageChatMessages, parseChatPageQuery, type ChatPageRequest } from "./chat-pages.js";
-import { prewarmProtectedChatProjection, protectedChatVersion } from "./chat-session-store.js";
+import { prewarmProtectedChatProjection } from "./chat-session-store.js";
 import {
   chatTitleFromFirstInput,
   createProtectedChats,
@@ -6346,7 +6346,7 @@ export function createProtectedHttp(options: {
                       input.requestId &&
                       sessionEntry.displayName === `Seats proof ${input.requestId}` &&
                       request.headers.get("x-alcove-flight-proof") ===
-                        `${id}/${protectedChatVersion(sessionEntry)}/${input.requestId}` && {
+                        `${id}/${sessionEntry.updatedAt}/${input.requestId}` && {
                         captureSeatsAeroFlightProof(
                           callId: string,
                           result: import("./seats-aero-mcp.js").SeatsAeroFlightProof,
@@ -17658,7 +17658,7 @@ export function createProtectedHttp(options: {
           return notFound();
         }
         const version = request.headers.get("if-match");
-        if (version !== protectedChatVersion(chatEntry)) {
+        if (version !== String(chatEntry.updatedAt)) {
           throw new ProtectedError(
             412,
             "version_mismatch",
@@ -17789,7 +17789,7 @@ export function createProtectedHttp(options: {
         return await files(async (owned) =>
           json(
             await memberArtifacts.preview(artifactScope(owned), [
-              { id, version: protectedChatVersion(entry) },
+              { id, version: String(entry.updatedAt) },
               ...sideChats.map((chat) => ({ id: chat.id, version: chat.version })),
             ]),
           ),

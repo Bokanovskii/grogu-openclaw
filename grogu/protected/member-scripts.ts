@@ -46,6 +46,7 @@ import {
   type NativeChatWorkspace,
   type WorkspaceRequest,
 } from "./member-worker-contract.js";
+import { isLegacyMemberWorkerControlRefusal } from "./member-worker-control.js";
 import {
   isRevokedNativeWarmAuthority,
   NativeSdkCacheMiss,
@@ -309,6 +310,7 @@ export function createProtectedScriptBroker(options: {
   /** Cleanup failures stay visible and retain custody. The listener records these failures. */
   onCleanupError: (error: unknown) => void;
   onWarmRetired?: (event: NativeWarmRetirement) => void;
+  onWorkerMemoryTelemetry?: (samples: unknown) => void;
   onFence?: (phase: FencePhase, error: unknown) => void;
 }) {
   const scopes = new Set<Scope>();
@@ -447,16 +449,31 @@ export function createProtectedScriptBroker(options: {
       unavailable();
     }
     assertCurrent();
-    const reply = await options.control.exchange(
-      operation,
+    const includeMemoryTelemetry = healthProbe && options.onWorkerMemoryTelemetry;
+    let reply = await options.control.exchange(
+      includeMemoryTelemetry ? { ...operation, includeMemoryTelemetry: true } : operation,
       assertCurrent,
       signal,
       undefined,
       healthProbe ? { healthProbe: true } : undefined,
     );
+    if (includeMemoryTelemetry && isLegacyMemberWorkerControlRefusal(reply)) {
+      reply = await options.control.exchange(operation, assertCurrent, signal, undefined, {
+        healthProbe: true,
+      });
+    }
     assertCurrent();
     signal.throwIfAborted();
-    parseMemberWorkerResponse(operation, { ready: Type.Literal(true) }, reply);
+    const { memoryTelemetry } = parseMemberWorkerResponse(
+      operation,
+      includeMemoryTelemetry
+        ? { ready: Type.Literal(true), memoryTelemetry: Type.Optional(Type.Unknown()) }
+        : { ready: Type.Literal(true), memoryTelemetry: Type.Optional(Type.Never()) },
+      reply,
+    );
+    if (memoryTelemetry !== undefined) {
+      options.onWorkerMemoryTelemetry?.(memoryTelemetry);
+    }
   }
 
   async function waitForWorkerReadiness<T>(

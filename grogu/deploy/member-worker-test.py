@@ -115,7 +115,7 @@ class BootstrapTests(unittest.TestCase):
                 boot_id = "11111111-1111-4111-8111-111111111111"
                 hello = {"version": BOOT_VERSION, "op": "hello", "bootId": boot_id}
                 ack = boot.reply(hello)
-                request = {**ack, "op": "ready", "control": True}
+                request = {**hello, "op": "ready", "guestBootId": ack["guestBootId"], "control": True}
                 if reason == "generation-mismatch":
                     request["guestBootId"] = "22222222-2222-4222-8222-222222222222"
                 if reason not in ("generation-mismatch", "clock-not-acknowledged"):

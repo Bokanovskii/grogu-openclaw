@@ -447,6 +447,8 @@ struct BootProof {
   var memory: GuestMemory? = nil
   var clockDrift: BootProofFailure? = nil
   var supportsHostDiskPressure = false
+  var supportsMemoryTelemetry = false
+  var memoryTelemetry: [String: Int]? = nil
 }
 
 struct GuestMemory {
@@ -582,6 +584,7 @@ struct BootExchange {
   var hostDiskLow: Bool? = nil
   var admitted = false
   var idleClockCorrection = false
+  var sampleMemoryTelemetry = false
 
   func request(_ sample: HostClockSample) throws -> Data {
     var object: [String: Any] = ["version": bootVersion, "op": op, "bootId": bootId]
@@ -590,6 +593,7 @@ struct BootExchange {
     if idleClockCorrection { object["idleOnly"] = true }
     if op == "ready" { object["control"] = control }
     if sampleMemory { object["sampleMemory"] = true }
+    if sampleMemoryTelemetry { object["sampleMemoryTelemetry"] = true }
     if let memoryBudget { object["memoryBudgetBytes"] = memoryBudget }
     if let hostDiskLow { object["hostDiskLow"] = hostDiskLow }
     return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
@@ -627,12 +631,15 @@ struct BootExchange {
     if op == "hello" {
       let supportsHostDiskPressure = try object["hostDiskPressure"].map { try boolean($0) } ?? false
       if supportsHostDiskPressure { keys.insert("hostDiskPressure") }
+      let supportsMemoryTelemetry = try object["memoryTelemetry"].map { try boolean($0) } ?? false
+      if supportsMemoryTelemetry { keys.insert("memoryTelemetry") }
       guard Set(object.keys) == keys && canonicalUUID(object["guestBootId"]),
         let identity = object["guestBootId"] as? String
       else { throw WorkerError.refused("Guest boot identity is invalid.") }
       return BootProof(
         result: .hello(identity), observedAt: received.monotonicNs,
-        expiresAt: sent.monotonicNs + 5_000_000_000, supportsHostDiskPressure: supportsHostDiskPressure)
+        expiresAt: sent.monotonicNs + 5_000_000_000, supportsHostDiskPressure: supportsHostDiskPressure,
+        supportsMemoryTelemetry: supportsMemoryTelemetry)
     }
     try check(
       object["guestBootId"] as? String == guestBootId && guestBootId != nil,
@@ -684,6 +691,11 @@ struct BootExchange {
       if sampleMemory {
         try require(try boolean(object["sampleMemory"]), "Boot memory request binding changed.")
         keys.insert("sampleMemory")
+      }
+      if sampleMemoryTelemetry {
+        try require(try boolean(object["sampleMemoryTelemetry"]),
+                    "Boot memory telemetry request binding changed.")
+        keys.insert("sampleMemoryTelemetry")
       }
       if let memoryBudget {
         let reported = try boundedInteger(
@@ -757,6 +769,23 @@ struct BootExchange {
       keys.insert("memory")
       memory = try GuestMemory(value, budgetRequested: memoryBudget != nil)
     }
+    var memoryTelemetry: [String: Int]?
+    if sampleMemoryTelemetry, let value = object["memoryTelemetry"] {
+      try require(try boolean(object["ready"]), "Memory telemetry requires guest readiness.")
+      keys.insert("memoryTelemetry")
+      let fields = ["anonymousBytes", "kernelBytes", "pressureSomeBasisPoints",
+                    "pressureFullBasisPoints", "oomKills", "openWorkspaces", "idleWorkspaces"]
+      if let sample = value as? [String: Any], Set(sample.keys) == Set(fields) {
+        let parsed = try? Dictionary(uniqueKeysWithValues: fields.map { key in
+          (key, try boundedInteger(sample[key], maximum: key.hasPrefix("pressure") ? 10_000
+            : WorkerMemoryEnvelope.wireMaximum, minimum: 0))
+        })
+        if let parsed, let idle = parsed["idleWorkspaces"], let open = parsed["openWorkspaces"],
+          idle <= open {
+          memoryTelemetry = parsed
+        }
+      }
+    }
     if let missing = keys.subtracting(object.keys).min() {
       try check(false, missing, "missing", "Unexpected boot proof fields.")
     }
@@ -774,7 +803,7 @@ struct BootExchange {
       result: .ready(try checking("ready", "invalid-boolean") { try boolean(object["ready"]) }),
       observedAt: received.monotonicNs,
       expiresAt: sent.monotonicNs + 5_000_000_000, maintenance: maintenance,
-      memory: memory, clockDrift: intervalFailure)
+      memory: memory, clockDrift: intervalFailure, memoryTelemetry: memoryTelemetry)
   }
 }
 
@@ -785,6 +814,7 @@ struct WorkerStartup {
   private(set) var deadline: UInt64
   private(set) var hasAdmitted = false
   private(set) var supportsHostDiskPressure = false
+  private(set) var supportsMemoryTelemetry = false
   private(set) var phase = Phase.hello
   private(set) var generation: UInt64 = 0
   private var guestBootId: String?
@@ -819,7 +849,7 @@ struct WorkerStartup {
 
   func exchange(
     control: Bool = false, sampleMemory: Bool = false, memoryBudget: UInt64? = nil,
-    hostDiskLow: Bool? = nil
+    hostDiskLow: Bool? = nil, sampleMemoryTelemetry: Bool = false
   )
     throws -> BootExchange
   {
@@ -838,7 +868,8 @@ struct WorkerStartup {
     return BootExchange(
       op: op, bootId: bootId, guestBootId: guestBootId, clock: clock, control: control,
       sampleMemory: sampleMemory, memoryBudget: memoryBudget, hostDiskLow: hostDiskLow,
-      admitted: admitted)
+      admitted: admitted,
+      sampleMemoryTelemetry: sampleMemoryTelemetry && supportsMemoryTelemetry && op == "ready" && !control)
   }
 
   func clockCorrection() throws -> BootExchange {
@@ -864,6 +895,7 @@ struct WorkerStartup {
     case (.hello, .hello(let identity)):
       guestBootId = identity
       supportsHostDiskPressure = proof.supportsHostDiskPressure
+      supportsMemoryTelemetry = proof.supportsMemoryTelemetry
       phase = .clock
     case (.clock, .clock(let proof)): clock = proof; phase = .ready
     case (.ready, .ready(let ready)):
@@ -926,7 +958,8 @@ extension WorkerService {
     do {
       let token = try startup.begin(now: DispatchTime.now().uptimeNanoseconds)
       let exchange = try startup.exchange(
-        hostDiskLow: startup.supportsHostDiskPressure && startup.phase == .ready ? sampleHostDiskLow() : nil)
+        hostDiskLow: startup.supportsHostDiskPressure && startup.phase == .ready ? sampleHostDiskLow() : nil,
+        sampleMemoryTelemetry: memoryTelemetryDue)
       guard let device = vm.socketDevices.first as? VZVirtioSocketDevice else {
         throw WorkerError.refused("Guest boot transport is absent.")
       }
@@ -1038,6 +1071,7 @@ extension WorkerService {
         if let maintenance = proof.maintenance {
           recordMaintenance(maintenance, hostDiskLow: hostDiskLow)
         }
+        recordMemoryTelemetry(proof.memoryTelemetry)
         if !wasAdmitted { scheduleMaintenanceProbe() }
       }
     } catch { finish(code: 70, message: "Guest boot proof changed phase or expired.") }

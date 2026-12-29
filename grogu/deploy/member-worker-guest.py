@@ -1370,7 +1370,7 @@ class GuestBoot:
                 self.require_boot(self.phase == "hello" and self.boot_id is None,
                                   "hello-consumed", "Guest hello was already consumed.")
                 self.boot_id = request["bootId"]
-                return {**request, "guestBootId": self.guest_id,
+                return {**request, "guestBootId": self.guest_id, "memoryTelemetry": True,
                         **({"hostDiskPressure": True} if self.pins.get("ownerCopilot") is True else {})}
             self.require_boot(request["bootId"] == self.boot_id and request["guestBootId"] == self.guest_id,
                               "generation-mismatch", "Guest boot generation changed.")
@@ -1448,6 +1448,14 @@ class GuestBoot:
                             result["memory"]["budgetReady"] = ready
                     except (OSError, ValueError):
                         pass  # The host observes a missing sample without losing boot or disk custody.
+                if request.get("sampleMemoryTelemetry") is True:
+                    from member_worker_relay_engine import guest_memory_telemetry
+                    try:
+                        counts = self.relay.workspace_memory_counts()
+                        if counts is not None:
+                            result["memoryTelemetry"] = {**guest_memory_telemetry(), **counts}
+                    except (OSError, ValueError):
+                        pass  # Missing diagnostics do not affect readiness.
             return result
 
     def set_clock(self, request, *, initial):

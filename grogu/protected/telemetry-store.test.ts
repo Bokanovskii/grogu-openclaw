@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { readAdminTelemetry } from "./admin-telemetry.js";
 import {
   encodeProtectedClientFailure,
   protectedApiFailure,
@@ -15,6 +16,95 @@ import type { TelemetryWrite } from "./telemetry-contract.js";
 import { publishHostFailure } from "./telemetry-failure-handoff.js";
 import { createProtectedTelemetryWriter } from "./telemetry-store.js";
 import { createTraceHealthReader } from "./trace-health.js";
+import { createWorkerMemoryRecorder } from "./worker-memory-telemetry.js";
+
+test("publishes guest memory samples to System telemetry and OOM counts to Health once", async (t) => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "alcove-worker-memory-"));
+  const writer = createProtectedTelemetryWriter(stateDir);
+  const healthReader = createTraceHealthReader(stateDir);
+  t.after(async () => {
+    try {
+      await Promise.all([writer.close(), healthReader.close()]);
+    } finally {
+      await rm(stateDir, { recursive: true, force: true });
+    }
+  });
+  const at = Date.now() - 900_000;
+  const boot = {
+    sampleId: randomUUID(),
+    sampledAtMs: at,
+    boot: true,
+    anonymousBytes: 65_536,
+    kernelBytes: 32_768,
+    pressureSomeBasisPoints: 71,
+    pressureFullBasisPoints: 12,
+    oomKills: 0,
+    sampleSeriesId: randomUUID(),
+    openWorkspaces: 0,
+    idleWorkspaces: 0,
+    balloonTargetBytes: 1_073_741_824,
+    hostFreeBytes: 4_294_967_296,
+  };
+  const periodic = {
+    ...boot,
+    sampleId: randomUUID(),
+    sampledAtMs: at + 600_000,
+    boot: false,
+    oomKills: 2,
+    openWorkspaces: 2,
+    idleWorkspaces: 1,
+  };
+  await t.test("failed writes are queued once for writer replay across probes", async () => {
+    let writes = 0;
+    const record = createWorkerMemoryRecorder(() => {
+      writes++;
+      return Promise.reject(new Error("Protected telemetry write was saved for replay"));
+    });
+    await assert.rejects(record([boot, periodic]), /saved for replay/);
+    await record([boot, periodic]);
+    assert.equal(writes, 1);
+  });
+  const record = createWorkerMemoryRecorder(writer.write);
+  const later = { ...periodic, sampleId: randomUUID(), sampledAtMs: at + 900_000 };
+  await record([boot]);
+  // The pending sample where the count first increased never reached the runtime.
+  await record([boot, periodic]);
+  const restarted = createWorkerMemoryRecorder(writer.write);
+  await restarted([boot, later]);
+  await restarted([boot, periodic]);
+  const system = await readAdminTelemetry(
+    stateDir,
+    `SELECT facts_json, fields_json FROM events JOIN telemetry_catalog ON name = type
+     WHERE type = 'worker.memory' ORDER BY at_ms`,
+    t.signal,
+  );
+  assert.equal(system.failed, false, system.text);
+  const { rows } = JSON.parse(system.text);
+  assert.equal(rows.length, 3);
+  assert.equal(JSON.parse(rows[0][0]).boot, true);
+  const [facts, fields] = rows[1].map((value: string) => JSON.parse(value));
+  assert.deepEqual(Object.keys(facts).toSorted(), fields.toSorted());
+  assert.deepEqual(facts, {
+    boot: false,
+    anonymous_bytes: 65_536,
+    kernel_bytes: 32_768,
+    pressure_some_basis_points: 71,
+    pressure_full_basis_points: 12,
+    oom_kills_since_boot: 2,
+    sample_series_id: boot.sampleSeriesId,
+    open_workspaces: 2,
+    idle_workspaces: 1,
+    balloon_target_bytes: 1_073_741_824,
+    host_free_bytes: 4_294_967_296,
+  });
+  const health = await healthReader.read({ kind: "overview", from: at - 1, to: Date.now() + 1 });
+  assert.equal(health.kind, "ok");
+  const { apiResponses } = health.data;
+  assert.ok(apiResponses && typeof apiResponses === "object" && "hostFailures" in apiResponses);
+  assert.deepEqual(structuredClone(apiResponses.hostFailures), [
+    { reason: "worker_oom_kill", count: 2, lastAt: periodic.sampledAtMs },
+  ]);
+});
 
 test("groups protected warm and automation action failures by redacted routes", () => {
   const base = "/api/protected/v1";

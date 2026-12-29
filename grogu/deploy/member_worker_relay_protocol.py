@@ -497,6 +497,8 @@ def validate_boot_request(value):
         if type(value["hostDiskLow"]) is not bool:
             raise Refused("invalid-fields")
         fields = fields | {"hostDiskLow"}
+    if op == "ready" and value.get("control") is False and value.get("sampleMemoryTelemetry") is True:
+        fields = fields | {"sampleMemoryTelemetry"}
     if set(value) != fields:
         raise Refused("invalid_fields")
     if value["version"] != BOOT_VERSION:
@@ -519,6 +521,8 @@ def validate_boot_response(request, value):
     fields = BOOT_RESPONSE_FIELDS[request["op"]]
     if request["op"] == "hello" and isinstance(value, dict) and value.get("hostDiskPressure") is True:
         fields = fields | {"hostDiskPressure"}
+    if request["op"] == "hello" and isinstance(value, dict) and value.get("memoryTelemetry") is True:
+        fields = fields | {"memoryTelemetry"}
     if request.get("idleOnly") is True and isinstance(value, dict) and value.get("deferred") is True:
         fields = {"deferred"}
     if (request["op"] == "ready" and not request["control"]
@@ -564,6 +568,17 @@ def validate_boot_response(request, value):
         integer(memory["totalBytes"], 1, 2**53 - 1)
         integer(memory["availableBytes"], 0, memory["totalBytes"])
         fields = fields | {"memory"}
+    if request.get("sampleMemoryTelemetry") is True and isinstance(value, dict) and "memoryTelemetry" in value:
+        sample = value["memoryTelemetry"]
+        keys = {"anonymousBytes", "kernelBytes", "pressureSomeBasisPoints",
+                "pressureFullBasisPoints", "oomKills", "openWorkspaces", "idleWorkspaces"}
+        if value.get("ready") is not True or not isinstance(sample, dict) or set(sample) != keys:
+            raise Refused("invalid_fields")
+        for key in keys:
+            integer(sample[key], 0, 10000 if key.startswith("pressure") else 2**53 - 1)
+        if sample["idleWorkspaces"] > sample["openWorkspaces"]:
+            raise Refused("invalid_fields")
+        fields = fields | {"memoryTelemetry"}
     if (not isinstance(value, dict)
             or set(value) != set(request) | fields
             or any(type(value[name]) is not type(expected) or value[name] != expected

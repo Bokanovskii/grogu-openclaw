@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isMainThread, workerData } from "node:worker_threads";
+import { sql } from "kysely";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../src/infra/kysely-sync.js";
 import {
   openNodeSqliteDatabase,
@@ -326,7 +327,11 @@ function writeBatch(database: DatabaseSync, input: TelemetryWorkerWrite): Teleme
     );
     for (const trace of records.traces) {
       insertRecord(reject, "trace", trace, () => {
-        const insert = queries.insertInto("traces").values(trace);
+        const row = queries.insertInto("traces").values(trace);
+        const insert =
+          trace.feature === "worker.memory"
+            ? row.onConflict((conflict) => conflict.column("trace_id").doNothing())
+            : row;
         const chat = trace.feature === "chat" || trace.feature === "side-chat";
         executeSqliteQuerySync(
           database,
@@ -419,13 +424,51 @@ function writeBatch(database: DatabaseSync, input: TelemetryWorkerWrite): Teleme
                     .where("events.trace_id", "=", row.trace_id)
                     .where("events.type", "=", row.type),
                 )
-              : row.type === "automation.lifecycle" &&
-                  row.reason === "member_inactive" &&
-                  row.facts.outcome === "refused" &&
-                  row.event_id === row.trace_id
+              : row.type === "worker.memory" ||
+                  (row.type === "automation.lifecycle" &&
+                    row.reason === "member_inactive" &&
+                    row.facts.outcome === "refused" &&
+                    row.event_id === row.trace_id)
                 ? insert.onConflict((conflict) => conflict.column("event_id").doNothing())
                 : insert,
           );
+          if (row.type === "worker.memory" && row.facts.oom_kills_since_boot > 0) {
+            // Samples can be skipped. Count only increases over this boot's durable high-water mark.
+            const previous =
+              executeSqliteQuerySync(
+                database,
+                queries
+                  .selectFrom("events")
+                  .select(
+                    sql<number>`max(json_extract(facts_json, '$.oom_kills_since_boot'))`.as(
+                      "kills",
+                    ),
+                  )
+                  .where("type", "=", "worker.memory")
+                  .where("event_id", "!=", row.event_id)
+                  .where(
+                    sql<string>`json_extract(facts_json, '$.sample_series_id')`,
+                    "=",
+                    row.facts.sample_series_id,
+                  ),
+              ).rows[0]?.kills ?? 0;
+            const count = row.facts.oom_kills_since_boot - previous;
+            if (count > 0) {
+              executeSqliteQuerySync(
+                database,
+                queries
+                  .insertInto("failures")
+                  .values({
+                    kind: "host",
+                    reason: "worker_oom_kill",
+                    failure_id: row.event_id,
+                    at_ms: row.at_ms,
+                    count,
+                  })
+                  .onConflict((conflict) => conflict.column("failure_id").doNothing()),
+              );
+            }
+          }
         });
       }
     }

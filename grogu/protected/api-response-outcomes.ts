@@ -576,6 +576,7 @@ export const hostFailureReasons = z.enum([
   "worker_panic_hung-task",
   "worker_panic_lockup",
   "worker_panic_unclassified",
+  "worker_oom_kill",
   "worker_storage_image-open-io",
   "worker_storage_image-unlink-io",
   "worker_storage_block-io",

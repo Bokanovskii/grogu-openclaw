@@ -276,6 +276,21 @@ do {
     "ready": true,
   ]
   _ = try exchange.validate(JSONSerialization.data(withJSONObject: valid), sent: sent, received: received)
+  let memoryExchange = BootExchange(op: "ready", bootId: hostBoot, guestBootId: guestBoot,
+    clock: exchange.clock, control: false, sampleMemoryTelemetry: true)
+  let telemetry = ["anonymousBytes": 64, "kernelBytes": 32, "pressureSomeBasisPoints": 0,
+                   "pressureFullBasisPoints": 0, "oomKills": 0, "openWorkspaces": 1,
+                   "idleWorkspaces": 1]
+  var telemetryReady = valid
+  telemetryReady["control"] = false
+  telemetryReady["sampleMemoryTelemetry"] = true
+  for ready in [false, true] {
+    telemetryReady["ready"] = ready
+    telemetryReady["memoryTelemetry"] = ready ? telemetry : nil
+    let result = try memoryExchange.validate(
+      JSONSerialization.data(withJSONObject: telemetryReady), sent: sent, received: received)
+    precondition(result.memoryTelemetry == (ready ? telemetry : nil))
+  }
   for (field, badValue, receiptWall, reason) in [
     ("bootId", "not a boot ID, private synthetic detail", received.unixNs, "mismatched"),
     ("readbackUnixTimeNs", received.unixNs + 1, received.unixNs, "ahead-of-sampled-interval"),

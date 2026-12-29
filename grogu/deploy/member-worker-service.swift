@@ -460,6 +460,7 @@ struct ControlRequest {
   let bytes: Data
   let requestFrameLimit: Int
   let includeBootGeneration: Bool
+  let includeMemoryTelemetry: Bool
   let expectedBootGeneration: String?
   var isOptionalReadiness: Bool {
     Self.readinessOps.contains(op) && op != "readiness"
@@ -502,6 +503,12 @@ struct ControlRequest {
       includeBootGeneration = true
     } else {
       includeBootGeneration = false
+    }
+    if let include = object.removeValue(forKey: "includeMemoryTelemetry") {
+      try require(op == "readiness" && boolean(include), "Invalid memory telemetry probe.")
+      includeMemoryTelemetry = true
+    } else {
+      includeMemoryTelemetry = false
     }
     if let expected = object.removeValue(forKey: "expectedBootGeneration") {
       try require(
@@ -927,7 +934,8 @@ struct ControlRequest {
     self.op = op
     self.requestId = requestId
     // The guest admits the unchanged restore envelope after Swift checks its boot fence.
-    if includeBootGeneration || (expectedBootGeneration != nil && op != "native.journal.restore") {
+    if includeBootGeneration || includeMemoryTelemetry
+      || (expectedBootGeneration != nil && op != "native.journal.restore") {
       let guestBytes = try JSONSerialization.data(
         withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
       try require(guestBytes.count <= requestFrameLimit, "Private guest request frame exceeds its limit.")
@@ -978,6 +986,7 @@ struct ControlRequest {
 
   func forwardResponse(
     _ bytes: Data, toClient client: Int32, seconds: UInt64 = 5, bootGeneration: String? = nil,
+    memoryTelemetry: [WorkerMemorySample] = [],
     onValidated: (Bool) throws -> Void = { _ in }
   ) throws -> Bool {
     let accepted: Bool
@@ -994,6 +1003,11 @@ struct ControlRequest {
       try require(canonicalUUID(bootGeneration), "Authenticated boot generation is absent.")
       var result = try privateJSONObject(reply)
       result["bootGeneration"] = bootGeneration
+      reply = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+    }
+    if includeMemoryTelemetry && accepted {
+      var result = try privateJSONObject(reply)
+      result["memoryTelemetry"] = memoryTelemetry.map(\.wire)
       reply = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
     }
     try require(
@@ -1016,6 +1030,7 @@ struct ControlRequest {
     read: () throws -> Data,
     toClient client: Int32,
     bootGeneration: String,
+    memoryTelemetry: [WorkerMemorySample] = [],
     onValidated: (Bool) throws -> Void
   ) -> GuestExchange {
     do {
@@ -1040,7 +1055,8 @@ struct ControlRequest {
           replyWaitMs: (DispatchTime.now().uptimeNanoseconds - replyStarted) / 1_000_000)
       }
       return .settled(delivered: try forwardResponse(
-        response, toClient: client, bootGeneration: bootGeneration, onValidated: onValidated))
+        response, toClient: client, bootGeneration: bootGeneration, memoryTelemetry: memoryTelemetry,
+        onValidated: onValidated))
     } catch {
       // Plain readiness neither dispatches work nor changes admission.
       return op == "readiness" ? .refuseClient : .finishVM(error)
@@ -1883,6 +1899,41 @@ final class WorkerControls {
   }
 }
 
+struct WorkerMemorySample {
+  let facts: [String: Int]
+  let boot: Bool
+  let sampleSeriesId: String
+  let balloonTargetBytes: UInt64?
+  let hostFreeBytes: UInt64?
+  let sampleId = UUID().uuidString.lowercased()
+  let sampledAtMs = Int(Date().timeIntervalSince1970 * 1000)
+
+  var wire: [String: Any] {
+    var result: [String: Any] = facts.mapValues { $0 as Any }
+    result["boot"] = boot
+    result["sampleSeriesId"] = sampleSeriesId
+    result["balloonTargetBytes"] = balloonTargetBytes.map { $0 as Any } ?? NSNull()
+    result["hostFreeBytes"] = hostFreeBytes.map { $0 as Any } ?? NSNull()
+    result["sampleId"] = sampleId
+    result["sampledAtMs"] = sampledAtMs
+    return result
+  }
+}
+
+private func hostFreeMemoryBytes() -> UInt64? {
+  let host = mach_host_self()
+  defer { mach_port_deallocate(mach_task_self_, host) }
+  var stats = vm_statistics64_data_t()
+  var count = mach_msg_type_number_t(
+    MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
+  let status = withUnsafeMutablePointer(to: &stats) { pointer in
+    pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+      host_statistics64(host, HOST_VM_INFO64, $0, &count)
+    }
+  }
+  return status == KERN_SUCCESS ? UInt64(stats.free_count) * UInt64(vm_kernel_page_size) : nil
+}
+
 final class WorkerService: VMOwner {
   let listener: Int32
   let disk: Int32
@@ -1915,6 +1966,10 @@ final class WorkerService: VMOwner {
   private var hostPressure: DispatchSourceMemoryPressure?
   private var hostPressured = false
   private var memorySampleFailed = false
+  private var memoryTelemetry: [WorkerMemorySample] = []
+  private var nextMemoryTelemetryAt = DispatchTime(uptimeNanoseconds: 0)
+  var memoryTelemetryDue: Bool { DispatchTime.now() >= nextMemoryTelemetryAt }
+  private let memorySampleSeriesId = UUID().uuidString.lowercased()
   private var balloonUnsettled = 0
   private var maintenanceConnection: VZVirtioSocketConnection?
   private var maintenanceSequence = 0
@@ -2285,13 +2340,27 @@ final class WorkerService: VMOwner {
     balloonPolicy = policy
   }
 
+  func recordMemoryTelemetry(_ sample: [String: Int]?) {
+    let now = DispatchTime.now()
+    guard let sample, now >= nextMemoryTelemetryAt else {
+      return
+    }
+    let snapshot = WorkerMemorySample(
+      facts: sample, boot: memoryTelemetry.isEmpty, sampleSeriesId: memorySampleSeriesId,
+      balloonTargetBytes: balloonPolicy?.target, hostFreeBytes: hostFreeMemoryBytes())
+    if memoryTelemetry.count == 2 { memoryTelemetry.removeLast() }
+    memoryTelemetry.append(snapshot)
+    nextMemoryTelemetryAt = now + .seconds(300)
+  }
+
   private func probeMaintenance() {
     guard !finishing else { return }
     guard !starting,
       let device = vm.socketDevices.first as? VZVirtioSocketDevice,
       let exchange = try? startup.exchange(
         sampleMemory: balloonPolicy != nil, memoryBudget: balloonPolicy?.memoryBudget,
-        hostDiskLow: startup.supportsHostDiskPressure ? sampleHostDiskLow() : nil)
+        hostDiskLow: startup.supportsHostDiskPressure ? sampleHostDiskLow() : nil,
+        sampleMemoryTelemetry: memoryTelemetryDue)
     else { scheduleMaintenanceProbe(); return }
     let generation = startup.generation
     func complete(_ proof: BootProof?, reschedule: Bool = true) {
@@ -2315,6 +2384,7 @@ final class WorkerService: VMOwner {
       }
       let fresh = proof.map { DispatchTime.now().uptimeNanoseconds < $0.expiresAt } ?? false
       recordMemory(fresh ? proof?.memory : nil)
+      if fresh { recordMemoryTelemetry(proof?.memoryTelemetry) }
       if reschedule { scheduleMaintenanceProbe() }
     }
     var connecting = true
@@ -2391,6 +2461,7 @@ final class WorkerService: VMOwner {
       reconnect(request, client: client, stage: "transport")
       return
     }
+    let memoryTelemetry = request.includeMemoryTelemetry ? self.memoryTelemetry : []
     var connecting = true
     DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5)) {
       guard connecting, !self.finishing else { return }
@@ -2474,7 +2545,7 @@ final class WorkerService: VMOwner {
                 $0, prefixWritten: prefixWritten, maximum: request.requestFrameLimit)
             },
             read: { try request.readGuestReply(from: guest) },
-            toClient: client, bootGeneration: boot.bootId
+            toClient: client, bootGeneration: boot.bootId, memoryTelemetry: memoryTelemetry
           ) { accepted in
             try DispatchQueue.main.sync {
               try require(

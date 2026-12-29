@@ -1711,6 +1711,34 @@ class FramingTest(unittest.TestCase):
         with self.assertRaises(protocol.Refused):
             protocol.validate_boot_response(ready, {**reply, "hostDiskLow": True})
 
+    def test_memory_telemetry_counts_bytes_pressure_and_idle_spares(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        proc = {
+            "/proc/meminfo": "AnonPages: 8 kB\nSlab: 4 kB\nKernelStack: 2 kB\n"
+                             "PageTables: 1 kB\nPercpu: 5 kB\nMemFree: 99 kB\n",
+            "/proc/pressure/memory": "some avg10=1.23 avg60=4.56\nfull avg10=0.07 avg60=1.99\n",
+            "/proc/vmstat": "pgfree 99\noom_kill 3\n",
+        }
+        with patch.object(Path, "read_text", autospec=True, side_effect=lambda path: proc[str(path)]):
+            self.assertEqual(engine.guest_memory_telemetry(), {
+                "anonymousBytes": 8192, "kernelBytes": 12288,
+                "pressureSomeBasisPoints": 123, "pressureFullBasisPoints": 7, "oomKills": 3,
+            })
+            proc["/proc/meminfo"] = proc["/proc/meminfo"].replace("8 kB", "8 MB")
+            with self.assertRaises(ValueError):
+                engine.guest_memory_telemetry()
+        relay = relay_module.Relay(SimpleNamespace(available=True))
+        jobs = {key: SimpleNamespace(lock=threading.Lock(), sdk_parked=False, settled=False)
+                for key in ("spare", "active", "preparing")}
+        relay.workspaces.update({
+            key: SimpleNamespace(closing=False, file_busy=False, job=job) for key, job in jobs.items()
+        })
+        relay.warm["spare"] = relay_module.WarmWorkspace(False, 0, sdk_ready=True)
+        relay.warm["preparing"] = relay_module.WarmWorkspace(False, 0, opening_sdk=True)
+        self.assertEqual(relay.workspace_memory_counts(), {"openWorkspaces": 3, "idleWorkspaces": 1})
+        with jobs["active"].lock:
+            self.assertIsNone(relay.workspace_memory_counts())
+
     def test_memory_sampling_requires_an_explicit_private_readiness_request(self):
         request = {"version": protocol.BOOT_VERSION, "op": "ready", "bootId": REQUEST_ID,
                    "guestBootId": WORKSPACE_ID, "control": False, "sampleMemory": True}

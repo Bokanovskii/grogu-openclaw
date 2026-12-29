@@ -712,6 +712,29 @@ class Relay:
         finally:
             self.lock.release()
 
+    def workspace_memory_counts(self):
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
+            idle = 0
+            for identity, workspace in self.workspaces.items():
+                if identity in self.opening or workspace.closing or workspace.file_busy:
+                    continue
+                job = workspace.job
+                spare = self.warm.get(identity)
+                if job is None or (spare is not None and spare.sdk_ready and not spare.preempted):
+                    idle += 1
+                elif not job.lock.acquire(blocking=False):
+                    return None
+                else:
+                    try:
+                        idle += job.sdk_parked or job.settled
+                    finally:
+                        job.lock.release()
+            return {"openWorkspaces": len(self.workspaces), "idleWorkspaces": idle}
+        finally:
+            self.lock.release()
+
     def set_host_disk_low(self, low):
         with self.capacity_changed:
             if self.host_disk_low != low:

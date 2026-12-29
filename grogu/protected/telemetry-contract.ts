@@ -472,12 +472,17 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     ...eventIdentity,
     type: z
       .literal("automation.lifecycle")
-      .describe("An automation or Research run changed state."),
+      .describe(
+        "An automation or Research run changed state. The pending event for a new run records automation_id.",
+      ),
     schema_version: z.literal(1),
     phase: z.null(),
     reason: automationLifecycleReason.nullable(),
     http_status: z.null(),
-    facts: z.strictObject({ outcome }),
+    facts: z.strictObject({
+      outcome,
+      automation_id: z.uuid().optional(),
+    }),
   }),
   z.strictObject({
     ...eventIdentity,

@@ -2051,6 +2051,21 @@ void test("Research checks unfinished topics after a release or worker outage wi
     ["succeeded", "failed", "failed"],
   );
   assert.equal(researchTurns, 3);
+  const admin = await ok(await call("admin", "/me"));
+  assert.equal(admin.capabilities.ownerAutomationUsage, true);
+  const member = await ok(await call("owner", "/me"));
+  assert.equal("ownerAutomationUsage" in member.capabilities, false);
+  const usage = await ok(
+    await call("admin", `/admin/telemetry?days=all&feature=automation&member=${id("owner")}`),
+  );
+  assert.ok(usage.groups.feature.some(({ key }: { key: string }) => key === "research"));
+  assert.deepEqual(
+    usage.automation.byAutomation.map(({ id: usageId, name }: { id: string; name: string }) => [
+      usageId,
+      name,
+    ]),
+    [[automationId, "Research"]],
+  );
 });
 
 void test("a scheduled identity refusal recovers before inference and stays visible in run Health", async (t) => {

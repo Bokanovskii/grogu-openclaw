@@ -1,3 +1,5 @@
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { createSqliteWorkerOperationAdmission } from "../../src/infra/sqlite-worker-operation-admission.js";
 import {
   executeOpenClawStateWorker,
@@ -19,6 +21,8 @@ import type {
 } from "../../src/state/protected-feedback.js";
 import type { ProtectedReportTelemetryQuery } from "../../src/state/protected-owner-report-telemetry.worker.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
+import { protectedTelemetryRetentionMs } from "./telemetry-contract.js";
+import { resolveProtectedTelemetryDatabase } from "./telemetry-store-path.js";
 
 export type {
   ProtectedProducedFile,
@@ -240,10 +244,34 @@ export function readProtectedFeedbackStorageUsage(
   });
 }
 
+function resolveUsageTelemetryUri(stateDir: string) {
+  try {
+    const file = resolveProtectedTelemetryDatabase(path.resolve(stateDir, "telemetry"), false);
+    if (file) {
+      const uri = pathToFileURL(file);
+      uri.searchParams.set("mode", "ro");
+      return uri.href;
+    }
+  } catch {
+    console.warn("[protected-telemetry] automation attribution storage unavailable");
+    return null;
+  }
+}
+
 export function listProtectedTelemetry(stateDir: string, input: AdminTelemetryQuery) {
+  const includeAttribution =
+    (input.extended || input.days === "all") && (!input.feature || input.feature === "automation");
   return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
     type: "protectedFeedback.telemetry.list",
-    input,
+    input: {
+      ...input,
+      attribution: includeAttribution
+        ? {
+            uri: resolveUsageTelemetryUri(stateDir),
+            startAt: input.now - protectedTelemetryRetentionMs,
+          }
+        : undefined,
+    },
   });
 }
 

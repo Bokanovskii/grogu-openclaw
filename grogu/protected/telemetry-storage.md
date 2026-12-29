@@ -85,6 +85,22 @@ When changing telemetry, update its contract and `telemetry_catalog` coverage
 in the same change. Describe new event types at their schema and keep SQL table
 columns discoverable. The store contract test verifies catalog coverage.
 
+The pending `automation.lifecycle` event for a new run includes `automation_id`.
+Research keeps its own feature. The System SQL tool
+can read these facts and link them to `model.request` events by `trace_id`.
+The Usage report joins the IDs to recorded turn totals. Runs without a recorded
+turn do not count toward this ranking. The report shows the 50
+automations with the most turns and looks up their current names. It includes
+Research under the automation filter without changing the Research group.
+Older turns and turns outside trace retention have no automation attribution.
+Removing a member excludes their turns from the ranking without removing their
+turns from historical totals. If the trace store is unavailable, the ranking
+is null and the rest of the Usage report remains available.
+`byAutomationSinceAt` gives the start of the report window in milliseconds
+since the Unix epoch. It is the later of the selected range and the
+90-day trace cutoff. It does not imply that older software recorded IDs.
+This change needs no database migration.
+
 Native chat `turn.timing` records `journal_bytes` for the saved generation.
 It records `journal_scratch_bytes` for the guest allocation, or the requested
 allocation if the guest refuses it. On admission, `journal_limit_bytes` records

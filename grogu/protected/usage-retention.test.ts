@@ -18,6 +18,13 @@ import {
 } from "../../src/state/protected-tool-telemetry.js";
 import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/user-profile-writes.js";
 import { createGatewaySchedulerClock } from "../../src/test-utils/gateway-scheduler-clock.js";
+import { readAdminTelemetry } from "./admin-telemetry.js";
+import {
+  bindProtectedProfile,
+  listProtectedAdmissions,
+  migrateProtectedSubjects,
+  removeProtectedAdmission,
+} from "./admission-store.js";
 import {
   expireProtectedReportEvidence,
   listProtectedFeedbackReports,
@@ -34,6 +41,8 @@ import {
 } from "./feedback-store.js";
 import { buildHealthDetail, summarizeHealth } from "./health.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
+import { protectedTelemetryRetentionMs, telemetryDatabaseName } from "./telemetry-contract.js";
+import { createProtectedTelemetryWriter } from "./telemetry-store.js";
 import { createProtectedTurnTiming } from "./turn-timing.js";
 import { startProtectedUsageRetention } from "./usage-retention.js";
 import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
@@ -70,10 +79,12 @@ void test("usage survives the report evidence deadline and still counts each run
     }
   });
   await prepareProtectedSharedState(stateDir, () => {});
-  const { id: profileId } = await ensureCanonicalUserProfileForVerifiedIdentity(
-    { issuer: "https://synthetic.example", subject: randomUUID() },
-    { env: { ...process.env, OPENCLAW_STATE_DIR: stateDir } },
-  );
+  const member = { issuer: "https://synthetic.example", subject: randomUUID() };
+  await migrateProtectedSubjects(stateDir, { issuer: member.issuer, subjects: [member.subject] });
+  const { id: profileId } = await ensureCanonicalUserProfileForVerifiedIdentity(member, {
+    env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+  });
+  await bindProtectedProfile(stateDir, { ...member, profileId });
   const start = Date.UTC(2026, 0, 1);
   const runId = randomUUID();
   const fetchFailures = [
@@ -467,6 +478,133 @@ void test("usage survives the report evidence deadline and still counts each run
     ),
     true,
   );
+
+  const automationId = randomUUID();
+  const researchId = randomUUID();
+  await recordProtectedUsage(stateDir, {
+    ...input,
+    runId: researchId,
+    now: expiryNow,
+    telemetry: {
+      ...input.telemetry,
+      id: researchId,
+      origin: "research",
+      createdAt: expiryNow,
+      requests: [
+        {
+          ...input.telemetry.requests[0]!,
+          requestId: randomUUID(),
+          inputTokens: 7,
+          outputTokens: 3,
+        },
+      ],
+    },
+  });
+  const facts = {
+    outcome: "pending" as const,
+    automation_id: automationId,
+  };
+  const automationQuery = {
+    now: expiryNow + 1,
+    days: "all",
+    feature: "automation",
+    member: profileId,
+  } as const;
+  const traceDirectory = path.join(stateDir, "telemetry");
+  await mkdir(traceDirectory, { mode: 0o700 });
+  await writeFile(path.join(traceDirectory, telemetryDatabaseName), "", { mode: 0o600 });
+  const unavailable = await listProtectedTelemetry(stateDir, automationQuery);
+  assert.ok("automation" in unavailable);
+  assert.equal(unavailable.automation.byAutomation, null);
+  assert.equal(unavailable.totals.runs, 2);
+
+  const writer = createProtectedTelemetryWriter(stateDir);
+  t.after(() => writer.close());
+  await writer.write({
+    traces: [
+      {
+        trace_id: researchId,
+        request_id: null,
+        feature: "research",
+        trigger: "manual",
+        started_at_ms: expiryNow,
+        ended_at_ms: expiryNow,
+        outcome: "failed",
+      },
+    ],
+    spans: [],
+    events: [0, 1].map((index) => ({
+      event_id: randomUUID(),
+      trace_id: researchId,
+      span_id: null,
+      at_ms: expiryNow + index,
+      recorded_at_ms: expiryNow + index,
+      source: "protected-automation",
+      type: "automation.lifecycle",
+      schema_version: 1,
+      phase: null,
+      reason: null,
+      http_status: null,
+      facts,
+    })),
+  });
+  const automationUsage = await listProtectedTelemetry(stateDir, automationQuery);
+  assert.ok("automation" in automationUsage);
+  assert.deepEqual(
+    automationUsage.groups.feature.map(({ key, metrics }) => [key, metrics.runs]),
+    [
+      ["automation", 1],
+      ["research", 1],
+    ],
+  );
+  assert.deepEqual(automationUsage.automation.byAutomation, [
+    {
+      id: automationId,
+      name: null,
+      personId: profileId,
+      turns: 1,
+      failed: 1,
+      inputTokens: { total: 7, measured: 1 },
+      outputTokens: { total: 3, measured: 1 },
+    },
+  ]);
+  assert.equal(automationUsage.automation.byAutomationTruncated, false);
+  assert.equal(
+    automationUsage.automation.byAutomationSinceAt,
+    expiryNow + 1 - protectedTelemetryRetentionMs,
+  );
+  const chatOnly = await listProtectedTelemetry(stateDir, { ...automationQuery, feature: "chat" });
+  assert.ok("automation" in chatOnly);
+  assert.equal(chatOnly.automation.byAutomation, null);
+  const detail = await readProtectedTelemetryPage(stateDir, automationQuery);
+  assert.equal("automation" in detail, false);
+  assert.ok(detail.runs.some(({ id, feature }) => id === researchId && feature === "research"));
+  const system = await readAdminTelemetry(
+    stateDir,
+    `SELECT DISTINCT json_extract(events.facts_json, '$.automation_id') AS id
+     FROM events JOIN telemetry_catalog ON telemetry_catalog.name = events.type
+     WHERE events.type = 'automation.lifecycle'
+       AND 'automation_id' IN (SELECT value FROM json_each(telemetry_catalog.fields_json))`,
+    new AbortController().signal,
+  );
+  assert.equal(system.failed, false);
+  assert.deepEqual(JSON.parse(system.text).rows, [[automationId]]);
+
+  const admission = (await listProtectedAdmissions(stateDir)).find(
+    ({ profileId: admittedProfile }) => admittedProfile === profileId,
+  );
+  assert.ok(admission);
+  await removeProtectedAdmission(
+    stateDir,
+    { id: admission.id, issuer: member.issuer, ownerSubject: randomUUID() },
+    () => {},
+    () => {},
+    () => {},
+  );
+  const afterRemoval = await listProtectedTelemetry(stateDir, automationQuery);
+  assert.ok("automation" in afterRemoval);
+  assert.deepEqual(afterRemoval.automation.byAutomation, []);
+  assert.equal(afterRemoval.totals.runs, 2);
 });
 
 void test("report rows expire without restoring revoked chat references or removing ratings", async (t) => {

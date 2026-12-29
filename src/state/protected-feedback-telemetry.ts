@@ -4,6 +4,7 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-syn
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
 import { readProtectedAutomationUsageTotals } from "./protected-automation-usage.js";
+import { readAutomationTurnUsage } from "./protected-feedback-automation-usage.js";
 import {
   protectedFeedbackRunStorageColumns,
   protectedFeedbackRunStorageEntry,
@@ -136,6 +137,10 @@ export type AdminTelemetryQuery = {
   cursor?: string;
 };
 
+type AdminTelemetryReportQuery = AdminTelemetryQuery & {
+  attribution?: { uri?: string | null; startAt: number };
+};
+
 type MetricRun = ProtectedTelemetryRun & {
   ratingUp: number;
   ratingDown: number;
@@ -236,7 +241,9 @@ function selectProtectedExtendedTelemetry(
     filtered = filtered.where("profile_id", "=", input.member);
   }
 
-  if (input.feature) {
+  if (input.feature === "automation") {
+    filtered = filtered.where("origin", "in", ["automation", "research"]);
+  } else if (input.feature) {
     filtered = filtered.where(observedFeature, "=", input.feature);
   }
   const eligible = filtered;
@@ -303,7 +310,7 @@ export function listProtectedAdminTelemetryPage(
 
 function listExtendedProtectedAdminTelemetry(
   database: OpenClawStateDatabase,
-  input: AdminTelemetryQuery,
+  input: AdminTelemetryReportQuery,
 ) {
   const { db, rangeStart, eligible, filtered } = selectProtectedExtendedTelemetry(database, input);
   const aggregate = filtered.select(({ fn }) => [
@@ -455,6 +462,14 @@ function listExtendedProtectedAdminTelemetry(
       .slice(0, 200)
       .map((row) => ({ key: row.key, label: row.label, metrics: toMetrics(row) }));
   };
+  const attributionStartAt = input.attribution
+    ? Math.max(input.attribution.startAt, rangeStart ?? 0)
+    : null;
+  const attribution = readAutomationTurnUsage(
+    db,
+    attributionStartAt === null ? filtered : filtered.where("created_at", ">=", attributionStartAt),
+    input.feature && input.feature !== "automation" ? null : input.attribution?.uri,
+  );
   return {
     generatedAt: input.now,
     retentionDays: null,
@@ -478,7 +493,7 @@ function listExtendedProtectedAdminTelemetry(
       feature: group(
         "feature",
         observedFeature,
-        sql<string>`case ${observedFeature} when 'chat' then 'Chat' when 'automation' then 'Automation' else 'Unclassified' end`,
+        sql<string>`case ${observedFeature} when 'chat' then 'Chat' when 'automation' then 'Automation' when 'research' then 'Research' else 'Unclassified' end`,
       ),
       member: group(
         "member",
@@ -495,21 +510,25 @@ function listExtendedProtectedAdminTelemetry(
       { id: "automation", label: "Automation" },
       { id: "unclassified", label: "Unclassified" },
     ],
-    automation: readProtectedAutomationUsageTotals(db, {
-      startAt: rangeStart,
-      endAt: input.now + 1,
-      ...(input.member ? { member: input.member } : {}),
-      filteredOut: Boolean(
-        input.provider || input.model || (input.feature && input.feature !== "automation"),
-      ),
-    }),
+    automation: {
+      ...readProtectedAutomationUsageTotals(db, {
+        startAt: rangeStart,
+        endAt: input.now + 1,
+        ...(input.member ? { member: input.member } : {}),
+        filteredOut: Boolean(
+          input.provider || input.model || (input.feature && input.feature !== "automation"),
+        ),
+      }),
+      ...attribution,
+      byAutomationSinceAt: attribution.byAutomation === null ? null : attributionStartAt,
+    },
     providerRequests: readProtectedProviderRequestTotals(db, eligible.select("id"), input),
   };
 }
 
 export function listProtectedAdminTelemetry(
   database: OpenClawStateDatabase,
-  input: AdminTelemetryQuery,
+  input: AdminTelemetryReportQuery,
 ) {
   ensureProtectedFeedbackSchema(database);
   if (input.extended || input.days === "all") {

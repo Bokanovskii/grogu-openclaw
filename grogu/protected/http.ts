@@ -6311,6 +6311,7 @@ export function createProtectedHttp(options: {
                           onReplyCommitted(reply) {
                             committedReply = reply;
                           },
+                          noteJournalSave: timing.noteJournalSave,
                           ...(resumedFirstGeneration
                             ? { resumeFirstRequestId: input.requestId ?? run.id }
                             : firstJournalAdmission && { firstEntry: sessionEntry }),

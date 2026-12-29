@@ -39,6 +39,7 @@ import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import type { SdkJournalGeneration } from "./sdk-journal-snapshot.js";
 import { openCommittedSdkJournal, publishSdkJournalSnapshot } from "./sdk-journal-storage.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
+import type { JournalSaveFacts } from "./telemetry-contract.js";
 import { digestTranscriptRecords } from "./transcript-prefix.js";
 import { journalPublishFailure } from "./turn-diagnostics.js";
 
@@ -109,6 +110,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
     data: { ...reference, type: "image", data: rendered.toString("base64") },
   };
   const worker = { bootGeneration: randomUUID(), workspaceId: randomUUID(), jobId: randomUUID() };
+  const saves = new Map<string, JournalSaveFacts>();
   const prepare = async (id: string) =>
     chats.prepareSdkJournalTurn({
       authority,
@@ -124,6 +126,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
       worker,
       readWorkerFence: () => worker,
       files,
+      noteJournalSave: (stage, facts) => saves.set(stage, facts),
       retainForRecovery: () => assert.fail("The test journal must settle."),
     });
   const admitted = await prepare(chatId);
@@ -260,6 +263,13 @@ test("a first SDK message creates the recoverable chat before its reply is publi
     modelImages,
     mainPostSequence: selected.through,
   });
+  const firstBytes = first.manifest.files.reduce((bytes, file) => bytes + file.bytes, 0);
+  assert.partialDeepStrictEqual(saves.get("first_message"), {
+    journal_bytes: firstBytes,
+    written_bytes: firstBytes,
+    verification: "whole",
+    reason: "first_message",
+  });
   assert.equal(
     journalReads.mock.calls.filter(({ arguments: [name] }) => name.includes("/events.jsonl/"))
       .length,
@@ -351,6 +361,25 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   ];
   const completed = snapshot(admitted.opening.leaseId, image, user, ...forkTail);
   await admitted.publish(completed.manifest, completed.read, { requestId, userText, answer });
+  const completedBytes = completed.manifest.files.reduce((bytes, file) => bytes + file.bytes, 0);
+  assert.partialDeepStrictEqual(saves.get("reply"), {
+    journal_bytes: completedBytes,
+    written_bytes: completedBytes,
+    verification: "whole",
+    reason: "first_message_reply",
+  });
+  for (const facts of [saves.get("first_message"), saves.get("reply")]) {
+    assert.ok(facts);
+    assert.equal(facts.stored_prefix_check_ms, 0);
+    for (const value of [
+      facts.seal_check_ms,
+      facts.record_read_ms,
+      facts.projection_ms,
+      facts.access_check_ms,
+    ]) {
+      assert.ok(Number.isInteger(value) && value >= 0);
+    }
+  }
   assert.ok(completed.manifest.files[0]!.bytes >= first.manifest.files[0]!.bytes * 10);
   await checkReopenedRequest();
   assert.deepEqual(

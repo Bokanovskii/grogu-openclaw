@@ -164,6 +164,34 @@ export const automationDeliveryReason = z.enum([
   "storage_full",
   "unavailable",
 ]);
+const journalSaveMeasurements = {
+  journal_bytes: z.int().nonnegative(),
+  written_bytes: z.int().nonnegative(),
+  seal_check_ms: time,
+  stored_prefix_check_ms: time,
+  record_read_ms: time,
+  projection_ms: time,
+  access_check_ms: time,
+};
+const journalSaveFacts = z.discriminatedUnion("verification", [
+  z.strictObject({ ...journalSaveMeasurements, verification: z.literal("append") }),
+  z.strictObject({
+    ...journalSaveMeasurements,
+    verification: z.literal("whole"),
+    reason: z.enum([
+      "first_message",
+      "first_message_reply",
+      "continuation",
+      "no_prior_events",
+      "events_did_not_grow",
+      "prefix_changed",
+      "not_record_boundary",
+      "prefix_check_unavailable",
+      "unsupported_suffix",
+    ]),
+  }),
+]);
+export type JournalSaveFacts = z.infer<typeof journalSaveFacts>;
 const turnTimingFacts = z.strictObject({
   ending: z.enum(["complete", "failed", "stopped", "refused"]),
   test_traffic: z.boolean().optional(),
@@ -194,6 +222,8 @@ const turnTimingFacts = z.strictObject({
   journal_limit_bytes: z.int().positive().optional(),
   journal_scratch_refusal: z.enum(["guest_disk", "journal_limit"]).optional(),
   journal_publish_ms: time.optional(),
+  journal_first_message_save: journalSaveFacts.optional(),
+  journal_reply_save: journalSaveFacts.optional(),
   turn_request_lookup_ms: time.optional(),
   journal_publish_to_result_ms: time.optional(),
   finish_artifact_scan_ms: time.optional(),
@@ -401,7 +431,9 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     ...eventIdentity,
     type: z
       .literal("turn.timing")
-      .describe("Host, guest streaming, and finish timing, test traffic, and warm worker facts."),
+      .describe(
+        "Host, guest streaming, and finish timing, test traffic, and warm worker facts. journal_first_message_save and journal_reply_save report journal_bytes, written_bytes (staged plaintext, including retries), verification (append or whole, with a fixed reason for whole), seal_check_ms, stored_prefix_check_ms, record_read_ms, projection_ms, and access_check_ms.",
+      ),
     schema_version: z.literal(1),
     phase: z.null(),
     reason: z.null(),

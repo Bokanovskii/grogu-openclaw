@@ -1009,6 +1009,7 @@ export function createProtectedHttp(options: {
   accessInvites?: ReturnType<typeof createProtectedAccessInvites>;
   directory: { issuer: string; allowedSubjects: readonly string[] };
   answerAccessProof?: (request: Request) => Promise<Response>;
+  onUserSendAccepted?: () => void;
   usersRoot: Parameters<typeof measureProtectedStorage>[0]["usersRoot"];
   encryption?: Parameters<typeof createAuthorizedUserFiles>[0]["encryption"];
   turns: ProtectedTurns;
@@ -4813,6 +4814,7 @@ export function createProtectedHttp(options: {
         };
         runs.set(id, run);
         if (!context.automationId) {
+          options.onUserSendAccepted?.();
           // The listener opens before member recovery, so distinguish new turns from old ones.
           startingAutomationMembers.get(profile.id)?.chatRunIds.add(runId);
         }
@@ -18259,7 +18261,12 @@ export function createProtectedHttp(options: {
         assertCurrent,
       });
     },
-    async initializeStorageMeasurement() {
+    async initializeStorageMeasurement(
+      time: <T>(
+        phase: "artifact-recovery" | "storage-measurement",
+        run: () => Promise<T>,
+      ) => Promise<T> = (_phase, run) => run(),
+    ) {
       if (!admitStorage) {
         return;
       }
@@ -18270,27 +18277,29 @@ export function createProtectedHttp(options: {
         shutdown.signal.throwIfAborted();
         assertStorageHostCurrent();
       };
-      const interrupted = await runProtectedArtifacts(
-        options.stateDir,
-        "protectedArtifacts.profiles",
-        { pendingOnly: true },
-        assertCurrent,
-      );
-      for (const profileId of interrupted) {
-        await withProtectedFiles(
-          profileId,
-          (files) =>
-            memberArtifacts.recover({
-              profileId,
-              files,
-              assertCurrent,
-              revalidate: async () => assertCurrent(),
-            }),
+      await time("artifact-recovery", async () => {
+        const interrupted = await runProtectedArtifacts(
+          options.stateDir,
+          "protectedArtifacts.profiles",
+          { pendingOnly: true },
           assertCurrent,
-          shutdown.signal,
         );
-      }
-      await admitStorage.initializeMeasurement();
+        for (const profileId of interrupted) {
+          await withProtectedFiles(
+            profileId,
+            (files) =>
+              memberArtifacts.recover({
+                profileId,
+                files,
+                assertCurrent,
+                revalidate: async () => assertCurrent(),
+              }),
+            assertCurrent,
+            shutdown.signal,
+          );
+        }
+      });
+      await time("storage-measurement", () => admitStorage.initializeMeasurement());
     },
     async ingestRequestFailures() {
       assertStorageHostCurrent?.();

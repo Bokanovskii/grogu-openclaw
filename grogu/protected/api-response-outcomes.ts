@@ -165,7 +165,6 @@ const reasons = new Set([
   "read_unavailable",
   "receipt_required",
   "release",
-  "report_chat_unavailable",
   "report_reply_unavailable",
   "report_unavailable",
   "request_conflict",

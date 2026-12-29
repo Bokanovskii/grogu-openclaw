@@ -20,6 +20,10 @@ import {
   readProtectedReportChatStoredData,
   reportChatReferenceContext,
 } from "./protected-feedback-chat.js";
+import {
+  protectedReportRequestPrefix,
+  protectedReportRequestTarget,
+} from "./protected-feedback-contract.js";
 import { readProtectedResponseFeedbackStoredData } from "./protected-feedback-telemetry.js";
 import {
   clearedProtectedRunEvidence,
@@ -52,8 +56,7 @@ type ReportTarget =
   | { requestId: string; responseId?: never };
 
 export function protectedFeedbackTargetKey(target: ReportTarget) {
-  // A saved reply ID is a single URL path segment and cannot use this namespace.
-  return target.responseId ?? `/request/${target.requestId}`;
+  return target.responseId ?? protectedReportRequestTarget(target.requestId);
 }
 
 export function findProtectedFeedbackRequestChat(
@@ -526,10 +529,11 @@ function reportRecord(
     evidence,
     description: openReportDescription(db, row),
     chatId: row.chat_id,
-    responseId: row.response_id.startsWith("/request/") ? null : row.response_id,
-    ...(row.failure_json && row.evidence_state !== "member_removed"
-      ? { failure: protectedReportFailureSchema.parse(JSON.parse(row.failure_json)) }
-      : {}),
+    responseId: row.response_id.startsWith(protectedReportRequestPrefix) ? null : row.response_id,
+    ...(row.failure_json &&
+      row.evidence_state !== "member_removed" && {
+        failure: readStoredReportFailure(row.failure_json, run),
+      }),
     runId: row.run_id,
     ...(row.automation_id && row.automation_run_id
       ? { automation: { automationId: row.automation_id, runId: row.automation_run_id } }
@@ -537,6 +541,17 @@ function reportRecord(
     metrics: run ? toRun(run) : null,
     files: evidence === "available" && run ? parseProducedFiles(run.files_json) : [],
   };
+}
+
+function readStoredReportFailure(
+  value: string,
+  run: FeedbackDatabase["protected_feedback_runs"] | undefined,
+) {
+  const saved = protectedReportFailureSchema.parse(JSON.parse(value));
+  // Keep submitted facts if the run evidence has since been removed.
+  return run?.request_id && saved.requestId === run.request_id && !saved.traceId
+    ? (reportFailure(run, saved.requestId) ?? saved)
+    : saved;
 }
 
 const reportSelect = (queries: Db) =>

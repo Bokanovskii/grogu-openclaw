@@ -11,7 +11,7 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
-import { sdkErrorDiagnosticPrefix, uuidPattern } from "./protected-feedback-contract.js";
+import * as feedbackContract from "./protected-feedback-contract.js";
 import type { ProtectedReportFailure } from "./protected-report-failure.js";
 import {
   isProtectedRunDetails,
@@ -328,7 +328,7 @@ export function readRetainedProtectedTurnEvidence(db: DatabaseSync, runId: strin
   const sdkErrorDiagnostic =
     row?.status === "failed" &&
     row.chat_id &&
-    row.error_diagnostic?.startsWith(sdkErrorDiagnosticPrefix)
+    row.error_diagnostic?.startsWith(feedbackContract.sdkErrorDiagnosticPrefix)
       ? row.error_diagnostic
       : undefined;
   return toolEvidence || sdkErrorDiagnostic ? { toolEvidence, sdkErrorDiagnostic } : undefined;
@@ -352,8 +352,8 @@ function assertTelemetry(input: ProtectedTurnTelemetryInput) {
     }
   }
   if (
-    !uuidPattern.test(input.id) ||
-    (input.requestId !== undefined && !uuidPattern.test(input.requestId)) ||
+    !feedbackContract.uuidPattern.test(input.id) ||
+    (input.requestId !== undefined && !feedbackContract.uuidPattern.test(input.requestId)) ||
     (input.runDetails !== undefined && !isProtectedRunDetails(input.runDetails)) ||
     !input.profileId ||
     input.memberLabel.length > 200 ||
@@ -370,7 +370,7 @@ function assertTelemetry(input: ProtectedTurnTelemetryInput) {
     Buffer.byteLength(input.errorDiagnostic ?? "", "utf8") > 1024 ||
     input.requests.some(
       (request) =>
-        !uuidPattern.test(request.requestId) ||
+        !feedbackContract.uuidPattern.test(request.requestId) ||
         !nonNegativeInteger(request.wallDurationMs) ||
         !nonNegativeInteger(request.inputTokens) ||
         !nonNegativeInteger(request.outputTokens) ||
@@ -417,6 +417,8 @@ function uniqueAttribution(requests: readonly ProtectedModelRequestMetadata[]) {
   }
   return { provider: first.provider, model: first.model };
 }
+
+export { protectedReportRequestTarget } from "./protected-feedback-contract.js";
 
 export function insertProtectedTurnTelemetry(
   db: DatabaseSync,
@@ -509,13 +511,18 @@ export function insertProtectedTurnTelemetry(
       .updateTable("protected_feedback_reports")
       .set({
         run_id: input.id,
-        provider: attribution.provider,
-        model: attribution.model,
+        provider: attribution.provider ?? input.refusedModel?.provider ?? null,
+        model: attribution.model ?? input.refusedModel?.id ?? null,
         agent_id: input.agentId,
       })
       .where("profile_id", "=", input.profileId)
-      .where("chat_id", "=", input.chatId ?? "")
-      .where("response_id", "=", input.responseId ?? "")
+      .where("chat_id", "in", ["", input.chatId ?? ""])
+      .where("response_id", "in", [
+        input.responseId ?? "",
+        input.origin === "chat" && input.requestId
+          ? feedbackContract.protectedReportRequestTarget(input.requestId)
+          : "",
+      ])
       .where("run_id", "is", null),
   );
   return [

@@ -98,7 +98,12 @@ import {
   proxyDisclosureHeader,
   runtimeDisclosureHeader,
 } from "./chat-disclosures.js";
-import { chatArtifactsDirectory, chatWorkingFiles, restrictChatFiles } from "./chat-files.js";
+import {
+  chatArtifactsDirectory,
+  chatSdkJournalDirectory,
+  chatWorkingFiles,
+  restrictChatFiles,
+} from "./chat-files.js";
 import { createProtectedProxyDisclosureRegistrar } from "./deployment-control.js";
 import { ProtectedError } from "./errors.js";
 import {
@@ -10164,7 +10169,17 @@ void test("admin feedback and the owner grant read only the reported journal pre
 });
 
 void test("Send reports retain owned refusal and failure facts without exposing foreign attempts", async (t) => {
-  const { call, ok, stateDir, stop } = await createSharingFixture(
+  const {
+    call,
+    ok,
+    stateDir,
+    stop,
+    id: memberId,
+    chats,
+    seedJournal,
+    usersRoot,
+    encryption,
+  } = await createSharingFixture(
     t,
     async (turn) => {
       if (turn.input.text === "Synthetic failed turn") {
@@ -10265,6 +10280,68 @@ void test("Send reports retain owned refusal and failure facts without exposing 
   assert.equal(foreignReport.chatId, null);
   assert.equal(foreignReport.traceId, null);
   assert.equal(foreignReport.metrics, null);
+  const settledRunId = randomUUID();
+  const profileId = memberId("owner");
+  const settlement = await recordProtectedUsage(stateDir, {
+    profileId,
+    runId: settledRunId,
+    model: "sparky/synthetic",
+    messages: 1,
+    tokens: 0,
+    failed: true,
+    now: Date.now(),
+    telemetry: {
+      id: settledRunId,
+      profileId,
+      memberLabel: "Synthetic member",
+      createdAt: Date.now(),
+      requestId: lostId,
+      origin: "chat",
+      agentId: "grogu",
+      status: "failed",
+      chatId,
+      responseId: null,
+      errorCode: "provider_failed",
+      refusedModel: { provider: "sparky", id: "synthetic" },
+      reasoningSummaryChars: null,
+      admissionMs: null,
+      providerStartMs: null,
+      firstOutputMs: null,
+      firstVisibleMs: null,
+      completionMs: 1,
+      files: [],
+      requests: [],
+      storageOverheadBytes: 0,
+    },
+  });
+  assert.equal(settlement.telemetryRejection, undefined);
+  const settled = await detail(lost.report.id);
+  assert.equal(settled.failure.code, "provider_failed");
+  assert.equal(settled.traceId, settledRunId);
+  assert.equal(settled.model, "synthetic");
+
+  const unreadableChat = await createChat("owner");
+  await seedJournal("owner", unreadableChat, "Synthetic question", "Synthetic answer");
+  const authority = { profileId, assertCurrent() {} };
+  const { protectedSdkJournal: journal } = await chats.readEntry(authority, unreadableChat);
+  assert.ok(journal);
+  const files = await createAuthorizedUserFiles({
+    ...authority,
+    usersRoot,
+    encryption,
+    maxBytes: 4096,
+  });
+  try {
+    await files.remove(`${chatSdkJournalDirectory(unreadableChat)}/${journal.generation}`);
+  } finally {
+    files.dispose();
+  }
+  const unreadable = await ok(await post("owner", randomUUID(), unreadableChat), 201);
+  assert.equal((await detail(unreadable.report.id)).evidence.state, "available");
+  assert.deepEqual(
+    (await ok(await call("admin", `/admin/reports/${unreadable.report.id}/chat`))).chat,
+    { state: "unavailable", reason: "not_retained" },
+  );
   const list = await ok(await call("admin", "/admin/reports"));
   assert.deepEqual(
     list.reports.find((item: { id: string }) => item.id === refused.report.id).failure,
@@ -11127,6 +11204,40 @@ void test("Main reports retain automation context when the run chat is gone", as
   const chatRunId = randomUUID();
   await recordRun(runId, "automation", runChat.id);
   await recordRun(chatRunId, "chat", randomUUID());
+  const { chat: linked } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+  await seedJournal("admin", linked.id, "Synthetic question", "Synthetic reply.");
+  const linkedEntry = await chats.readEntry(lifecycle, linked.id);
+  assert.ok(linkedEntry.lifecycleRevision);
+  const linkedPostId = randomUUID();
+  const linkedPost = await publishProtectedMainPost(stateDir, lifecycle, {
+    chatId: linked.id,
+    lifecycleRevision: linkedEntry.lifecycleRevision,
+    now: Date.now(),
+    message: {
+      id: linkedPostId,
+      text: "Synthetic linked automation finding.",
+      role: "assistant",
+      status: "complete",
+      automationAlert: { automationId, runId, resultId: randomUUID(), audience: "owner" },
+    },
+  });
+  assert.equal(linkedPost.status, "published");
+  const linkedReport = await ok(
+    await call("admin", "/reports", {
+      method: "POST",
+      body: { submissionId: randomUUID(), chatId: linked.id, responseId: linkedPostId },
+    }),
+    201,
+  );
+  const linkedDetail = await ok(await call("admin", `/admin/reports/${linkedReport.report.id}`));
+  assert.equal(linkedDetail.report.evidence.state, "available");
+  assert.equal(linkedDetail.report.evidence.response, "Synthetic linked automation finding.");
+  await ok(
+    await call("admin", `/admin/reports/${linkedReport.report.id}`, {
+      method: "PATCH",
+      body: { status: "reviewed" },
+    }),
+  );
   const reportAlert = async (alertRunId: string) => {
     const source = { automationId, runId: alertRunId };
     const alert = {

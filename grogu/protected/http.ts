@@ -148,7 +148,10 @@ import type { ProtectedAutomationCheckDecision } from "../../src/state/protected
 import type { ProtectedAutomationResultAdmission } from "../../src/state/protected-automation-results.types.js";
 import type { ProtectedDelegatedModelUsage } from "../../src/state/protected-delegated-model-usage.js";
 import { uuidPattern } from "../../src/state/protected-feedback-contract.js";
-import { protectedRatingStorageEntry } from "../../src/state/protected-feedback.js";
+import {
+  protectedRatingStorageEntry,
+  protectedReportRequestTarget,
+} from "../../src/state/protected-feedback.js";
 import type { ProtectedSharingWorkerOperations } from "../../src/state/protected-sharing.worker.js";
 import {
   isGmailReadFailureCode,
@@ -11903,7 +11906,12 @@ export function createProtectedHttp(options: {
           return json({ chat: { state: "unavailable", reason: "no_chat" } });
         }
         if (report.chatIncluded !== true) {
-          return json({ chat: { state: "unavailable", reason: "not_included" } });
+          return json({
+            chat: {
+              state: "unavailable",
+              reason: report.responseId ? "not_included" : "not_retained",
+            },
+          });
         }
         if (!report.chatReference) {
           return json({ chat: { state: "unavailable", reason: "not_retained" } });
@@ -12044,26 +12052,23 @@ export function createProtectedHttp(options: {
           }
         } else if (report.evidence === "available" && report.responseId) {
           try {
-            const owner = { profileId: report.member.personId, assertCurrent };
+            const owner = { profileId: report.member.personId, assertCurrent, revalidate };
             const entry = await chats.readEntry(owner, report.chatId);
             const main = isExactProtectedMainChat(entry, owner.profileId);
-            const mainPost = main
-              ? await readSavedConversationPost(
-                  { ...owner, revalidate },
-                  report.chatId,
-                  report.responseId,
-                )
-              : undefined;
+            const mainPost =
+              main && report.chatReference?.source !== "saved-chat"
+                ? await readSavedConversationPost(owner, report.chatId, report.responseId)
+                : undefined;
             const evidenceSource = mainPost
               ? undefined
-              : entry.protectedSdkJournal
-                ? await chats.readWithUsage(owner, report.chatId)
-                : report.chatReference
-                  ? await chats.readRetainedReportChatSource(
-                      owner,
-                      report.chatId,
-                      report.chatReference,
-                    )
+              : report.chatReference?.source
+                ? await chats.readRetainedReportChatSource(
+                    owner,
+                    report.chatId,
+                    report.chatReference,
+                  )
+                : entry.protectedSdkJournal
+                  ? await chats.readWithPosts(owner, report.chatId)
                   : undefined;
             await revalidate();
             const current = await readProtectedFeedbackReport(options.stateDir, reportId);
@@ -16717,7 +16722,7 @@ export function createProtectedHttp(options: {
         const { responseId, requestId, submissionId } = input;
         const matchesSubmission = (prior: { chatId: string; responseId: string }) =>
           requestId
-            ? prior.responseId === `/request/${requestId}`
+            ? prior.responseId === protectedReportRequestTarget(requestId)
             : prior.chatId === input.chatId && prior.responseId === responseId;
         const readSubmission = () =>
           findProtectedFeedbackSubmission(options.stateDir, profile.id, submissionId);
@@ -16769,11 +16774,38 @@ export function createProtectedHttp(options: {
         const write = async () => {
           await revalidate();
           reportPhase = "evidence";
-          const source = chatId
-            ? await chats.readReportChatSource({ ...authority, revalidate }, chatId, {
+          let savedChatId = chatId;
+          let chatReference: ReturnType<typeof captureProtectedReportChatReference> | undefined;
+          let source: Awaited<ReturnType<typeof chats.readReportChatSource>> | undefined;
+          if (chatId) {
+            try {
+              source = await chats.readReportChatSource({ ...authority, revalidate }, chatId, {
                 submitting: true,
-              })
-            : undefined;
+              });
+              chatReference = captureProtectedReportChatReference(
+                source.events,
+                await files((owned) => listChatArtifactFiles(owned, chatId, options.maxFileBytes)),
+                Date.now(),
+                source.chat.title,
+                source.source,
+                source.journalCount,
+              );
+            } catch (error) {
+              const { code, status } = publicError(error);
+              if (
+                !requestId ||
+                (status !== 404 && code !== "chat_conflict" && code !== "operation_failed")
+              ) {
+                throw error;
+              }
+              await revalidate();
+              if (status === 404) {
+                savedChatId = undefined;
+              } else {
+                console.warn("[protected-report-chat-unavailable]", { code, status });
+              }
+            }
+          }
           const savedReply = responseId
             ? source?.chat.messages.find(
                 (message) => message.id === responseId && message.role === "assistant",
@@ -16797,19 +16829,6 @@ export function createProtectedHttp(options: {
                     savedReply.status === "failed" ? ("failed" as const) : ("stopped" as const),
                   at: savedReply.createdAt ?? null,
                 }
-              : undefined;
-          const chatReference =
-            chatId && source
-              ? captureProtectedReportChatReference(
-                  source.events,
-                  await files((owned) =>
-                    listChatArtifactFiles(owned, chatId, options.maxFileBytes),
-                  ),
-                  Date.now(),
-                  source.chat.title,
-                  source.source,
-                  source.journalCount,
-                )
               : undefined;
           await revalidate();
           let storage: StorageAdmission | undefined;
@@ -16853,7 +16872,7 @@ export function createProtectedHttp(options: {
                 ...input,
                 profileId: profile.id,
                 memberLabel: redactFeedbackText(profile.displayName?.trim() || "User"),
-                chatId: chatId ?? "",
+                chatId: savedChatId ?? "",
                 now: Date.now(),
                 storageOverheadBytes: storageEntryOverheadBytes,
                 requireActiveMember: identity.kind === "human",
@@ -17857,7 +17876,7 @@ export function createProtectedHttp(options: {
         );
       }
       if (
-        /^\/api\/protected\/v1\/(?:chats\/[^/]+\/(?:feedback|responses\/[^/]+\/(?:feedback|reports))|admin\/(?:reports(?:\/[^/]+)?|telemetry))$/u.test(
+        /^\/api\/protected\/v1\/(?:reports|chats\/[^/]+\/(?:feedback|responses\/[^/]+\/feedback)|admin\/(?:reports(?:\/[^/]+)?|telemetry))$/u.test(
           path,
         ) &&
         ["already_reported", "not_found", "owner_required"].includes(issue.code)

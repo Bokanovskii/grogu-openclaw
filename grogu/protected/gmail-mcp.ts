@@ -196,10 +196,12 @@ function providerCall(request: GmailMcpRequest) {
   }
 }
 
+class GmailProviderToolError extends Error {}
+
 export function projectGmailResult(request: GmailMcpRequest, result: unknown) {
   const envelope = resultEnvelope.parse(result);
   if (envelope.isError) {
-    throw new Error("Gmail MCP tool returned an error.");
+    throw new GmailProviderToolError("Gmail MCP tool returned an error.");
   }
   // MCP also permits a JSON-serialized text result for clients without structured output.
   const value: unknown =
@@ -316,6 +318,9 @@ async function postGmailTool(
     if ("id" in reply && reply.id === rpcId && "result" in reply) {
       response.resolve(reply.result);
     } else {
+      if ("error" in reply && (!("id" in reply) || reply.id === undefined || reply.id === rpcId)) {
+        diagnostics?.parsed("provider-error");
+      }
       response.reject(new Error("Invalid Gmail MCP RPC response."));
     }
   };
@@ -492,8 +497,12 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
     const projected = projectGmailResult(request.data, result);
     diagnostics?.parsed("result");
     return projected;
-  } catch {
+  } catch (error) {
+    diagnostics?.parsed(
+      error instanceof GmailProviderToolError ? "provider-error" : "schema-mismatch",
+    );
     // SDK, schema and provider errors can contain mail content or credentials.
+    // oxlint-disable-next-line eslint/preserve-caught-error
     throw new Error("Gmail MCP rejected the request or returned an invalid response.");
   }
 }

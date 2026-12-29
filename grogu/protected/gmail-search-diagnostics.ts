@@ -7,7 +7,14 @@ type Stage =
   | "access-token-available"
   | "preview-projection";
 type HttpClass = "not-observed" | "1xx" | "2xx" | "3xx" | "4xx" | "5xx" | "other";
-type ParseFailure = "empty-body" | "not-json" | "unexpected-shape" | "too-large" | "stream-ended";
+type ParseFailure =
+  | "empty-body"
+  | "not-json"
+  | "provider-error"
+  | "schema-mismatch"
+  | "unexpected-shape"
+  | "too-large"
+  | "stream-ended";
 type Parse = "not-observed" | ParseFailure | "approval" | "result";
 type Timeout = "none" | "settings" | "provider";
 type Outcome = "refused" | "unavailable" | "result" | "canceled";

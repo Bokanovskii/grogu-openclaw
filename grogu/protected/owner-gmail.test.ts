@@ -690,7 +690,9 @@ async function exerciseOwnerGmail(
     assert.ok(JSON.parse(escaped).messages[0].body.startsWith("\\"));
     assert.equal(JSON.parse(escaped).messages[0].bodyTruncated, true);
     threadRead = "mismatched";
-    await assert.rejects(mainInbox.read(undefined, threadId, recordProof));
+    await assert.rejects(mainInbox.read(undefined, threadId, recordProof), {
+      gmailReadFailure: "gmail-read-schema-mismatch",
+    });
     assert.deepEqual(proof, [
       { kind: "search", entries: 2, senderPresent: 1, subjectPresent: 1, datePresent: 1, threadId },
       { kind: "read", threadId },

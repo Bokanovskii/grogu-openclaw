@@ -44,6 +44,7 @@ import {
 } from "./reply-repeat-evidence.js";
 import type {
   ChatSearchFacts,
+  JournalSaveFacts,
   MessagesReadFacts,
   MessagesReadPhase,
   TelemetryWrite,
@@ -309,6 +310,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   const marks: Partial<Record<ProtectedTurnMark, number>> = {};
   const admissionSteps = new Map<AdmissionStep, { start: number; end: number }>();
   const notes: Partial<Record<Extra, number>> = {};
+  const journalSaves: Partial<Record<"first_message" | "reply", JournalSaveFacts>> = {};
   let admittedAt: number | undefined;
   let accessChecks = 0;
   let accessValidationMs = 0;
@@ -876,6 +878,8 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
             ? ("guest_disk" as const)
             : undefined,
         journal_publish_ms: duration(marks.journalPublishStarted, marks.journalPublishSettled),
+        journal_first_message_save: journalSaves.first_message,
+        journal_reply_save: journalSaves.reply,
         journal_publish_to_result_ms: duration(marks.journalPublishSettled, marks.resultRead),
         finish_artifact_scan_ms: notes.finishArtifactScanMs,
         outcome_save_ms: notes.outcomeSaveMs,
@@ -908,6 +912,9 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     },
     note: (name: ProtectedTurnNote, value: number) => {
       notes[name] = Math.round(value);
+    },
+    noteJournalSave(stage: "first_message" | "reply", facts: JournalSaveFacts) {
+      journalSaves[stage] = facts;
     },
     warmWorkerFailure(failure: ProtectedWorkerStartFailure) {
       warmWorkerFailure = failure;

@@ -317,23 +317,41 @@ test("reply verification reads only new records for both short and long journals
       })),
       ...reply.records,
     ]);
-    const next = await publish(Buffer.concat([prefix, tail]), prior, async (_full, readAppend) => {
-      assert.ok(readAppend);
-      verifying = true;
-      const appended = await projectSdkJournalReplyAppend(
-        chatId,
-        readAppend(),
-        checkpoint,
-        reply.requestId,
-      );
-      verifying = false;
-      assert.deepEqual(
-        appended?.messages.map(({ text }) => text),
-        ["Question", "Answer"],
-      );
-      assert.equal(verifiedBytes, tail.length);
-      return undefined;
-    });
+    const next = await publish(
+      Buffer.concat([prefix, tail]),
+      prior,
+      async (_full, readAppend, { bytes }) => {
+        assert.ok(readAppend);
+        assert.equal(bytes.journal_bytes, prefix.length + tail.length + workspace.length);
+        assert.equal(bytes.written_bytes, bytes.journal_bytes);
+        verifying = true;
+        const appended = await projectSdkJournalReplyAppend(
+          chatId,
+          readAppend(),
+          checkpoint,
+          reply.requestId,
+        );
+        verifying = false;
+        assert.deepEqual(
+          appended?.messages.map(({ text }) => text),
+          ["Question", "Answer"],
+        );
+        assert.equal(verifiedBytes, tail.length);
+        return undefined;
+      },
+    );
+    const rewritten = Buffer.concat([prefix, tail, tail]);
+    rewritten[0] = rewritten[0]! ^ 1;
+    await assert.rejects(
+      publish(rewritten, next, async (_full, readAppend, { appendUnavailable, bytes }) => {
+        assert.equal(readAppend, undefined);
+        assert.equal(appendUnavailable, "prefix_changed");
+        assert.equal(bytes.journal_bytes, rewritten.length + workspace.length);
+        assert.equal(bytes.written_bytes, bytes.journal_bytes + rewritten.length);
+        throw new Error("Rewritten fixture not committed.");
+      }),
+      /Rewritten fixture not committed/u,
+    );
 
     const historicalReply = {
       ...reply.records[2],

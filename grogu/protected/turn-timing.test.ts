@@ -245,6 +245,26 @@ test("System telemetry separates retry lookup, guest reasoning, host text, and f
   timing.note("journalLimitBytes", 220_200_960);
   timing.note("finishArtifactScanMs", 2);
   timing.note("outcomeSaveMs", 19);
+  const saveChecks = {
+    seal_check_ms: 1,
+    stored_prefix_check_ms: 2,
+    record_read_ms: 3,
+    projection_ms: 4,
+    access_check_ms: 5,
+  };
+  timing.noteJournalSave("first_message", {
+    ...saveChecks,
+    journal_bytes: 100,
+    written_bytes: 100,
+    verification: "whole",
+    reason: "first_message",
+  });
+  timing.noteJournalSave("reply", {
+    ...saveChecks,
+    journal_bytes: 170,
+    written_bytes: 170,
+    verification: "append",
+  });
 
   const event = telemetryEvent.parse({
     type: "turn.timing",
@@ -272,6 +292,19 @@ test("System telemetry separates retry lookup, guest reasoning, host text, and f
     journal_scratch_bytes: 268_435_456,
     journal_limit_bytes: 220_200_960,
     journal_publish_ms: 30,
+    journal_first_message_save: {
+      ...saveChecks,
+      journal_bytes: 100,
+      written_bytes: 100,
+      verification: "whole",
+      reason: "first_message",
+    },
+    journal_reply_save: {
+      ...saveChecks,
+      journal_bytes: 170,
+      written_bytes: 170,
+      verification: "append",
+    },
     journal_publish_to_result_ms: 5,
     finish_artifact_scan_ms: 2,
     outcome_save_ms: 19,

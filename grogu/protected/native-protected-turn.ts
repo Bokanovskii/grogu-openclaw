@@ -47,6 +47,7 @@ import {
   producerResearchModelParameters,
   readResearchCheckRefusal,
   researchCheckRefusalMessage,
+  researchLookupIdsSchema,
 } from "../plugins/research-topics/schema.js";
 import { adminTelemetryTool, isAdminTelemetryFailureCode } from "./admin-telemetry.js";
 import { protectedApiResponseReason } from "./api-response-outcomes.js";
@@ -551,7 +552,9 @@ export function describeHostToolValidation(
   noteUnsupportedFields?: (fields: string[]) => void,
   allowSiblingActionFields = false,
 ): Pick<ProtectedToolFailureEvidence, "field" | "validationIssue"> {
-  const branch = actionBranch(parameters, input);
+  const branch =
+    (allowSiblingActionFields ? researchLookupIdsSchema(input) : undefined) ??
+    actionBranch(parameters, input);
   const issues = Value.Errors(branch, input).filter((error) =>
     Value.Check(ProtectedToolValidationRuleSchema, error.keyword),
   );

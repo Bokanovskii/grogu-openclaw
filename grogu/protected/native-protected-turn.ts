@@ -43,6 +43,7 @@ import {
 } from "../member-runtime/copilot-base-tools.mjs";
 import {
   describeInvalidRequest,
+  isResearchArgumentName,
   memberResearchModelParameters,
   producerResearchModelParameters,
   readResearchCheckRefusal,
@@ -550,11 +551,10 @@ export function describeHostToolValidation(
   noteArguments?: (facts: ToolArgumentFacts) => void,
   offeredParameters?: TSchema,
   noteUnsupportedFields?: (fields: string[]) => void,
-  allowSiblingActionFields = false,
+  research = false,
 ): Pick<ProtectedToolFailureEvidence, "field" | "validationIssue"> {
   const branch =
-    (allowSiblingActionFields ? researchLookupIdsSchema(input) : undefined) ??
-    actionBranch(parameters, input);
+    (research ? researchLookupIdsSchema(input) : undefined) ?? actionBranch(parameters, input);
   const issues = Value.Errors(branch, input).filter((error) =>
     Value.Check(ProtectedToolValidationRuleSchema, error.keyword),
   );
@@ -639,20 +639,13 @@ export function describeHostToolValidation(
     }
     const [firstObserved] = observed;
     const observedIssue = offeredParameters ? error : (firstObserved?.[1] ?? issues[0]);
-    const siblingField =
-      allowSiblingActionFields &&
-      branch !== parameters &&
-      observedIssue?.keyword === "additionalProperties"
-        ? observedIssue.params.additionalProperties.find((key) =>
-            findToolActionBranch(
-              parameters,
-              (candidate) => candidate !== branch && Boolean(declaredToolField(candidate, key)),
-            ),
-          )
+    const researchField =
+      research && observedIssue?.keyword === "additionalProperties"
+        ? observedIssue.params.additionalProperties.find(isResearchArgumentName)
         : undefined;
     const observedField = offeredParameters
       ? field
-      : (siblingField ??
+      : (researchField ??
         (firstObserved && observedIssue?.keyword !== "additionalProperties"
           ? declaredToolField(branch, firstObserved[0])
           : undefined));

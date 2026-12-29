@@ -19,6 +19,7 @@ import {
 import {
   type LedgerOperations,
   researchTopicPageBytes,
+  hasResearchCheckSchedule,
   memberCheckInput,
   memberCompleteBatch,
   memberEditSchedule,
@@ -306,7 +307,7 @@ export function createResearchTopicsTool(
   const canComplete = Boolean(member?.retainCompletion);
   const memberCheckRunId = member?.checkRunId;
   const seenRevisions = member?.observedRevisions;
-  const withRevision = (value: Record<string, unknown>) => {
+  const withRevision = (value: Record<string, unknown>, useObserved = true) => {
     if (typeof value.id !== "string" || Object.hasOwn(value, "expectedRevision")) {
       return value;
     }
@@ -314,7 +315,7 @@ export function createResearchTopicsTool(
       const { revision, ...fields } = value;
       return { ...fields, expectedRevision: revision };
     }
-    const revision = seenRevisions?.get(value.id);
+    const revision = useObserved ? seenRevisions?.get(value.id) : undefined;
     return revision === undefined ? value : { ...value, expectedRevision: revision };
   };
   const withSchedule = (value: Record<string, unknown>) => {
@@ -345,6 +346,11 @@ export function createResearchTopicsTool(
       )
       ? { ...fields, ...changes }
       : value;
+  };
+  const prepareCheckWrite = (value: Record<string, unknown>) => {
+    const fields = withSchedule(prepareCheck(value));
+    // A routine retry must keep its operation ID even after the host sees the first receipt.
+    return withRevision(fields, hasResearchCheckSchedule(fields));
   };
   const assertCurrent = () => {
     assertActive();
@@ -518,17 +524,17 @@ export function createResearchTopicsTool(
         if (Check(memberCheckInput, input)) {
           input = {
             action: input.action,
-            updates: input.checks.map((fields) => withRevision(withSchedule(fields))),
+            updates: input.checks.map(prepareCheckWrite),
           };
         } else if (Array.isArray(input.updates)) {
           input = {
             ...input,
             updates: input.updates.map((item: unknown) =>
-              isRecord(item) ? withRevision(prepareCheck(item)) : item,
+              isRecord(item) ? prepareCheckWrite(item) : item,
             ),
           };
         } else {
-          input = withRevision(prepareCheck(input));
+          input = prepareCheckWrite(input);
         }
         if (
           !memberCheckRunId ||

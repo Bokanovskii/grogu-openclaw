@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
 import { crc32 } from "node:zlib";
 import { encodePngRgba, readImageProbeFromHeader } from "rastermill";
 import { createImageProcessor } from "../../src/media/image-processor.js";
@@ -97,6 +102,54 @@ void test("the model decides how many images it receives", async () => {
   assert.equal((await prepare([text("note.txt", 4)], "sparky", ["text"])).length, 1);
 });
 
+void test("a later admission error does not mask the first attachment refusal", async () => {
+  const mismatched = text("not-a-photo.jpg", 8, "image/jpeg");
+  await assert.rejects(prepare([mismatched, text("bad/name.txt", 4)]), {
+    message: "The image content does not match its file type.",
+  });
+});
+
+void test(
+  "a batch of HEIC uploads keeps originals and admits SDK-sized JPEG copies",
+  {
+    skip: process.platform !== "darwin" && "Requires the host's HEIC encoder.",
+  },
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "alcove-heic-"));
+    try {
+      const source = join(directory, "fixture.png");
+      const output = join(directory, "fixture.heic");
+      await writeFile(source, Buffer.from(png, "base64"));
+      await promisify(execFile)("/usr/bin/sips", [
+        "-z",
+        "16",
+        "2100",
+        "-s",
+        "format",
+        "heic",
+        source,
+        "--out",
+        output,
+      ]);
+      const original = await readFile(output);
+      const uploads = Array.from(
+        { length: 10 },
+        (_, i) => new File([new Uint8Array(original)], `${i}.heic`, { type: "image/heic" }),
+      );
+      const prepared = await prepare(uploads);
+      assert.equal(prepared.length, uploads.length);
+      for (const [index, file] of prepared.entries()) {
+        assert.equal(file.metadata.name, uploads[index]?.name);
+        assert.deepEqual(file.bytes, original);
+        assert.equal(file.modelImage?.mimeType, "image/jpeg");
+        assert.equal(readImageProbeFromHeader(file.modelImage.bytes)?.width, 2_000);
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
 void test("model copies shrink upright photos and preserve sharp alpha images without changing uploads", async () => {
   const width = 3600;
   const height = 1000;
@@ -142,14 +195,17 @@ void test("model copies shrink upright photos and preserve sharp alpha images wi
   assert.ok(portraitHeader && portraitHeader.width < portraitHeader.height);
   assert.equal(portraitHeader.orientation, null);
   assert.equal(portrait.bytes.includes("Exif\0\0"), false);
-  assert.ok(portraitHeader.height < width && portrait.bytes.length < photo.length);
+  assert.equal(portraitHeader.height, 2_000);
+  assert.ok(portrait.bytes.length < photo.length);
   const screenHeader = readImageProbeFromHeader(screen.bytes);
   assert.equal(screen.mimeType, "image/png");
   assert.equal(
     (await createImageProcessor().transparency(screen.bytes)).hasTransparentPixels,
     true,
   );
-  assert.ok(screenHeader && screenHeader.width < width && screenHeader.width > screenHeader.height);
+  assert.ok(
+    screenHeader && screenHeader.width === 2_000 && screenHeader.width > screenHeader.height,
+  );
   assert.deepEqual(animation.bytes, gif);
   assert.deepEqual(tiny.bytes, originals[3]);
   assert.deepEqual(oriented.bytes, orientedPng);

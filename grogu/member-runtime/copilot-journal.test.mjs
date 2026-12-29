@@ -86,6 +86,8 @@ test(
     const otherSessionId = randomUUID();
     const image =
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS8AAAAASUVORK5CYII=";
+    const followupImage =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=";
     const token = "synthetic-secret-that-must-not-persist";
     const initial = "Synthetic original question.";
     const otherMarker = "Synthetic separate member marker.";
@@ -265,6 +267,11 @@ test(
       },
     };
     const sessionId = randomUUID();
+    const imageTools = {
+      ...config.tools,
+      availableTools: [...config.tools.availableTools, "builtin:image_generation"],
+      imageGeneration: { enabled: true, saveToDisk: false },
+    };
     const withSdk = async (operation, baseDirectory) => {
       const worker = baseDirectory ?? (await mkdtemp(join(root, "worker-")));
       const client = new CopilotClient({
@@ -328,6 +335,7 @@ test(
           ...config,
           configDirectory: other,
           sessionId: otherSessionId,
+          tools: imageTools,
         });
         await send(session, otherMarker, [{ type: "blob", mimeType: "image/png", data: image }]);
         await session.disconnect();
@@ -588,10 +596,23 @@ test(
           configDirectory: restoredOther,
           continuePendingWork: false,
           allowTranscriptRecovery: false,
+          tools: imageTools,
         });
-        await send(session, "Synthetic image history follow-up.");
+        await send(session, "Synthetic image history follow-up.", [
+          { type: "blob", mimeType: "image/png", data: followupImage },
+        ]);
+        await client.rpc.sessions.save({ sessionId: otherSessionId });
         await session.disconnect();
       }, restoredOther);
+      const addedAssets = (await readFile(copiedImageJournal.get("events.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .slice(imageJournal.length)
+        .map((line) => JSON.parse(line))
+        .filter(({ type }) => type === "session.binary_asset");
+      assert.equal(addedAssets.length, 1);
+      assert.equal(addedAssets[0].data.data, followupImage);
+      assert.equal(addedAssets[0].data.metadata?.imageEditSource, undefined);
       const imageFollowup = JSON.stringify(requests.at(-1));
       assert.match(imageFollowup, /Synthetic image history follow-up/u);
       assertImageOnOriginalMessage(requests.at(-1));

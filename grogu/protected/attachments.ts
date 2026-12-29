@@ -5,9 +5,11 @@ import type {
   ProtectedModelAttachments,
 } from "@openclaw/gateway-protocol/protected";
 import { detectMime, extensionForMime } from "@openclaw/media-core/mime";
+import pLimit from "p-limit";
 import { isRastermillError } from "rastermill";
 import type { AuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { createImageProcessorWithPixelLimits } from "../../src/media/image-processor.js";
+import { formatMediaSize } from "../../src/media/store.shared.js";
 import {
   nativeAttachmentImageBatchBytes,
   nativeAttachmentImageBytes,
@@ -25,7 +27,10 @@ export const nativeAttachmentImageMimeTypes = [
   "image/gif",
 ];
 const maxAttachmentImagePixels = 50_000_000;
-const maxModelImageSide = 2_576;
+// The pinned SDK keeps larger images as edit sources alongside its 2,000 px derivative.
+const maxModelImageSide = 2_000;
+// Bound both worker encodes and native codec fallbacks across concurrent Sends.
+const prepareImage = pLimit(2);
 const heifMimeTypes = ["image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence"];
 
 function requiresOriginalImage(type: string, bytes: Buffer): boolean {
@@ -126,7 +131,7 @@ export function attachmentTooLarge(limit: number, subject = "Attachments"): neve
   throw new ProtectedError(
     413,
     "attachment_too_large",
-    `${subject} must fit within ${new Intl.NumberFormat("en-US").format(limit)} bytes.`,
+    `${subject} must fit within ${formatMediaSize(limit)}. Use smaller files or send fewer at once.`,
   );
 }
 
@@ -141,117 +146,154 @@ export async function prepareProtectedAttachments(
   }
   let total = 0;
   let images = 0;
+  const cancellation = new AbortController();
+  const pending = inputs
+    .map(async (input) => {
+      const { name, size, type } = input;
+      if (
+        !name.trim() ||
+        [...name].length > 128 ||
+        name.includes("/") ||
+        name.includes("\\") ||
+        /[\p{Cc}\p{Cf}]/u.test(name)
+      ) {
+        rejected("Use a safe filename of at most 128 characters.");
+      }
+      if (!size) {
+        rejected("The attachment is empty.");
+      }
+      if (size > policy.maxFileBytes) {
+        attachmentTooLarge(policy.maxFileBytes, "Each file");
+      }
+      total += size;
+      if (total > policy.maxTotalBytes) {
+        attachmentTooLarge(policy.maxTotalBytes);
+      }
+      const image = policy.imageMimeTypes.includes(type);
+      if (image) {
+        images++;
+        if (images > model.maxImages) {
+          throw new ProtectedError(
+            422,
+            "attachment_images_unavailable",
+            model.maxImages === 0
+              ? "This model does not accept images. Choose an image-capable model."
+              : `This model accepts at most ${model.maxImages} images together.`,
+          );
+        }
+        if (size > policy.maxImageBytes) {
+          attachmentTooLarge(policy.maxImageBytes, "Each image sent to the model");
+        }
+        return prepareImage(async () => {
+          cancellation.signal.throwIfAborted();
+          return prepareAttachment(chatId, input, true);
+        });
+      }
+      return prepareAttachment(chatId, input, false);
+    })
+    .map((promise) =>
+      promise.then(
+        (attachment) => ({ attachment }),
+        (error: unknown) => ({ error }),
+      ),
+    );
+
   let modelImageBytes = 0;
   const prepared: PreparedAttachment[] = [];
-  for (const input of inputs) {
-    const { name, size, type } = input;
-    if (
-      !name.trim() ||
-      [...name].length > 128 ||
-      name.includes("/") ||
-      name.includes("\\") ||
-      /[\p{Cc}\p{Cf}]/u.test(name)
-    ) {
-      rejected("Use a safe filename of at most 128 characters.");
-    }
-    if (!size) {
-      rejected("The attachment is empty.");
-    }
-    if (size > policy.maxFileBytes) {
-      attachmentTooLarge(policy.maxFileBytes, "Each file");
-    }
-    total += size;
-    if (total > policy.maxTotalBytes) {
-      attachmentTooLarge(policy.maxTotalBytes);
-    }
-    const image = policy.imageMimeTypes.includes(type);
-    const bytes = Buffer.from(await input.arrayBuffer());
-    let modelImage: PreparedAttachment["modelImage"];
-    let imageMimeType: string | undefined;
-    if (image) {
-      images++;
-      if (images > model.maxImages) {
-        throw new ProtectedError(
-          422,
-          "attachment_images_unavailable",
-          model.maxImages === 0
-            ? "This model does not accept images. Choose an image-capable model."
-            : `This model accepts at most ${model.maxImages} images together.`,
-        );
+  try {
+    for (const result of pending) {
+      // A later image can finish first, but failures and cumulative limits follow input order.
+      const outcome = await result;
+      if ("error" in outcome) {
+        throw outcome.error;
       }
-      if (size > policy.maxImageBytes) {
-        attachmentTooLarge(policy.maxImageBytes, "Each image sent to the model");
-      }
-      const actualType = await detectMime({ buffer: bytes });
-      const heif = heifMimeTypes.includes(type);
-      if (!actualType || (actualType !== type && !(heif && heifMimeTypes.includes(actualType)))) {
-        rejected("The image content does not match its file type.");
-      }
-      imageMimeType = actualType;
-      try {
-        const processor = createImageProcessorWithPixelLimits({
-          inputPixels: maxAttachmentImagePixels,
-          outputPixels: maxModelImageSide ** 2,
-        });
-        const metadata = await processor.probe(bytes);
-        if (!metadata || metadata.width * metadata.height > maxAttachmentImagePixels) {
-          rejected("The image is invalid or has too many pixels.");
+      const { modelImage } = outcome.attachment;
+      if (modelImage) {
+        if (modelImage.bytes.length > nativeAttachmentImageBytes) {
+          attachmentTooLarge(nativeAttachmentImageBytes, "Each image sent to the model");
         }
-        const resize =
-          heif ||
-          (Math.max(metadata.width, metadata.height) > maxModelImageSide &&
-            !requiresOriginalImage(type, bytes));
-        if (resize) {
-          const copy = await processor.encode(bytes, {
-            ...(heif || type === "image/jpeg"
-              ? { format: "jpeg", quality: 90 }
-              : { format: "png" }),
-            resize: { maxSide: maxModelImageSide, enlarge: false },
-            autoOrient: true,
-            metadata: "strip",
-          });
-          modelImage =
-            heif || copy.data.length < bytes.length
-              ? { mimeType: copy.mimeType, bytes: copy.data }
-              : { mimeType: type, bytes };
-        } else {
-          // Check that the pixels decode without changing the model input.
-          await processor.encode(bytes, {
-            format: "jpeg",
-            resize: { maxSide: 1, enlarge: false },
-            quality: 35,
-          });
-          modelImage = { mimeType: type, bytes };
+        modelImageBytes += modelImage.bytes.length;
+        if (modelImageBytes > nativeAttachmentImageBatchBytes) {
+          attachmentTooLarge(nativeAttachmentImageBatchBytes, "Images sent to the model together");
         }
-      } catch (error) {
-        if (isRastermillError(error) && error.code === "RASTERMILL_UNDECODABLE") {
-          rejected("The image content is truncated or cannot be decoded.");
-        }
-        throw error;
       }
-      if (modelImage.bytes.length > nativeAttachmentImageBytes) {
-        attachmentTooLarge(nativeAttachmentImageBytes, "Each image sent to the model");
-      }
-      modelImageBytes += modelImage.bytes.length;
-      if (modelImageBytes > nativeAttachmentImageBatchBytes) {
-        attachmentTooLarge(nativeAttachmentImageBatchBytes, "Images sent to the model together");
-      }
+      prepared.push(outcome.attachment);
     }
-    const mimeType = imageMimeType ?? (readableDocument(name, type, bytes) ? type : binaryMimeType);
-    const filename = `attachment-${randomUUID()}${mimeType === binaryMimeType ? ".bin" : extensionForMime(mimeType)}`;
-    prepared.push({
-      bytes,
-      ...(modelImage && { modelImage }),
-      metadata: {
-        id: `${chatId}~${filename}`,
-        name,
-        mimeType,
-        size: bytes.length,
-        kind: image ? "image" : "document",
-      },
-    });
+    return prepared;
+  } finally {
+    cancellation.abort();
   }
-  return prepared;
+}
+
+async function prepareAttachment(
+  chatId: string,
+  input: File,
+  image: boolean,
+): Promise<PreparedAttachment> {
+  const { name, type } = input;
+  const bytes = Buffer.from(await input.arrayBuffer());
+  let modelImage: PreparedAttachment["modelImage"];
+  let imageMimeType: string | undefined;
+  if (image) {
+    const actualType = await detectMime({ buffer: bytes });
+    const heif = heifMimeTypes.includes(type);
+    if (!actualType || (actualType !== type && !(heif && heifMimeTypes.includes(actualType)))) {
+      rejected("The image content does not match its file type.");
+    }
+    imageMimeType = actualType;
+    try {
+      const processor = createImageProcessorWithPixelLimits({
+        inputPixels: maxAttachmentImagePixels,
+        outputPixels: maxModelImageSide ** 2,
+      });
+      const metadata = await processor.probe(bytes);
+      if (!metadata || metadata.width * metadata.height > maxAttachmentImagePixels) {
+        rejected("The image is invalid or has too many pixels.");
+      }
+      const resize =
+        heif ||
+        (Math.max(metadata.width, metadata.height) > maxModelImageSide &&
+          !requiresOriginalImage(type, bytes));
+      if (resize) {
+        const copy = await processor.encode(bytes, {
+          ...(heif || type === "image/jpeg" ? { format: "jpeg", quality: 80 } : { format: "png" }),
+          resize: { maxSide: maxModelImageSide, enlarge: false },
+          autoOrient: true,
+          metadata: "strip",
+        });
+        modelImage =
+          heif || copy.data.length < bytes.length
+            ? { mimeType: copy.mimeType, bytes: copy.data }
+            : { mimeType: type, bytes };
+      } else {
+        // Check that the pixels decode without changing the model input.
+        await processor.encode(bytes, {
+          format: "jpeg",
+          resize: { maxSide: 1, enlarge: false },
+          quality: 35,
+        });
+        modelImage = { mimeType: type, bytes };
+      }
+    } catch (error) {
+      if (isRastermillError(error) && error.code === "RASTERMILL_UNDECODABLE") {
+        rejected("The image content is truncated or cannot be decoded.");
+      }
+      throw error;
+    }
+  }
+  const mimeType = imageMimeType ?? (readableDocument(name, type, bytes) ? type : binaryMimeType);
+  const filename = `attachment-${randomUUID()}${mimeType === binaryMimeType ? ".bin" : extensionForMime(mimeType)}`;
+  return {
+    bytes,
+    ...(modelImage && { modelImage }),
+    metadata: {
+      id: `${chatId}~${filename}`,
+      name,
+      mimeType,
+      size: bytes.length,
+      kind: image ? "image" : "document",
+    },
+  };
 }
 
 export function attachmentPath(attachment: ProtectedAttachment) {

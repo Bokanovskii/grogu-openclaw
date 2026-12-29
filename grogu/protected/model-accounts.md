@@ -345,25 +345,13 @@ footprint for memory admission. A cold open keeps prepared spares unless the
 worker needs to reclaim capacity. A spare cannot send before a claim, and the
 guest rejects the claim if active work conflicts. If a spare was reclaimed, Send confirms
 the refusal and opens a cold workspace. Cleanup retries run outside Send.
-The spare starts without retained state. Where the worker
-supports resident sessions, a completed Send can keep the claimed session for
-a follow-up.
 
-With resident-capable worker media, an eligible saved reply can leave its SDK
-session connected for a follow-up. An attachment-free first turn can do this
-only when its saved reply directly follows the exact admitted user message;
-it does not seed or write the disk SDK cache. The next Send must match the saved
-transcript, account, prompt, and tool catalog. A connected Copilot session can
-apply a different Copilot model, reasoning setting, or context tier before
-Send. Sparky routes and disk cache receipts still require the same settings.
-Idle sessions cannot run tools, do not depend on disk-cache slots, still count
-against worker memory, and yield to memory pressure. The private timing report
-marks confirmed reuse as `nativeResidentClaimed`. Workers without resident
-support keep the existing disk-retention behavior.
+After a reply, the worker closes the SDK session. The guest checks that the
+journal writer has stopped before it offers the journal for publication.
+After the host saves the journal, it prepares a new worker from that saved
+version. A follow-up can claim the ready worker or join its preparation.
+It does not use the SDK session that wrote the reply.
 
-The worker frees the oldest speculative warm session before it frees hot
-sessions left idle by a saved reply. It frees the least recently used hot
-session first.
 Status reads do not renew an idle session. Capacity stays charged until cleanup
 settles. A cold chat has no live workspace and takes the normal Send path.
 On a capacity-admitting guest, a foreground native workspace can request

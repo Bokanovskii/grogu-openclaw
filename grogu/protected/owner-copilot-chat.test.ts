@@ -171,6 +171,7 @@ async function prepareNativeTurns(
     longContextSurcharge: false,
   };
   let expectPreparedProposalModels = false;
+  const proposalToolLists: string[] = [];
   const timingRecords: Record<string, unknown>[] = [];
   const authoringRecords: Record<string, unknown>[] = [];
   const proposalFailures: Record<string, unknown>[] = [];
@@ -1787,6 +1788,7 @@ async function prepareNativeTurns(
                       },
                     },
                   });
+                  proposalToolLists.push(JSON.stringify(frame.tools));
                 }
                 const setup = [
                   editSavedSetup,
@@ -3935,6 +3937,17 @@ async function prepareNativeTurns(
     });
     assert.equal(invalidZone.status, 400);
     assert.equal(await fixture.errorCode(invalidZone), "invalid_time_zone");
+    const prepareProposalModels = async () => {
+      const { models } = await ok(await call("admin", "/automations/catalog"));
+      assert.ok(models.some(({ id }: { id: string }) => id === copilotModel));
+    };
+    const originalNow = Date.now.bind(Date);
+    const clock = t.mock.method(Date, "now", () => originalNow() - 61_000);
+    try {
+      await prepareProposalModels();
+    } finally {
+      clock.mock.restore();
+    }
     let timedChatId: string | undefined;
     for (const text of ["First synthetic question.", "What was the first question?"]) {
       const first = !timedChatId;
@@ -3945,10 +3958,9 @@ async function prepareNativeTurns(
         restoredHistories.length = 0;
         bootGeneration = randomUUID();
         await fixture.restart({ ...connectors, startAutomations: false });
-        const { models } = await ok(await call("admin", "/automations/catalog"));
-        assert.ok(models.some(({ id }: { id: string }) => id === copilotModel));
-        expectPreparedProposalModels = true;
+        await prepareProposalModels();
       }
+      expectPreparedProposalModels = true;
       const lookupsBeforeSend = catalogLookups;
       const response = await call("admin", first ? "/first-turns" : `/chats/${timedChatId}/turns`, {
         method: "POST",
@@ -4041,6 +4053,8 @@ async function prepareNativeTurns(
         "Navigation timed out after 5 seconds · Last page: https://example.com",
       );
     }
+    assert.equal(proposalToolLists.length, 2);
+    assert.equal(proposalToolLists[1], proposalToolLists[0]);
     assert.ok(timedChatId);
     const chat = { id: timedChatId };
     assert.equal(interactiveMessagesRead, true);
@@ -6216,5 +6230,30 @@ async function prepareNativeTurns(
     });
     assert.equal(settledToolResults, toolsBeforeOverload + 1);
     settledSparkyFailure = undefined;
+
+    await setPlatformFallback(false);
+    await fixture.stop();
+    journalJobs.clear();
+    claimedJobs.clear();
+    bootGeneration = randomUUID();
+    await fixture.restart({ ...connectors, startAutomations: false });
+    let coldLookupFailed = false;
+    rejectNextCatalog = () => {
+      coldLookupFailed = true;
+    };
+    const coldSend = await call("admin", `/chats/${chat.id}/turns`, {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: "What was the first question?",
+        requestId: randomUUID(),
+      },
+    });
+    const coldStream = await coldSend.text();
+    assert.equal(coldSend.status, 200, coldStream);
+    assert.equal(coldLookupFailed, true);
+    assert.match(coldStream, /"type":"done"/u);
+    assert.ifError(failure);
   };
 }

@@ -68,6 +68,7 @@ export function createProtectedModelAccounts(
     string,
     Parameters<typeof setUserModelAccountGrantLimitsAsync>[0]["limits"]
   >();
+  const grantAdditions = new Map<string, object>();
   const available = () => Boolean(process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE);
   const options = () => {
     if (!available()) {
@@ -120,6 +121,20 @@ export function createProtectedModelAccounts(
   return {
     available,
     status,
+    captureCatalogAuthority(profileId: string) {
+      const { admission } = options().context;
+      const linksCurrent = captureUserProfileModelAccountLinksAuthority(admission, profileId);
+      const additions = grantAdditions.get(profileId);
+      return (grantIds: readonly string[]) => {
+        const grantsCurrent = grantIds.map((id) =>
+          captureUserModelAccountGrantAuthority(admission, id),
+        );
+        return () =>
+          linksCurrent() &&
+          grantAdditions.get(profileId) === additions &&
+          grantsCurrent.every((current) => current());
+      };
+    },
     async prepareDelegationOwner(authority: Authority) {
       const unavailable = () =>
         new ProtectedError(
@@ -225,6 +240,9 @@ export function createProtectedModelAccounts(
         },
         options(),
       );
+      if (result) {
+        grantAdditions.set(input.recipientProfileId, {});
+      }
       await authority.revalidate();
       return result;
     },

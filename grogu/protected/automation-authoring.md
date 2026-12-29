@@ -109,6 +109,19 @@ the failed stage, error class, HTTP status when known, and retry decision.
 If the lookup blocks a turn, the exact Health record keeps the final failed
 stage, error class, and any HTTP status under `copilot-model-lookup`.
 Pinned private-route qualification keeps its existing behavior.
+
+The `automations_propose` tool shows model choices in a fixed order. The host
+prepares these choices for the acting member before it builds the tool list.
+The one-minute Copilot lookup expiration does not remove choices from a prepared
+list. The host starts with no prepared list after a restart. It discards the
+list when model account access changes or the saved GitHub credential expires.
+Renewing a short-lived inference token does not change the prepared list.
+The host checks current eligibility again when the model makes a proposal. If the provider
+lookup fails before the host has a valid list, the host logs the failure and
+uses the built-in choices for that Send.
+See [Claude prompt cache](../member-runtime/README.md#claude-prompt-cache)
+for how a change to this list affects the provider cache.
+
 `thinking.nativeChoices` groups aliases for the same model effort.
 `thinking.orchestrationLevels` lists harness modes such as `ultra` separately.
 An absent native list means that the model's native choices are unknown.

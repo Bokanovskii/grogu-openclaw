@@ -260,17 +260,49 @@ void test(
       const jpeg = await createImageProcessor().encode(fixture, { format: "jpeg" });
       const input = join(directory, "source.jpg");
       await writeFile(input, jpeg.data);
+      const profiles = "/System/Library/ColorSync/Profiles";
+      const displayP3 = `${profiles}/Display P3.icc`;
+      const icc = await readFile(displayP3);
+      const description = Buffer.from("Display P3 Gamut with sRGB Transfer", "utf16le").swap16();
+      // Append an ICC localized description without changing the Display P3 color tags.
+      const tag = Buffer.alloc(28 + description.length);
+      tag.write("mluc");
+      tag.writeUInt32BE(1, 8);
+      tag.writeUInt32BE(12, 12);
+      tag.write("enUS", 16);
+      tag.writeUInt32BE(description.length, 20);
+      tag.writeUInt32BE(28, 24);
+      description.copy(tag, 28);
+      const renamed = Buffer.concat([icc, tag]);
+      renamed.writeUInt32BE(renamed.length, 0);
+      const descriptionEntry = Array.from(
+        { length: icc.readUInt32BE(128) },
+        (_, index) => 132 + index * 12,
+      ).find((offset) => icc.toString("ascii", offset, offset + 4) === "desc");
+      assert.ok(descriptionEntry !== undefined);
+      renamed.writeUInt32BE(icc.length, descriptionEntry + 4);
+      renamed.writeUInt32BE(tag.length, descriptionEntry + 8);
+      const skiaP3 = join(directory, "skia-p3.icc");
+      await writeFile(skiaP3, renamed);
       const tagged = await Promise.all(
-        ["Display P3", "sRGB Profile"].map(async (profile, index) => {
+        [displayP3, `${profiles}/sRGB Profile.icc`, skiaP3].map(async (profile, index) => {
           const name = `profile-${index}.jpg`;
           const output = join(directory, name);
           await promisify(execFile)("/usr/bin/sips", [
             "--embedProfile",
-            `/System/Library/ColorSync/Profiles/${profile}.icc`,
+            profile,
             input,
             "--out",
             output,
           ]);
+          if (profile === skiaP3) {
+            const { stdout } = await promisify(execFile)("/usr/bin/sips", [
+              "--getProperty",
+              "profile",
+              output,
+            ]);
+            assert.match(stdout, /profile: Display P3 Gamut with sRGB Transfer/u);
+          }
           const bytes = await readFile(output);
           return [
             name,
@@ -283,8 +315,8 @@ void test(
       const inputs = tagged.map(
         ([name, bytes]) => new File([new Uint8Array(bytes)], name, { type: "image/jpeg" }),
       );
-      const [p3, srgb] = await prepare(inputs);
-      assert.ok(p3?.modelImage && srgb?.modelImage);
+      const [p3, srgb, skia] = await prepare(inputs);
+      assert.ok(p3?.modelImage && srgb?.modelImage && skia?.modelImage);
       assert.equal(p3.modelImage.bytes.includes("ICC_PROFILE\0"), false);
       // The original EXIF block includes both a rotation tag and a synthetic GPS directory.
       assert.equal(p3.modelImage.bytes.includes("Exif\0\0"), false);
@@ -295,6 +327,8 @@ void test(
       );
       assert.deepEqual(p3.bytes, tagged[0]?.[1]);
       assert.deepEqual(srgb.modelImage.bytes, tagged[1]?.[1]);
+      assert.equal(skia.modelImage.bytes.includes("ICC_PROFILE\0"), false);
+      assert.deepEqual(skia.bytes, tagged[2]?.[1]);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

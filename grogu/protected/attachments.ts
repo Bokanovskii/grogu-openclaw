@@ -239,6 +239,12 @@ async function fitModelImages(
   if (!modelImageLimit(attachments)) {
     return;
   }
+  for (const attachment of corrected) {
+    await retry(attachment, rescuePhotoQuality - 5);
+    if (!modelImageLimit(attachments)) {
+      return;
+    }
+  }
   const legacyCopies = new Map<PreparedAttachment, PreparedAttachment["modelImage"]>();
   const legacyCopy = async (attachment: PreparedAttachment) => {
     if (!legacyCopies.has(attachment)) {
@@ -267,14 +273,6 @@ async function fitModelImages(
     if (size > nativeAttachmentImageBytes || legacyTotal > nativeAttachmentImageBatchBytes) {
       legacyOverBudget = true;
       break;
-    }
-  }
-  if (!legacyOverBudget) {
-    for (const attachment of corrected) {
-      await retry(attachment, rescuePhotoQuality - 5);
-      if (!modelImageLimit(attachments)) {
-        return;
-      }
     }
   }
   const shrinkable = (legacyOverBudget ? corrected : [])
@@ -433,7 +431,7 @@ async function encodeCorrectedPhoto(
       const input = await workspace.write(heif ? "input.heic" : "input.jpg", bytes);
       if (checkProfile && (orientation ?? 1) === 1) {
         const profile = await runPhotoSips(["--getProperty", "profile", input], signal);
-        if (/^\s*profile:[^\r\n]*\bsRGB\b/imu.test(profile)) {
+        if (/^\s*profile: sRGB(?! Gamut with (?!sRGB))/imu.test(profile)) {
           return undefined;
         }
       }

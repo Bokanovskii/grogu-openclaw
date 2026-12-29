@@ -232,9 +232,9 @@ JPEGs that need neither rotation nor conversion pass through unchanged.
 
 Copies start at quality 95, or at the previous HEIF quality of 85 when the
 incoming HEIF bytes already exceed the model's batch budget. If quality 95
-does not fit, the server tries 85 at full size. It only reduces pixel dimensions
-if the previous decode path also exceeds a model image limit; otherwise it
-tries quality 80 at full size. It never resizes a pass-through upload or reduces
+does not fit, the server tries 85 and then 80 at full size. It only reduces pixel
+dimensions if the previous decode path also exceeds a model image limit.
+It never resizes a pass-through upload or reduces
 a copy below a 2,000-pixel longest side. The previous input is a last resort
 before a refusal.
 Concurrent Sends share two preparation slots. Each Send queues one photo at

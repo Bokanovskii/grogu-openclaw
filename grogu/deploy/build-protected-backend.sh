@@ -1,14 +1,18 @@
 #!/bin/bash
 set -euo pipefail
 
-if [[ "$#" != 1 || ! "$1" =~ ^[a-f0-9]{40}$ ]]; then
-  echo "Usage: bash grogu/deploy/build-protected-backend.sh FULL_BACKEND_SHA" >&2
+if [[ ! "${1-}" =~ ^[a-f0-9]{40}$ ||
+      ( "$#" != 1 && ( "$#" != 3 || "${2-}" != --host-only-from || ! "${3-}" =~ ^[a-f0-9]{40}$ ) ) ]]; then
+  echo "Usage: bash grogu/deploy/build-protected-backend.sh FULL_BACKEND_SHA [--host-only-from PREVIOUS_SHA]" >&2
   exit 64
 fi
 cd "$(dirname "$0")/../.."
 if [[ "$(git rev-parse HEAD)" != "$1" || -n "$(git status --porcelain --untracked-files=no)" ]]; then
   echo "Build the protected backend from the clean reviewed source commit." >&2
   exit 65
+fi
+if [[ $# == 3 ]]; then
+  /usr/bin/python3 -B -I -S grogu/deploy/check-host-only-guest.py "$3" "$1"
 fi
 
 storage_helper=/Library/PrivilegedHelperTools/ai.grogu.host-storage.py

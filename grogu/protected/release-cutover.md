@@ -16,6 +16,9 @@ If the change touches anything the [worker image](../member-runtime/Dockerfile)
 copies, build and qualify a new image. Update the
 [installer pins](../deploy/member-worker-install.py) for the changed media.
 A host-only change needs none of these guest steps.
+For a host-only build, pass `--host-only-from FULL_INSTALLED_BACKEND_SHA` after the
+candidate commit to `grogu/deploy/build-protected-backend.sh`.
+The build refuses changes to shipped guest inputs. Native activation still verifies the installed guest pins.
 
 Before building any candidate media, run the host helper's
 `register-candidate-media RELEASE_ID FULL_COMMIT ...` command with the exact source commits

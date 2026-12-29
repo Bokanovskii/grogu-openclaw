@@ -93,37 +93,41 @@ const AutomationsChatDraftSchema = node({
   ...automationCreateFields,
   ...Type.Required(Type.Pick(ProtectedAutomationCreateRequestSchema, ["howToCheck"])).properties,
   model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+  schedule: chatSchedule,
 });
-export const AutomationsChatProposalPatchSchema = Type.Omit(
-  ProtectedAutomationPatchRequestSchema,
-  ["enabled", "quietHours", "contextAccess", "topicMoves"],
-  { additionalProperties: false },
-);
+export const AutomationsChatProposalPatchSchema = node({
+  ...Type.Omit(ProtectedAutomationPatchRequestSchema, [
+    "enabled",
+    "quietHours",
+    "contextAccess",
+    "topicMoves",
+  ]).properties,
+  schedule: Type.Optional(chatSchedule),
+});
 const fallbackPatchModel = AutomationsChatProposalPatchSchema.properties.fallbackModel;
 const createModel = Type.String({ minLength: 1, maxLength: 256 });
-function createProposal<M extends TSchema, S extends TSchema>(model: M, schedule: S) {
+function createProposal<M extends TSchema>(model: M) {
   return node({
     ...AutomationsChatDraftSchema.properties,
     model: Type.Optional(model),
-    schedule: Type.Optional(schedule),
+    schedule: Type.Optional(chatSchedule),
     whenToNotify: Type.Optional(automationCreateFields.whenToNotify),
   });
 }
 
-function editProposal<S extends TSchema, F extends TSchema>(schedule: S, fallbackModel: F) {
+function editProposal<F extends TSchema>(fallbackModel: F) {
   return Type.Object(
     {
       automationId: ProtectedAutomationIdSchema,
       ...AutomationsChatProposalPatchSchema.properties,
-      schedule: Type.Optional(schedule),
       fallbackModel: Type.Optional(fallbackModel),
     },
     { additionalProperties: false, minProperties: 2 },
   );
 }
 
-const createProposalSchema = node({ create: createProposal(createModel, chatSchedule) });
-const editProposalSchema = node({ edit: editProposal(chatSchedule, fallbackPatchModel) });
+const createProposalSchema = node({ create: createProposal(createModel) });
+const editProposalSchema = node({ edit: editProposal(fallbackPatchModel) });
 function proposalActions<C extends TSchema, E extends TSchema>(create: C, edit: E) {
   return Type.Object(
     { create: Type.Optional(create), edit: Type.Optional(edit) },
@@ -151,25 +155,13 @@ export function automationProposalValidationParameters(value: unknown) {
       : proposalEnvelopeSchema;
 }
 
-const modelSchedule = Type.Union([
-  intervalSchedule,
-  node({
-    ...cronSchedule.properties,
-    tz: Type.Optional(
-      Type.Literal(defaultAutomationTimeZone, { description: "Set only if the member names it." }),
-    ),
-  }),
-]);
 function proposalParameters(model: TSchema) {
   // Flatten the nullable object to stay within the native worker's schema depth.
   const fallback = Type.Unsafe<Static<typeof fallbackPatchModel>>({
     ...fallbackPatchModel.anyOf[0],
     type: ["object", "null"],
   });
-  return proposalActions(
-    createProposal(model, modelSchedule),
-    editProposal(modelSchedule, fallback),
-  );
+  return proposalActions(createProposal(model), editProposal(fallback));
 }
 export const AutomationsChatProposeParametersSchema = proposalParameters(createModel);
 export function automationProposalParameters(modelIds: readonly string[]) {
@@ -182,10 +174,8 @@ export function automationProposalParameters(modelIds: readonly string[]) {
 
 export type AutomationsChatListParameters = Static<typeof AutomationsChatListParametersSchema>;
 export type AutomationsChatReadParameters = Static<typeof AutomationsChatReadParametersSchema>;
-export type AutomationsChatProposalPatch = Omit<
-  Static<typeof ProtectedAutomationPatchRequestSchema>,
-  "enabled" | "quietHours" | "contextAccess" | "topicMoves"
->;
+export type AutomationsChatSchedule = Static<typeof chatSchedule>;
+export type AutomationsChatProposalPatch = Static<typeof AutomationsChatProposalPatchSchema>;
 
 export type AutomationProposalValidationErrors = Extract<
   ProtectedAutomationDraftValidation,
@@ -262,26 +252,15 @@ export function parseAutomationProposalParameters(value: unknown) {
         ...fields,
         whenToNotify:
           whenToNotify ?? "Only notify when there is a new, useful result. Stay quiet otherwise.",
-        schedule: schedule
-          ? resolveChatSchedule(schedule)
-          : { kind: "every" as const, everyMs: 86_400_000 },
+        schedule: schedule ?? { kind: "every" as const, everyMs: 86_400_000 },
       },
     };
   }
   if (schema === editProposalSchema && Value.Check(editProposalSchema, value)) {
-    const { automationId, schedule, ...fields } = value.edit;
-    const patch = schedule ? { ...fields, schedule: resolveChatSchedule(schedule) } : fields;
+    const { automationId, ...patch } = value.edit;
     return { mode: "edit" as const, edit: { automationId, patch } };
   }
   return undefined;
-}
-
-function resolveChatSchedule(
-  schedule: Static<typeof chatSchedule>,
-): Static<typeof ProtectedAutomationScheduleSchema> {
-  return schedule.kind === "cron"
-    ? { ...schedule, tz: schedule.tz ?? defaultAutomationTimeZone }
-    : schedule;
 }
 
 export function isAutomationsChatProposalPatch(

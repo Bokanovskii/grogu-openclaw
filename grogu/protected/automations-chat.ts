@@ -3,11 +3,14 @@ import type { ProtectedAutomationProposal } from "../../packages/gateway-protoco
 import type {
   ProtectedAutomationModelDefault,
   ProtectedAutomationRecord,
+  ProtectedAutomationSchedule,
   ProtectedModel,
 } from "../../packages/gateway-protocol/src/protected.js";
 import {
+  defaultAutomationTimeZone,
   isAutomationsChatProposalPatch,
   type AutomationsChatBindings,
+  type AutomationsChatSchedule,
   type AutomationProposalTopic,
   type AutomationProposalValidationErrors,
 } from "./automations-chat/contract.js";
@@ -67,6 +70,7 @@ function invalidProposal(errors: AutomationProposalValidationErrors) {
 
 export function createProtectedAutomationsChatBindings(input: {
   stateDir: string;
+  deviceTimeZone?: string;
   validationCatalog: () => Promise<AutomationValidationCatalog>;
   proposalModelIds: readonly string[];
   modelDefault: () => Promise<ProtectedAutomationModelDefault | undefined>;
@@ -81,6 +85,16 @@ export function createProtectedAutomationsChatBindings(input: {
   ) => Promise<NonNullable<ProtectedAutomationProposal["topicConflicts"]>>;
   publishProposal: (proposal: ProtectedAutomationProposal) => Promise<void>;
 }): AutomationsChatBindings {
+  const withScheduleZone = (
+    schedule: AutomationsChatSchedule,
+    savedZone?: string,
+  ): ProtectedAutomationSchedule => {
+    if (schedule.kind !== "cron") {
+      return schedule;
+    }
+    const tz = schedule.tz ?? savedZone ?? input.deviceTimeZone ?? defaultAutomationTimeZone;
+    return { ...schedule, tz };
+  };
   const observedVersions = new Map<string, string>();
   const presentObserved = (record: StoredAutomationRecord) => {
     const automation = input.present(record);
@@ -190,6 +204,7 @@ export function createProtectedAutomationsChatBindings(input: {
         const validation = validateProtectedAutomationDraft(
           {
             ...draft,
+            schedule: withScheduleZone(draft.schedule),
             model: { provider, id, ...(accountGrantId && { accountGrantId }) },
             ...(thinking && { thinking }),
           },
@@ -258,7 +273,16 @@ export function createProtectedAutomationsChatBindings(input: {
             currentVersion: current.version,
           };
         }
-        const canonicalPatch = { ...patch };
+        const { schedule, ...fields } = patch;
+        const canonicalPatch = {
+          ...fields,
+          ...(schedule && {
+            schedule: withScheduleZone(
+              schedule,
+              current.schedule.kind === "cron" ? current.schedule.tz : undefined,
+            ),
+          }),
+        };
         const { topicIds, ...definitionPatch } = canonicalPatch;
         const definition = applyProtectedAutomationPatch(current, definitionPatch);
         const validation = validateProtectedAutomationDraft(

@@ -123,7 +123,7 @@ void test("a new chat proposal requires a method and defaults omitted choices", 
   assert.ok(Value.Check(ProtectedAutomationCreateRequestSchema, { ...baseDraft, schedule }));
 });
 
-void test("the chat proposal defaults an omitted cron zone without changing API validation", () => {
+void test("the chat proposal leaves omitted cron zones unresolved without changing Save validation", () => {
   const schedule = { kind: "cron", expr: "0 8 * * *" };
   const proposal = { edit: { automationId: randomUUID(), schedule } };
   const schema = automationProposalParameters([]);
@@ -133,17 +133,11 @@ void test("the chat proposal defaults an omitted cron zone without changing API 
       edit: { ...proposal.edit, schedule: { ...schedule, tz: "America/Los_Angeles" } },
     }),
   );
-  assert.equal(
-    Value.Check(schema, {
-      edit: { ...proposal.edit, schedule: { ...schedule, tz: "US/Pacific" } },
-    }),
-    false,
-  );
   assert.deepEqual(parseAutomationProposalParameters(proposal), {
     mode: "edit",
     edit: {
       automationId: proposal.edit.automationId,
-      patch: { schedule: { ...schedule, tz: "America/Los_Angeles" } },
+      patch: { schedule },
     },
   });
   assert.equal(Value.Check(ProtectedAutomationPatchRequestSchema, { schedule }), false);
@@ -280,7 +274,7 @@ void test("rejects ambiguous, unsupported, or invalid calendar schedules", () =>
     { kind: "cron", expr: "0 8,24 * * *", tz: "America/Los_Angeles" },
     { kind: "cron", expr: "0 8 30 2 *", tz: "America/Los_Angeles" },
     { kind: "cron", expr: "60 7 * * *", tz: "America/Los_Angeles" },
-    { kind: "cron", expr: "0 7 * * *", tz: "America/New_York" },
+    { kind: "cron", expr: "0 7 * * *", tz: "Mars/Olympus" },
   ]) {
     const result = validateProtectedAutomationDraft({ ...baseDraft, schedule }, catalog);
     assert.equal(result.valid, false, JSON.stringify(schedule));
@@ -288,7 +282,7 @@ void test("rejects ambiguous, unsupported, or invalid calendar schedules", () =>
       assert.ok(
         result.errors.some(
           (entry) =>
-            entry.field === (schedule.tz === "America/New_York" ? "schedule.tz" : "schedule.expr"),
+            entry.field === (schedule.tz === "Mars/Olympus" ? "schedule.tz" : "schedule.expr"),
         ),
       );
     }
@@ -322,6 +316,7 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
   let lookups = 0;
   const tool = createProtectedAutomationsChatBindings({
     stateDir: "unused",
+    deviceTimeZone: "Asia/Kathmandu",
     proposalModelIds: automationProposalModelIds(catalog.models),
     validationCatalog: async () => catalog,
     modelDefault: async () => ({ provider: "github-copilot", id: luna.id, thinking: "medium" }),
@@ -352,7 +347,7 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
     model: "claude-haiku-5.5",
     thinking: "medium",
     fallbackModel: { ...baseDraft.model, thinking: "ultra" },
-    schedule: { kind: "cron", expr: "0 9 * * 1", tz: "US/Pacific" },
+    schedule: { kind: "cron", expr: "0 9 * * 1", tz: "Mars/Olympus" },
   };
   const propose = (args: unknown) => {
     const proposal = parseAutomationProposalParameters({ create: args });
@@ -376,15 +371,7 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
   assert.equal(invalid.errors[0]?.code, "unsupported_model");
   assert.match(invalid.errors[0]?.message ?? "", /gpt-6-luna/u);
   const { model: _chatModel, ...defaultProposal } = fixture;
-  assert.equal(
-    Value.Check(schema, {
-      create: {
-        ...defaultProposal,
-        schedule: { ...defaultProposal.schedule, tz: "America/Los_Angeles" },
-      },
-    }),
-    true,
-  );
+  assert.ok(Value.Check(schema, { create: defaultProposal }));
   for (const badProposal of [
     { ...defaultProposal, expectedVersion: "1" },
     { ...defaultProposal, fallbackModel: null },
@@ -399,7 +386,7 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
     {
       field: "schedule.tz",
       code: "unsupported_schedule",
-      message: "Use a supported IANA time zone such as America/Los_Angeles.",
+      message: "Use a supported IANA time zone such as Europe/Paris or UTC.",
     },
   ]);
   assert.deepEqual(
@@ -410,7 +397,7 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
     [{ field: "schedule.tz", code: "unsupported_schedule" }],
   );
   assert.equal(proposals.length, 0);
-  fixture.schedule.tz = "America/Los_Angeles";
+  fixture.schedule.tz = "US/Pacific";
   const selection = await propose(defaultProposal);
   assert.equal(selection.status, "select_topics");
   assert.deepEqual(selection.topics, candidates);
@@ -451,7 +438,7 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
   assert.deepEqual(proposals.at(-1)?.draft.schedule, {
     kind: "cron",
     expr: "0 8 * * *",
-    tz: "America/Los_Angeles",
+    tz: "Asia/Kathmandu",
   });
 
   const isolated = await propose({
@@ -535,7 +522,15 @@ void test("cron validation rejects malformed syntax, unsupported zones and pacin
     const result = validate(expr);
     assert.ok(!result.valid && result.errors.some(({ field }) => field === "schedule.expr"), expr);
   }
-  assert.equal(validate("7 * * * *", "America/New_York").valid, false);
+  for (const tz of ["America/New_York", "US/Eastern", "Etc/GMT+5", "UTC"]) {
+    const result = validate("7 * * * *", tz);
+    assert.ok(result.valid, tz);
+    assert.deepEqual(result.draft.schedule, { kind: "cron", expr: "7 * * * *", tz });
+  }
+  for (const tz of ["Mars/Olympus", "+05:00"]) {
+    const result = validate("7 * * * *", tz);
+    assert.ok(!result.valid && result.errors.some(({ field }) => field === "schedule.tz"), tz);
+  }
   assert.equal(validate("05 07 * * 1-5").valid, true);
   const intervalOnlyCatalog = createProtectedAutomationCatalog({ agents, models: [model] });
   assert.ok(intervalOnlyCatalog);

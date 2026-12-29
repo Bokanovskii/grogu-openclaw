@@ -20,7 +20,6 @@ import {
   NEXT_CHECK_TOOL_NAME,
   NOTIFICATION_DECISION_TOOL_NAME,
   automationProposalParameters,
-  defaultAutomationTimeZone,
   isAutomationsChatListParameters,
   isAutomationsChatReadParameters,
   parseAutomationProposalParameters,
@@ -47,7 +46,8 @@ const automationDefinitions = {
   },
   propose: {
     name: AUTOMATIONS_PROPOSE_TOOL_NAME,
-    description: `Show a review card for a clear goal. Use saved context for personal scope. Ask one question with a default only if blocked. Leave search to the run. Create: keep the requested criterion in the name (latest, nearest, cheapest). Say what to watch, how to check, and when to notify. Use cron for local times like mornings. Omit the schedule only for a 24-hour interval. Cron uses ${defaultAutomationTimeZone}; ask before substituting it for a named zone. For edit, read first and send only its ID and changes. The member reviews and saves.`,
+    description:
+      "Show a review card for a clear goal. Use saved context for personal scope. Ask one question with a default only if blocked. Leave search to the run. Create: keep the requested criterion in the name (latest, nearest, cheapest). Say what to watch, how to check, and when to notify. Use cron for local times like mornings. Omit the schedule only for a 24-hour interval. For cron, omit the zone unless the member names one. For edit, read first and send only its ID and changes. The member reviews and saves.",
     parameters: AutomationsChatProposeParametersSchema,
   },
 };

@@ -5325,7 +5325,7 @@ void test("the owner sets member storage limits and is exempt from them", async 
   assert.match(blockedError.message, /shared storage/u);
 });
 
-void test("an automation update proposal keeps the run model and requires a versioned Save", async (t) => {
+void test("automation proposals use the device zone for create and keep the saved model and zone for edit", async (t) => {
   const stateDir = path.resolve(".artifacts", `automation-setup-model-${randomUUID()}`);
   const usersDir = path.join(stateDir, "users");
   await mkdir(usersDir, { recursive: true, mode: 0o700 });
@@ -5376,10 +5376,28 @@ void test("an automation update proposal keeps the run model and requires a vers
         usedModels.push({ provider, id: model });
         const tools = turn.automationChat;
         assert.ok(tools);
+        if (turn.input.text === "Draft a new calendar check.") {
+          const proposal = await tools.proposeCreate({
+            draft: {
+              name: "Synthetic morning check",
+              instructions: "Summarize public project updates.",
+              howToCheck: "Read the public project release notes.",
+              whenToNotify: "Only when there is a meaningful update.",
+              topicIds: [],
+              schedule: { kind: "cron", expr: "0 8 * * *" },
+            },
+          });
+          assert.equal(proposal.status, "proposed");
+          await publishSyntheticReply(turn, "Drafted a new check.");
+          return;
+        }
         assert.equal((await tools.read({ automationId: automation.id })).status, "found");
         const proposal = await tools.proposePatch({
           automationId: automation.id,
-          patch: { name: "Revised project updates" },
+          patch: {
+            name: "Revised project updates",
+            schedule: { kind: "cron", expr: "0 9 * * *" },
+          },
         });
         assert.equal(proposal.status, "proposed");
         await publishSyntheticReply(turn, "Ready for review.");
@@ -5413,7 +5431,7 @@ void test("an automation update proposal keeps the run model and requires a vers
     whenToNotify: "Only when there is a meaningful update.",
     agentId: "grogu",
     model: scheduledModel,
-    schedule: { kind: "every", everyMs: 60_000 },
+    schedule: { kind: "cron", expr: "0 8 * * *", tz: "America/New_York" },
   } satisfies ProtectedAutomationDraft;
   const created = await call("/automations", { method: "POST", body: JSON.stringify(draft) });
   assert.equal(created.status, 201, await created.clone().text());
@@ -5421,12 +5439,16 @@ void test("an automation update proposal keeps the run model and requires a vers
   const opened = await call("/chats", { method: "POST", body: "{}" });
   assert.equal(opened.status, 200, await opened.clone().text());
   const { chat } = await opened.json();
-  const turn = (selection: Pick<ProtectedTurnRequest, "provider" | "model" | "credential">) =>
+  const turn = (
+    selection: Pick<ProtectedTurnRequest, "provider" | "model" | "credential">,
+    text = "Propose a revised name and move the check to 9 AM.",
+  ) =>
     call(`/chats/${chat.id}/turns`, {
       method: "POST",
       body: JSON.stringify({
         ...selection,
-        text: "Propose a revised name for this automation.",
+        text,
+        timeZone: "Etc/GMT+5",
       }),
     });
   const unconnected = await turn({ provider: "github-copilot", model: "synthetic-copilot" });
@@ -5449,6 +5471,11 @@ void test("an automation update proposal keeps the run model and requires a vers
   assert.ok(proposed?.kind === "update");
   assert.equal(proposed.expectedVersion, automation.version);
   assert.deepEqual(proposed.draft.model, scheduledModel);
+  assert.deepEqual(proposed.draft.schedule, {
+    kind: "cron",
+    expr: "0 9 * * *",
+    tz: "America/New_York",
+  });
   assert.deepEqual(usedModels, [setupModel]);
   const original = await call(`/automations/${automation.id}`);
   assert.equal((await original.json()).automation.name, draft.name);
@@ -5468,4 +5495,19 @@ void test("an automation update proposal keeps the run model and requires a vers
   assert.equal(savedRecord.automation.name, "Revised project updates");
   assert.equal(savedRecord.automation.enabled, false);
   assert.deepEqual(savedRecord.automation.model, scheduledModel);
+  assert.deepEqual(savedRecord.automation.schedule, proposed.draft.schedule);
+
+  const newTurn = await turn(selection, "Draft a new calendar check.");
+  assert.equal(newTurn.status, 200);
+  const newEvents = (await newTurn.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as ProtectedTurnEvent);
+  const proposedCreate = newEvents.find((event) => event.type === "automation-proposal")?.receipt;
+  assert.ok(proposedCreate?.kind === "create");
+  assert.deepEqual(proposedCreate.draft.schedule, {
+    kind: "cron",
+    expr: "0 8 * * *",
+    tz: "Etc/GMT+5",
+  });
 });

@@ -256,6 +256,7 @@ function resolveUsageTelemetryUri(stateDir: string) {
     console.warn("[protected-telemetry] automation attribution storage unavailable");
     return null;
   }
+  return undefined;
 }
 
 export function listProtectedTelemetry(stateDir: string, input: AdminTelemetryQuery) {

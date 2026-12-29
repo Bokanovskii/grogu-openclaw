@@ -4,7 +4,7 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-syn
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
 import { readProtectedAutomationUsageTotals } from "./protected-automation-usage.js";
-import { readAutomationTurnUsage } from "./protected-feedback-automation-usage.js";
+import { readAutomationTurnUsage } from "./protected-feedback-automation-usage.worker.js";
 import {
   protectedFeedbackRunStorageColumns,
   protectedFeedbackRunStorageEntry,

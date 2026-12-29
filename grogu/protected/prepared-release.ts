@@ -798,21 +798,17 @@ export function createProtectedPreparedRelease(home: string) {
       forwardReleaseCheckTiming("activate-installed-body", installedTiming);
       forwardReleaseCheckTiming("activate-candidate-body", candidateTiming);
     },
-    async assertPairedPreparationClean() {
-      const state = await probe();
+    async settlePairedPreparation() {
       const entries = await readdir(releases).catch((error: unknown) => {
         if (missing(error)) {
           return [];
         }
         throw error;
       });
-      if (
-        state.maintenance ||
-        !state.runtimeReady ||
-        entries.some((name) => name !== "previous" && name !== "rollback-preparation.json")
-      ) {
+      if (entries.some((name) => name !== "previous" && name !== "rollback-preparation.json")) {
         throw new Error("Preparation left an unsettled release. Inspect its deployment owner.");
       }
+      await clearMaintenance();
     },
     async activatePaired(sourceCommit: string, transportSha256: string) {
       generationPins(sourceCommit, transportSha256);
@@ -982,10 +978,6 @@ export function createProtectedPreparedRelease(home: string) {
     },
     async resumePaired(sourceCommit: string, transportSha256: string) {
       generationPins(sourceCommit, transportSha256);
-      if ((await probe()).maintenance) {
-        await this.resume(sourceCommit, transportSha256);
-        return;
-      }
       const retained = await lstat(generationFile).catch((error: unknown) => {
         if (missing(error)) {
           return undefined;
@@ -993,15 +985,19 @@ export function createProtectedPreparedRelease(home: string) {
         throw error;
       });
       if (retained) {
-        await this.resumeSettle(sourceCommit, transportSha256);
+        if ((await probe()).maintenance) {
+          await this.resume(sourceCommit, transportSha256);
+        } else {
+          await this.resumeSettle(sourceCommit, transportSha256);
+        }
         return;
       }
       // The paired lock still binds the artifact after resume retires its generation record.
-      await this.assertPairedPreparationClean();
       const installed = await installedManifest(service);
       if (installed?.kind !== "backend" || installed.sourceCommit !== sourceCommit) {
         throw new Error("The settled backend does not match the paired release.");
       }
+      await this.settlePairedPreparation();
     },
   };
 }

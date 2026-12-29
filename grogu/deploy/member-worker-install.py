@@ -1958,7 +1958,7 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *, re
                         require(not temporary and not any(os.path.lexists(releases + "/" + name)
                                                           for name in names),
                                 "An unrelated release has unfinished preparation.")
-                        write_new(stage, PAIRED_PREPARATION, preparation_id)
+                        write_replacement(stage, PAIRED_PREPARATION, preparation_id, 0o600)
                     else:
                         require(recover, "Use recover-paired for a retained preparation.")
                         checked(["/usr/bin/sudo", "-n", "-u", PROTECTED_ACCOUNT, "/bin/rm", "-rf",
@@ -1969,8 +1969,8 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *, re
                         protected_release_phase("prepare-checked", "backend", *pair,
                                                 archive=archive, timeout=3600)
                     except subprocess.CalledProcessError as error:
-                        if error.returncode == 1 and not protected_entry_in_maintenance():
-                            protected_release_phase("paired-preparation-clean")
+                        if error.returncode == 1 and protected_runtime_loaded():
+                            protected_release_phase("paired-preparation-clean", timeout=650)
                             discard(stage, PAIRED_PREPARATION)
                             os.fsync(stage)
                             retain[0] = False
@@ -1979,13 +1979,16 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *, re
                 source_path = hold + "/payload"
                 runtime_loaded = protected_runtime_loaded()
                 resume_checked = False
-                if PAIRED_STAGE in entries:
-                    if runtime_loaded:
-                        require(protected_entry_in_maintenance(),
-                                "The pending paired release requires entry maintenance.")
+                if runtime_loaded and entries.intersection({PAIRED_STAGE, MEDIA_START}):
+                    require(protected_entry_in_maintenance(),
+                            "The pending paired release requires entry maintenance.")
+                    # The predecessor may have moved before the candidate took its name.
+                    if installed_host is not None or os.path.lexists(
+                            PROTECTED_HOME + "/config/runtime-control.sock"):
                         protected_release_phase("drain")
-                        checked([PROTECTED_CONTROL, "stop", "runtime"], timeout=180)
-                        runtime_loaded = False
+                    checked([PROTECTED_CONTROL, "stop", "runtime"], timeout=180)
+                    runtime_loaded = False
+                if PAIRED_STAGE in entries:
                     if loaded():
                         stop_for_release(allow_prior_boot=recover and durable)
                     resume_paired_media(expected_pair=pair, input_path=source_path,

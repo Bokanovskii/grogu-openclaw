@@ -272,18 +272,21 @@ def apply(root, resume=False):
         recover = resume and (owned or (
             not os.path.lexists(NATIVE_LOCK) and os.path.lexists(staged / NATIVE_PREPARATION)
         ))
-        if not recover or not owned:
+        if not owned:
             current = settled_commit()
             if resume and current == packet["commit"]:
                 worker = plistlib.loads(small(WORKER / "receipt.plist"))
                 require(worker.get("installerSHA256") == packet["files"][INSTALLER],
                         "The serving guest installer does not match the retained paired packet.")
-                clear(root)
+                settle(root, packet)
                 print(f"Settled paired packet {packet['commit']}.")
                 return
+            if current is not None and current != packet["previous"]:
+                settle(root, packet)
+                if resume:
+                    print(f"Released the staged packet {packet['commit']}; {current} is already serving.")
+                    return
             if not recover and current != packet["previous"]:
-                if current is not None:
-                    settle(root, packet)
                 raise ValueError("The reviewed predecessor is not ready or another release owns native custody.")
         try:
             transfer(staged, packet, staged=True)

@@ -147,6 +147,25 @@ class FixedReleaseSlots(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [])
         self.native.assert_called_once()
 
+    def test_resume_releases_its_slot_after_a_newer_host_install(self):
+        commit, newer = "b" * 40, "c" * 40
+        sha = self.seal(self.live, commit)
+        release.prepare(self.root, self.packet, sha)
+
+        def interrupted(command, **_kwargs):
+            (self.root / "staged" / release.NATIVE_PREPARATION).write_text(
+                " ".join(command[6:9]) + "\n" + command[9] + "\n")
+            return SimpleNamespace(returncode=-9)
+
+        self.native.side_effect = interrupted
+        with self.assertRaisesRegex(ValueError, "Retained exact slots"):
+            release.apply(self.root)
+        self.live = newer
+        release.apply(self.root, resume=True)
+        self.native.assert_called_once()
+        self.assertEqual(self.live, newer)
+        self.assertEqual(list(self.root.iterdir()), [])
+
     def test_resume_uses_the_durable_preparation_after_the_native_lock_disappears(self):
         for marker in (self.service / "releases/candidate.tar", self.service / "releases/generation.json",
                        self.worker / ".paired-host", self.worker / ".guest-media-start"):

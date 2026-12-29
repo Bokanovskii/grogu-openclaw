@@ -604,16 +604,17 @@ class WorkerCustodyTest(unittest.TestCase):
         class Interrupted(BaseException):
             pass
 
-        for interruption in ("partial-preparation", "prepare-checked", "begin", "runtime-stop", "worker-stop-timeout",
-                             "worker-stop", "stage-record", "copy", "activate-paired", "swap",
-                             "worker-receipt", "start-marker", "resume-check", "enable",
-                             "worker-start", "runtime-start", "entry-ready", "resume-paired"):
-            for lock_lost in (False, True):
-                with self.subTest(interruption=interruption, lock_lost=lock_lost), \
+        for interruption in (
+                "marker-write", "partial-preparation", "prepare-checked", "begin", "runtime-stop",
+                "worker-stop-timeout", "worker-stop", "stage-record", "copy", "host-rename",
+                "activate-paired", "swap", "worker-receipt", "start-marker", "media-commit",
+                "resume-check", "enable", "worker-start", "runtime-start", "entry-ready", "resume-paired"):
+            for reboot in (False, True):
+                with self.subTest(interruption=interruption, reboot=reboot), \
                         tempfile.TemporaryDirectory(dir=self.path) as temporary:
-                    self.exercise_paired_interruption(Path(temporary), interruption, Interrupted, lock_lost)
+                    self.exercise_paired_interruption(Path(temporary), interruption, Interrupted, reboot)
 
-    def exercise_paired_interruption(self, root, interruption, interrupted, lock_lost):
+    def exercise_paired_interruption(self, root, interruption, interrupted, reboot):
         hold, db, helpers, daemons, run = [root / name for name in
                                           ("hold", "db", "helpers", "daemons", "run")]
         base = db / worker.LABEL
@@ -660,11 +661,13 @@ class WorkerCustodyTest(unittest.TestCase):
         manifest.write_text(json.dumps({"sourceCommit": predecessor}))
         generation = releases / "generation.json"
         temporary_generation = releases / f"generation.json.{uuid.uuid4()}"
+        old_service = releases / "previous"
         state = {"runtime": True, "worker": True, "disabled": False, "maintenance": False}
         prepared = promoted = settled = False
         starts = []
         fired = False
-        write, copy, swap = worker.write_replacement, worker.copy_payload, worker.swap_media_payload
+        write_new, write = worker.write_new, worker.write_replacement
+        copy, swap, discard = worker.copy_payload, worker.swap_media_payload, worker.discard
 
         def checkpoint(name):
             nonlocal fired
@@ -693,6 +696,8 @@ class WorkerCustodyTest(unittest.TestCase):
                 (releases / "candidate").rmdir()
                 (releases / "candidate.tar").unlink()
                 (releases / "preflight-home").rmdir()
+                if reboot and interruption == "partial-preparation":
+                    raise subprocess.CalledProcessError(1, phase)
                 generation.write_text(json.dumps({
                     "sourceCommit": pair[0], "transportSha256": pair[1], "predecessor": predecessor,
                 }))
@@ -702,9 +707,19 @@ class WorkerCustodyTest(unittest.TestCase):
             elif phase == "begin":
                 self.assertFalse(temporary_generation.exists())
                 state["maintenance"] = True
+            elif phase == "drain":
+                self.assertTrue(state["runtime"] and manifest.exists())
+            elif phase == "paired-preparation-clean":
+                self.assertFalse(list(releases.iterdir()))
+                self.assertTrue(state["runtime"] and state["maintenance"])
+                state["maintenance"] = False
             elif phase == "activate-paired":
                 self.assertTrue(prepared and not state["runtime"])
                 self.assertEqual(values, pair)
+                if manifest.exists() and not promoted:
+                    service.rename(old_service)
+                    checkpoint("host-rename")
+                service.mkdir(exist_ok=True)
                 manifest.write_text(json.dumps({"sourceCommit": pair[0]}))
                 promoted = True
             elif phase == "resume-check":
@@ -759,6 +774,18 @@ class WorkerCustodyTest(unittest.TestCase):
             if milestone:
                 checkpoint(milestone)
 
+        def interrupted_new(parent, name, data, mode=0o600):
+            if name in (worker.PAIRED_PREPARATION, f".{worker.PAIRED_PREPARATION}.next"):
+                if interruption == "marker-write" and not fired:
+                    write_new(parent, name, b"", mode)
+                    checkpoint("marker-write")
+            write_new(parent, name, data, mode)
+
+        def interrupted_discard(parent, name):
+            discard(parent, name)
+            if name == worker.PAIRED_STAGE:
+                checkpoint("media-commit")
+
         def interrupted_copy(*values, **options):
             copy(*values, **options)
             checkpoint("copy")
@@ -779,7 +806,8 @@ class WorkerCustodyTest(unittest.TestCase):
                 set_worker_disabled=set_disabled, stop_for_release=stop_worker,
                 stopped_release_disk=lambda **_options: contextlib.nullcontext(),
                 checked=native, admission=admitted,
-                verify_identities=lambda _receipt: None, write_replacement=interrupted_write,
+                verify_identities=lambda _receipt: None, write_new=interrupted_new,
+                write_replacement=interrupted_write, discard=interrupted_discard,
                 copy_payload=interrupted_copy, swap_media_payload=interrupted_swap):
             definition = daemons / (worker.LABEL + ".plist")
             definition.write_bytes(worker.daemon(self.peer))
@@ -787,22 +815,41 @@ class WorkerCustodyTest(unittest.TestCase):
             with self.assertRaisesRegex(interrupted, interruption):
                 worker.paired_release(*args)
             lock = run / worker.RELEASE_LOCK
-            self.assertTrue(lock.is_dir())
-            self.assertEqual((lock / worker.RELEASE_OWNER).read_text(), " ".join(args[:3]) + "\n")
-            if lock_lost:
-                (lock / worker.RELEASE_OWNER).unlink()
-                lock.rmdir()
+            if interruption == "marker-write":
+                self.assertFalse((hold / worker.PAIRED_PREPARATION).exists())
+            else:
+                self.assertTrue(lock.is_dir())
+                self.assertEqual((lock / worker.RELEASE_OWNER).read_text(), " ".join(args[:3]) + "\n")
+            if reboot:
+                if lock.exists():
+                    (lock / worker.RELEASE_OWNER).unlink()
+                    lock.rmdir()
+                # Launchd reloads the enabled definitions, including the socket-activated worker.
+                state.update(runtime=True, worker=not state["disabled"],
+                             maintenance=generation.exists() or (releases / "candidate").exists())
                 if interruption == "partial-preparation":
                     lock.mkdir(mode=0o700)
                     with self.assertRaisesRegex(worker.Refused, "belongs to a different release"):
                         worker.paired_release(*args, recover=True)
                     self.assertTrue((releases / "candidate.tar").exists())
                     lock.rmdir()
-            worker.paired_release(*args, recover=True)
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        worker.paired_release(*args, recover=True)
+                    self.assertFalse(lock.exists())
+                    self.assertFalse(state["maintenance"])
+                    self.assertTrue(state["runtime"] and state["worker"])
+                    self.assertEqual(json.loads(manifest.read_text())["sourceCommit"], predecessor)
+                    self.assertFalse((hold / worker.PAIRED_PREPARATION).exists())
+                    self.assertEqual(admitted(previous)["pins"], previous)
+                    return
+            retry_native = lock.exists() or (hold / worker.PAIRED_PREPARATION).exists()
+            worker.paired_release(*args, recover=retry_native)
             self.assertFalse(lock.exists())
             self.assertTrue(settled and state["runtime"] and state["worker"])
             self.assertFalse(state["maintenance"] or state["disabled"])
-            self.assertEqual(starts, ["worker", "runtime"])
+            if not reboot:
+                self.assertEqual(starts, ["worker", "runtime"])
+            self.assertEqual(json.loads(manifest.read_text())["sourceCommit"], pair[0])
             self.assertEqual(admitted()["pins"], candidate)
             self.assertEqual(set(os.listdir(base)), {"payload", "receipt.plist"})
 

@@ -208,7 +208,16 @@ void test("prepared release controls the entry while runtime operations remain i
     maintenance: true,
     runtime: "ready",
   });
-  await release.ready();
+  const releases = path.join(home, "releases");
+  await mkdir(releases);
+  const archive = path.join(releases, "candidate.tar");
+  await writeFile(archive, "partial archive");
+  await assert.rejects(release.settlePairedPreparation(), /unsettled release/u);
+  assert.deepEqual(await callProtectedDeploymentControl(entrySocket, "status", "entry"), {
+    status: "maintenance",
+  });
+  await rm(archive);
+  await release.settlePairedPreparation();
   assert.deepEqual(await callProtectedDeploymentControl(entrySocket, "status", "entry"), {
     status: "ready",
   });
@@ -957,6 +966,7 @@ void test("an interrupted resume continues by phase and settles a healthy runtim
   await rm(generation.archive);
   await writeFile(generation.generationFile, JSON.stringify(generation.record("retiring")));
   await release.resumePaired(sourceCommit, sha256);
+  await generation.entry("begin");
   await release.resumePaired(sourceCommit, sha256);
   await assert.rejects(release.resumePaired("c".repeat(40), sha256), /settled backend/u);
   assert.deepEqual((await readdir(generation.releases)).toSorted(), ["previous"]);

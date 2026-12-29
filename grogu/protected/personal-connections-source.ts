@@ -12,15 +12,15 @@ type TopicContext = Pick<TopicRecord, "id" | "createdAtMs">;
 const topicKey = ({ id, createdAtMs }: TopicContext) => JSON.stringify([id, createdAtMs]);
 
 /** Match only this run's admitted topic reads. The opaque receipt never enters the SDK journal. */
-export function bindPersonalConnectionsSources(
-  key: Buffer,
-  runId: string,
-  resolveTopic: (id: string) => Promise<TopicContext>,
-) {
+export function bindPersonalConnectionsSources(key: Buffer, runId: string) {
   const bindings = new Map<string, { incarnation?: string; reference?: string }>();
   const citations = new Map<string, string>();
   return {
-    async prepare(id: string, tool: PersonalConnectionsSourceTool) {
+    async prepare(
+      id: string,
+      tool: PersonalConnectionsSourceTool,
+      resolveTopic: (id: string) => Promise<TopicContext>,
+    ) {
       const prior = bindings.get(id)?.reference;
       if (prior) {
         citations.delete(prior);

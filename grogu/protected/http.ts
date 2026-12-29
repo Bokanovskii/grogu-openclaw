@@ -273,7 +273,7 @@ import {
 import {
   automationNoticeClose,
   automationNoticeOpen,
-  extractAutomationNotice,
+  automationPostNotice,
   conversationPostLimit,
   mainAutomationPostRefusals,
   resultPostRefusals,
@@ -453,6 +453,7 @@ import {
   type MainConnectorArguments,
   type MainConnectorBindings,
   type MainConnectorToolName,
+  type PersonalConnectionsSourceTool,
 } from "./main-connector-tools/contract.js";
 import {
   createProtectedMaintenance,
@@ -1842,7 +1843,12 @@ export function createProtectedHttp(options: {
     revalidate: () => Promise<void>;
     recordGmailProof?: (proof: GmailReadProof) => void;
     messagesOnly?: true;
-    personalConnectionsSources?: ReturnType<typeof bindPersonalConnectionsSources>;
+    personalConnectionsSources?: {
+      prepare(
+        id: string,
+        tool: PersonalConnectionsSourceTool,
+      ): ReturnType<ReturnType<typeof bindPersonalConnectionsSources>["prepare"]>;
+    };
   }): MainConnectorBindings | undefined => {
     const capabilities: MainConnectorBindings["capabilities"][number][] = [];
     const readers = new Map<
@@ -2392,7 +2398,7 @@ export function createProtectedHttp(options: {
                 }
               }
               const post = isMain
-                ? mainJournalPost({ ...message, alert })
+                ? mainJournalPost({ ...message, alert, stagedMainAlert: true })
                 : ({ text: message.text, status: "complete", automationAlert: alert } as const);
               const offer =
                 isMain && publication.scheduledCheckOffer === 1
@@ -2413,7 +2419,11 @@ export function createProtectedHttp(options: {
                 },
                 (savedAlert, savedText) => {
                   const finding = isMain
-                    ? mainJournalPost({ text: message.text, alert: savedAlert }).text
+                    ? mainJournalPost({
+                        text: message.text,
+                        alert: savedAlert,
+                        stagedMainAlert: true,
+                      }).text
                     : message.text;
                   // A bound offer can have reached Main before the topic closed.
                   return {
@@ -4224,6 +4234,7 @@ export function createProtectedHttp(options: {
     automationInput?: ProtectedTurnRequest;
     automationId?: string;
     automationRunId?: string;
+    automationSourceReceipts?: ReturnType<typeof bindPersonalConnectionsSources>;
     automationName?: string;
     automationContextAccess?: "isolated" | "member";
     automationMessagesOnly?: true;
@@ -4235,7 +4246,8 @@ export function createProtectedHttp(options: {
     proposeNextCheck?: (delayMs: number) => void;
     decideNotification?: (notify: boolean) => void;
     pendingAutomationReply?: NonNullable<ProtectedTurn["pendingAutomationReply"]>;
-    authorizeAutomationMainPost?: (text: string) => (operationId: string) => void;
+    authorizeAutomationMainPost?: (text: string) => (operationId?: string) => void;
+    noteAutomationMainPostRefusal?: NonNullable<ProtectedTurn["noteAutomationMainPostRefusal"]>;
     completeAutomation?: AutomationCompleteBindings["completeAutomation"];
     fallbackModel?: ProtectedAutomationDraft["fallbackModel"];
     replySource: {
@@ -5230,12 +5242,16 @@ export function createProtectedHttp(options: {
         assertCurrent,
         false,
       );
+    const sourceReceipts = context.automationSourceReceipts;
     const personalConnectionsSources =
-      researchTopics && context.automationId === managedPersonalConnectionsId(profile.id)
-        ? bindPersonalConnectionsSources(rateKey, run.id, async (topicId) => {
-            await checkRun();
-            return readDeliveryTopic(researchTopics.ledger, topicId, assertRun);
-          })
+      sourceReceipts && researchTopics
+        ? {
+            prepare: (topicId: string, tool: PersonalConnectionsSourceTool) =>
+              sourceReceipts.prepare(topicId, tool, async (selectedTopicId) => {
+                await checkRun();
+                return readDeliveryTopic(researchTopics.ledger, selectedTopicId, assertRun);
+              }),
+          }
         : undefined;
     const allowScheduledCheckOffers = Boolean(
       context.automationRunId &&
@@ -5417,8 +5433,12 @@ export function createProtectedHttp(options: {
             ? undefined
             : await readDeliveryTopic(ledger, topicId, assertOriginCurrent);
         let message = post.message;
-        if (personalConnectionsSources && topic && post.reference === "main") {
-          const citation = personalConnectionsSources.get(topic);
+        if (
+          topic &&
+          post.reference === "main" &&
+          context.automationId === managedPersonalConnectionsId(profile.id)
+        ) {
+          const citation = sourceReceipts?.get(topic);
           if (!citation) {
             throw new ProtectedError(
               409,
@@ -5426,7 +5446,7 @@ export function createProtectedHttp(options: {
               resultPostRefusals.post_connector_source_required,
             );
           }
-          const notice = extractAutomationNotice(message);
+          const notice = automationPostNotice(message);
           if (notice) {
             message = `${automationNoticeOpen}\n${notice}\n\n${citation}\n${automationNoticeClose}`;
           }
@@ -5513,17 +5533,21 @@ export function createProtectedHttp(options: {
           postInput.destination.kind === "main"
             ? context.authorizeAutomationMainPost?.(post.message)
             : undefined;
-        const staged = await researchOwner.mutate(
-          postAuthority,
-          researchLane,
-          (assertAdmission, ledgerAdmission) =>
+        const staged = await researchOwner
+          .mutate(postAuthority, researchLane, (assertAdmission, ledgerAdmission) =>
             ledger.run(
               (scope) => scope.execute({ type: "hostStagePublication", input: postInput }),
               assertAdmission,
               true,
               ledgerAdmission,
             ),
-        );
+          )
+          .catch((error: unknown) => {
+            if (readResearchCheckRefusal(error)) {
+              recordMainPost?.();
+            }
+            throw error;
+          });
         assertOriginCurrent();
         if (
           !isRecord(staged) ||
@@ -6496,6 +6520,7 @@ export function createProtectedHttp(options: {
                     automationContextAccess: context.automationContextAccess,
                     automationTrigger: context.automationTrigger,
                     automationState: context.automationState,
+                    noteAutomationMainPostRefusal: context.noteAutomationMainPostRefusal,
                     pendingAutomationReply: context.pendingAutomationReply,
                     ...(decideNotification
                       ? {
@@ -7629,9 +7654,9 @@ export function createProtectedHttp(options: {
   const testRequests = new WeakSet<Request>();
   const startProtectedTurn = async (
     context: Omit<Parameters<typeof prepareProtectedTurn>[0], "replySource" | "runId">,
+    runId = context.automationRunId ?? randomUUID(),
   ) => {
     const replySource: Parameters<typeof prepareProtectedTurn>[0]["replySource"] = {};
-    const runId = context.automationRunId ?? randomUUID();
     context.timing.toolCalls.retainForTrace();
     try {
       return await prepareProtectedTurn({ ...context, replySource, runId });
@@ -8074,11 +8099,13 @@ export function createProtectedHttp(options: {
         : []),
       alertByDefault
         ? "A successful scheduled report alerts by default, even with no change. Call notification_decision with notify:false only if this member's explicit notification intent says not to alert on this result. Never suppress a report simply because it is routine. The host enforces quiet hours."
-        : requiresStagedAlert
-          ? "Call notification_decision with notify:true only when the member has something new and useful to know: a material finding, a decision, a needed action, or a completed goal. Otherwise call notify:false and keep the result in run history. Do not post a routine check, no-change result, or status update to Main."
-          : "For Run now, follow the member's notification intent, including explicit requests for a report every run or when verification fails. If the intent leaves this result unspecified, notify only for a useful update. Call notification_decision with notify:true to deliver the report or notify:false to keep it in run history.",
-      "Each Main post covers one story or topic. For multiple useful stories, call sessions_send with sessionKey=main once per story after a positive notification decision. If a post has a Research topic, pass only its ID in topicIds. Do not repost a staged story.",
-      `Wrap each Main post in ${automationNoticeOpen} and ${automationNoticeClose}, each on its own line. ${requiresStagedAlert ? "Stage alerts with sessions_send." : "If there is only one alert and no staged Main post, you can mark it in the final answer instead."} Use one marker pair per message.`,
+        : "Follow the member's notification intent. If it leaves this result unspecified, notify only for a useful update. If this result does not qualify, call notification_decision with notify:false and keep it in run history.",
+      "A post to Main is a decision to notify. Post only when the member's notification intent allows it, including any requirement for a change. Call sessions_send with sessionKey=main once per story or topic. If the post has a Research topic, pass only its ID in topicIds. Do not repost a staged story.",
+      ...(requiresStagedAlert
+        ? []
+        : [
+            `For a single alert without a Main post, put the report between ${automationNoticeOpen} and ${automationNoticeClose}, each on its own line, in your final answer.`,
+          ]),
       `Use short Markdown. Start each post with one emoji and a factual headline that names its story or topic. ${automation.id === managedPersonalConnectionsId(member.profileId) ? "Keep private connector links out of the post." : "Link to exact pages read with [source title](https://full-page-url), not bare domains or homepages."} State facts plainly without a "Confirmed:" label. Attribute unverified or disputed claims in the sentence. Omit briefing labels, setup notes, and internal run details.`,
       "After the last tool call, write a nonempty final report for run history, including late findings and quiet results. If you staged any Main posts, leave the final report unmarked so it is not another alert.",
       ...(definition.doneWhen
@@ -8187,19 +8214,47 @@ export function createProtectedHttp(options: {
     });
     let proposedDelayMs = managed && trigger === "scheduled" ? definition.pacing?.maxMs : undefined;
     let notify: boolean | undefined;
-    let mainPostsUnconfirmed = 0;
-    let mainPostsStagedAfterDecision = 0;
+    let mainPostWrites: number | "unconfirmed" = 0;
+    const automationSourceReceipts =
+      automation.id === managedPersonalConnectionsId(member.profileId)
+        ? bindPersonalConnectionsSources(rateKey, runId)
+        : undefined;
     const stagedMainPosts = new Set<string>();
-    const refusedMainPosts = new Set<string>();
-    const pendingRefusedMainPost = () => {
-      if (
-        notificationsDisabled ||
-        notify !== true ||
-        mainPostsStagedAfterDecision >= refusedMainPosts.size
-      ) {
+    let lastMainPostRefusal: { code: string; message: string } | undefined;
+    const noteMainPostRefusal = (code: string, message: string) => {
+      if (notificationsDisabled || notify === false) {
+        return;
+      }
+      if (code === "post_outcome_unconfirmed") {
+        mainPostWrites = "unconfirmed";
+      }
+      if (code !== "notification_not_useful") {
+        notify ??= true;
+      }
+      lastMainPostRefusal = { code, message };
+    };
+    const pendingMainPost = (
+      scope: "tool" | "recovery" | "final",
+      hasFinalAlert = false,
+    ): "decide" | "post" | "post_unconfirmed" | undefined => {
+      if (notificationsDisabled || notify === false || stagedMainPosts.size > 0) {
         return undefined;
       }
-      return mainPostsUnconfirmed > 0 ? ("post_unconfirmed" as const) : ("post" as const);
+      if (mainPostWrites !== 0) {
+        return "post_unconfirmed";
+      }
+      if (notify === undefined) {
+        if (scope === "recovery") {
+          return completed ? "post" : "decide";
+        }
+        return scope === "tool" && requiresStagedAlert ? "decide" : undefined;
+      }
+      if (scope === "final") {
+        return hasFinalAlert ? undefined : "post";
+      }
+      return lastMainPostRefusal || requiresStagedAlert || scope === "recovery"
+        ? "post"
+        : undefined;
     };
     const automatic = trigger === "scheduled" || textSince !== undefined;
     const eligibleScheduledCopilot =
@@ -8230,11 +8285,11 @@ export function createProtectedHttp(options: {
         ? await readCopilotTestAdmission(options.ownerSubject)
         : undefined;
     onTurnAdmission();
-    const turn = await startProtectedTurn({
+    let correctingMainPost = false;
+    const turnContext = {
       request,
       id: chatId,
       ...authority,
-      timing: createProtectedTurnTiming(performance.now()),
       ownerCopilot: scheduledCopilot,
       ...(signInPrincipal && { signInPrincipal: { id: signInPrincipal.profileId } }),
       automationOwner:
@@ -8249,7 +8304,7 @@ export function createProtectedHttp(options: {
         member.subject === options.ownerSubject
           ? true
           : undefined,
-      automationInput,
+      automationSourceReceipts,
       automationId: automation.id,
       automationRunId: runId,
       automationName: definition.name,
@@ -8261,39 +8316,17 @@ export function createProtectedHttp(options: {
       ...(textSince !== undefined && { automationMessagesOnly: true as const }),
       automationTrigger: automatic ? "scheduled" : "manual",
       fallbackModel: definition.fallbackModel,
-      pendingAutomationReply: (scope) => {
-        const refusedPost = pendingRefusedMainPost();
-        if (refusedPost) {
-          return refusedPost;
-        }
-        if (scope === "recovery") {
-          if (stagedMainPosts.size > 0) {
-            return undefined;
-          }
-          if (mainPostsUnconfirmed > 0) {
-            // A lost staging receipt is not permission to submit a second post.
-            return "post_unconfirmed";
-          }
-        } else if (!requiresStagedAlert || notificationsDisabled) {
-          return undefined;
-        }
-        if (
-          notify === undefined &&
-          !notificationsDisabled &&
-          (scope !== "recovery" || !completed)
-        ) {
-          return "decide";
-        }
-        if (
-          stagedMainPosts.size === 0 &&
-          ((!notificationsDisabled && notify) || (scope === "recovery" && completed))
-        ) {
-          return mainPostsUnconfirmed > 0 ? "post_unconfirmed" : "post";
-        }
-        return undefined;
-      },
+      noteAutomationMainPostRefusal: noteMainPostRefusal,
+      pendingAutomationReply: (scope) => pendingMainPost(scope ?? "tool"),
       decideNotification: (decision) => {
-        if (!decision && (mainPostsUnconfirmed > 0 || stagedMainPosts.size > 0)) {
+        if (decision && (notificationsDisabled || notify === false)) {
+          throw new ProtectedError(
+            409,
+            "notification_not_requested",
+            mainAutomationPostRefusals.notification_not_requested,
+          );
+        }
+        if (!decision && (mainPostWrites !== 0 || stagedMainPosts.size > 0)) {
           throw new ProtectedError(
             409,
             "notification_already_staged",
@@ -8303,10 +8336,14 @@ export function createProtectedHttp(options: {
         notify = decision;
       },
       authorizeAutomationMainPost: (message) => {
-        if ((notificationsDisabled || notify !== true) && !completed) {
-          if (!notificationsDisabled) {
-            refusedMainPosts.add(extractAutomationNotice(message) ?? message.trim());
-          }
+        if (mainPostWrites === "unconfirmed") {
+          throw new ProtectedError(
+            409,
+            "post_outcome_unconfirmed",
+            resultPostRefusals.post_outcome_unconfirmed,
+          );
+        }
+        if (notificationsDisabled || notify === false) {
           throw new ProtectedError(
             409,
             "notification_not_requested",
@@ -8315,17 +8352,22 @@ export function createProtectedHttp(options: {
         }
         const refusal = mainAlertRefusal(message);
         if (refusal) {
+          noteMainPostRefusal(refusal, mainAutomationPostRefusals[refusal]);
           throw new ProtectedError(409, refusal, mainAutomationPostRefusals[refusal]);
         }
+        if (correctingMainPost && (stagedMainPosts.size > 0 || mainPostWrites > 0)) {
+          throw new ProtectedError(409, "post_not_due", resultPostRefusals.post_not_due);
+        }
         // A staged write can settle after a lost reply. Do not reverse its notification intent.
-        mainPostsUnconfirmed++;
-        const notifyAtAdmission = notify === true;
+        mainPostWrites++;
         return (operationId) => {
-          mainPostsUnconfirmed--;
-          if (notifyAtAdmission && !stagedMainPosts.has(operationId)) {
-            mainPostsStagedAfterDecision++;
+          if (mainPostWrites !== "unconfirmed") {
+            mainPostWrites--;
           }
-          stagedMainPosts.add(operationId);
+          if (operationId) {
+            notify = true;
+            stagedMainPosts.add(operationId);
+          }
         };
       },
       ...(completable ? { completeAutomation } : {}),
@@ -8342,20 +8384,82 @@ export function createProtectedHttp(options: {
             },
           }
         : {}),
-    });
+    } satisfies Omit<Parameters<typeof startProtectedTurn>[0], "timing" | "automationInput">;
+    const runTurn = (input: ProtectedTurnRequest, turnId: string) =>
+      startProtectedTurn(
+        {
+          ...turnContext,
+          automationInput: input,
+          timing: createProtectedTurnTiming(performance.now()),
+        },
+        turnId,
+      );
+    const turn = await runTurn(automationInput, runId);
     releaseChatCreation?.();
     await turn.response.body?.cancel();
-    const result = await turn.completion;
+    let result = await turn.completion;
+    let hasFinalAlert = false;
+    if (
+      ((result.outcome === "complete" && result.responseId) ||
+        (result.outcome === "failed" && result.failureReason === "delivery_failed")) &&
+      pendingMainPost("final") === "post"
+    ) {
+      await turn.settled;
+      await authority.revalidate();
+      if (result.responseId && !requiresStagedAlert) {
+        const { chat } = await chats.readWithUsage(authority.authority, chatId);
+        const reply = chat.messages.find(
+          ({ id, role }) => role === "assistant" && id === result.responseId,
+        );
+        hasFinalAlert =
+          reply !== undefined &&
+          hasMemberFacingMainAlert(reply.text, completed || trigger === "scheduled");
+      }
+      if (pendingMainPost("final", hasFinalAlert) === "post") {
+        correctingMainPost = true;
+        const reason = lastMainPostRefusal
+          ? `${lastMainPostRefusal.code}: ${lastMainPostRefusal.message}`
+          : "No Main post was submitted.";
+        try {
+          const corrected = await runTurn(
+            {
+              ...automationInput,
+              text: `You chose to notify, but no post was accepted in Main. ${reason}\nPost the member-facing finding to "main" now, or decide to stay quiet if the finding does not meet the member's notification rule.`,
+            },
+            randomUUID(),
+          );
+          await corrected.response.body?.cancel();
+          const correctionResult = await corrected.settled;
+          if (
+            correctionResult.errorCode === releaseInterruption.code ||
+            (result.outcome !== "complete" && (!notify || stagedMainPosts.size > 0))
+          ) {
+            result = correctionResult;
+          }
+        } catch (error) {
+          if (
+            error === releaseInterruption ||
+            (error instanceof ProtectedTurnAdmissionError && error.original === releaseInterruption)
+          ) {
+            throw error;
+          }
+          process.stderr.write(
+            `Protected automation Main post correction could not settle (${publicError(error).code}).\n`,
+          );
+        }
+      }
+    }
     if (result.outcome === "complete" && notify === undefined && !alertByDefault && !completed) {
       process.stderr.write(
         "Protected automation completed without a notification decision; no alert sent.\n",
       );
     }
     return {
-      notify: completed || (!notificationsDisabled && (notify ?? alertByDefault)),
+      notify: !notificationsDisabled && (notify ?? (completed || alertByDefault)),
       completed,
       mainPostStaged: stagedMainPosts.size > 0,
-      pendingRefusedMainPost: pendingRefusedMainPost(),
+      pendingRefusedMainPost: pendingMainPost("final", hasFinalAlert),
+      mainPostRefusalCode: lastMainPostRefusal?.code,
       ...result,
       stateCiphertext:
         result.outcome === "complete" && !isDeepStrictEqual(markers, savedState)
@@ -10228,7 +10332,10 @@ export function createProtectedHttp(options: {
           }
           completedTurn = true;
           if (turn.pendingRefusedMainPost) {
-            throw new AutomationNotificationIncomplete(turn.pendingRefusedMainPost);
+            throw new AutomationNotificationIncomplete(
+              turn.pendingRefusedMainPost,
+              turn.mainPostRefusalCode,
+            );
           }
           await runAuthority.revalidate();
           const { chat } = await chats.readWithUsage(runAuthority.authority, chatId);

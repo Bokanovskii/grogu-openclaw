@@ -146,7 +146,7 @@ worker tells the model that no change was made and how to retry in the same turn
 The worker does not retry a write on its own.
 Owner-only tool receipts include `hostFailureDetail` for Research input
 validation, recognized Research or `sessions_send` refusals (including
-Main posts without a positive decision or a marked report), fixed
+Main posts during a quiet run or with no useful finding), fixed
 `sessions_history` input errors, and scratch input or write exceptions.
 An oversized Research note reports the affected field, its character count,
 and the limit to the model and in Health. It does not include the note itself.

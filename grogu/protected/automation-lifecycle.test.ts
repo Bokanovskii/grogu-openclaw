@@ -4577,6 +4577,17 @@ void test("alert push previews show the plain headline of the Main alert", async
     automationAlertPreview("---\n- ✅ Done: `ticket` *booked*"),
     "✅ Done: ticket booked",
   );
+  assert.equal(
+    automationAlertPreview(
+      "[[GROGU_NOTIFICATION]]\nDr. Lee reviews the U.S. schedule vs. last year.\nMore details\n[[/GROGU_NOTIFICATION]]",
+    ),
+    "Dr. Lee reviews the U.S. schedule vs. last year.",
+  );
+  assert.equal(
+    automationAlertPreview("## Train 42. Revised schedule\nThe next train leaves at noon."),
+    "Train 42. Revised schedule",
+  );
+  assert.equal(automationAlertPreview("Run extraordinarily late", 12), "Run…");
   const long = automationAlertPreview(`📈 ${"price ".repeat(40)}`);
   assert.ok(long);
   assert.ok(long.endsWith("…") && Array.from(long).length <= 120, long);

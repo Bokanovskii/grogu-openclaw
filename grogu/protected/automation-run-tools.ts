@@ -24,13 +24,14 @@ export class AutomationHostToolsFailed extends ProtectedError {
 export class AutomationNotificationIncomplete extends ProtectedError {
   constructor(
     readonly pending: NonNullable<ReturnType<NonNullable<ProtectedTurn["pendingAutomationReply"]>>>,
+    postRefusalCode?: string,
   ) {
     super(
       502,
       "automation_notification_incomplete",
       {
         decide: "No notification decision was recorded before the recovered run ended.",
-        post: "The run requested a notification but did not stage its Main post.",
+        post: `The run requested a notification but did not stage its Main post.${postRefusalCode ? ` Last refusal: ${postRefusalCode}.` : ""}`,
         post_unconfirmed: "The Main post was not confirmed. Do not retry it.",
       }[pending],
     );

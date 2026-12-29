@@ -198,7 +198,7 @@ const safeSessionSendValidation = new Set([
 
 const postOutcomeUnconfirmed = {
   code: "post_outcome_unconfirmed",
-  message: "Alcove could not confirm the post. Do not repeat it until its outcome is known.",
+  message: resultPostRefusals.post_outcome_unconfirmed,
 };
 
 function resultPostRefusal(error: unknown) {
@@ -437,9 +437,7 @@ function safeNativeToolFailureDetail(tool: string | undefined, error: unknown) {
     tool === "sessions_send" &&
     error instanceof ProtectedError &&
     error.status === 409 &&
-    (error.code === "notification_not_requested" ||
-      error.code === "notification_unmarked" ||
-      error.code === "notification_not_useful")
+    (error.code === "notification_not_requested" || error.code === "notification_not_useful")
   ) {
     return mainAutomationPostRefusals[error.code];
   }
@@ -1325,6 +1323,16 @@ export async function runNativeProtectedTurn(options: {
     const evidenceId = `${event.turnId}:${event.callId}`;
     const toolEvidence = turn.toolCalls;
     const resultPost = event.name === "sessions_send";
+    const noteMainPostRefusal = (refusal: { code: string; message: string }) => {
+      if (
+        resultPost &&
+        isRecord(event.arguments) &&
+        typeof event.arguments.sessionKey === "string" &&
+        event.arguments.sessionKey.trim() === "main"
+      ) {
+        turn.noteAutomationMainPostRefusal?.(refusal.code, refusal.message);
+      }
+    };
     if (resultPost) {
       toolEvidence?.start(evidenceId, event.name);
     }
@@ -1510,6 +1518,14 @@ export async function runNativeProtectedTurn(options: {
         });
       }
       if (!tool || !admittedArguments) {
+        noteMainPostRefusal(
+          tool
+            ? {
+                code: "post_invalid_arguments",
+                message: "Check the required result-post arguments and limits.",
+              }
+            : { code: "post_unavailable", message: "The run has no available Main posting tool." },
+        );
         let unsupportedFields: string[] = [];
         const validation =
           tool &&
@@ -1645,6 +1661,9 @@ export async function runNativeProtectedTurn(options: {
       const postRefusal = resultPost
         ? (resultPostRefusal(error) ?? postOutcomeUnconfirmed)
         : undefined;
+      if (postRefusal) {
+        noteMainPostRefusal(postRefusal);
+      }
       const researchRefusal = research ? researchToolRefusal(error) : undefined;
       const refusal =
         postRefusal?.message ??
@@ -1880,16 +1899,20 @@ export async function runNativeProtectedTurn(options: {
           toolEvidence?.noteArgumentFailure(evidenceId, { argument_code: "invalid_arguments" });
         }
       }
+      const postRefusal = resultPost
+        ? isRecord(result.details) && result.details.status === "forbidden"
+          ? { code: "post_unavailable", message: "The run has no available Main posting tool." }
+          : postOutcomeUnconfirmed
+        : undefined;
+      if (postRefusal) {
+        noteMainPostRefusal(postRefusal);
+      }
       noteFailure(
         messagesReason === "invalid-arguments" ? "invalid_arguments" : "error_result",
         undefined,
         undefined,
         gmailFailure?.code ?? messagesReason,
-        resultPost
-          ? isRecord(result.details) && result.details.status === "forbidden"
-            ? "post_unavailable"
-            : postOutcomeUnconfirmed.code
-          : undefined,
+        postRefusal?.code,
       );
     } else if (
       event.name === "web_fetch" &&

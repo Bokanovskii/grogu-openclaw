@@ -57,7 +57,7 @@ import { stripMarkdown } from "../../src/shared/text/strip-markdown.js";
 import type { ProtectedAgentCatalog } from "./agents.js";
 import { protectedAttachmentPolicy } from "./attachments.js";
 import { listProtectedMainPostHistory } from "./automation-lifecycle-store.js";
-import { extractAutomationNotice } from "./automation-notification-text.js";
+import { automationPostNotice, extractAutomationNotice } from "./automation-notification-text.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
 import type {
   createProtectedChatDisclosures,
@@ -206,22 +206,19 @@ export function hasMemberFacingMainAlert(text: string, allowRoutine = false): bo
 }
 
 /** Names the rule a Main automation post breaks, so the model and telemetry see which one to fix. */
-export function mainAlertRefusal(
-  text: string,
-): "notification_unmarked" | "notification_not_useful" | undefined {
-  const notice = extractAutomationNotice(text);
-  if (!notice) {
-    return "notification_unmarked";
-  }
-  return filterAlertBody(notice, false) ? undefined : "notification_not_useful";
+export function mainAlertRefusal(text: string): "notification_not_useful" | undefined {
+  return filterAlertBody(automationPostNotice(text), false) ? undefined : "notification_not_useful";
 }
 
 function mainAlertText(
   text: string,
   alert: ProtectedAutomationAlert,
   allowRoutine: boolean,
+  stagedMainAlert: boolean,
 ): string {
-  const body = memberFacingAlertText(text, allowRoutine);
+  const body = stagedMainAlert
+    ? filterAlertBody(automationPostNotice(text), allowRoutine)
+    : memberFacingAlertText(text, allowRoutine);
   const literal = (label: string) => escapeMarkdownText(label.trim().replace(/\s+/gu, " "));
   const name = alert.automationName && literal(alert.automationName);
   const topic = alert.topicTitle && literal(alert.topicTitle);
@@ -232,10 +229,16 @@ export function mainJournalPost(input: {
   text: string;
   alert?: ProtectedAutomationAlert;
   allowRoutineAlert?: true;
+  stagedMainAlert?: true;
   operation?: SdkJournalImportedMessage["operation"];
 }): Omit<SdkJournalImportedMessage, "id" | "role" | "delivery"> & Pick<ProtectedMessage, "text"> {
   const text = input.alert
-    ? mainAlertText(input.text, input.alert, input.allowRoutineAlert === true)
+    ? mainAlertText(
+        input.text,
+        input.alert,
+        input.allowRoutineAlert === true,
+        input.stagedMainAlert === true,
+      )
     : input.text;
   if (!text.trim() && !isHiddenSdkJournalOperation(input)) {
     throw new ProtectedError(409, "delivery_pending", "There is no member-facing Main update.");

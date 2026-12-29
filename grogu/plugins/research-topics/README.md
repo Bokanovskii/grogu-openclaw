@@ -632,6 +632,11 @@ current round, even when a new high-priority topic arrives before every unit.
 Existing topics keep their service history. Merge preserves the higher service
 count, so deduplication does not reset that history.
 
+If a topic's title changes, the host drops its old short title unless the
+same edit supplies a new one. New posts use the current topic title. Existing
+posts do not change. If a topic was renamed before this fix, it keeps its
+previous short title until the next rename.
+
 `record_check` takes `updates: [{id, expectedRevision, observation, ...}]`. Put
 check fields directly in each item, not inside `changes`. The batch applies
 atomically and returns one receipt per topic. Each check validates the content

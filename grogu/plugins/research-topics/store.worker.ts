@@ -638,6 +638,9 @@ class Ledger {
     r.setLinks(topic.id, links);
     const result = r.bump(topic, now, {
       ...changes,
+      ...(changes.title !== undefined &&
+        changes.title !== topic.title &&
+        changes.shortTitle === undefined && { shortTitle: null }),
       ...(memberMerge && !topic.checkerId && { checkerId: memberMerge.checkerId }),
       ...scheduling,
       ...(newInformation

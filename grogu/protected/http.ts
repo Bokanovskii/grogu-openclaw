@@ -12056,18 +12056,36 @@ export function createProtectedHttp(options: {
         }
         const params = new URL(request.url).searchParams;
         const cursorValues = params.getAll("cursor");
+        const personValues = params.getAll("person");
         const cursor = cursorValues[0];
+        const personId = personValues[0]?.toLowerCase();
         if (
-          [...params.keys()].some((key) => key !== "cursor") ||
+          [...params.keys()].some((key) => key !== "cursor" && key !== "person") ||
           cursorValues.length > 1 ||
-          (cursor !== undefined && !uuidPattern.test(cursor))
+          personValues.length > 1 ||
+          (cursor !== undefined && !uuidPattern.test(cursor)) ||
+          (personId !== undefined && !uuidPattern.test(personId))
         ) {
           return invalid();
         }
         await revalidate();
+        const emptyInventory = { total: 0, active: 0, paused: 0, items: [], nextCursor: null };
+        const selectedProfileId =
+          personId === undefined
+            ? undefined
+            : (await listProtectedAdmissions(options.stateDir)).find(
+                (person) => person.id === personId && person.status === "approved",
+              )?.profileId;
+        if (personId !== undefined && !selectedProfileId) {
+          await revalidate();
+          return json(emptyInventory);
+        }
         const inventory = await readProtectedAutomationUsage(
           options.stateDir,
-          cursor === undefined ? {} : { cursor: cursor.toLowerCase() },
+          {
+            ...(selectedProfileId ? { profileId: selectedProfileId } : {}),
+            ...(cursor !== undefined ? { cursor: cursor.toLowerCase() } : {}),
+          },
           assertCurrent,
         );
         const people = new Map(
@@ -12076,6 +12094,12 @@ export function createProtectedHttp(options: {
             .map((person) => [person.profileId, person] as const),
         );
         await revalidate();
+        if (
+          personId !== undefined &&
+          (!selectedProfileId || people.get(selectedProfileId)?.id !== personId)
+        ) {
+          return json(emptyInventory);
+        }
         return json({
           ...inventory,
           items: inventory.items.flatMap(({ profileId, ...item }) => {
@@ -13903,7 +13927,12 @@ export function createProtectedHttp(options: {
             feedback: true,
             telemetry: isOwner,
             ...(isOwner
-              ? { ownerUsageV2: true, ownerAutomationInventory: true, ownerAutomationUsage: true }
+              ? {
+                  ownerUsageV2: true,
+                  ownerAutomationInventory: true,
+                  ownerAutomationUsage: true,
+                  ownerAutomationInventoryByPerson: true,
+                }
               : {}),
             sharing: identity.kind !== "development",
             sideChats: true,

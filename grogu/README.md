@@ -89,8 +89,11 @@ active, and paused automation counts for each current profile. It returns null
 if a profile is unavailable. The People detail view pages 25 owned
 automation definitions with schedule, current next check, and latest retained
 outcome. The latest retained outcome does not prove that earlier runs never
-happened. The owner report list pages 50 records. The server revalidates the
-configured owner for these reads.
+happened. If `/me` reports `ownerAutomationInventoryByPerson`, the schedules
+panel can use `GET /admin/automations?person=<admission ID>` without measuring
+chat storage. The inventory counts and pages only that person's schedules.
+Keep `person` on requests that pass a `cursor`. The owner report list pages 50
+records. The server revalidates the configured owner for these reads.
 
 Protected shared-state schema 22 prevents old builds from reopening the
 database and applying their 90-day pruning rule. The startup worker updates

@@ -1361,6 +1361,63 @@ void test("the service owner can start chats above the member count limit", asyn
   assert.match(error.message, /maximum of 1 chat\b/u);
 });
 
+void test("owner automation inventory scopes counts and pages to the selected admission", async (t) => {
+  const { call, ok, removeMember } = await createSharingFixture(t);
+  const create = async (member: "admin" | "owner") =>
+    (
+      await ok(
+        await call(member, "/automations", {
+          method: "POST",
+          body: {
+            name: `Synthetic ${member} schedule`,
+            instructions: "Read synthetic updates.",
+            whenToNotify: "Never.",
+            agentId: "grogu",
+            model: { provider: "sparky", id: "synthetic" },
+            schedule: { kind: "every", everyMs: 60_000 },
+          },
+        }),
+        201,
+      )
+    ).automation;
+  await create("admin");
+  const automation = await create("owner");
+  const route = "/admin/automations";
+  const all = await ok(await call("admin", route));
+  assert.equal(all.total, 2);
+  const item = all.items.find((row: { id: string }) => row.id === automation.id);
+  assert.ok(item);
+  const person = item.person.id;
+  const scoped = `${route}?person=${person}`;
+  const start = performance.now();
+  const result = await ok(await call("admin", scoped));
+  t.diagnostic(`Inventory-only request: ${(performance.now() - start).toFixed(1)} ms`);
+  assert.deepEqual(result, { total: 1, active: 0, paused: 1, items: [item], nextCursor: null });
+  assert.deepEqual(await ok(await call("admin", `${scoped}&cursor=${automation.id}`)), {
+    ...result,
+    items: [],
+  });
+  assert.equal((await call("admin", `${scoped}&person=${person}`)).status, 400);
+  assert.equal((await call("admin", `${route}?person=`)).status, 400);
+  assert.equal((await call("owner", scoped)).status, 403);
+  assert.equal(
+    (await ok(await call("admin", "/me"))).capabilities.ownerAutomationInventoryByPerson,
+    true,
+  );
+  assert.equal(
+    (await ok(await call("owner", "/me"))).capabilities.ownerAutomationInventoryByPerson,
+    undefined,
+  );
+  await removeMember("owner");
+  assert.deepEqual(await ok(await call("admin", scoped)), {
+    total: 0,
+    active: 0,
+    paused: 0,
+    items: [],
+    nextCursor: null,
+  });
+});
+
 void test("a settled scheduled personal read failure is visible only in its owner's run history", async (t) => {
   let modelTurns = 0;
   const { call, ok, restart, stateDir, id } = await createSharingFixture(t, async () => {

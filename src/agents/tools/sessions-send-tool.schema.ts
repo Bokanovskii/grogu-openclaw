@@ -25,31 +25,42 @@ export const SessionsSendToolSchema = Type.Object({
   ),
 });
 
-export const HostSessionsPostSchema = Type.Object(
-  {
-    sessionKey: Type.String({
-      pattern: "\\S",
-      maxLength: 512,
-      description: 'Use "main" for Main or the exact session key returned by sessions_list.',
+const hostSessionsPostFields = {
+  sessionKey: Type.String({
+    pattern: "\\S",
+    maxLength: 512,
+    description: 'Use "main" for Main or the exact session key returned by sessions_list.',
+  }),
+  message: Type.String({ pattern: "\\S", maxLength: 8_000 }),
+  topicIds: Type.Optional(
+    Type.Array(Type.String({ pattern: "\\S", maxLength: 96 }), {
+      minItems: 1,
+      maxItems: 1,
+      description: "One topic ID for a Research post; otherwise omit.",
     }),
-    message: Type.String({ pattern: "\\S", maxLength: 8_000 }),
-    topicIds: Type.Optional(
-      Type.Array(Type.String({ pattern: "\\S", maxLength: 96 }), {
-        minItems: 1,
-        maxItems: 1,
-        description: "One topic ID for a Research post; otherwise omit.",
-      }),
-    ),
-  },
+  ),
+};
+
+const HostSessionsPostSchema = Type.Object(hostSessionsPostFields, { additionalProperties: false });
+const HostResearchPostSchema = Type.Object(
+  { ...hostSessionsPostFields, suggestScheduledCheck: Type.Optional(Type.Boolean()) },
   { additionalProperties: false },
 );
 
-export function createSessionsSendToolContract(placed: boolean, hostScoped: boolean) {
+export function hostSessionsPostSchema(allowScheduledCheckOffers: boolean) {
+  return allowScheduledCheckOffers ? HostResearchPostSchema : HostSessionsPostSchema;
+}
+
+export function createSessionsSendToolContract(
+  placed: boolean,
+  hostScoped: boolean,
+  allowScheduledCheckOffers = false,
+) {
   if (hostScoped) {
     return {
       description:
         'Post once to another chat you own. Use "main" for Main. The post never starts or steers a reply; it becomes context on the next turn. For a Research post, pass one topic ID and use Main or a chat linked to that topic. A staged post is not a delivery receipt.',
-      parameters: HostSessionsPostSchema,
+      parameters: hostSessionsPostSchema(allowScheduledCheckOffers),
     };
   }
   return {

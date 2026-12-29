@@ -274,6 +274,7 @@ import {
   conversationPostLimit,
   mainAutomationPostRefusals,
   resultPostRefusals,
+  scheduledCheckOfferLine,
   selectConversationLedgerPosts,
   withoutAutomationNoticeMarkers,
 } from "./automation-notification-text.js";
@@ -2284,7 +2285,7 @@ export function createProtectedHttp(options: {
     chatId: string,
     lifecycleRevision: string,
     message: ProtectedMessage,
-    researchReplay?: true,
+    researchReplay?: Parameters<typeof publishProtectedMainPost>[2]["researchReplay"],
   ) => {
     const member = await findAutomationMember(authority.profileId);
     if (!member) {
@@ -2360,21 +2361,38 @@ export function createProtectedHttp(options: {
                   return previous;
                 }
               }
+              const post = isMain
+                ? mainJournalPost({ ...message, alert })
+                : ({ text: message.text, status: "complete", automationAlert: alert } as const);
+              const offer =
+                isMain && publication.scheduledCheckOffer === 1
+                  ? `\n\n${scheduledCheckOfferLine}`
+                  : "";
               return publishAutomationPost(
                 { ...authority, assertCurrent },
                 chatId,
                 lifecycleRevision,
                 {
-                  ...(isMain
-                    ? mainJournalPost({ ...message, alert })
-                    : { text: message.text, status: "complete", automationAlert: alert }),
+                  ...post,
+                  text: post.text + (message.researchTopicRetired ? "" : offer),
                   id: protectedConversationId(
                     authority.profileId,
                     `main-post:${message.operationId}`,
                   ),
                   role: "assistant",
                 },
-                true,
+                (savedAlert, savedText) => {
+                  const finding = isMain
+                    ? mainJournalPost({ text: message.text, alert: savedAlert }).text
+                    : message.text;
+                  // A bound offer can have reached Main before the topic closed.
+                  return {
+                    text:
+                      finding +
+                      (!message.researchTopicRetired || savedText === finding + offer ? offer : ""),
+                    allowTopicMove: Boolean(offer),
+                  };
+                },
               );
             },
           );
@@ -2816,7 +2834,14 @@ export function createProtectedHttp(options: {
       publication: ResearchPublication,
       assertCurrent: () => void,
       topic?: Pick<TopicRecord, "title" | "shortTitle">,
-    ) => conversations.deliverResearch({ ...authority, assertCurrent }, publication, topic),
+      researchTopicRetired?: boolean,
+    ) =>
+      conversations.deliverResearch(
+        { ...authority, assertCurrent },
+        publication,
+        topic,
+        researchTopicRetired,
+      ),
   });
   const reconcileResearchResult = (
     memberAuthority: ReturnType<typeof automationAuthority>,
@@ -5145,6 +5170,11 @@ export function createProtectedHttp(options: {
             return readDeliveryTopic(researchTopics.ledger, topicId, assertRun);
           })
         : undefined;
+    const allowScheduledCheckOffers = Boolean(
+      context.automationRunId &&
+      context.automationId &&
+      isManagedResearchAutomation(profile.id, context.automationId),
+    );
     const sessionAccess: ProtectedTurn["sessionAccess"] = {
       creatorProfileId: profile.id,
       transcriptWriteSettlement: {
@@ -5162,6 +5192,7 @@ export function createProtectedHttp(options: {
       ...(context.automationContextAccess === "isolated"
         ? { isolatedAutomationRunReads: true as const }
         : {}),
+      ...(allowScheduledCheckOffers && { allowScheduledCheckOffers: true as const }),
       assertCurrent: assertRun,
       revalidate: checkRun,
       signal,
@@ -5400,6 +5431,12 @@ export function createProtectedHttp(options: {
             JSON.stringify(["result-post", id, input.requestId ?? run.id, post.operationId]),
           ),
           message,
+          ...(post.suggestScheduledCheck &&
+            mainSession &&
+            topic &&
+            allowScheduledCheckOffers && {
+              suggestScheduledCheck: true,
+            }),
           now: Date.now(),
         };
         if (postInput.source.kind === "chat") {
@@ -6007,21 +6044,38 @@ export function createProtectedHttp(options: {
               };
             })();
             let replyToPostId: string | undefined;
-            if (data.replyTo && !context.first) {
+            let replyResearchTopicId: string | undefined;
+            if (data.replyTo) {
               const { postId } = data.replyTo;
-              if (
-                before.messages.some(
+              const sourceChatId = context.first ? mainInboxTarget(profile.id).chatId : id;
+              const post =
+                before.messages.find(
                   (message) => message.id === postId && message.role === "assistant",
-                ) ||
-                (!sessionEntry.protectedAutomationRunId &&
-                  !sessionEntry.protectedAuthoringKind &&
-                  (await readSavedConversationPost(
-                    { ...runAuthority, revalidate: checkRun },
-                    id,
+                ) ??
+                (!sessionEntry.protectedAutomationRunId && !sessionEntry.protectedAuthoringKind
+                  ? await readSavedConversationPost(
+                      { ...runAuthority, revalidate: checkRun },
+                      sourceChatId,
+                      postId,
+                    )
+                  : undefined);
+              if (post) {
+                if (!context.first) {
+                  replyToPostId = postId;
+                }
+                const alert = post.automationAlert;
+                if (
+                  automationChat &&
+                  researchOwner &&
+                  alert &&
+                  isManagedResearchAutomation(profile.id, alert.automationId)
+                ) {
+                  replyResearchTopicId = await researchOwner.readOfferTopic(researchAuthority, {
+                    automationId: alert.automationId,
+                    runId: alert.runId,
                     postId,
-                  )))
-              ) {
-                replyToPostId = postId;
+                  });
+                }
               }
             }
             const conversationLedgerPosts =
@@ -6412,7 +6466,12 @@ export function createProtectedHttp(options: {
                     }),
                     ...(researchTopics ? { researchTopics } : {}),
                     assignedTopicRevisions: context.assignedTopicRevisions,
-                    ...(replyContextText ? { replyContextText } : {}),
+                    ...(replyContextText && {
+                      replyContextText:
+                        replyResearchTopicId && automationChat
+                          ? `${replyContextText}\nIf the member requests a scheduled check for this topic, propose it with fields.topicIds: ${JSON.stringify([replyResearchTopicId])}.`
+                          : replyContextText,
+                    }),
                     ...(replyToPostId ? { replyToPostId } : {}),
                     ...(browserEligible
                       ? {

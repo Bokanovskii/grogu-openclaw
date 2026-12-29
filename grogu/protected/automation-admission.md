@@ -49,6 +49,14 @@ Chat turns, including setup, offer automation list, read, and proposal tools
 on the first model request. They cannot save, pause, resume, or run an
 automation. Scheduled runs use their separate run-only tools.
 
+Managed Research can add one scheduled check offer to a useful topic post in
+Main. It offers only once per run and once per topic. It skips topics with a
+linked checker when it stages the post. Only managed Research runs receive
+the tool field for offers. A completed topic does not get a new offer.
+If the member asks for the check in
+a reply, the chat proposes an automation linked to the active topic, including
+the topic that remains after a merge. The member must save the proposal.
+
 The host reports a missing admitted tool in turn diagnostics. Release this
 check with a guest image that offers the authoring tools on the first request.
 

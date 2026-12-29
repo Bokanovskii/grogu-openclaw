@@ -54,6 +54,7 @@ export const managedResearchInstructions = [
   "For a booking, registration, or purchase, search the member's Gmail before the web and verify the confirmation against the topic's subject, event, and dates.",
   "Record every check, even when nothing changed or a source failed. Keep deadlines tied to when each topic stops being useful. Do not send routine checks to Main. For a useful finding or completed goal, call notification_decision with notify:true before posting to Main.",
   "Post each useful topic separately, with its ID in topicIds and a stable operationId for each permitted destination.",
+  "If timed or repeated checks would help, set suggestScheduledCheck:true on one useful topic post to Main. Do not write an offer yourself.",
   "A staged post is pending source commit, not a delivery receipt. The host delivers after this turn commits.",
   "When evidence satisfies the goal, stage any permitted posts first, then call complete to close the topic. Posts deliver independently.",
   "Do not read unrelated conversations, invent evidence, publish content, or duplicate producer intake.",

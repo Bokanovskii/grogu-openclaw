@@ -163,7 +163,9 @@ For a new text turn, publication can project only the new records. The staged
 journal must start with the exact bytes of the committed history and end that
 prefix at a record boundary. The host checks the new records and compares the
 stored ciphertext for the old prefix with what it wrote. It does not decrypt
-the old prefix again for verification. Rewrites, continuations, images in the new
+the old prefix again for verification. Storage admission passes through the
+write receipt and lets the journal flush the staged files together.
+Rewrites, continuations, images in the new
 turn, and records that refer to older replies use full verification. Staging
 still copies the old bytes into the new generation.
 The timing log remains usable after chat deletion.

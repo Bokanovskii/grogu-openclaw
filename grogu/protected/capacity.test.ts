@@ -662,14 +662,21 @@ void test("Main replaces journal generations without accumulating quota while re
   });
   t.after(() => files.dispose());
   const journal = {
-    "events.jsonl": Buffer.alloc(100_000, 0x61),
+    "events.jsonl": Buffer.from(`${JSON.stringify({ padding: "a".repeat(100_000) })}\n`),
     "workspace.yaml": Buffer.from("fixture: true\n"),
   };
   let current: StoredSdkJournal | null = null;
-  const publish = async (target: AuthorizedUserFiles, badChecksum = false) => {
+  const publish = async (target: AuthorizedUserFiles, badChecksum = false, reply?: string) => {
     const leaseId = randomUUID();
+    if (reply !== undefined) {
+      journal["events.jsonl"] = Buffer.concat([
+        journal["events.jsonl"],
+        Buffer.from(`${JSON.stringify({ reply })}\n`),
+      ]);
+    }
     return publishSdkJournalSnapshot({
       files: target,
+      committed: current ?? undefined,
       maxFileBytes: null,
       lease: {
         leaseId,
@@ -701,6 +708,21 @@ void test("Main replaces journal generations without accumulating quota while re
           return { data, totalBytes: raw.length, eof: offset + data.length === raw.length };
         },
       },
+      verify:
+        reply === undefined
+          ? undefined
+          : async (_records, readAppend) => {
+              assert.ok(
+                readAppend,
+                "metering must preserve the staged prefix verification receipt",
+              );
+              const events: unknown[] = [];
+              for await (const { event } of readAppend()) {
+                events.push(event);
+              }
+              assert.deepEqual(events, [{ reply }]);
+              return undefined;
+            },
       async commit(next, acknowledge) {
         current = next;
         acknowledge();
@@ -728,13 +750,13 @@ void test("Main replaces journal generations without accumulating quota while re
   await admit.initializeMeasurement();
   const held = await admit("other", assertCurrent, "turn");
   try {
-    for (const badChecksum of [false, true, false, false]) {
+    for (const [index, badChecksum] of [false, true, false, false].entries()) {
       const turn = await admit(profileId, assertCurrent, "turn");
       try {
         if (badChecksum) {
           await assert.rejects(publish(turn.files(files), true), /checksum did not match/u);
         } else {
-          await publish(turn.files(files));
+          await publish(turn.files(files), false, `reply ${index}`);
         }
       } finally {
         turn.release();

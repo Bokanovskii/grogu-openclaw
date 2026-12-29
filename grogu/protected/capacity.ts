@@ -1017,11 +1017,11 @@ export function createStorageAdmission(
               }
               files.assertCurrent();
             },
-            create(name, data) {
+            create(name, data, createOptions) {
               return withCharge(
                 name,
                 checked(name, data),
-                () => files.create(name, data),
+                () => files.create(name, data, createOptions),
                 () => {
                   const [kind, chatId, child] = name.split("/");
                   if (kind === "chats" && chatId && child) {

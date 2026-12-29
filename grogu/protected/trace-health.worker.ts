@@ -67,7 +67,7 @@ function read(database: DatabaseSync, selection: TraceHealthSelection): TraceHea
   const queries = getNodeSqliteKysely<TraceDatabase>(database);
   const traces = queries
     .selectFrom("traces")
-    .where("feature", "!=", "telemetry")
+    .where("feature", "not in", ["telemetry", "worker.memory"])
     .where("started_at_ms", ">=", Math.max(0, Date.now() - protectedTelemetryRetentionMs));
   const traceStart =
     executeSqliteQuerySync(
@@ -153,6 +153,13 @@ function readApiResponses(database: DatabaseSync, from: number, to: number) {
   return {
     oldestRecordedAt,
     dropped: false,
+    hostFailures: database
+      .prepare(`
+      SELECT reason, SUM(count) AS count, MAX(at_ms) AS lastAt
+      FROM failures WHERE kind = 'host' AND at_ms >= ? AND at_ms < ?
+      GROUP BY reason ORDER BY reason
+    `)
+      .all(from, to),
     groups: database
       .prepare(`
       SELECT method, route, status, reason, SUM(count) AS count, MAX(latency_ms) AS maxLatencyMs
@@ -194,6 +201,7 @@ serveOwnedWorkerTasks<TraceHealthReply>(
                     dropped: false,
                     groups: [],
                     clientFailures: [],
+                    hostFailures: [],
                   },
                 }),
               },

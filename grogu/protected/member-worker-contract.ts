@@ -1118,7 +1118,13 @@ export type MemberWorkerRequest =
   | {
       version: typeof MEMBER_WORKER_VERSION;
       requestId: string;
-      op: "readiness" | "readiness.networkless" | "readiness.orchestration" | "readiness.disk";
+      op: "readiness";
+      includeMemoryTelemetry?: true;
+    }
+  | {
+      version: typeof MEMBER_WORKER_VERSION;
+      requestId: string;
+      op: "readiness.networkless" | "readiness.orchestration" | "readiness.disk";
     }
   | {
       version: typeof MEMBER_WORKER_VERSION;

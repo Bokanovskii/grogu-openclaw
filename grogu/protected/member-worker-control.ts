@@ -63,6 +63,10 @@ class ControlDepthRefusal extends Error {
   }
 }
 
+export function isLegacyMemberWorkerControlRefusal(reply: unknown) {
+  return Value.Check(legacyControlRefusal, reply);
+}
+
 export async function readMemberWorkerDiskPressure(
   signal: AbortSignal,
   control = createMemberWorkerControl(),
@@ -73,7 +77,7 @@ export async function readMemberWorkerDiskPressure(
     op: "readiness.disk",
   } as const;
   const reply = await control.exchange(request, () => signal.throwIfAborted(), signal);
-  if (Value.Check(legacyControlRefusal, reply)) {
+  if (isLegacyMemberWorkerControlRefusal(reply)) {
     return "unavailable";
   }
   try {
@@ -359,7 +363,7 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
   ) {
     const request = { version: MEMBER_WORKER_VERSION, requestId: randomUUID(), op } as const;
     const reply = await control.exchange(request, assertCurrent, signal);
-    if (Value.Check(legacyControlRefusal, reply)) {
+    if (isLegacyMemberWorkerControlRefusal(reply)) {
       return false;
     }
     try {

@@ -632,6 +632,7 @@ import {
   recordProtectedUsage,
 } from "./usage-store.js";
 import { buildProtectedWidgetMeasurementDocument } from "./widget-measurement.js";
+import { createWorkerMemoryRecorder } from "./worker-memory-telemetry.js";
 
 const base = "/api/protected/v1";
 const commonHeaders = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
@@ -1079,6 +1080,11 @@ export function createProtectedHttp(options: {
   }
   const encryption = options.encryption ?? ownedEncryption;
   let protectedTelemetry: ReturnType<typeof createProtectedTelemetryWriter> | undefined;
+  const recordWorkerMemory = createWorkerMemoryRecorder((batch) => {
+    assertStorageHostCurrent?.();
+    protectedTelemetry ??= createProtectedTelemetryWriter(options.stateDir);
+    return protectedTelemetry.write(batch);
+  });
   // Retention closes chat traces still running from before this host started.
   const hostStartedAtMs = Date.now();
   let traceHealth: ReturnType<typeof createTraceHealthReader> | undefined;
@@ -18554,6 +18560,7 @@ export function createProtectedHttp(options: {
       protectedTelemetry ??= createProtectedTelemetryWriter(options.stateDir);
       await protectedTelemetry.ingestFailures(assertStorageHostCurrent);
     },
+    recordWorkerMemory,
     async expireRetainedEvidence(now: number) {
       const pruneTelemetry = async () => {
         if (protectedTelemetry || (await hasProtectedTelemetryDatabase(options.stateDir))) {

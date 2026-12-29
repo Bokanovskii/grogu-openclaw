@@ -1208,7 +1208,7 @@ def guest_memory(*, conservative=False):
     return total, available
 
 
-def memory_stalled():
+def guest_memory_pressure():
     averages = {}
     for line in Path("/proc/pressure/memory").read_text().splitlines():
         fields = line.split()
@@ -1221,7 +1221,40 @@ def memory_stalled():
         averages[kind] = average
     if averages.keys() != {"some", "full"}:
         raise ValueError("Missing guest memory pressure.")
+    return averages
+
+
+def memory_stalled():
+    averages = guest_memory_pressure()
     return averages["some"] >= 10 or averages["full"] >= 1
+
+
+def guest_memory_telemetry():
+    counters = {"AnonPages", "Slab", "KernelStack", "PageTables", "Percpu"}
+    memory = {}
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        name, _, value = line.partition(":")
+        if name in counters:
+            count, unit = value.split()
+            if unit != "kB" or not count.isdecimal():
+                raise ValueError("Invalid guest memory telemetry.")
+            memory[name] = int(count) * 1024
+    if memory.keys() != counters:
+        raise ValueError("Missing guest memory telemetry.")
+    oom = next(
+        (line.split()[1] for line in Path("/proc/vmstat").read_text().splitlines()
+         if line.startswith("oom_kill ")), "",
+    )
+    if not oom.isdecimal():
+        raise ValueError("Missing guest OOM counter.")
+    pressure = guest_memory_pressure()
+    return {
+        "anonymousBytes": memory.pop("AnonPages"),
+        "kernelBytes": sum(memory.values()),
+        "pressureSomeBasisPoints": round(pressure["some"] * 100),
+        "pressureFullBasisPoints": round(pressure["full"] * 100),
+        "oomKills": int(oom),
+    }
 
 
 def cgroup_memory(group):

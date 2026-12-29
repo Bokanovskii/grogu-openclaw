@@ -62,6 +62,54 @@ a receipt before the cleanup job reads it. Other VM exits are not covered.
 No raw logs, guest boot IDs, paths, sectors, or exception text are copied.
 Find the reason codes in `telemetry_catalog`.
 
+### Guest memory
+
+The existing boot and maintenance probes collect `worker.memory` at first guest
+readiness and about every five minutes. The runtime receives these samples on
+its regular worker readiness check. It retains them for 90 days. The native
+worker holds only the first and latest samples until the runtime reads them.
+If the guest stops before delivery, the unsent samples are lost. A missing
+sample does not mean that memory use or OOM kills were zero.
+An opaque sample series ID links samples from one boot so the store can count
+kills across missed deliveries. It does not identify a member or workspace.
+
+Anonymous bytes come from Linux `AnonPages`. Kernel bytes sum `Slab`,
+`KernelStack`, `PageTables`, and `Percpu`. This sum is not total guest use.
+The pressure fields show the ten-second Linux stall percentages in hundredths
+of a percent. Open workspaces still hold guest resources. Idle workspaces are
+the open workspaces without active file work or a running job.
+A prepared spare counts as idle until the guest claims it for a turn.
+The balloon target is a request, not measured capacity. Mac free memory is
+the byte count of free pages, not an estimate of reclaimable memory.
+
+Linux counts OOM kills when it stops a process to free memory. An increase
+observed in a delivered sample appears as `worker_oom_kill` under
+`apiResponses.hostFailures` in Health. Its time is the sample time, not
+the time of the kill. If an OOM kills the guest service before the next
+sample, the native death log can show it, but Health cannot count it.
+Sampled kills and kernel panics are distinct evidence.
+Install the native worker before the new seed and control media. The guest
+runtime OCI archive does not change.
+
+This System telemetry query compares daily idle memory at the same workspace
+counts. It excludes boot samples because startup can use more memory.
+
+```sql
+SELECT date(at_ms / 1000, 'unixepoch') AS utc_day,
+       json_extract(facts_json, '$.open_workspaces') AS open_workspaces,
+       count(*) AS samples,
+       round(avg(json_extract(facts_json, '$.anonymous_bytes'))) AS avg_anonymous_bytes,
+       round(avg(json_extract(facts_json, '$.kernel_bytes'))) AS avg_kernel_bytes
+FROM events
+WHERE type = 'worker.memory'
+  AND json_extract(facts_json, '$.boot') = 0
+  AND json_extract(facts_json, '$.idle_workspaces') = json_extract(facts_json, '$.open_workspaces')
+GROUP BY utc_day, open_workspaces
+ORDER BY utc_day, open_workspaces;
+```
+
+### Failure handoffs
+
 Only the runtime opens a SQLite writer. The public listener asynchronously
 publishes owner-only handoff batches, including during maintenance while the
 runtime is stopped. The runtime ingests them at startup and every five seconds

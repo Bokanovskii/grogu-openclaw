@@ -184,6 +184,42 @@ test("guest health performs a new readiness exchange after script startup withou
   }
 });
 
+test("guest health retries memory telemetry after a readiness fallback", async (t) => {
+  const requested: boolean[] = [];
+  const samples: unknown[] = [];
+  const memoryTelemetry = [{ boot: true }];
+  const broker = createProtectedScriptBroker({
+    enabled: true,
+    control: {
+      async exchange(request, assertCurrent) {
+        assertCurrent();
+        assert.equal(request.op, "readiness");
+        const include = request.includeMemoryTelemetry === true;
+        requested.push(include);
+        if (include && requested.length === 2) {
+          return { version: MEMBER_WORKER_VERSION, error: "invalid-request" };
+        }
+        return {
+          version: request.version,
+          requestId: request.requestId,
+          op: request.op,
+          ready: true,
+          ...(include && { memoryTelemetry }),
+        };
+      },
+    },
+    onCleanupError: assert.ifError,
+    onWorkerMemoryTelemetry: (sample) => samples.push(sample),
+  });
+  t.after(() => broker.shutdown());
+  await broker.start();
+  await broker.probeGuestReadiness(t.signal);
+  assert.deepEqual(samples, []);
+  await broker.probeGuestReadiness(t.signal);
+  assert.deepEqual(requested, [false, true, false, true]);
+  assert.deepEqual(samples, [memoryTelemetry]);
+});
+
 test("native chat reports a disk fenced at host startup and readmits after recovery", async () => {
   let fenced = true;
   const { broker, calls } = fixture(async (request) => {

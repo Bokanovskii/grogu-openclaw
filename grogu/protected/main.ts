@@ -426,6 +426,11 @@ async function startProtectedRuntimeWithEntries({
     enabled: settings.memberScripts === true,
     control: createMemberWorkerControl(settings.memberWorkerEndpoint),
     onWarmRetired: (event): void => app.recordWarmRetired(event),
+    onWorkerMemoryTelemetry: (samples) => {
+      void app.recordWorkerMemory(samples).catch((error: unknown) => {
+        console.warn("[protected-telemetry] worker memory write failed:", publicError(error).code);
+      });
+    },
     onFence: (phase, error) => {
       process.stderr.write(
         `${JSON.stringify({

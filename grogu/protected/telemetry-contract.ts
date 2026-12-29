@@ -392,6 +392,31 @@ export const telemetryEvent = z.discriminatedUnion("type", [
   z.strictObject({
     ...eventIdentity,
     type: z
+      .literal("worker.memory")
+      .describe(
+        "Guest memory and workspace counts, balloon target, and Mac free memory. Sampled at guest boot and about every five minutes. Contains no member identifiers.",
+      ),
+    schema_version: z.literal(1),
+    phase: z.null(),
+    reason: z.null(),
+    http_status: z.null(),
+    facts: z.strictObject({
+      boot: z.boolean(),
+      anonymous_bytes: time,
+      kernel_bytes: time,
+      pressure_some_basis_points: time.max(10_000),
+      pressure_full_basis_points: time.max(10_000),
+      oom_kills_since_boot: time,
+      sample_series_id: z.uuid().describe("Random ID shared by samples from the same guest boot."),
+      open_workspaces: time,
+      idle_workspaces: time,
+      balloon_target_bytes: time.nullable(),
+      host_free_bytes: time.nullable(),
+    }),
+  }),
+  z.strictObject({
+    ...eventIdentity,
+    type: z
       .literal("report.failure")
       .describe(
         "A report was submitted about a failed or disconnected Send. No report text or chat content is recorded.",

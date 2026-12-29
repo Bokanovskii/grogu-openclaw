@@ -25,7 +25,35 @@ export const nativeAttachmentImageMimeTypes = [
   "image/gif",
 ];
 const maxAttachmentImagePixels = 50_000_000;
+const maxModelImageSide = 2_576;
 const heifMimeTypes = ["image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence"];
+
+function requiresOriginalImage(type: string, bytes: Buffer): boolean {
+  if (type === "image/gif") {
+    return true;
+  }
+  // Rastermill does not apply PNG/WebP EXIF orientation or preserve animation.
+  if (type === "image/webp") {
+    const exifOrAnimation = 0x08 | 0x02;
+    return bytes.toString("ascii", 12, 16) === "VP8X" && ((bytes[20] ?? 0) & exifOrAnimation) !== 0;
+  }
+  if (type === "image/png") {
+    for (let offset = 8; offset + 12 <= bytes.length;) {
+      const chunk = bytes.readUInt32BE(offset + 4);
+      if (chunk === 0x65584966 || chunk === 0x6163544c) {
+        // eXIf or acTL
+        return true;
+      }
+      if (chunk === 0x49454e44) {
+        // IEND
+        break;
+      }
+      offset += 12 + bytes.readUInt32BE(offset);
+    }
+  }
+  return false;
+}
+
 export type PreparedAttachment = {
   metadata: ProtectedAttachment;
   bytes: Buffer;
@@ -163,17 +191,29 @@ export async function prepareProtectedAttachments(
       try {
         const processor = createImageProcessorWithPixelLimits({
           inputPixels: maxAttachmentImagePixels,
-          outputPixels: heif ? maxAttachmentImagePixels : 1,
+          outputPixels: maxModelImageSide ** 2,
         });
         const metadata = await processor.probe(bytes);
         if (!metadata || metadata.width * metadata.height > maxAttachmentImagePixels) {
           rejected("The image is invalid or has too many pixels.");
         }
-        if (heif) {
-          modelImage = {
-            mimeType: "image/jpeg",
-            bytes: (await processor.encode(bytes, { format: "jpeg" })).data,
-          };
+        const resize =
+          heif ||
+          (Math.max(metadata.width, metadata.height) > maxModelImageSide &&
+            !requiresOriginalImage(type, bytes));
+        if (resize) {
+          const copy = await processor.encode(bytes, {
+            ...(heif || type === "image/jpeg"
+              ? { format: "jpeg", quality: 90 }
+              : { format: "png" }),
+            resize: { maxSide: maxModelImageSide, enlarge: false },
+            autoOrient: true,
+            metadata: "strip",
+          });
+          modelImage =
+            heif || copy.data.length < bytes.length
+              ? { mimeType: copy.mimeType, bytes: copy.data }
+              : { mimeType: type, bytes };
         } else {
           // Check that the pixels decode without changing the model input.
           await processor.encode(bytes, {

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { crc32 } from "node:zlib";
+import { encodePngRgba, readImageProbeFromHeader } from "rastermill";
+import { createImageProcessor } from "../../src/media/image-processor.js";
 import {
   attachmentPath,
   createAttachmentBindings,
@@ -92,6 +95,67 @@ void test("the model decides how many images it receives", async () => {
     refused(422, "attachment_images_unavailable"),
   );
   assert.equal((await prepare([text("note.txt", 4)], "sparky", ["text"])).length, 1);
+});
+
+void test("model copies shrink upright photos and preserve sharp alpha images without changing uploads", async () => {
+  const width = 3600;
+  const height = 1000;
+  const pixels = Buffer.alloc(width * height * 4);
+  for (let offset = 0; offset < pixels.length; offset += 4) {
+    const value = (offset >>> 8) % 256;
+    pixels[offset] = value;
+    pixels[offset + 1] = 255 - value;
+    pixels[offset + 2] = value ^ 85;
+    pixels[offset + 3] = offset < pixels.length / 2 ? 255 : 64;
+  }
+  const screenshot = encodePngRgba(pixels, width, height, 0);
+  const jpeg = await createImageProcessor().encode(screenshot, { format: "jpeg", quality: 100 });
+  const exif = Buffer.from(
+    "ffe100944578696600004d4d002a00000008000201120003000000010006000088250004000000010000002600000000000400010002000000024e00000000020005000000030000005c000300020000000257000000000400050000000300000074000000000000002a00000001000000030000000100000009000000010000007b0000000100000004000000010000000800000001",
+    "hex",
+  );
+  const photo = Buffer.concat([jpeg.data.subarray(0, 2), exif, jpeg.data.subarray(2)]);
+  assert.equal(readImageProbeFromHeader(photo)?.orientation, 6);
+  const tiff = exif.subarray(10);
+  const pngExif = Buffer.alloc(tiff.length + 12);
+  pngExif.writeUInt32BE(tiff.length);
+  pngExif.write("eXIf", 4);
+  tiff.copy(pngExif, 8);
+  pngExif.writeUInt32BE(crc32(pngExif.subarray(4, -4)), pngExif.length - 4);
+  const orientedPng = Buffer.concat([screenshot.subarray(0, 33), pngExif, screenshot.subarray(33)]);
+  const gif = Buffer.from(
+    "R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQQEAA7",
+    "base64",
+  );
+  const originals = [photo, screenshot, gif, Buffer.from(png, "base64"), orientedPng];
+  const files = await prepare(
+    originals.map(
+      (bytes, index) =>
+        new File([new Uint8Array(bytes)], `synthetic-${index}`, {
+          type: ["image/jpeg", "image/png", "image/gif", "image/png", "image/png"][index],
+        }),
+    ),
+  );
+  const [portrait, screen, animation, tiny, oriented] = files.map((file) => file.modelImage);
+  assert.ok(portrait && screen && animation && tiny && oriented);
+  const portraitHeader = readImageProbeFromHeader(portrait.bytes);
+  assert.ok(portraitHeader && portraitHeader.width < portraitHeader.height);
+  assert.equal(portraitHeader.orientation, null);
+  assert.equal(portrait.bytes.includes("Exif\0\0"), false);
+  assert.ok(portraitHeader.height < width && portrait.bytes.length < photo.length);
+  const screenHeader = readImageProbeFromHeader(screen.bytes);
+  assert.equal(screen.mimeType, "image/png");
+  assert.equal(
+    (await createImageProcessor().transparency(screen.bytes)).hasTransparentPixels,
+    true,
+  );
+  assert.ok(screenHeader && screenHeader.width < width && screenHeader.width > screenHeader.height);
+  assert.deepEqual(animation.bytes, gif);
+  assert.deepEqual(tiny.bytes, originals[3]);
+  assert.deepEqual(oriented.bytes, orientedPng);
+  for (const [index, file] of files.entries()) {
+    assert.deepEqual(file.bytes, originals[index]);
+  }
 });
 
 void test("arbitrary file types preserve their bytes and are never passed to the text reader", async () => {

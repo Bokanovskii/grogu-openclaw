@@ -221,9 +221,17 @@ files under the protected state directory's dedicated `member-files` root,
 separate from encrypted journals and attachment metadata. Unsupported text
 formats and binary files are stored unchanged and downloaded as
 `application/octet-stream`.
-Images reach the provider as image parts. HEIC and HEIF are converted to JPEG
-at the original dimensions for model input; the chat retains the original.
+Images reach the provider as image parts. The server resizes large model copies
+to a 2,576-pixel longest side without enlarging them. This matches Claude's
+high-resolution vision limit and preserved small text across three models in
+isolated Sends. The server applies detected
+orientation and strips metadata from resized copies. PNG and WebP copies use
+PNG to preserve sharp edges and transparency. The server keeps the original
+model input if the copy is not smaller. It also keeps GIFs and PNG or WebP
+files that carry EXIF or animation, which the resize would lose. HEIC and HEIF
+always use a JPEG model copy because the SDK cannot send those formats.
 The download sends the unchanged original with the image type detected from its bytes.
+Tools in the chat can still open the original from `/work/uploads`.
 Interactive native chats
 always declare `attachment_read`; it accepts only server-bound document
 references from this chat, including its inherited side-chat context. It

@@ -13,6 +13,33 @@ const reportSubmissionFields = {
   submissionId: reportUuid,
   description: Type.Optional(Type.String({ maxLength: 2000 })),
 };
+const connectionSendFailureCodes = ["network_error", "timeout"] as const;
+export const protectedSendFailureCodes = [...connectionSendFailureCodes, "http_error"] as const;
+const connectionSendFailure = { code: Type.Enum(connectionSendFailureCodes) };
+const httpSendFailure = {
+  code: Type.Literal("http_error"),
+  httpStatus: Type.Integer({ minimum: 400, maximum: 599 }),
+};
+const protectedReportClientFailure = Type.Union([
+  node(connectionSendFailure),
+  node(httpSendFailure),
+]);
+export type ProtectedReportClientFailure = Static<typeof protectedReportClientFailure>;
+const sendFailureEvent = {
+  kind: Type.Literal("send"),
+  id: Type.String({ pattern: "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$" }),
+  clientAt: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+  build: Type.String({ pattern: "^(?:[0-9a-f]{7,40}|dev)$" }),
+};
+const protectedSendFailureEvent = Type.Union([
+  node({ ...sendFailureEvent, ...connectionSendFailure }),
+  node({ ...sendFailureEvent, ...httpSendFailure }),
+]);
+export function isProtectedSendFailureEvent(
+  value: unknown,
+): value is Static<typeof protectedSendFailureEvent> {
+  return Value.Check(protectedSendFailureEvent, value);
+}
 export const ProtectedReportSubmissionSchema = Type.Union([
   node({
     ...reportSubmissionFields,
@@ -23,6 +50,7 @@ export const ProtectedReportSubmissionSchema = Type.Union([
     ...reportSubmissionFields,
     chatId: Type.Optional(reportUuid),
     requestId: reportUuid,
+    clientFailure: Type.Optional(protectedReportClientFailure),
   }),
 ]);
 export type ProtectedReportSubmission = Static<typeof ProtectedReportSubmissionSchema>;

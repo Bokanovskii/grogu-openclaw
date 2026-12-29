@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { ProtectedReportClientFailure } from "@openclaw/gateway-protocol/protected";
 import { sql } from "kysely";
 import { z } from "zod";
 import type { ProtectedTurnDiagnostics } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
@@ -33,7 +34,9 @@ export function readStoredReportFailure(
   // Older late links stored only the run ID.
   return run?.request_id === saved.requestId
     ? (reportFailure(run, saved.requestId) ?? saved)
-    : { ...saved, summary: unrecordedReportOutcome };
+    : saved.outcome === "unknown"
+      ? { ...saved, summary: unrecordedReportOutcome }
+      : saved;
 }
 
 export function linkProtectedReportRun(
@@ -127,9 +130,21 @@ export function reportFailure(
     | undefined,
   requestId: string | null,
   diagnostics?: ProtectedTurnDiagnostics | null,
+  clientFailure?: ProtectedReportClientFailure,
 ): ProtectedReportFailure | undefined {
   if (!requestId && (!run || run.status === "complete")) {
     return;
+  }
+  if (!run && requestId && clientFailure) {
+    return {
+      requestId,
+      outcome: "failed",
+      code: clientFailure.code,
+      summary: "The app reported that this Send failed.",
+      at: null,
+      httpStatus: clientFailure.code === "http_error" ? clientFailure.httpStatus : null,
+      traceId: null,
+    };
   }
   const details =
     diagnostics === undefined && run

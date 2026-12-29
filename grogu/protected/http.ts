@@ -62,6 +62,8 @@ import {
   type ProtectedPersonalConnectionsStatusV2,
   type ProtectedPersonalConnectionsSettings,
   type ProtectedReturnSideChatResponse,
+  type ProtectedReportClientFailure,
+  protectedSendFailureCodes,
   type ProtectedTurnRequest,
   type ProtectedTurnEvent,
   type ProtectedTurnDiagnostics,
@@ -792,6 +794,7 @@ function redactFeedbackText(value: string) {
 }
 function feedbackReportSummary(report: ProtectedReportRecord) {
   const failure = report.failure;
+  const failureCode = failure?.code;
   return {
     id: report.id,
     status: report.status,
@@ -802,7 +805,12 @@ function feedbackReportSummary(report: ProtectedReportRecord) {
     failure: failure
       ? {
           outcome: failure.outcome,
-          code: failure.code ? telemetryTurnErrorCode(failure.code) : null,
+          code: !failureCode
+            ? null
+            : failure.traceId === null &&
+                protectedSendFailureCodes.some((code) => code === failureCode)
+              ? failureCode
+              : telemetryTurnErrorCode(failureCode),
           summary: failure.summary,
           at: failure.at,
         }
@@ -830,7 +838,12 @@ function parseFeedbackReportInput(input: unknown): {
   description: string;
 } & (
   | { chatId: string; responseId: string; requestId?: never }
-  | { chatId?: string; requestId: string; responseId?: never }
+  | {
+      chatId?: string;
+      requestId: string;
+      responseId?: never;
+      clientFailure?: ProtectedReportClientFailure;
+    }
 ) {
   if (!isProtectedReportSubmission(input)) {
     invalid();
@@ -842,7 +855,7 @@ function parseFeedbackReportInput(input: unknown): {
   };
   return "responseId" in input
     ? { ...common, chatId: input.chatId, responseId: input.responseId }
-    : { ...common, requestId: input.requestId };
+    : { ...common, requestId: input.requestId, clientFailure: input.clientFailure };
 }
 function replayFeedbackReport(
   responseId: string | undefined,
@@ -14075,7 +14088,15 @@ export function createProtectedHttp(options: {
       }
       if (pathname === "/client-errors" && method === "POST") {
         // The recording hop submits app failures to the telemetry writer.
-        const rejection = encodeProtectedClientFailure(await body(request, false, 4096));
+        const input = await body(request, false, 4096);
+        if (input.kind === "send") {
+          if (identity.kind !== "human") {
+            unauthorized();
+          }
+          limitPublicApi(request);
+          await revalidate();
+        }
+        const rejection = encodeProtectedClientFailure(input);
         if (!rejection) {
           return invalid();
         }
@@ -16914,7 +16935,11 @@ export function createProtectedHttp(options: {
             reservation = undefined;
             await revalidate();
             if (result.kind === "created") {
-              if (result.failure) {
+              if (
+                result.failure &&
+                (!("clientFailure" in input && input.clientFailure) ||
+                  result.failure.traceId !== null)
+              ) {
                 const { failure, report, model } = result;
                 void track(
                   writeTraceTelemetry(() => ({

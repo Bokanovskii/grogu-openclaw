@@ -73,6 +73,7 @@ import {
   protectedApiRequestIdHeader,
   protectedApiTestHeader,
   protectedAppFailure,
+  protectedClientFailureHeader,
 } from "./api-response-outcomes.js";
 import {
   listProtectedMainPosts,
@@ -10231,19 +10232,30 @@ void test("Send reports retain owned refusal and failure facts without exposing 
     requestId: string,
     linkedChat?: string,
     submissionId = randomUUID(),
+    clientFailure?: object,
   ) =>
     call(member, "/reports", {
       method: "POST",
-      body: { requestId, submissionId, ...(linkedChat && { chatId: linkedChat }) },
+      body: { requestId, submissionId, ...(linkedChat && { chatId: linkedChat }), clientFailure },
     });
   const submissionId = randomUUID();
-  const refused = await ok(await post("owner", refuseId, chatId, submissionId), 201);
+  const refused = await ok(
+    await post("owner", refuseId, chatId, submissionId, { code: "timeout" }),
+    201,
+  );
   assert.equal(refused.feedback, null);
   assert.deepEqual(await ok(await post("owner", refuseId, chatId, submissionId)), refused);
   assert.deepEqual(await ok(await post("owner", refuseId), 409), { error: "already_reported" });
   const failed = await ok(await post("owner", failedId, chatId), 201);
   const lostId = randomUUID();
-  const lost = await ok(await post("owner", lostId, chatId), 201);
+  assert.equal(
+    (await post("owner", lostId, chatId, randomUUID(), { code: "http_error" })).status,
+    400,
+  );
+  const lost = await ok(
+    await post("owner", lostId, chatId, randomUUID(), { code: "http_error", httpStatus: 524 }),
+    201,
+  );
   const first = await ok(await post("owner", firstRefuseId), 201);
   const foreign = await ok(await post("recipient", refuseId, chatId), 201);
   const unseen = await ok(await post("recipient", randomUUID(), randomUUID()), 201);
@@ -10264,7 +10276,14 @@ void test("Send reports retain owned refusal and failure facts without exposing 
   assert.equal(lostReport.chatId, chatId);
   assert.equal(lostReport.evidence.prompt, "");
   assert.equal(lostReport.evidence.response, "");
-  assert.equal(lostReport.excerpt, "No result was recorded when this report was sent.");
+  assert.deepEqual(lostReport.failure, {
+    outcome: "failed",
+    code: "http_error",
+    summary: "The app reported that this Send failed.",
+    at: null,
+  });
+  assert.equal(lostReport.httpStatus, 524);
+  assert.equal(lostReport.traceId, null);
   const chat = await ok(await call("admin", `/admin/reports/${lost.report.id}/chat`));
   assert.equal(chat.chat.state, "available");
   const firstReport = await detail(first.report.id);
@@ -10278,6 +10297,7 @@ void test("Send reports retain owned refusal and failure facts without exposing 
   const foreignReport = await detail(foreign.report.id);
   const unseenReport = await detail(unseen.report.id);
   assert.deepEqual(foreignReport.failure, unseenReport.failure);
+  assert.equal(unseenReport.failure.summary, "No result was recorded when this report was sent.");
   assert.equal(foreignReport.chatId, null);
   assert.equal(foreignReport.traceId, null);
   assert.equal(foreignReport.metrics, null);
@@ -10364,6 +10384,10 @@ void test("Send reports retain owned refusal and failure facts without exposing 
     .get(refused.report.id);
   assert.equal(event?.http_status, 413);
   assert.equal(JSON.parse(String(event?.facts_json)).attempt_trace_id, refusalReport.traceId);
+  assert.equal(
+    telemetry.prepare("SELECT trace_id FROM traces WHERE trace_id = ?").get(lost.report.id),
+    undefined,
+  );
 });
 
 void test("Send reports survive chat deletion during capture but not loss of authority", async (t) => {
@@ -10643,11 +10667,51 @@ void test("the reports grant returns only the member chat prefix they attached",
     path: "/api/protected/v1/chats",
   });
   const appFailure = encoded && protectedAppFailure(encoded);
-  assert.ok(httpFailure && appFailure);
+  const sendEvent = {
+    kind: "send",
+    id: randomUUID(),
+    code: "http_error",
+    httpStatus: 524,
+    clientAt: Date.now(),
+    build: "dev",
+  };
+  const sendResponse = await call("owner", "/client-errors", { method: "POST", body: sendEvent });
+  assert.equal(sendResponse.status, 204);
+  const sendMetadata = sendResponse.headers.get(protectedClientFailureHeader);
+  const sendFailure = sendMetadata && protectedAppFailure(sendMetadata);
+  assert.deepEqual(sendFailure, {
+    failure_id: sendEvent.id,
+    at_ms: sendEvent.clientAt,
+    trace_id: null,
+    kind: "send",
+    reason: "http_error",
+    status: 524,
+    build: "dev",
+    count: 1,
+  });
+  assert.equal(
+    (
+      await call("owner", "/client-errors", {
+        method: "POST",
+        body: { ...sendEvent, requestId: randomUUID() },
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (await call("development", "/client-errors", { method: "POST", body: sendEvent })).status,
+    401,
+  );
+  assert.ok(httpFailure && appFailure && sendFailure);
   const { createProtectedTelemetryWriter } = await import("./telemetry-store.js");
   const writer = createProtectedTelemetryWriter(stateDir);
   try {
-    await writer.write({ traces: [], spans: [], events: [], failures: [httpFailure, appFailure] });
+    await writer.write({
+      traces: [],
+      spans: [],
+      events: [],
+      failures: [httpFailure, appFailure, sendFailure, sendFailure],
+    });
   } finally {
     await writer.close();
   }
@@ -10679,6 +10743,7 @@ void test("the reports grant returns only the member chat prefix they attached",
         route: "/api/protected/v1/chats",
         count: 1,
       },
+      { kind: "send", reason: "http_error", status: 524, build: "dev", count: 1 },
     ],
   );
   const reportHealth = await ok(

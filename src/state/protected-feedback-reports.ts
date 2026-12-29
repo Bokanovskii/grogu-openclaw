@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import type { ProtectedReportClientFailure } from "@openclaw/gateway-protocol/protected";
 import { sql } from "kysely";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
@@ -254,6 +255,7 @@ export function submitProtectedFeedbackReport(
     automation?: ProtectedReportRecord["automation"];
     chatReference?: ProtectedReportChatReference;
     savedFailure?: { outcome: "failed" | "stopped"; at: number | null };
+    clientFailure?: ProtectedReportClientFailure;
   } & ReportTarget,
 ):
   | {
@@ -372,7 +374,7 @@ export function submitProtectedFeedbackReport(
             ).limit(1),
           ).rows[0];
       const failure =
-        reportFailure(run, input.requestId ?? null) ??
+        reportFailure(run, input.requestId ?? null, undefined, input.clientFailure) ??
         (input.savedFailure && {
           ...input.savedFailure,
           requestId: null,

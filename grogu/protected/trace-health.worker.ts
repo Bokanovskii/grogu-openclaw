@@ -164,7 +164,7 @@ function readApiResponses(database: DatabaseSync, from: number, to: number) {
       .prepare(`
       SELECT kind, reason, method, route, status, schema_path AS schemaPath,
         error, build, request_id AS requestId, SUM(count) AS count, MAX(at_ms) AS lastAt
-      FROM failures WHERE kind IN ('crash', 'connection', 'response', 'stream')
+      FROM failures WHERE kind IN ('crash', 'connection', 'response', 'stream', 'send')
         AND at_ms >= ? AND at_ms < ?
       GROUP BY kind, reason, method, route, status, schema_path ORDER BY MIN(at_ms)
     `)

@@ -365,6 +365,33 @@ void test("frontend publication retains old hashes and refuses changed bytes for
   assert.equal(await readFile(path.join(client, "index.html"), "utf8"), "new entry");
 });
 
+void test("frontend replay discards its interrupted staging without using backend preparation", async (t) => {
+  const home = await fixture(t);
+  const stage = path.join(home, ".frontend-release");
+  const source = path.join(home, "source");
+  const commit = "a".repeat(40);
+  await Promise.all([mkdir(stage), mkdir(source)]);
+  await writeFile(path.join(stage, "candidate.tar"), "interrupted transport");
+  await writeFile(path.join(stage, "client.next"), "interrupted copy");
+  await writeFile(path.join(source, "index.html"), "new frontend");
+  await writeFile(
+    path.join(source, "grogu-release.json"),
+    JSON.stringify({ kind: "frontend", sourceCommit: commit }),
+  );
+  const archive = path.join(home, "frontend.tar");
+  await createArchive({ file: archive, cwd: source }, ["grogu-release.json", "index.html"]);
+  const bytes = await readFile(archive);
+  await createProtectedPreparedRelease(home).prepare(
+    "frontend",
+    commit,
+    createHash("sha256").update(bytes).digest("hex"),
+    Readable.from([bytes]),
+  );
+  assert.equal(await readFile(path.join(home, "client/index.html"), "utf8"), "new frontend");
+  await assert.rejects(lstat(stage), { code: "ENOENT" });
+  assert.deepEqual(await readdir(path.join(home, "releases")), []);
+});
+
 void test("recovery requires the exact certified predecessor and unchanged storage metadata", async (t) => {
   const home = await fixture(t);
   const service = path.join(home, "service");

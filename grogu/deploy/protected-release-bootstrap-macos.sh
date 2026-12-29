@@ -168,14 +168,22 @@ start_runtime() {
 lock="/var/run/$LABEL.release"
 mkdir "$lock" || { echo "Another release owns deployment. Inspect its owner before recovery." >&2; exit 75; }
 retain_lock=0
+release_action=${1-}
 trap 'if [ "$retain_lock" -eq 1 ]; then echo "Release ownership retained at $lock. Keep maintenance and inspect the deployment before another action." >&2; else rmdir "$lock"; fi' EXIT
-trap 'retain_lock=1; echo "Release interrupted. Inspect active preparation before recovering its lock." >&2; exit 130' INT
-trap 'retain_lock=1; echo "Release interrupted. Inspect active preparation before recovering its lock." >&2; exit 143' TERM
+interrupt_release() {
+  if [ "$release_action" != frontend ]; then
+    retain_lock=1
+    echo "Release interrupted. Inspect active preparation before recovering its lock." >&2
+  fi
+  exit "$1"
+}
+trap 'interrupt_release 130' INT
+trap 'interrupt_release 143' TERM
 [ ! -e "$HELPERS/.$LABEL.entry-upgrade" ] && [ ! -L "$HELPERS/.$LABEL.entry-upgrade" ] || {
   echo "An unsettled entry upgrade requires its native deployment owner." >&2
   exit 73
 }
-case "${1-}" in
+case "$release_action" in
   calendar-authorization-status)
     [ "$#" -eq 1 ] || exit 64
     controller="$HELPERS/ai.grogu.personal-reader-control"
@@ -205,45 +213,14 @@ case "${1-}" in
       [ "$(stat -f '%u:%g:%Lp:%l' "$dry")" = 0:0:644:1 ] || exit 77
     /usr/bin/env -i PATH="$PATH" /usr/bin/python3 -I -S -B "$dry" </dev/null
     ;;
-  frontend|backend)
-    [ "$#" -eq 3 ] || exit 64
-    kind="$1"
-    if [ "$kind" = frontend ]; then
-      prepared prepare frontend "$2" "$3"
-      exit 0
-    fi
-    guest=/private/var/db/ai.grogu.member-worker
-    receipt="$guest/receipt.plist"
-    if [ ! -d "$guest" ] || [ -L "$guest" ] || [ "$(stat -f '%u:%Lp' "$guest")" != 0:750 ] ||
-      [ ! -f "$receipt" ] || [ -L "$receipt" ] || [ "$(stat -f '%u:%Lp:%l' "$receipt")" != 0:600:1 ] ||
-      ! guest_pins="$(/usr/bin/plutil -extract pins json -o - "$receipt")"; then
-      echo "The installed guest pins could not be read. Ask the deployment owner to inspect the guest." >&2
+  frontend)
+    [ "$#" -eq 4 ] || exit 64
+    if ! installed="$(/usr/bin/plutil -extract sourceCommit raw "$HOME/service/grogu-release.json")" ||
+      [ "$installed" != "$4" ]; then
+      echo "The reviewed backend predecessor changed before native admission." >&2
       exit 77
     fi
-    prepared prepare-host-only backend "$2" "$3" "$guest_pins"
-    prepared begin
-    release_stamp runtime-stop start
-    stop_status=0
-    "$HELPERS/$LABEL-control" stop runtime || stop_status=$?
-    release_stamp runtime-stop end
-    [ "$stop_status" -eq 0 ] || exit "$stop_status"
-    if ! prepared activate; then
-      echo "Candidate activation failed. Checking the unchanged installed runtime." >&2
-      start_runtime
-      prepared ready
-      exit 1
-    fi
-    if ! start_runtime || ! prepared ready; then
-      echo "Candidate readiness failed. Recovering only a certified compatible predecessor." >&2
-      if "$HELPERS/$LABEL-control" status runtime >/dev/null 2>&1; then
-        "$HELPERS/$LABEL-control" stop runtime
-      fi
-      prepared recover
-      start_runtime
-      prepared ready
-      echo "Deployment failed. The compatible previous release recovered." >&2
-      exit 1
-    fi
+    prepared prepare frontend "$2" "$3"
     ;;
   recover)
     [ "$#" -eq 1 ] || exit 64
@@ -262,6 +239,7 @@ case "${1-}" in
       0) prepared resume-settle "$2" "$3" ;;
       113)
         prepared resume-check "$2" "$3"
+        /bin/launchctl enable "system/$LABEL.runtime"
         start_runtime
         prepared resume "$2" "$3"
         ;;
@@ -390,6 +368,7 @@ try:
         if actual != expected and not (
             name == "release"
             and actual in {
+                "d3114c4e30ef3ddbd1529aeada0cdbab262bb3c8dfd4f574dd67d48c17cfd03b",  # Pre-fixed-slot publisher.
                 "cae0d242978d419b508fcdf987af55de1e23a6a50c86297c9cc796df843e29ca",  # Pre-stop-timing publisher.
                 "e8607386dbc7baeeb16bd569d12fce1a88bafaed9092fef71bdf77e3b0410696",
                 "bbed3ff1e38662a7f6200b544f8c85ef3b494df179acce5cffcbef7d061cdc1c",

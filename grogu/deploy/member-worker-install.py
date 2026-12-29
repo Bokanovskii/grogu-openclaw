@@ -901,6 +901,16 @@ def protected_runtime_loaded():
     return False
 
 
+def transition_protected_runtime(action):
+    print(f"protected.release-timing runtime-{action} start {time.monotonic_ns()}",
+          file=sys.stderr, flush=True)
+    try:
+        checked([PROTECTED_CONTROL, action, "runtime"], timeout=180)
+    finally:
+        print(f"protected.release-timing runtime-{action} end {time.monotonic_ns()}",
+              file=sys.stderr, flush=True)
+
+
 def protected_entry_in_maintenance():
     entry = checked(["/usr/bin/curl", "-fsS", "--max-time", "10",
                      "http://127.0.0.1:19789/api/protected/v1/service-status"])
@@ -916,6 +926,12 @@ def require_paired_maintenance():
     require(not protected_runtime_loaded(),
             "Paired release requires the protected runtime to be stopped.")
     require(protected_entry_in_maintenance(), "Paired release requires entry maintenance.")
+
+
+def inhibit_protected_runtime_start():
+    require_paired_maintenance()
+    if not service_disabled(PROTECTED_RUNTIME):
+        set_service_disabled(PROTECTED_RUNTIME, True)
 
 
 def read_prepared_pair():
@@ -1887,6 +1903,9 @@ def preflight_paired_stage(hold, archive, archive_sha, installer_sha, pins, chan
             "The staged backend archive does not match the reviewed SHA256.")
     archive.seek(0)
     source_path = hold + "/payload"
+    if not changed:
+        require(not os.path.lexists(source_path), "A host-only release cannot supply guest media.")
+        return
     with directory(source_path) as source:
         inspect(source, ROOT, 0o700, True)
         require(set(os.listdir(source)) == changed, "Unexpected staged guest-media inputs.")
@@ -1917,19 +1936,26 @@ def paired_host_record(path):
     return value
 
 
-def paired_release(host, archive_sha, installer_sha, expected_predecessor, *, recover=False):
+def paired_release(host, archive_sha, installer_sha, expected_predecessor, *,
+                   recover=False, host_only=False):
     pair = host, archive_sha
     require(re.fullmatch(r"[a-f0-9]{40}", host) and
             all(re.fullmatch(r"[a-f0-9]{64}", pin) for pin in (archive_sha, installer_sha)),
             "Select the full reviewed source commit, archive SHA256 and installer SHA256.")
     require(re.fullmatch(r"[a-f0-9]{40}", expected_predecessor) and host != expected_predecessor,
             "Select a distinct full reviewed predecessor commit.")
-    previous, pins, changed = media_replacement_contract()
-    require(previous["worker"] == MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256,
-            "No reviewed clean-shutdown predecessor is pinned for this transition.")
+    if host_only:
+        previous = pins = production_pins()
+        changed = set()
+    else:
+        previous, pins, changed = media_replacement_contract()
+        require(previous["worker"] == MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256,
+                "No reviewed clean-shutdown predecessor is pinned for this transition.")
     hold = os.path.dirname(os.path.abspath(__file__))
     release_id = f"{host} {archive_sha} {installer_sha}\n".encode("ascii")
     preparation_id = release_id + f"{expected_predecessor}\n".encode("ascii")
+    if host_only:
+        preparation_id += b"host-only\n"
     releases = PROTECTED_HOME + "/releases"
     with directory(hold) as stage:
         inspect(stage, ROOT, 0o700, True)
@@ -1943,6 +1969,9 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *, re
                 preflight_paired_stage(hold, archive, archive_sha, installer_sha, pins, changed)
                 entries = set(os.listdir(base))
                 require(COLD_PAIR not in entries, "A cold release already owns the worker.")
+                if host_only:
+                    require(not entries.intersection({PAIRED_STAGE, MEDIA_STAGE, MEDIA_START}),
+                            "A guest release needs recovery before host-only publication.")
                 generation = paired_host_record(releases + "/generation.json")
                 if generation is not None:
                     require(recover and durable and
@@ -1960,7 +1989,7 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *, re
                             "Another worker release needs recovery.")
                 else:
                     require(installed_host in (expected_predecessor, host) or (
-                        installed_host is None and PAIRED_STAGE in entries
+                        installed_host is None and (host_only or PAIRED_STAGE in entries)
                         and not os.path.lexists(service)),
                         "The reviewed host generation changed before native admission.")
                 if recover:
@@ -1978,6 +2007,8 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *, re
                     protected_release_phase("entry-pin-check", "paired-release-v1")
                     names = ("candidate", "candidate.tar", "preflight-home")
                     if not durable:
+                        require(not service_disabled(PROTECTED_RUNTIME),
+                                "The release cannot take over an existing runtime inhibit.")
                         require(not temporary and not any(os.path.lexists(releases + "/" + name)
                                                           for name in names),
                                 "An unrelated release has unfinished preparation.")
@@ -1987,9 +2018,13 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *, re
                         checked(["/usr/bin/sudo", "-n", "-u", PROTECTED_ACCOUNT, "/bin/rm", "-rf",
                                  *(releases + "/" + name for name in (*names, *temporary))],
                                 timeout=300)
+                        if host_only and protected_runtime_loaded() and protected_entry_in_maintenance():
+                            protected_release_phase("paired-preparation-clean", timeout=650)
                     retain[0] = True
                     try:
-                        protected_release_phase("prepare-checked", "backend", *pair,
+                        prepare_args = (("prepare-host-only", "backend", *pair, json.dumps(pins))
+                                        if host_only else ("prepare-checked", "backend", *pair))
+                        protected_release_phase(*prepare_args,
                                                 archive=archive, timeout=3600)
                     except subprocess.CalledProcessError as error:
                         if error.returncode == 1 and protected_runtime_loaded():
@@ -2001,22 +2036,58 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *, re
 
                 source_path = hold + "/payload"
                 runtime_loaded = protected_runtime_loaded()
+                promoted_unchecked = (installed_host == host and generation is not None
+                                      and generation["phase"] == "prepared")
                 resume_checked = False
-                if runtime_loaded and entries.intersection({PAIRED_STAGE, MEDIA_START}):
+                if host_only:
+                    if not prepare:
+                        admission(pins)
+                    needs_activation = installed_host != host
+                    needs_check = needs_activation or (generation is not None
+                                                       and generation["phase"] == "prepared")
+                    if runtime_loaded and needs_check:
+                        if installed_host is not None and not promoted_unchecked:
+                            protected_release_phase(
+                                "drain" if protected_entry_in_maintenance() else "begin")
+                        else:
+                            require(protected_entry_in_maintenance(),
+                                    "An interrupted host promotion requires entry maintenance.")
+                        transition_protected_runtime("stop")
+                        runtime_loaded = False
+                    if needs_activation:
+                        inhibit_protected_runtime_start()
+                        try:
+                            protected_release_phase("activate-paired", *pair, timeout=1250)
+                        except subprocess.CalledProcessError as error:
+                            current = paired_host_record(service + "/grogu-release.json")
+                            if (error.returncode == 1 and current is not None
+                                    and current["sourceCommit"] == expected_predecessor):
+                                set_service_disabled(PROTECTED_RUNTIME, False)
+                                transition_protected_runtime("start")
+                                protected_release_phase("ready", timeout=650)
+                                discard(stage, PAIRED_PREPARATION)
+                                os.fsync(stage)
+                                retain[0] = False
+                            raise
+                    if not runtime_loaded and (needs_check or generation is not None):
+                        protected_release_phase("resume-check", *pair)
+                    resume_checked = True
+                elif runtime_loaded and entries.intersection({PAIRED_STAGE, MEDIA_START}):
                     require(protected_entry_in_maintenance(),
                             "The pending paired release requires entry maintenance.")
                     # The predecessor may have moved before the candidate took its name.
-                    if installed_host is not None:
+                    if installed_host is not None and not promoted_unchecked:
                         protected_release_phase("drain")
-                    checked([PROTECTED_CONTROL, "stop", "runtime"], timeout=180)
+                    transition_protected_runtime("stop")
                     runtime_loaded = False
                 if PAIRED_STAGE in entries:
                     if loaded():
                         stop_for_release(allow_prior_boot=recover and durable)
+                    inhibit_protected_runtime_start()
                     resume_paired_media(expected_pair=pair, input_path=source_path,
                                         allow_prior_boot=recover and durable)
                     resume_checked = True
-                else:
+                elif not host_only:
                     require(MEDIA_STAGE not in entries,
                             "An unrecorded worker stage requires inspection before recovery.")
                     installed = plistlib.loads(read_small(base, "receipt.plist", 0o600))["pins"]
@@ -2026,11 +2097,12 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *, re
                                 "The prepared host generation does not belong to this release.")
                         if runtime_loaded:
                             protected_release_phase("drain" if protected_entry_in_maintenance() else "begin")
-                            checked([PROTECTED_CONTROL, "stop", "runtime"], timeout=180)
+                            transition_protected_runtime("stop")
                             runtime_loaded = False
                         require_paired_maintenance()
                         if loaded():
                             stop_for_release(allow_prior_boot=recover and durable)
+                        inhibit_protected_runtime_start()
                         activate_paired_release(input_path=source_path, expected_pair=pair,
                                                 allow_prior_boot=recover and durable)
                     else:
@@ -2038,24 +2110,29 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *, re
 
                 if not runtime_loaded and not resume_checked:
                     protected_release_phase("resume-check", *pair)
-                if runtime_loaded:
-                    require(loaded(), "The promoted runtime has no candidate worker.")
-                if not loaded() or MEDIA_START in os.listdir(base):
-                    lifecycle("start")
+                if not host_only:
+                    if runtime_loaded:
+                        require(loaded(), "The promoted runtime has no candidate worker.")
+                    if not loaded() or MEDIA_START in os.listdir(base):
+                        lifecycle("start")
                 if not runtime_loaded:
-                    checked([PROTECTED_CONTROL, "start", "runtime"], timeout=180)
+                    if service_disabled(PROTECTED_RUNTIME):
+                        set_service_disabled(PROTECTED_RUNTIME, False)
+                    transition_protected_runtime("start")
                 protected_release_phase("resume-paired", *pair, timeout=1250)
                 retain[0] = False
 
 
 def main(arguments):
-    if arguments and arguments[0] in ("release-paired", "recover-paired"):
+    if arguments and arguments[0] in (
+            "release-paired", "recover-paired", "release-host-only", "recover-host-only"):
         require(len(arguments) == 5,
                 "Paired release commands require HOST ARCHIVE_SHA256 INSTALLER_SHA256 PREDECESSOR.")
         require(sys.platform == "darwin" and os.uname().machine == "arm64" and os.geteuid() == 0,
                 "This fixed owner requires a native administrator grant on arm64 macOS.")
         os.umask(0o077)
-        paired_release(*arguments[1:], recover=arguments[0] == "recover-paired")
+        paired_release(*arguments[1:], recover=arguments[0].startswith("recover-"),
+                       host_only=arguments[0].endswith("-host-only"))
         return
     recovering_disk = (len(arguments) == 2 and arguments[0] == "recover-disk"
                        and re.fullmatch(r"[0-9]+:[1-9][0-9]*", arguments[1]))

@@ -51,11 +51,26 @@ For a new runtime release, rebuild and qualify the OCI and refresh the
 published relay revision and exact source hashes before composing service
 media. Do not reuse the previous image or relay pins to qualify new code.
 
-For forward `service` composition, pass `--live-image-digest` with the exact
-OCI digest of the running worker before release. For a fresh install, pass the
-target digest. The seed pins the control manifest, which carries both digests.
-Compose the seed and control media together. A manifest without the live
-digest cannot start the new guest.
+For forward `service` composition, stream the serving worker's control ISO
+from `/private/var/db/ai.grogu.member-worker/payload/control.iso` into
+`--predecessor-control-stdin`. Do not read from the separate
+`ai.grogu.member-worker-payload` installer ingress. Compose before updating
+`PRODUCTION_PINS`, from source whose production pins match the serving worker.
+The composer verifies the ISO against that pin before it reads the image
+digest. It refuses stale media before it builds anything.
+
+```sh
+set -o pipefail
+ssh -T -o BatchMode=yes root@grogubot \
+  'cat /private/var/db/ai.grogu.member-worker/payload/control.iso' |
+  python3 -B -I -S grogu/deploy/member-worker-media.py "$STAGE" service \
+    --owner-copilot --inputs "$OCI_ARCHIVE" --inputs-sha256 "$OCI_SHA256" \
+    --predecessor-control-stdin
+```
+
+For a worker with no predecessor, use `--fresh-install` instead. The composer
+uses the target digest for both fields. Compose the seed and control together:
+the seed pins the control manifest, which carries both image digests.
 
 ## Required production cutover
 

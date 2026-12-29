@@ -14,6 +14,7 @@ export type NativeWarmOrigin = (typeof nativeWarmOrigins)[number];
 
 export const nativeWarmRetirementReasons = [
   "workspace_missing",
+  "renewal_failed",
   "expired",
   "superseded",
   "authority_ended",
@@ -60,6 +61,7 @@ export const nativeWarmMissMarks = [
   "nativeHotMissNoLeaseExpired",
   "nativeHotMissNoLeaseRevoked",
   "nativeHotMissNoLeaseReplaced",
+  "nativeHotMissNoLeaseWorkspaceLost",
   "nativeHotMissNoLeaseNotRequested",
   "nativeHotMissPending",
   "nativeHotMissBindingMismatch",

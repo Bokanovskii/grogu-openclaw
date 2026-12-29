@@ -858,9 +858,12 @@ test("warm renewal preserves ready workspace custody past the original idle dead
         await broker.requestHot(owner, "binding", "fixture", null);
       }
       await setImmediate();
-      t.mock.timers.tick(121_000);
+      t.mock.timers.tick(110_000);
       const result = await broker.takeReadyHot(owner, "binding", "fixture", null);
       assert.equal(result.outcome, scenario === "inactive-draft" ? "no-lease" : "ready", scenario);
+      if (result.outcome === "no-lease") {
+        assert.equal(result.reason, "expired");
+      }
       assert.equal(
         calls.filter(({ op }) => op === "native.start").length,
         scenario === "refused" ? 2 : 1,
@@ -1117,7 +1120,7 @@ for (const mode of ["draft", "claimed", "saved"] as const) {
       if (saved) {
         assert.equal(workspaces().length, 1, "A status check does not refill a saved chat.");
         const result = await broker.takeReadyHot(scope, "binding", "fixture", null);
-        assert.deepEqual(result, { outcome: "no-lease", reason: "replaced" });
+        assert.deepEqual(result, { outcome: "no-lease", reason: "workspace-lost" });
       } else {
         assert.equal(workspaces().length, 2, "Refill does not wait for another hint or Send.");
         assert.notEqual(workspaces()[0], workspaces()[1]);

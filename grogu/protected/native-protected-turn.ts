@@ -2666,6 +2666,7 @@ export async function runNativeProtectedTurn(options: {
               expired: "nativeHotMissNoLeaseExpired",
               revoked: "nativeHotMissNoLeaseRevoked",
               replaced: "nativeHotMissNoLeaseReplaced",
+              "workspace-lost": "nativeHotMissNoLeaseWorkspaceLost",
               "not-requested": "nativeHotMissNoLeaseNotRequested",
             } as const
           )[hot.reason],

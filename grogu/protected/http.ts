@@ -799,9 +799,8 @@ function feedbackReportSummary(report: ProtectedReportRecord) {
     status: report.status,
     excerpt:
       redactFeedbackText(report.description).trim().slice(0, 160) ||
-      (failure?.outcome === "unknown" && failure.at === null
-        ? "No server record for this Send."
-        : "No details provided."),
+      (failure?.outcome === "unknown" && failure.at === null ? failure.summary : null) ||
+      "No details provided.",
     failure: failure
       ? {
           outcome: failure.outcome,
@@ -12108,7 +12107,7 @@ export function createProtectedHttp(options: {
             } else {
               evidence = {
                 state: "available",
-                prompt: alert ? "" : redactFeedbackText(prompt?.text ?? ""),
+                prompt: alert || response.postSource ? "" : redactFeedbackText(prompt?.text ?? ""),
                 response: redactFeedbackText(
                   alert ? withoutAutomationNoticeMarkers(response.text) : response.text,
                 ),

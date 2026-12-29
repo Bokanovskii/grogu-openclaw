@@ -12,7 +12,10 @@ import {
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
 import * as feedbackContract from "./protected-feedback-contract.js";
-import type { ProtectedReportFailure } from "./protected-report-failure.js";
+import {
+  linkProtectedReportRun,
+  type ProtectedReportFailure,
+} from "./protected-report-failure.worker.js";
 import {
   isProtectedRunDetails,
   storedRunFacts,
@@ -418,7 +421,10 @@ function uniqueAttribution(requests: readonly ProtectedModelRequestMetadata[]) {
   return { provider: first.provider, model: first.model };
 }
 
-export { protectedReportRequestTarget } from "./protected-feedback-contract.js";
+export {
+  parseProtectedTurnDiagnostics,
+  protectedReportRequestTarget,
+} from "./protected-feedback-contract.js";
 
 export function insertProtectedTurnTelemetry(
   db: DatabaseSync,
@@ -505,26 +511,7 @@ export function insertProtectedTurnTelemetry(
         request.requestId.length,
     });
   }
-  executeSqliteQuerySync(
-    db,
-    queries
-      .updateTable("protected_feedback_reports")
-      .set({
-        run_id: input.id,
-        provider: attribution.provider ?? input.refusedModel?.provider ?? null,
-        model: attribution.model ?? input.refusedModel?.id ?? null,
-        agent_id: input.agentId,
-      })
-      .where("profile_id", "=", input.profileId)
-      .where("chat_id", "in", ["", input.chatId ?? ""])
-      .where("response_id", "in", [
-        input.responseId ?? "",
-        input.origin === "chat" && input.requestId
-          ? feedbackContract.protectedReportRequestTarget(input.requestId)
-          : "",
-      ])
-      .where("run_id", "is", null),
-  );
+  linkProtectedReportRun(db, input, attribution);
   return [
     {
       id: `run:${input.id}`,
@@ -542,19 +529,6 @@ export function insertProtectedTurnTelemetry(
     },
     ...requestEntries,
   ];
-}
-
-export function parseProtectedTurnDiagnostics(
-  value: string | null,
-): ProtectedTurnDiagnostics | undefined {
-  if (value === null) {
-    return;
-  }
-  const diagnostics: unknown = JSON.parse(value);
-  if (!isProtectedTurnDiagnostics(diagnostics)) {
-    throw new Error("Stored protected turn diagnostics are invalid.");
-  }
-  return diagnostics;
 }
 
 type TurnDiagnosticsIdentity = { profileId: string; runId: string };
@@ -583,7 +557,9 @@ export function readProtectedStoredTurnDiagnostics(
       "run_details_json",
     ]),
   ).rows[0];
-  const diagnostics = row ? parseProtectedTurnDiagnostics(row.diagnostics_json) : undefined;
+  const diagnostics = row
+    ? feedbackContract.parseProtectedTurnDiagnostics(row.diagnostics_json)
+    : undefined;
   const attempts =
     row && !diagnostics
       ? executeSqliteQuerySync(
@@ -686,7 +662,8 @@ export function readProtectedChatTurnDiagnostics(
       .limit(50),
   ).rows;
   return rows.flatMap(
-    ({ diagnostics_json }) => parseProtectedTurnDiagnostics(diagnostics_json) ?? [],
+    ({ diagnostics_json }) =>
+      feedbackContract.parseProtectedTurnDiagnostics(diagnostics_json) ?? [],
   );
 }
 

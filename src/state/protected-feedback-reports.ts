@@ -21,6 +21,7 @@ import {
   reportChatReferenceContext,
 } from "./protected-feedback-chat.js";
 import {
+  protectedReportRequestFailureBytes,
   protectedReportRequestPrefix,
   protectedReportRequestTarget,
 } from "./protected-feedback-contract.js";
@@ -44,9 +45,9 @@ import {
 import {
   readReportAttempt,
   reportFailure,
-  protectedReportFailureSchema,
+  readStoredReportFailure,
   type ProtectedReportFailure,
-} from "./protected-report-failure.js";
+} from "./protected-report-failure.worker.js";
 import { isActiveMember } from "./protected-sharing.js";
 
 type StoredReport = FeedbackDatabase["protected_feedback_reports"];
@@ -467,7 +468,10 @@ export function submitProtectedFeedbackReport(
               input.storageOverheadBytes +
               Buffer.byteLength(storedDescription, "utf8") +
               Buffer.byteLength("other") +
-              Buffer.byteLength(storedFailure ?? "") +
+              Math.max(
+                input.requestId ? protectedReportRequestFailureBytes : 0,
+                Buffer.byteLength(storedFailure ?? ""),
+              ) +
               160,
           },
           ...(storedReference !== undefined
@@ -541,17 +545,6 @@ function reportRecord(
     metrics: run ? toRun(run) : null,
     files: evidence === "available" && run ? parseProducedFiles(run.files_json) : [],
   };
-}
-
-function readStoredReportFailure(
-  value: string,
-  run: FeedbackDatabase["protected_feedback_runs"] | undefined,
-) {
-  const saved = protectedReportFailureSchema.parse(JSON.parse(value));
-  // Keep submitted facts if the run evidence has since been removed.
-  return run?.request_id && saved.requestId === run.request_id && !saved.traceId
-    ? (reportFailure(run, saved.requestId) ?? saved)
-    : saved;
 }
 
 const reportSelect = (queries: Db) =>

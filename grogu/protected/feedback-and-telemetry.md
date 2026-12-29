@@ -302,8 +302,8 @@ another member and an unknown request ID both return no server facts. A member
 can report a first Send even if the server did not save the chat. The report
 chat route returns `no_chat` in that case. If the server cannot read the saved
 chat, it accepts a report on the Send without attaching the chat. The report
-chat route returns `not_retained`. If the Send ends after submission, the
-owner can see the final outcome when they open the report. Storage limits
+chat route returns `not_retained`. If the server records the outcome later,
+it saves the outcome with the report. Storage limits
 still apply. A member can file up to 30 request reports in an hour.
 
 Report responses hold their exact chat targets at the runtime and public entry

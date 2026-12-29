@@ -10,6 +10,10 @@ import {
   readProtectedReportChatStoredData,
 } from "./protected-feedback-chat.js";
 import {
+  protectedReportRequestFailureBytes,
+  protectedReportRequestPrefix,
+} from "./protected-feedback-contract.js";
+import {
   protectedUsageMaxPercentileSamples,
   readProtectedProviderRequestTotals,
 } from "./protected-feedback-request-usage.js";
@@ -117,9 +121,11 @@ export function readProtectedFeedbackStoredData(
         .select([
           "id",
           "profile_id",
-          sql<number>`length(CAST(description AS BLOB)) + length(CAST(category AS BLOB)) + coalesce(length(CAST(failure_json AS BLOB)), 0) + 160`.as(
-            "bytes",
-          ),
+          sql<number>`length(CAST(description AS BLOB)) + length(CAST(category AS BLOB)) + max(
+            coalesce(length(CAST(failure_json AS BLOB)), 0),
+            case when substr(response_id, 1, ${protectedReportRequestPrefix.length}) = ${protectedReportRequestPrefix}
+              then ${protectedReportRequestFailureBytes} else 0 end
+          ) + 160`.as("bytes"),
         ]),
     ).rows.map((row) => ({
       id: `report:${row.id}`,

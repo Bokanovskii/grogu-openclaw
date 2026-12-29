@@ -480,6 +480,7 @@ export async function createSharingFixture(
     maxFileBytes?: number | null;
     withMemoryReview?: boolean;
     assertStorageHostCurrent?: () => void;
+    revalidateIdentity?: (request: Request) => void;
     proxyDisclosures?: Parameters<typeof createProtectedHttp>[0]["proxyDisclosures"];
     probeGuestReadiness?: Parameters<typeof createProtectedHttp>[0]["probeGuestReadiness"];
     agentExtensions?: Parameters<typeof createProtectedHttp>[0]["agentExtensions"];
@@ -551,7 +552,9 @@ export async function createSharingFixture(
         sessionId: ownerStorage ? "owner-test-owner-storage" : (login ?? `session-${subject}`),
         expiresAt,
         assertCurrent() {},
-        async revalidate() {},
+        async revalidate() {
+          options.revalidateIdentity?.(request);
+        },
       };
     },
     maxChatsPerUser: options.maxChatsPerUser ?? 5,

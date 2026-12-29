@@ -107,6 +107,7 @@ import {
 import { createProtectedProxyDisclosureRegistrar } from "./deployment-control.js";
 import { ProtectedError } from "./errors.js";
 import {
+  expireProtectedReportEvidence,
   listProtectedTelemetry,
   readProtectedTelemetryPage,
   submitProtectedFeedbackReport,
@@ -10263,7 +10264,7 @@ void test("Send reports retain owned refusal and failure facts without exposing 
   assert.equal(lostReport.chatId, chatId);
   assert.equal(lostReport.evidence.prompt, "");
   assert.equal(lostReport.evidence.response, "");
-  assert.equal(lostReport.excerpt, "No server record for this Send.");
+  assert.equal(lostReport.excerpt, "No result was recorded when this report was sent.");
   const chat = await ok(await call("admin", `/admin/reports/${lost.report.id}/chat`));
   assert.equal(chat.chat.state, "available");
   const firstReport = await detail(first.report.id);
@@ -10347,6 +10348,11 @@ void test("Send reports retain owned refusal and failure facts without exposing 
     list.reports.find((item: { id: string }) => item.id === refused.report.id).failure,
     refusalReport.failure,
   );
+  const expired = await expireProtectedReportEvidence(stateDir, Date.now() + 91 * 86400_000, 0);
+  assert.ok(expired.some(({ removed }) => removed.id === `run:${settledRunId}`));
+  const afterCleanup = await detail(lost.report.id);
+  assert.deepEqual(afterCleanup.failure, settled.failure);
+  assert.equal(afterCleanup.traceId, settledRunId);
   await stop();
   using telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
     readOnly: true,
@@ -10358,6 +10364,60 @@ void test("Send reports retain owned refusal and failure facts without exposing 
     .get(refused.report.id);
   assert.equal(event?.http_status, 413);
   assert.equal(JSON.parse(String(event?.facts_json)).attempt_trace_id, refusalReport.traceId);
+});
+
+void test("Send reports survive chat deletion during capture but not loss of authority", async (t) => {
+  let checksUntilCapture = 0;
+  const { call, ok, chats, id, seedJournal } = await createSharingFixture(t, undefined, undefined, {
+    proxyDisclosures: (request) => {
+      const race = request.headers.get("x-test-report-race");
+      if (!race) {
+        return undefined;
+      }
+      return async () => {
+        if (race === "deletion") {
+          await chats.delete(authority, deletedChatId, String(entry.updatedAt), async () => {});
+        } else {
+          // Checks after the disclosure hold, at capture entry, and at the post-ledger read.
+          checksUntilCapture = 3;
+        }
+      };
+    },
+    revalidateIdentity: (request) => {
+      if (
+        request.headers.get("x-test-report-race") === "authority" &&
+        checksUntilCapture > 0 &&
+        --checksUntilCapture === 0
+      ) {
+        throw new ProtectedError(401, "unauthorized", "Sign in.");
+      }
+    },
+  });
+  const createChat = async (): Promise<string> =>
+    (await ok(await call("owner", "/chats", { method: "POST", body: {} }))).chat.id;
+  const deletedChatId = await createChat();
+  const authority = { profileId: id("owner"), assertCurrent() {} };
+  const entry = await chats.readEntry(authority, deletedChatId);
+  const submit = (chatId: string, race: string) =>
+    call("owner", "/reports", {
+      method: "POST",
+      headers: { "x-test-report-race": race },
+      body: { submissionId: randomUUID(), chatId, requestId: randomUUID() },
+    });
+  const { report } = await ok(await submit(deletedChatId, "deletion"), 201);
+  assert.deepEqual((await ok(await call("admin", `/admin/reports/${report.id}/chat`))).chat, {
+    state: "unavailable",
+    reason: "no_chat",
+  });
+
+  const revokedChatId = await createChat();
+  await seedJournal("owner", revokedChatId, "Synthetic question", "Synthetic answer");
+  await ok(await submit(revokedChatId, "authority"), 401);
+  const list = await ok(await call("admin", "/admin/reports"));
+  assert.deepEqual(
+    list.reports.map((row: { id: string }) => row.id),
+    [report.id],
+  );
 });
 
 void test("the reports grant returns only the member chat prefix they attached", async (t) => {
@@ -11231,6 +11291,7 @@ void test("Main reports retain automation context when the run chat is gone", as
   );
   const linkedDetail = await ok(await call("admin", `/admin/reports/${linkedReport.report.id}`));
   assert.equal(linkedDetail.report.evidence.state, "available");
+  assert.equal(linkedDetail.report.evidence.prompt, "");
   assert.equal(linkedDetail.report.evidence.response, "Synthetic linked automation finding.");
   await ok(
     await call("admin", `/admin/reports/${linkedReport.report.id}`, {

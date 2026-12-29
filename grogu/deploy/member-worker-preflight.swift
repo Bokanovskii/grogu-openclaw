@@ -13,7 +13,7 @@ struct HostPreflight: Encodable {
     let virtualizationSupported: Bool
     let proposedCPUCount = 2
     let proposedMemoryBytes: UInt64 = 2 * 1024 * 1024 * 1024
-    let proposedDiskBytes: Int64 = 8 * 1024 * 1024 * 1024
+    let proposedDiskBytes: Int64 = 64 * 1024 * 1024 * 1024
 }
 
 enum PreflightError: Error, LocalizedError {
@@ -48,8 +48,8 @@ func inspectHost() throws -> HostPreflight {
     guard let available = capacity.volumeAvailableCapacity else {
         throw PreflightError.refused("Host disk capacity is unavailable. Do not provision a worker.")
     }
-    guard Int64(available) >= 8 * 1024 * 1024 * 1024 else {
-        throw PreflightError.refused("The host lacks 8 GiB of available disk. Do not provision a worker.")
+    guard Int64(available) >= 65 * 1024 * 1024 * 1024 else {
+        throw PreflightError.refused("The host lacks space to back the worker disk. Do not provision a worker.")
     }
     return HostPreflight(
         operatingSystem: ProcessInfo.processInfo.operatingSystemVersionString,

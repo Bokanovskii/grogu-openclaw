@@ -55,6 +55,7 @@ if [ "${2-}" = --tests ]; then
   fi
   echo "A stalled workspace exchange escalated to a forced stop and retained custody until the terminal VM callback."
   "$stage/member-worker-tests" "$stage" release-stop
+  "$stage/member-worker-tests" "$stage" disk-growth
   "$stage/member-worker-tests" "$stage"
   panic_status=0
   panic_result=$("$stage/member-worker-tests" "$stage" kernel-panic 2>&1) || panic_status=$?

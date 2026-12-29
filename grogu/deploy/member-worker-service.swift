@@ -115,15 +115,19 @@ func openCustodyDirectory(_ path: String) throws -> Int32 {
   }
 }
 
-// Guest discards release host blocks, so require exact capacity plus enough host space to
-// back every unallocated byte above a fixed floor instead of a permanently full allocation.
 let diskFreeFloorBytes: Int64 = 1024 * 1024 * 1024
+private let hostDiskAdmissionFloorBytes = 10 * 1024 * 1024 * 1024
 
-func admitDiskReservation(size: Int64, allocated: Int64, available: Int64) throws {
+func hostDiskAvailableBytes(_ fd: Int32) throws -> Int64 {
+  var volume = statfs()
+  try require(fstatfs(fd, &volume) == 0, "Cannot inspect available host disk space.")
+  return Int64(volume.f_bavail) * Int64(volume.f_bsize)
+}
+
+func admitDiskReservation(size: Int64, available: Int64) throws {
   try require(
-    size == diskBytes && allocated >= 0 && available >= 0
-      && available - diskFreeFloorBytes >= max(0, diskBytes - allocated),
-    "The borrowed disk must keep its 8 GiB capacity backed by host space.")
+    (size == legacyDiskBytes || size == diskBytes) && available >= diskFreeFloorBytes,
+    "The worker disk has an unexpected size or the host has less than 1 GiB free.")
 }
 
 func borrowDisk(_ state: Int32) throws -> Int32 {
@@ -186,15 +190,18 @@ func releaseOrphanedVM(
   }
 }
 
-private func checkDiskReservation(_ fd: Int32) throws {
+func prepareDiskForBoot(_ fd: Int32) throws {
   var info = stat()
-  var volume = statfs()
-  try require(
-    fstat(fd, &info) == 0 && fstatfs(fd, &volume) == 0,
-    "Cannot inspect the borrowed disk reservation.")
-  try admitDiskReservation(
-    size: Int64(info.st_size), allocated: Int64(info.st_blocks) * 512,
-    available: Int64(volume.f_bavail) * Int64(volume.f_bsize))
+  try require(fstat(fd, &info) == 0, "Cannot inspect the borrowed disk reservation.")
+  try admitDiskReservation(size: info.st_size, available: hostDiskAvailableBytes(fd))
+  if Int64(info.st_size) == legacyDiskBytes {
+    // The disk lock is still held and the VM has not attached this descriptor.
+    // Only the file length changes; the guest checks ext4 and grows it on boot.
+    try require(ftruncate(fd, diskBytes) == 0,
+      "Cannot grow the retained worker disk. Retry with the same disk.")
+  }
+  // A prior launch can stop after changing the length but before flushing it.
+  try require(fsync(fd) == 0, "Cannot flush the retained worker disk before boot.")
 }
 
 struct WorkerDiskBoot {
@@ -1912,6 +1919,7 @@ final class WorkerService: VMOwner {
   private var maintenanceConnection: VZVirtioSocketConnection?
   private var maintenanceSequence = 0
   private var guestDiskWarnings = GuestDiskWarnings()
+  private var lastHostDiskLow = false
   private var diskPressureSample: (pressure: GuestDiskWarnings.Pressure, expires: DispatchTime)?
   private var maintenanceProbeFailed = false
   private var networklessAdmitted = false
@@ -2199,11 +2207,24 @@ final class WorkerService: VMOwner {
     probeBoot()
   }
 
-  func recordMaintenance(_ status: GuestMaintenance) {
-    let interval = balloonPolicy == nil ? 300 : 5
-    diskPressureSample = (
-      GuestDiskWarnings.Pressure(freeBytes: status.freeBytes), .now() + .seconds(interval + 10)
-    )
+  func sampleHostDiskLow() -> Bool? {
+    do {
+      return try hostDiskAvailableBytes(disk) < hostDiskAdmissionFloorBytes
+    } catch {
+      maintenanceLog.error("Host disk space is unavailable. Keeping the last known disk pressure.")
+      return nil
+    }
+  }
+
+  func recordMaintenance(_ status: GuestMaintenance, hostDiskLow: Bool?) {
+    let interval = balloonPolicy == nil && !startup.supportsHostDiskPressure ? 300 : 5
+    if let hostDiskLow { lastHostDiskLow = hostDiskLow }
+    let available = status.freeBytes + status.reclaimableWarmBytes
+    let warnings = guestDiskWarnings.sample(
+      freeBytes: available, spaceBlocked: status.spaceBlocked || lastHostDiskLow)
+    if let pressure = guestDiskWarnings.pressure {
+      diskPressureSample = (pressure, .now() + .seconds(interval + 10))
+    }
     if status.sequence > maintenanceSequence {
       maintenanceSequence = status.sequence
       if status.result == .failed {
@@ -2213,15 +2234,18 @@ final class WorkerService: VMOwner {
           "Guest disk cleanup: \(status.result.rawValue, privacy: .public); \(status.freeBytes, privacy: .public) bytes free.")
       }
     }
-    let warnings = guestDiskWarnings.sample(freeBytes: status.freeBytes)
-    for tier in warnings.due {
+    if let tier = warnings.due {
       switch tier {
       case .warning:
         maintenanceLog.notice(
-          "Guest disk below 1 GiB; \(status.freeBytes, privacy: .public) bytes free. Check guest disk cleanup before updating.")
+          "Guest disk below the work margin; \(available, privacy: .public) bytes free after reclaimable warm work.")
       case .critical:
-        maintenanceLog.error(
-          "Guest disk below 768 MiB; \(status.freeBytes, privacy: .public) bytes free. An image update may not fit.")
+        if lastHostDiskLow {
+          maintenanceLog.error("Mac disk space is below the 10 GiB floor for new guest work.")
+        } else {
+          maintenanceLog.error(
+            "Guest disk space is blocking work or critically low; \(available, privacy: .public) bytes free after reclaimable warm work.")
+        }
       }
     }
     if warnings.recovered {
@@ -2230,7 +2254,7 @@ final class WorkerService: VMOwner {
   }
 
   func scheduleMaintenanceProbe() {
-    let interval = balloonPolicy == nil ? 300 : 5
+    let interval = balloonPolicy == nil && !startup.supportsHostDiskPressure ? 300 : 5
     DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(interval)) { self.probeMaintenance() }
   }
 
@@ -2266,7 +2290,8 @@ final class WorkerService: VMOwner {
     guard !starting,
       let device = vm.socketDevices.first as? VZVirtioSocketDevice,
       let exchange = try? startup.exchange(
-        sampleMemory: balloonPolicy != nil, memoryBudget: balloonPolicy?.memoryBudget)
+        sampleMemory: balloonPolicy != nil, memoryBudget: balloonPolicy?.memoryBudget,
+        hostDiskLow: startup.supportsHostDiskPressure ? sampleHostDiskLow() : nil)
     else { scheduleMaintenanceProbe(); return }
     let generation = startup.generation
     func complete(_ proof: BootProof?, reschedule: Bool = true) {
@@ -2280,7 +2305,7 @@ final class WorkerService: VMOwner {
       }
       if let status = proof?.maintenance {
         maintenanceProbeFailed = false
-        recordMaintenance(status)
+        recordMaintenance(status, hostDiskLow: exchange.hostDiskLow)
       } else {
         diskPressureSample = nil
         if !maintenanceProbeFailed {
@@ -2648,7 +2673,7 @@ final class WorkerService: VMOwner {
           // There is no VM to settle; process exit releases the disk lock and sockets.
           withExtendedLifetime(controls) { dispatchMain() }
         }
-        try checkDiskReservation(disk)
+        try prepareDiskForBoot(disk)
         // Claim before Virtualization can hand the disk to this launch's own VM helper.
         try WorkerDiskBoot.current().claim(disk)
         let console = Pipe()

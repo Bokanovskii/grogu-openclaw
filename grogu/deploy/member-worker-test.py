@@ -814,6 +814,28 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual(setter.call_count, 1)
             self.assertIsNone(boot.thread)
 
+    def test_guest_keeps_the_last_host_disk_sample_when_the_probe_omits_it(self):
+        boot = control.GuestBoot({"ownerCopilot": True})
+        boot.phase = "ready"
+        boot.boot_id = "11111111-1111-4111-8111-111111111111"
+        boot.guest_id = "22222222-2222-4222-8222-222222222222"
+        boot.sample = 1796000000000000000
+        boot.relay = MagicMock()
+        boot.relay.disk_status.return_value = {"freeBytes": 64 * 1024**3}
+        ready = {"version": "member-worker-boot-v1", "op": "ready", "bootId": boot.boot_id,
+                 "guestBootId": boot.guest_id, "control": False}
+        with patch.object(control.os, "geteuid", return_value=0), \
+                patch.object(boot, "live_failure", return_value=None):
+            self.assertTrue(boot.reply(ready)["ready"])
+            boot.relay.set_host_disk_low.assert_not_called()
+            self.assertIs(boot.reply({**ready, "hostDiskLow": True})["hostDiskLow"], True)
+            self.assertNotIn("hostDiskLow", boot.reply(ready))
+            boot.relay.set_host_disk_low.assert_called_once_with(True)
+            self.assertIs(boot.reply({**ready, "hostDiskLow": False})["hostDiskLow"], False)
+            self.assertNotIn("hostDiskLow", boot.reply(ready))
+            self.assertEqual([entry.args for entry in boot.relay.set_host_disk_low.call_args_list],
+                             [(True,), (False,)])
+
     def test_guest_resync_uses_a_new_sample_without_restarting_bootstrap(self):
         hello = {"version": "member-worker-boot-v1", "op": "hello",
                  "bootId": "11111111-1111-4111-8111-111111111111"}
@@ -1139,10 +1161,12 @@ else:
                 def run(args, **_):
                     if scenario == "member-files" and args[:3] == ["mount", "-t", "virtiofs"]:
                         raise ValueError("Synthetic mount refusal.")
-                    if args == control.docker("ps", "--all", "--quiet") and retained_container:
-                        return 0, b"interrupted-container\n"
                     if args == control.ctr("images", "list", "--quiet"):
                         return 0, b"\n".join(sorted(refs))
+                    if args == control.ctr("containers", "list", "--quiet") and retained_container:
+                        return 0, b"interrupted-container\n"
+                    if args == control.ctr("containers", "info", "interrupted-container"):
+                        return 0, json.dumps({"Image": old_image.decode()}).encode()
                     if args[:8] == control.ctr("images", "rm", "--sync"):
                         refs.difference_update(ref.encode() for ref in args[8:])
                     return 0, b""
@@ -1201,6 +1225,8 @@ else:
                             boot.reply({**ready, "control": True})
                 else:
                     self.assertEqual(boot.phase, "ready")
+                    self.assertEqual(boot.retained_images, frozenset({image_ref}))
+                    self.assertTrue(boot.cleanup_due)
                     if media_owner:
                         engine.warm_native_runtime.assert_called_once()
                     else:
@@ -1214,27 +1240,37 @@ else:
                                                      "memory_admission": engine.memory_admission}
                                                     if seed else {}))
 
-    def test_regular_maintenance_preserves_release_pins_and_stored_container_references(self):
+    def test_ready_maintenance_removes_old_image_with_active_workspaces_and_trims_root(self):
         current = "docker.io/library/grogu-runtime@sha256:" + "a" * 64
         old = "docker.io/library/grogu-runtime@sha256:" + "b" * 64
         other = "docker.io/library/other@sha256:" + "c" * 64
         live = "docker.io/library/grogu-runtime@sha256:" + "d" * 64
-        retained = frozenset({current, live})
         refs = {current, live, old, other}
         boot = control.GuestBoot({"image": current})
-        boot.retained_images = retained
-        boot.relay = SimpleNamespace(prune_idle_images=lambda action: action())
-        docker_containers = b"created-not-started\n"
-        containers = b""
+        boot.retained_images = frozenset({current})
+        boot.relay = SimpleNamespace(workspaces={"warm": object()})
+        stored_image = old
+        container_gone = False
+        trims = []
 
         def run(args, **_):
+            nonlocal container_gone
             if args[0] in ("systemd-tmpfiles", "apt-get"):
                 return 0, b""
-            if args == control.docker("ps", "--all", "--quiet"):
-                return 0, docker_containers
+            if args == ["fstrim", "/"]:
+                trims.append(args)
+                return 0, b""
+            if args[0] == "docker":
+                self.assertIn(args[-1], {f"ancestor={old}", f"ancestor={live}"})
+                return 0, b""
             self.assertEqual(args[1:5], ["--address", "/run/grogu/containerd.sock", "--namespace", "grogu"])
             if args[5:] == ["containers", "list", "--quiet"]:
-                return 0, containers
+                return 0, b"" if container_gone else b"stored-container\n"
+            if args[5:] == ["containers", "info", "stored-container"]:
+                if stored_image is None:
+                    container_gone = True
+                    return 1, b""
+                return 0, json.dumps({"Image": stored_image}).encode()
             if args[5:] == ["images", "list", "--quiet"]:
                 return 0, "\n".join(sorted(refs)).encode()
             self.assertEqual(args[5:8], ["images", "rm", "--sync"])
@@ -1244,16 +1280,13 @@ else:
         with patch.object(control, "execute", side_effect=run):
             boot.maintain()
             self.assertEqual(boot.cleanup_result, "busy")
-            self.assertEqual(refs, {current, live, old, other})
-            docker_containers = b""
-            containers = b"stored-container\n"
-            boot.maintain()
-            self.assertEqual(boot.cleanup_result, "busy")
-            self.assertEqual(refs, {current, live, old, other})
-            containers = b""
+            self.assertEqual(refs, {current, old, other})
+            stored_image = None
             boot.maintain()
             self.assertEqual(boot.cleanup_result, "ok")
-            self.assertEqual(refs, {current, live, other})
+            self.assertTrue(container_gone)
+            self.assertEqual(refs, {current, other})
+            self.assertEqual(len(trims), 2)
 
     def test_installed_engine_reuse_repairs_owned_bytes_and_refuses_unknown_paths(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1509,17 +1542,23 @@ else:
             (inputs / "seccomp.json").write_bytes(profile)
             controllers = directory / "controllers"
             controllers.write_text("cpu memory pids io\n")
+            disk_bytes = 64 * 1024**3
+            filesystem_bytes = 8 * 1024**3
 
             def execute(args, **kwargs):
+                nonlocal filesystem_bytes
+                if args == ["resize2fs", "/dev/vda"]:
+                    filesystem_bytes = disk_bytes
                 return 0, {
-                    "findmnt": b"/dev/vda\n", "blockdev": b"8589934592\n",
+                    "findmnt": b"/dev/vda\n", "blockdev": str(disk_bytes).encode(),
                 }.get(args[0], b"")
 
             with patch.multiple(control, ROOT=root, MEDIA=inputs, EVIDENCE={},
                                 OPERATOR_EPOCH=1795944128, MANIFEST_SHA="a" * 64, create=True):
                 with patch.object(control.os, "geteuid", return_value=0), \
                         patch.object(control.os, "statvfs",
-                                     return_value=SimpleNamespace(f_blocks=8 * 1024**3, f_frsize=1)), \
+                                     side_effect=lambda _: SimpleNamespace(
+                                         f_blocks=filesystem_bytes, f_frsize=1)), \
                         patch.object(control, "Path", side_effect=lambda value:
                                      controllers if value == "/sys/fs/cgroup/cgroup.controllers"
                                      else Path(value)), \
@@ -1537,6 +1576,7 @@ else:
                 self.assertEqual(installed.stat().st_uid, os.getuid())
                 self.assertEqual(installed.stat().st_nlink, 1)
                 self.assertEqual(control.EVIDENCE["seccompSHA256"], hashlib.sha256(profile).hexdigest())
+                self.assertEqual(control.EVIDENCE["filesystemBytes"], disk_bytes)
 
     def test_refuse_unpinned_download(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1833,11 +1873,11 @@ def boot_probe(stage, control_mode=False):
                         if not selector.select(timeout=30):
                             raise RuntimeError("The boot configuration did not arrive.")
                     prefix = process.stdout.readline()
-                    if b"reserved=true nic=0 shares=0" not in prefix:
+                    if b"sparse=true nic=0 shares=0" not in prefix:
                         raise RuntimeError("The boot configuration is not isolated.")
                     info = (inputs / "run/disk.img").stat()
-                    if info.st_size != prepare.DISK_BYTES or info.st_blocks * 512 < prepare.DISK_BYTES:
-                        raise RuntimeError("The launched disk is not fully reserved.")
+                    if info.st_size != prepare.WORKER_DISK_BYTES or info.st_blocks * 512 >= info.st_size:
+                        raise RuntimeError("The launched disk does not have the expected sparse capacity.")
                 process.send_signal(interrupt)
             output, errors = process.communicate(timeout=seconds + 40)
         except BaseException:

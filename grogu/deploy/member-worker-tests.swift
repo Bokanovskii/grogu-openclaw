@@ -524,13 +524,19 @@ do {
 
 var diskWarnings = GuestDiskWarnings()
 let mib = 1024 * 1024
-precondition(diskWarnings.sample(freeBytes: 1024 * mib).due.isEmpty)
-precondition(diskWarnings.sample(freeBytes: 768 * mib).due == [.warning])
-precondition(diskWarnings.sample(freeBytes: 768 * mib - 1).due == [.critical])
-precondition(!diskWarnings.sample(freeBytes: 900 * mib).recovered)
-precondition(diskWarnings.sample(freeBytes: 700 * mib).due.isEmpty)
-precondition(diskWarnings.sample(freeBytes: 1024 * mib).recovered)
-precondition(diskWarnings.sample(freeBytes: 700 * mib).due == [.warning, .critical])
+precondition(diskWarnings.sample(freeBytes: 768 * mib).due == nil)
+precondition(diskWarnings.pressure == nil)
+precondition(diskWarnings.sample(freeBytes: 768 * mib).due == .warning)
+precondition(diskWarnings.sample(freeBytes: 1500 * mib, spaceBlocked: true).due == nil)
+precondition(diskWarnings.pressure == .critical)
+let recoveryStart = DispatchTime.now()
+precondition(!diskWarnings.sample(freeBytes: 1280 * mib, now: recoveryStart).recovered)
+precondition(!diskWarnings.sample(freeBytes: 1100 * mib, now: recoveryStart + .seconds(599)).recovered)
+let recoveryRestart = recoveryStart + .seconds(600)
+precondition(!diskWarnings.sample(freeBytes: 1280 * mib, now: recoveryRestart).recovered)
+precondition(!diskWarnings.sample(freeBytes: 1280 * mib, now: recoveryRestart + .seconds(599)).recovered)
+precondition(diskWarnings.sample(freeBytes: 1280 * mib, now: recoveryRestart + .seconds(600)).recovered)
+precondition(diskWarnings.sample(freeBytes: 1500 * mib, spaceBlocked: true).due == .critical)
 precondition(GuestDiskWarnings.Pressure(freeBytes: 1024 * mib) == .normal)
 precondition(GuestDiskWarnings.Pressure(freeBytes: 768 * mib) == .warning)
 precondition(GuestDiskWarnings.Pressure(freeBytes: 768 * mib - 1) == .critical)
@@ -562,6 +568,40 @@ do {
 }
 
 let stage = URL(fileURLWithPath: CommandLine.arguments[1])
+
+if CommandLine.arguments.last == "disk-growth" {
+  let gib: Int64 = 1024 * 1024 * 1024
+  try admitDiskReservation(size: diskBytes, available: 45 * gib)
+  try admitDiskReservation(size: legacyDiskBytes, available: gib)
+  expectRefusal { try admitDiskReservation(size: diskBytes, available: gib - 1) }
+  expectRefusal { try admitDiskReservation(size: diskBytes - 1, available: 100 * gib) }
+  let url = stage.appendingPathComponent(UUID().uuidString)
+  let fd = open(url.path, O_RDWR | O_CREAT | O_EXCL, 0o600)
+  precondition(fd >= 0)
+  try {
+    defer { close(fd); unlink(url.path) }
+    precondition(flock(fd, LOCK_EX | LOCK_NB) == 0)
+    precondition(ftruncate(fd, legacyDiskBytes) == 0)
+    var before = stat()
+    precondition(fstat(fd, &before) == 0)
+    var sentinel: UInt8 = 0x5a
+    let offset = legacyDiskBytes - 1
+    precondition(pwrite(fd, &sentinel, 1, offset) == 1)
+    for _ in 0..<2 {
+      try prepareDiskForBoot(fd)
+      var after = stat()
+      precondition(fstat(fd, &after) == 0)
+      precondition(after.st_ino == before.st_ino && after.st_size == diskBytes)
+      precondition(after.st_blocks * 512 < diskBytes)
+      sentinel = 0
+      precondition(pread(fd, &sentinel, 1, offset) == 1 && sentinel == 0x5a)
+    }
+    precondition(ftruncate(fd, legacyDiskBytes - 1) == 0)
+    expectRefusal { try prepareDiskForBoot(fd) }
+  }()
+  print("The locked legacy disk grew in place and retained its last byte.")
+  exit(0)
+}
 let console = Pipe()
 if CommandLine.arguments.last == "release-stop" {
   let configuration = try makeConfiguration(
@@ -2383,13 +2423,7 @@ for offset in [80_000_000, -80_000_000] {
     _ = try readyExchange.validate(json(bootReadyReply), sent: laterSent, received: laterReceived)
   }
 }
-let gib: Int64 = 1024 * 1024 * 1024
-try admitDiskReservation(size: diskBytes, allocated: diskBytes, available: gib)
-try admitDiskReservation(size: diskBytes, allocated: 2 * gib, available: 7 * gib)
-expectRefusal { try admitDiskReservation(size: diskBytes, allocated: 2 * gib, available: 7 * gib - 1) }
-expectRefusal { try admitDiskReservation(size: diskBytes - 1, allocated: diskBytes, available: 100 * gib) }
-expectRefusal { try admitDiskReservation(size: diskBytes, allocated: diskBytes, available: gib - 1) }
-print("Bounded guest clock drift and host-backed disk reservation proofs passed.")
+print("Bounded guest clock drift proofs passed.")
 
 final class TerminalStopProbe: VMOwner {
   var settled = false

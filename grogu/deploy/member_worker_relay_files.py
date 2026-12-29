@@ -29,10 +29,11 @@ class NativeJournalTransfer:
 
     names = frozenset(("events.jsonl", "workspace.yaml"))
 
-    def __init__(self, root, journal, limit=SCRATCH_BYTES):
+    def __init__(self, root, journal, limit=SCRATCH_BYTES, *, on_disk_exhausted=None):
         self.root = root
         self.limit = limit
         self.storage_full = False
+        self.on_disk_exhausted = on_disk_exhausted
         self.lease_id = handle(journal["leaseId"])
         state = root / "session-state"
         for path in (root, state):
@@ -128,9 +129,14 @@ class NativeJournalTransfer:
 
     def _raise_storage_error(self, error):
         if error.errno in (errno.ENOSPC, errno.EDQUOT):
-            self.storage_full = True
+            self.report_disk_exhaustion()
             raise Refused("storage-full") from error
         raise error
+
+    def report_disk_exhaustion(self):
+        self.storage_full = True
+        if self.on_disk_exhausted is not None:
+            self.on_disk_exhausted()
 
     def _seal(self):
         sealed = {}

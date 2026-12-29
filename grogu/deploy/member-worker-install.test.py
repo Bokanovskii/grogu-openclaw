@@ -338,6 +338,15 @@ class WorkerCustodyTest(unittest.TestCase):
                     worker.recover_disk(f"{original.st_dev}:{original.st_ino + 1}", pins)
                 self.assertFalse(quarantine.exists())
                 self.assertFalse(inhibited)
+                with patch.object(worker, "available_disk_bytes",
+                                  return_value=worker.DISK_FREE_FLOOR + len(pristine)):
+                    with self.assertRaisesRegex(worker.Refused, "Not enough free host space"):
+                        worker.recover_disk(f"{original.st_dev}:{original.st_ino}", pins)
+                self.assertFalse((base / worker.RECOVERY_ROOT).exists())
+                self.assertFalse(quarantine.exists())
+                self.assertFalse(start.exists())
+                self.assertFalse(inhibited)
+                self.assertEqual(disk.stat().st_ino, original.st_ino)
             if prior == "unsettled":
                 with self.assertRaisesRegex(worker.Refused, "Unexpected file custody"):
                     worker.recover_disk(f"{original.st_dev}:{original.st_ino}", pins)
@@ -914,7 +923,7 @@ class WorkerCustodyTest(unittest.TestCase):
             ])
             lifecycle.assert_not_called()
         self.assertEqual((self.path / worker.COLD_PAIR).read_text(),
-                         f"{boot.decode()} {volume} {previous.st_ino} {host} {archive} {pin}\n")
+                         f"{boot.decode()} {volume} {previous.st_ino} {previous.st_size} {host} {archive} {pin}\n")
 
         def verify_exact_disk(fd):
             self.assertEqual(os.fstat(fd).st_ino, previous.st_ino)
@@ -1016,6 +1025,16 @@ class WorkerCustodyTest(unittest.TestCase):
             with old.open("rb") as admitted:
                 self.assertEqual(worker.disk_xattr(admitted.fileno(), worker.OWNER_XATTR), owner.encode())
             check.side_effect = verify
+            with patch.object(worker, "available_disk_bytes", return_value=len(root) - 1):
+                with self.assertRaisesRegex(worker.Refused, "Not enough free host space"):
+                    with worker.cold_release_disk(base_fd, pins, boot, identity, None, recover=True):
+                        self.fail("A short host volume allowed a cold replacement.")
+            self.assertFalse((base / worker.DISK_QUARANTINE).exists())
+            self.assertEqual((base / worker.COLD_PAIR).read_bytes(), checkpoint)
+            with old.open("rb") as admitted:
+                self.assertEqual(worker.disk_xattr(admitted.fileno(), worker.OWNER_XATTR), owner.encode())
+            self.assertEqual(events, [identity[1]])
+            events.clear()
             with worker.cold_release_disk(base_fd, pins, boot, identity, None, recover=True):
                 retained = base / worker.DISK_QUARANTINE / "disk.img"
                 self.assertEqual(retained.stat().st_ino, identity[1])
@@ -1259,21 +1278,23 @@ class WorkerCustodyTest(unittest.TestCase):
             worker.open_file(self.fd, "kernel", os.getuid(), 0o600)
 
     @unittest.skipUnless(sys.platform == "darwin", "Native APFS reservation contract")
-    def test_native_reservation_is_complete_and_does_not_recreate_a_disk(self):
+    def test_sparse_disk_retains_the_root_and_refuses_recreation(self):
         content = b"synthetic ext4 input"
         self.file("root.img", content)
         state = self.path / "state"
         state.mkdir(mode=0o700)
         fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
         self.addCleanup(os.close, fd)
-        # Exercise the real native allocator with a small synthetic disk, not 8 GiB.
-        with patch.object(worker, "DISK_BYTES", 1024 * 1024):
+        # Exercise the real sparse file allocation with a small synthetic disk.
+        size = 16 * 1024 * 1024
+        with patch.object(worker, "DISK_BYTES", size):
             pin = hashlib.sha256(content).hexdigest()
             worker.reserve_disk(fd, self.fd, pin)
             disk = state / "disk.img"
-            self.assertEqual(disk.stat().st_size, 1024 * 1024)
-            self.assertGreaterEqual(disk.stat().st_blocks * 512, 1024 * 1024)
-            self.assertEqual(disk.read_bytes()[:21], b"synthetic ext4 input\0")
+            self.assertEqual(disk.stat().st_size, size)
+            self.assertLess(disk.stat().st_blocks * 512, size)
+            with disk.open("rb") as stream:
+                self.assertEqual(stream.read(21), b"synthetic ext4 input\0")
             with self.assertRaises(FileExistsError):
                 worker.reserve_disk(fd, self.fd, pin)
             disk.chmod(0o600)
@@ -1284,19 +1305,19 @@ class WorkerCustodyTest(unittest.TestCase):
             def volume(available):
                 return os.statvfs_result((4096, 4096, 0, 0, available // 4096, 0, 0, 0, 0, 255))
 
-            # A discarded (partially allocated) disk stays admitted only with backing host space.
-            sparse = SimpleNamespace(st_size=1024 * 1024, st_blocks=0)
+            # The operating floor does not depend on holes in the disk.
+            sparse = SimpleNamespace(st_size=size, st_blocks=0)
             with patch.object(worker, "inspect", return_value=sparse), \
                         patch.object(worker.os, "fstatvfs",
-                                 return_value=volume(1024**3 + 1024 * 1024)):
+                                 return_value=volume(1024**3)):
                 worker.verify_disk(handle)
             with patch.object(worker, "inspect", return_value=sparse), \
                     patch.object(worker.os, "fstatvfs",
-                                 return_value=volume(1024**3 + 1024 * 1024 - 4096)):
-                with self.assertRaisesRegex(worker.Refused, "lost its fixed"):
+                                 return_value=volume(1024**3 - 4096)):
+                with self.assertRaisesRegex(worker.Refused, "lacks host space"):
                     worker.verify_disk(handle)
             os.truncate(disk, 128)
-            with self.assertRaisesRegex(worker.Refused, "lost its fixed"):
+            with self.assertRaisesRegex(worker.Refused, "unexpected size"):
                 worker.verify_disk(handle)
 
     def test_disk_reservation_refuses_one_byte_below_required_host_space(self):
@@ -1304,7 +1325,7 @@ class WorkerCustodyTest(unittest.TestCase):
         self.file("root.img", content)
         pin = hashlib.sha256(content).hexdigest()
         disk_bytes = 1024**2
-        volume = SimpleNamespace(f_bavail=1024**3 + disk_bytes - 1, f_frsize=1)
+        volume = SimpleNamespace(f_bavail=1024**3 + len(content) - 1, f_frsize=1)
         with patch.object(worker.os, "fstatvfs", return_value=volume), \
                 patch.object(worker, "DISK_BYTES", disk_bytes):
             with self.assertRaisesRegex(worker.Refused, "Not enough free host space"):
@@ -1327,7 +1348,7 @@ class WorkerCustodyTest(unittest.TestCase):
 
                     def volume(handle):
                         if handle == fd:
-                            return SimpleNamespace(f_bavail=1024**3 + disk_bytes + surplus, f_frsize=1)
+                            return SimpleNamespace(f_bavail=1024**3 + len(content) + surplus, f_frsize=1)
                         return fstatvfs(handle)
 
                     with patch.object(worker.os, "fstatvfs", side_effect=volume):

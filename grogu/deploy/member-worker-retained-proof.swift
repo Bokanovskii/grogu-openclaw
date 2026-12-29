@@ -74,24 +74,26 @@ enum RetainedWorkerProof {
       for directory in [stage, run] { try inspectPrivate(directory, directory: true) }
       let image = run.appendingPathComponent("disk.img")
       if phase == "old" {
-        try reserveDisk(rootImage: media.appendingPathComponent("root.img"), at: image)
+        try reserveDisk(rootImage: media.appendingPathComponent("root.img"), at: image,
+          capacity: legacyDiskBytes)
       }
       try inspectPrivate(image, directory: false)
       let disk = open(image.path, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
       try require(disk >= 0 && flock(disk, LOCK_EX | LOCK_NB) == 0,
         "The diagnostic does not own its retained disk.")
       var info = stat()
-      var volume = statfs()
-      try require(fstat(disk, &info) == 0 && fstatfs(disk, &volume) == 0,
-        "Cannot inspect the diagnostic disk.")
+      try require(fstat(disk, &info) == 0, "Cannot inspect the diagnostic disk.")
       if pinnedDisk {
         try require(dev_t(args[6]) == info.st_dev && ino_t(args[7]) == info.st_ino
           && off_t(args[8]) == info.st_size && info.st_uid == getuid()
           && info.st_mode & 0o177777 == 0o100600 && info.st_nlink == 1,
           "The locked proof disk does not match its reviewed identity.")
       }
-      try admitDiskReservation(size: Int64(info.st_size), allocated: Int64(info.st_blocks) * 512,
-        available: Int64(volume.f_bavail) * Int64(volume.f_bsize))
+      if phase == "next" && !pinnedDisk {
+        try prepareDiskForBoot(disk)
+      } else {
+        try admitDiskReservation(size: info.st_size, available: hostDiskAvailableBytes(disk))
+      }
       try require(fcntl(listener, F_SETFL, O_NONBLOCK) == 0, "The diagnostic listener is invalid.")
       let console = Pipe()
       let nativeNetwork = phase == "next"

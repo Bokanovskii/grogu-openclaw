@@ -493,6 +493,10 @@ def validate_boot_request(value):
         if "memoryBudgetBytes" in value:
             integer(value["memoryBudgetBytes"], 1, 2**53 - 1)
             fields = fields | {"memoryBudgetBytes"}
+    if op == "ready" and value.get("control") is False and "hostDiskLow" in value:
+        if type(value["hostDiskLow"]) is not bool:
+            raise Refused("invalid-fields")
+        fields = fields | {"hostDiskLow"}
     if set(value) != fields:
         raise Refused("invalid_fields")
     if value["version"] != BOOT_VERSION:
@@ -513,6 +517,8 @@ BOOT_FAILURE_REASONS = {"refused", "no-space"}
 
 def validate_boot_response(request, value):
     fields = BOOT_RESPONSE_FIELDS[request["op"]]
+    if request["op"] == "hello" and isinstance(value, dict) and value.get("hostDiskPressure") is True:
+        fields = fields | {"hostDiskPressure"}
     if request.get("idleOnly") is True and isinstance(value, dict) and value.get("deferred") is True:
         fields = {"deferred"}
     if (request["op"] == "ready" and not request["control"]
@@ -529,12 +535,18 @@ def validate_boot_response(request, value):
     if (request["op"] == "ready" and not request["control"]
             and isinstance(value, dict) and "maintenance" in value):
         maintenance = value["maintenance"]
+        disk_fields = {"sequence", "result", "freeBytes"}
+        pressure_fields = {"reclaimableWarmBytes", "spaceBlocked"}
         if (value.get("ready") is not True or not isinstance(maintenance, dict)
-                or set(maintenance) != {"sequence", "result", "freeBytes"}
+                or set(maintenance) not in (disk_fields, disk_fields | pressure_fields)
                 or maintenance["result"] not in ("pending", "ok", "busy", "failed")):
             raise Refused("invalid_fields")
         integer(maintenance["sequence"], 0, 9223372036854775807)
-        integer(maintenance["freeBytes"], 0, 9223372036854775807)
+        free = integer(maintenance["freeBytes"], 0, 9223372036854775807)
+        if "reclaimableWarmBytes" in maintenance:
+            integer(maintenance["reclaimableWarmBytes"], 0, 9223372036854775807 - free)
+            if type(maintenance["spaceBlocked"]) is not bool:
+                raise Refused("invalid_fields")
         if (maintenance["sequence"] == 0) != (maintenance["result"] == "pending"):
             raise Refused("invalid_fields")
         fields = fields | {"maintenance"}

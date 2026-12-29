@@ -57,7 +57,8 @@ DATA_VOLUME = Path("/System/Volumes/Data")
 SPOTLIGHT_INDEX = DATA_VOLUME / ".Spotlight-V100"
 LIVE_MEDIA = ("ai.grogu.member-worker", "ai.grogu.member-worker-payload")
 WORKER_QUARANTINE = re.compile(r"\.quarantined-disk(?:-[0-9]{8}(?:T[0-9]{6}Z-[1-9][0-9]*)?)?")
-WORKER_DISK_BYTES = 8 * GIB
+LEGACY_WORKER_DISK_BYTES = 8 * GIB
+WORKER_DISK_BYTES = 64 * GIB
 WORKER_QUARANTINE_GRACE_NS = 7 * 24 * 3600 * 10**9
 WORKER_DISK_RETIRING = ".grogu-worker-disk-retiring-"
 WORKER_ATTR_PREFIX = "com.grogu.member-worker."
@@ -637,7 +638,8 @@ def retire_quarantined_disks(apply, retiring, record):
                 info = os.fstat(stream.fileno())
                 fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 if (set(os.listdir(path)) != {"disk.img"} or info.st_dev != live.st_dev
-                        or info.st_ino == live.st_ino or info.st_size != WORKER_DISK_BYTES
+                        or info.st_ino == live.st_ino
+                        or info.st_size not in (LEGACY_WORKER_DISK_BYTES, WORKER_DISK_BYTES)
                         or ("T" in path.name and path.name.rsplit("-", 1)[-1] != str(info.st_ino))):
                     raise ValueError("quarantine is not a settled replacement disk")
                 # The installer changes the image owner and mode when quarantine settles.
@@ -673,14 +675,25 @@ def paired_disk_witness(disk):
     return f"{disk.st_ino} {disk.st_size}\n".encode("ascii")
 
 
+def normalized_paired_disk(witness, live_disk):
+    # Growth changes length on the same inode, not the disk's custody.
+    if (live_disk.st_size == WORKER_DISK_BYTES
+            and witness == f"{live_disk.st_ino} {LEGACY_WORKER_DISK_BYTES}\n".encode("ascii")):
+        return paired_disk_witness(live_disk)
+    return witness
+
+
 def read_paired_disk_witness(path, live_disk):
     with paired_file(path) as stream:
         witness = stream.read(65)
     if re.fullmatch(PAIRED_DISK.encode("ascii") + b"\n", witness):
-        return witness
+        return normalized_paired_disk(witness, live_disk)
     # A previous release wrapper wrote a diagnostic stat line as the witness.
-    if witness == f"{live_disk.st_dev}:{live_disk.st_ino}:{live_disk.st_size}\n".encode("ascii"):
-        return paired_disk_witness(live_disk)
+    prefix = f"{live_disk.st_dev}:{live_disk.st_ino}:".encode("ascii")
+    if witness.startswith(prefix) and witness[len(prefix):] in (
+            f"{LEGACY_WORKER_DISK_BYTES}\n".encode("ascii"), f"{live_disk.st_size}\n".encode("ascii")):
+        return normalized_paired_disk(f"{live_disk.st_ino} ".encode("ascii") + witness[len(prefix):],
+                                      live_disk)
     raise ValueError("Invalid paired transaction disk witness.")
 
 
@@ -717,7 +730,7 @@ def settled_paired_transaction(path):
 def verify_historical_ingress(transaction, inputs, receipt, disk, live_disk, transactions, history):
     with paired_file(transaction / "worker-boot") as stream:
         previous_boot = stream.read(64).decode("ascii").rstrip("\n")
-    if (receipt["disk"].encode("ascii") + b"\n" != disk
+    if (normalized_paired_disk(receipt["disk"].encode("ascii") + b"\n", live_disk) != disk
             or not re.fullmatch(BOOT_ID, previous_boot) or previous_boot == receipt["boot"]):
         raise ValueError("Historical completion receipt does not match the disk and worker transition.")
     pins, promoted = paired_installer_pins(transaction, receipt["installer"])
@@ -744,7 +757,8 @@ def verify_historical_ingress(transaction, inputs, receipt, disk, live_disk, tra
     if names != expected:
         # Native staging retains the preceding cut's changed media plus the recovery root.
         predecessors = [prior for prior in history.values()
-                        if prior["boot"] == previous_boot and prior["disk"] == receipt["disk"]
+                        if prior["boot"] == previous_boot
+                        and normalized_paired_disk(prior["disk"].encode("ascii") + b"\n", live_disk) == disk
                         and prior["at"] < receipt["at"]]
         if len(predecessors) != 1:
             raise ValueError("Sparse historical ingress has no unique predecessor receipt.")
@@ -1714,11 +1728,11 @@ def worker_alerts(receipt):
                                "run", "worker-storage-sample"], timeout=20).strip()
     if sample == b"unavailable":
         return True
-    levels = {b"normal": [], b"warning": ["warning"], b"critical": ["warning", "critical"]}
+    levels = {b"normal": [], b"warning": ["warning"], b"critical": ["critical"]}
     if sample not in levels:
         raise ValueError("Invalid worker disk pressure sample.")
     sent = set(receipt.get("workerSent", [])) if sample != b"normal" else set()
-    return alert(receipt, sent, [level for level in levels[sample] if level not in sent], worker=True)
+    return alert(receipt, sent, [] if sent else levels[sample], worker=True)
 
 
 def alert(receipt, sent, due, *, worker=False):

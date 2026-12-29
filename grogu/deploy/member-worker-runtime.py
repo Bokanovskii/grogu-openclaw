@@ -64,8 +64,8 @@ def preflight(stage, native_sha):
     require(manifest.stat().st_size == 64
             and all(char in "0123456789abcdef" for char in manifest.read_text()),
             "Control manifest pin is invalid.")
-    require(os.statvfs(stage).f_bavail * os.statvfs(stage).f_frsize >= 8 * 1024**3 + media.LIMIT,
-            "Available capacity cannot hold the fixed disk and bounded runtime export.")
+    require(os.statvfs(stage).f_bavail * os.statvfs(stage).f_frsize >= 65 * 1024**3 + media.LIMIT,
+            "Available capacity cannot back the worker disk and bounded runtime export.")
 
 
 def guest_report(stage):

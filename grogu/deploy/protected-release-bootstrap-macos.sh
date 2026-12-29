@@ -222,21 +222,12 @@ case "$release_action" in
     fi
     prepared prepare frontend "$2" "$3"
     ;;
-  recover)
-    [ "$#" -eq 1 ] || exit 64
-    if "$HELPERS/$LABEL-control" status runtime >/dev/null 2>&1; then
-      "$HELPERS/$LABEL-control" stop runtime
-    fi
-    prepared recover
-    start_runtime
-    prepared ready
-    ;;
   resume)
     [ "$#" -eq 3 ] || exit 64
     runtime=0
     "$HELPERS/$LABEL-control" status runtime >/dev/null 2>&1 || runtime=$?
     case "$runtime" in
-      0) prepared resume-settle "$2" "$3" ;;
+      0) prepared resume-loaded "$2" "$3" ;;
       113)
         prepared resume-check "$2" "$3"
         /bin/launchctl enable "system/$LABEL.runtime"
@@ -251,7 +242,8 @@ case "$release_action" in
     ;;
   ready)
     [ "$#" -eq 1 ] || exit 64
-    for artifact in "$HOME/releases/candidate" "$HOME/releases/candidate.tar" "$HOME/releases/preflight-home"; do
+    for name in candidate candidate.tar preflight-home displaced forward-displaced failed-candidate.tar; do
+      artifact="$HOME/releases/$name"
       [ ! -e "$artifact" ] && [ ! -L "$artifact" ] || {
         echo "An unsettled candidate requires its deployment owner. Maintenance remains active." >&2
         exit 73
@@ -378,6 +370,7 @@ try:
                 "785fd783990dd0970d05383ea02cf027eaddb60b43fa12c5970b762381492be5",  # Pre-entry-pin publisher.
                 "e1c22e0b94f2c66091ab6c73527425f69126707e9669653381bfea348b56e58b",  # Pre-legacy1668-removal publisher.
                 "6ac743e6a89d7b521dcd7fa62e911d22d074163cbb86febc13efc161f7c7e426",  # Pre-host-only guest pin publisher.
+                "fff46079686f371a3f71896572aeaa92b66d2d909546ef561678d0d3fa369543",  # First host-only publisher.
             }
         ):
             raise ValueError("Installed entry helpers differ from reviewed predecessors.")
@@ -397,7 +390,8 @@ try:
         entry_definition, {**entry_definition, "ProcessType": "Background"}
     ):
         raise ValueError("Entry launch definition differs from the reviewed entry boundary.")
-    for name in ("candidate", "candidate.tar", "preflight-home"):
+    for name in ("candidate", "candidate.tar", "preflight-home", "displaced",
+                 "forward-displaced", "failed-candidate.tar"):
         file = home / "releases" / name
         if file.exists() or file.is_symlink():
             raise ValueError("A backend candidate requires its deployment owner before entry upgrade.")

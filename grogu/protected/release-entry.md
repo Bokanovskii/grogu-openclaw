@@ -202,17 +202,10 @@ These differ from the whole-file hashes passed to the native upgrader. Backend
 preparation rechecks the manifest pins under the deployment lock, before
 maintenance, so a separate entry change cannot slip in after preflight.
 
-The packer does not certify rollback compatibility. An archive can include
-`rollbackCompatibleWith` only when review proves compatibility with that exact
-predecessor. Record the paired-revision compatibility test and both full
-commits in the release PR. Matching schema numbers alone do not certify recovery.
-Stored-format changes require migration and recovery qualification for the exact
-paired revisions, with documented recovery limits. If recovery needs
-`rollback-prepare-v1`, qualify the installed entry and the
-[artifact restore](legacy-artifact-restore.md#restore-legacy-artifacts-before-a-rollback) before activation.
-Do not certify unproven compatibility, schema-version or update-admission changes,
-or code-only recovery that cannot read current data. Without certification, failed
-startup keeps maintenance active until the operator resolves compatibility.
+Releases recover forward. Stored-format changes require migration and recovery
+qualification for the exact paired revisions, with documented recovery limits.
+If the candidate cannot start, maintenance stays active until the exact release
+can resume or a reviewed successor can take its place.
 Never add private configuration, credentials, state, or member files to an archive.
 Do not copy the retired Gateway's state or configuration into the protected
 service. Supply credentials through the service's isolated secret source.
@@ -223,7 +216,7 @@ from the backend transport archive. The backend installer does not install or
 enable it.
 
 An approved, qualified deployment includes its tested data migrations and
-automatic rollback within the documented recovery limits. These tested steps do
+resuming the exact release within the documented recovery limits. These tested steps do
 not need separate approval. Ask the user only for sudo authentication or other
 steps that need credentials. Never collect credentials in chat or reuse cached
 administrator authentication. Required platform permissions and safety gates

@@ -261,10 +261,9 @@ Deleting a chat with keep-files moves input bytes to detached library files;
 delete-files removes them. Neither choice leaves inputs in the deleted chat's
 workspace. Do not retry a request against a deleted chat. There is no import
 or fallback to the old ciphertext attachment path.
-This is a forward-only storage cutover. Do not certify `rollbackCompatibleWith`
-for a predecessor that does not understand the plaintext attachment store and
-its retained artifact locations; the release guard then refuses the predecessor
-switch. The operator must settle old data separately before activation.
+This is a forward-only storage cutover. Do not run code that cannot read the
+plaintext attachment store and its retained artifact locations. Settle old
+data before activation.
 
 Historical widgets can carry `replaces`, the id of the newest earlier widget
 with the same title in that chat. A side chat's chain starts after the forked

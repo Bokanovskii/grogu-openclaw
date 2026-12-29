@@ -266,10 +266,8 @@ The diagnostic is only included for the owner's own chats in this reader. It
 does not appear in member-facing error messages. It follows the existing
 telemetry retention and is cleared when chat evidence is removed.
 
-Deploy the host parser before the worker that sends these diagnostics. Omit
-`rollbackCompatibleWith` when the predecessor cannot clear the diagnostic on
-deletion and expiry. Matching schema numbers do not make that predecessor safe
-to restore.
+Deploy the host parser before the worker that sends these diagnostics. Repair
+forward with a parser that can still clear the diagnostic on deletion and expiry.
 
 Use `--resolve REPORT_ID` to mark a report as reviewed. The same grant permits
 `PATCH /api/protected/v1/report-reader/reports/:id` with `{"status":"reviewed"}`

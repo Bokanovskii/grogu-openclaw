@@ -26,21 +26,13 @@ import {
   listProtectedArtifacts,
   listProtectedChatFileCandidates,
   pageProtectedArtifacts,
-  validFilename,
-  validGeneratedFilename,
   type Artifact,
 } from "./artifacts.js";
-import {
-  chatArtifactsDirectory,
-  chatGeneratedArtifactsDirectory,
-  chatWidgetsDirectory,
-  isChatAttachmentFilename,
-} from "./chat-files.js";
+import { chatWidgetsDirectory, isChatAttachmentFilename } from "./chat-files.js";
 import type { ProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { AlcoveFileError } from "./files/contract.js";
 import { retainedMemberAttachmentPath } from "./member-files.js";
-import { olderReleaseFileBytes } from "./rollback-preparation.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
 const chunkBytes = 1024 * 1024;
@@ -69,16 +61,6 @@ type ArtifactWriteReceipt = {
   settle(): void;
   rollback(): void;
 };
-/** Why a rollback restore leaves an item in the artifact registry, invisible to older releases. */
-export type LegacyRestoreRetainReason =
-  | "saved-by-new-release"
-  | "standalone"
-  | "linked-to-other-chats"
-  | "chat-missing"
-  | "no-legacy-name"
-  | "legacy-path-occupied"
-  | "larger-than-older-release-limit";
-
 export async function runProtectedArtifacts<Key extends keyof ProtectedArtifactWorkerOperations>(
   stateDir: string,
   type: Key,
@@ -339,17 +321,7 @@ export function createProtectedMemberArtifacts(options: {
     createHash("sha256")
       .update(await scope.files.read(location))
       .digest("hex");
-  // Marks bytes parked in a chat for an older release, with the hash reopen compares against.
-  async function parked(scope: Scope, pending: ProtectedArtifactPending, location: string) {
-    return {
-      ...pending,
-      restored: true as const,
-      ...(pending.next?.artifact.kind === "file"
-        ? { restoredSha256: await contentSha256(scope, location) }
-        : {}),
-    };
-  }
-  // Returns the forward journal for bytes that a rollback restore parked in their chat.
+  // Reopen journals parked in chat by an older release.
   async function reopen(scope: Scope, row: ProtectedArtifactRow) {
     const pending = row.pending!;
     const next = pending.next!;
@@ -686,262 +658,6 @@ export function createProtectedMemberArtifacts(options: {
       migratedProfiles.add(scope.profileId);
     }
   }
-  /** Where a release without the artifact registry reads this item, or why it has no such place. */
-  async function legacyLocation(
-    scope: Scope,
-    record: ProtectedArtifactRecord,
-    chats: ReadonlySet<string>,
-  ): Promise<{ location: string } | { reason: LegacyRestoreRetainReason }> {
-    const chatId = record.artifact.source?.chatId;
-    if (record.artifact.chatIds.length === 0) {
-      return { reason: "standalone" };
-    }
-    if (!chatId || record.artifact.chatIds.length !== 1 || record.artifact.chatIds[0] !== chatId) {
-      return { reason: "linked-to-other-chats" };
-    }
-    if (record.layout === "chunks") {
-      return { reason: "saved-by-new-release" };
-    }
-    if (!chats.has(chatId)) {
-      return { reason: "chat-missing" };
-    }
-    let location: string | undefined;
-    if (record.artifact.kind === "widget") {
-      location = `${chatWidgetsDirectory(chatId)}/${record.artifact.widgetId}`;
-    }
-    for (const alias of location ? [] : record.aliases) {
-      const generated = `generated~${chatId}~`;
-      const name = alias.slice((alias.startsWith(generated) ? generated : `${chatId}~`).length);
-      if (alias.startsWith(generated) && validGeneratedFilename(name)) {
-        location = `${chatGeneratedArtifactsDirectory(chatId)}/${name}`;
-      } else if (alias.startsWith(`${chatId}~`) && validFilename(name)) {
-        location = `${chatArtifactsDirectory(chatId)}/${name}`;
-      }
-      if (location) {
-        break;
-      }
-    }
-    if (!location) {
-      return { reason: "no-legacy-name" };
-    }
-    return (await lookup(scope, location)) ? { reason: "legacy-path-occupied" } : { location };
-  }
-  const tooLargeForOlderRelease = async (scope: Scope, location: string) => {
-    const info = await lookup(scope, location);
-    return info?.isFile === true && info.size > olderReleaseFileBytes;
-  };
-  /**
-   * Rewrite one saved file as 1 MiB chunks under the same identity and version. The journal
-   * mirrors replace(): a crash before the second commit removes the chunks and keeps the old file.
-   */
-  async function convertToChunks(
-    scope: Scope,
-    row: ProtectedArtifactRow,
-    record: ProtectedArtifactRecord,
-  ) {
-    const bytes = await scope.files.read(record.location);
-    if (record.artifact.kind !== "file" || bytes.length !== record.artifact.size) {
-      throw new AlcoveFileError(
-        "artifact_content_inconsistent",
-        "Saved file size does not match its record.",
-      );
-    }
-    const next: ProtectedArtifactRecord = {
-      ...record,
-      location: generationLocation(record.artifact.id),
-      layout: "chunks",
-      payloadBytes: chunkedPayloadBytes(scope.files, bytes.length),
-    };
-    await scope.revalidate();
-    const journal = await commit(scope, row.id, row, record, {
-      kind: "replace",
-      next,
-      removeLocation: next.location,
-      stagingBytes: next.payloadBytes,
-    });
-    if (!journal) {
-      throw new AlcoveFileError(
-        "artifact_write_unconfirmed",
-        "File conversion journal was not saved.",
-      );
-    }
-    await writeChunks(scope, next.location, bytes);
-    await scope.revalidate();
-    const converted = await commit(scope, row.id, journal, next, {
-      kind: "cleanup",
-      removeLocation: record.location,
-      stagingBytes: record.payloadBytes,
-    });
-    if (!converted) {
-      throw new AlcoveFileError("artifact_write_unconfirmed", "Converted file was not committed.");
-    }
-    await resume(scope, converted);
-  }
-  /** Locations whose large files the restore converts or removes, for a pre-mutation plan. */
-  async function savedFileLocations(scope: Scope) {
-    const locations: string[] = [];
-    for (const row of await rows(scope)) {
-      const record = row.pending?.next ?? row.current;
-      if (record?.artifact.kind !== "file") {
-        continue;
-      }
-      locations.push(artifactDirectory(row.id));
-      if (row.pending?.kind === "move" && row.pending.removeLocation) {
-        locations.push(row.pending.removeLocation);
-      }
-    }
-    return locations;
-  }
-  /**
-   * Put migrated chat files and widgets back where an older release reads them. Each item keeps
-   * its row as a parked move journal, so the next migrate() reopens it under the same identity.
-   * Saved files above the older release's limit stay in the registry as chunks it never reads.
-   */
-  async function restoreLegacyLayout(scope: Scope, dryRun: boolean) {
-    const receipt = {
-      restoredFiles: 0,
-      restoredWidgets: 0,
-      alreadyRestored: 0,
-      settledJournals: 0,
-      convertedFiles: 0,
-      retained: {} as Partial<Record<LegacyRestoreRetainReason, number>>,
-      migrationMarkerCleared: false,
-    };
-    const retain = (reason: LegacyRestoreRetainReason) => {
-      receipt.retained[reason] = (receipt.retained[reason] ?? 0) + 1;
-    };
-    const converted = () => {
-      receipt.convertedFiles++;
-      retain("larger-than-older-release-limit");
-    };
-    const restored = (record: ProtectedArtifactRecord) => {
-      if (record.artifact.kind === "widget") {
-        receipt.restoredWidgets++;
-      } else {
-        receipt.restoredFiles++;
-      }
-    };
-    const removeEmpty = async (location: string) => {
-      await scope.revalidate();
-      try {
-        await scope.files.removeEmptyDirectory(location);
-      } catch (error) {
-        if (!(error instanceof FsSafeError && error.code === "not-found")) {
-          throw error;
-        }
-      }
-    };
-    if (!dryRun) {
-      // The next release rescans chats so files the older release saved become artifacts too.
-      await scope.revalidate();
-      await runProtectedArtifacts(
-        options.stateDir,
-        "protectedArtifacts.migration",
-        { profileId: scope.profileId, action: "reset" },
-        scope.assertCurrent,
-      );
-      migratedProfiles.delete(scope.profileId);
-      receipt.migrationMarkerCleared = true;
-    }
-    const chats = new Set(
-      (
-        await options.chats.list({ profileId: scope.profileId, assertCurrent: scope.assertCurrent })
-      ).map((chat) => chat.id),
-    );
-    for (const listed of await rows(scope)) {
-      let row: ProtectedArtifactRow | null = listed;
-      const pending = listed.pending;
-      const source =
-        pending?.kind === "move" && pending.next?.artifact.kind === "file"
-          ? pending.removeLocation
-          : undefined;
-      // Files above the older limit never go back to a chat. They settle forward and become chunks.
-      const oversizedSource =
-        source !== undefined && (await tooLargeForOlderRelease(scope, source));
-      if (pending?.restored && !oversizedSource) {
-        receipt.alreadyRestored++;
-        if (!dryRun) {
-          await removeEmpty(artifactDirectory(listed.id));
-        }
-        continue;
-      }
-      if (
-        !oversizedSource &&
-        pending?.kind === "move" &&
-        pending.next &&
-        pending.removeLocation &&
-        (await lookup(scope, pending.removeLocation)) &&
-        !(await lookup(scope, pending.next.location))
-      ) {
-        // An unfinished forward move never left the chat.
-        restored(pending.next);
-        if (!dryRun) {
-          const journal = await parked(scope, pending, pending.removeLocation);
-          await scope.revalidate();
-          await commit(scope, listed.id, listed, null, journal);
-        }
-        continue;
-      }
-      if (pending) {
-        receipt.settledJournals++;
-        if (dryRun) {
-          const file = pending.kind === "move" ? pending.next : listed.current;
-          if (
-            file?.artifact.kind === "file" &&
-            file.layout === "legacy" &&
-            (oversizedSource || (await tooLargeForOlderRelease(scope, file.location)))
-          ) {
-            converted();
-          }
-          continue;
-        }
-        row = pending.restored ? await reopen(scope, listed) : listed;
-        row = row?.pending ? await resume(scope, row) : row;
-      }
-      const record = row?.current;
-      if (!row || !record) {
-        continue;
-      }
-      if (
-        record.artifact.kind === "file" &&
-        record.layout === "legacy" &&
-        (await tooLargeForOlderRelease(scope, record.location))
-      ) {
-        converted();
-        if (!dryRun) {
-          await convertToChunks(scope, row, record);
-        }
-        continue;
-      }
-      const destination = await legacyLocation(scope, record, chats);
-      if ("reason" in destination) {
-        retain(destination.reason);
-        continue;
-      }
-      restored(record);
-      if (dryRun) {
-        continue;
-      }
-      // Journal first: a crash at any step below resumes forward or reruns this restore.
-      const back = { kind: "move" as const, next: record, removeLocation: destination.location };
-      await scope.revalidate();
-      const journal = await commit(scope, row.id, row, null, back);
-      if (!journal) {
-        throw new AlcoveFileError(
-          "artifact_restore_unconfirmed",
-          "Artifact restore journal was not saved.",
-        );
-      }
-      await scope.revalidate();
-      await scope.files.mkdir(destination.location.slice(0, destination.location.lastIndexOf("/")));
-      await scope.files.move(record.location, destination.location);
-      const restoredJournal = await parked(scope, back, destination.location);
-      await scope.revalidate();
-      await commit(scope, row.id, journal, null, restoredJournal);
-      await removeEmpty(artifactDirectory(row.id));
-    }
-    return receipt;
-  }
   function legacyAlias(record: ProtectedArtifactRecord, chatId: string) {
     return record.artifact.kind === "widget"
       ? `${chatId}~${record.artifact.widgetId}`
@@ -1268,9 +984,6 @@ export function createProtectedMemberArtifacts(options: {
     },
     recover: (scope: Scope) => exclusive(scope, () => recover(scope)),
     migrate: (scope: Scope) => exclusive(scope, () => migrate(scope)),
-    restoreLegacyLayout: (scope: Scope, dryRun: boolean) =>
-      exclusive(scope, () => restoreLegacyLayout(scope, dryRun)),
-    savedFileLocations: (scope: Scope) => exclusive(scope, () => savedFileLocations(scope)),
     importWidget: (scope: Scope, chatId: string, widgetId: string) =>
       exclusive(scope, () => migrate(scope, chatId, widgetId)),
     removeMember: (scope: Scope) =>

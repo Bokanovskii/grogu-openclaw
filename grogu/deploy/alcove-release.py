@@ -277,7 +277,8 @@ def settled_commit():
         return None
     paths = [
         *(SERVICE / "releases" / name
-          for name in ("generation.json", "candidate", "candidate.tar", "preflight-home")),
+          for name in ("generation.json", "candidate", "candidate.tar", "preflight-home",
+                       "displaced", "forward-displaced", "failed-candidate.tar")),
         *(WORKER / name
           for name in (".paired-host", ".cold-paired-host", ".payload-media-next", ".guest-media-start")),
     ]

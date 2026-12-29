@@ -2070,7 +2070,18 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *,
                                 retain[0] = False
                             raise
                     if not runtime_loaded and (needs_check or generation is not None):
-                        protected_release_phase("resume-check", *pair)
+                        try:
+                            protected_release_phase("resume-check", *pair)
+                        except subprocess.CalledProcessError as error:
+                            current = paired_host_record(service + "/grogu-release.json")
+                            if (error.returncode == 1 and current is not None
+                                    and current["sourceCommit"] == host
+                                    and service_disabled(PROTECTED_RUNTIME)
+                                    and not protected_runtime_loaded()
+                                    and protected_entry_in_maintenance()):
+                                # Forward recovery needs to take custody of this stopped release.
+                                retain[0] = False
+                            raise
                     resume_checked = True
                 elif runtime_loaded and entries.intersection({PAIRED_STAGE, MEDIA_START}):
                     require(protected_entry_in_maintenance(),
@@ -2119,7 +2130,17 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *,
                     if service_disabled(PROTECTED_RUNTIME):
                         set_service_disabled(PROTECTED_RUNTIME, False)
                     transition_protected_runtime("start")
-                protected_release_phase("resume-paired", *pair, timeout=1250)
+                try:
+                    protected_release_phase("resume-paired", *pair, timeout=1250)
+                except subprocess.CalledProcessError as error:
+                    if host_only and error.returncode == 1:
+                        retained = paired_host_record(releases + "/generation.json")
+                        if (retained is not None and retained.get("phase") == "checked"
+                                and retained.get("sourceCommit") == host
+                                and retained.get("transportSha256") == archive_sha
+                                and protected_entry_in_maintenance()):
+                            retain[0] = False
+                    raise
                 retain[0] = False
 
 

@@ -1408,7 +1408,8 @@ def cached_tools(home):
 def protected_release_pending():
     releases = PROTECTED / "releases"
     return any(os.path.lexists(releases / name)
-               for name in ("generation.json", "candidate", "candidate.tar", "preflight-home"))
+               for name in ("generation.json", "candidate", "candidate.tar", "preflight-home",
+                            "displaced", "forward-displaced", "failed-candidate.tar"))
 
 
 def protected_activation():

@@ -126,8 +126,8 @@ the modes and group of the real service home, `state/` and `state/member-files/`
 (the worker installer shares them). A candidate that refuses that layout fails
 here, before any service stops. A failed `release-check` prints one bounded,
 redacted `Release-check failure:` line with the reason.
-For a host-only release, preparation deletes the older `previous/` code after
-the candidate passes validation and while the installed runtime is still ready.
+On the first forward-only release, preparation removes the legacy previous tree
+after the candidate passes validation and while the installed runtime is ready.
 An unsettled release blocks this deletion. The current `service/` stays intact.
 The publisher then starts maintenance and the bounded user drain.
 After native stop, both installed and candidate code must pass `release-check`.
@@ -154,9 +154,10 @@ Run the backend preflight and synchronize the reviewed entry. Then use the
 Include only changed guest media and pin the full predecessor and candidate
 commits. If the release stops before it settles, resume the same packet.
 
-Only code moves between `service/` and `releases/previous/`.
-State, secrets, configuration, and the independent client tree never move.
-Retain one previous code release for recovery, not a copy of member data.
+During promotion, the publisher moves the predecessor from `service/` to
+`releases/displaced/`. After the candidate is ready, it removes the displaced
+code, transport archive, and release record. State, secrets, configuration, and
+the independent client tree never move.
 
 The publisher writes `protected.release-timing <phase> <start|end> <ns>` to
 standard error. The markers separate old-code deletion, promotion renames,
@@ -184,11 +185,9 @@ that interval. The installed and candidate checks took 4.6 s and 3.7 s.
 Promotion renames took less than 1 ms. The start helper took 3.7 s, and the
 new process reached the listener in 22.5 s. These timings are not additive.
 
-The publisher removes the older `previous/` tree before maintenance. It keeps
-the running `service/` intact as the next rollback target. The storage scan
-took 7.0 s after the listener opened. A Send waits for current usage and limits
-before it can write. Interrupted artifact recovery still finishes before the
-listener opens.
+The storage scan took 7.0 s after the listener opened. A Send waits for
+current usage and limits before it can write. Interrupted artifact recovery
+still finishes before the listener opens.
 
 The installed and candidate checks certify the same stopped state before
 promotion. Promotion waits for confirmed unload, so the two runtimes cannot
@@ -202,19 +201,10 @@ its own model runtime. Reusing an earlier member file check is unsafe because
 the active runtime can change those files before it stops. Neither change
 offers a safe four-second saving, so the measured 37.4 s interruption stands.
 
-Failed candidate startup triggers automatic recovery only when the exact
-predecessor certification and storage metadata agree. The previous code must
-also pass `release-check` against the current stopped state.
-Recovered runtime readiness clears maintenance, but the release command still
-fails and reports that the candidate did not deploy.
-Without certified compatibility, leave maintenance active and repair forward.
-After confirmed native stop, the promoted candidate stays installed and stopped.
-If native stop is unconfirmed, report runtime state as uncertain.
-An explicit recovery uses the same checks:
-
-```sh
-sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release recover
-```
+If the promoted candidate cannot start, keep maintenance active.
+Resume the exact release after a transient fault or
+[prepare a reviewed successor](release-recovery.md#resume-an-already-promoted-backend).
+Do not restart the displaced code or change member files to fit an older release.
 
 Failed preparation leaves the installed runtime running and removes only its
 own settled candidate files. Existing or interrupted custody requires inspection.

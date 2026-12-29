@@ -203,7 +203,7 @@ export function listProtectedArtifactProfiles(
 }
 export function protectedArtifactMigration(
   database: OpenClawStateDatabase,
-  input: { profileId: string; action: "read" | "complete" | "reset" },
+  input: { profileId: string; action: "read" | "complete" },
 ) {
   ensureMigration({ database, path: database.path });
   const read = (db: DatabaseSync) =>
@@ -219,22 +219,13 @@ export function protectedArtifactMigration(
   }
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
-      if (input.action === "reset") {
-        executeSqliteQuerySync(
-          db,
-          queries(db)
-            .deleteFrom("protected_artifact_migrations")
-            .where("profile_id", "=", input.profileId),
-        );
-      } else {
-        executeSqliteQuerySync(
-          db,
-          queries(db)
-            .insertInto("protected_artifact_migrations")
-            .values({ profile_id: input.profileId })
-            .onConflict((conflict) => conflict.doNothing()),
-        );
-      }
+      executeSqliteQuerySync(
+        db,
+        queries(db)
+          .insertInto("protected_artifact_migrations")
+          .values({ profile_id: input.profileId })
+          .onConflict((conflict) => conflict.doNothing()),
+      );
       return read(db);
     },
     { path: database.path },

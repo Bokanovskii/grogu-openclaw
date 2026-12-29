@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 from types import SimpleNamespace
 import plistlib
@@ -620,7 +621,7 @@ class WorkerCustodyTest(unittest.TestCase):
                 "host-rename", "host-promoted",
                 "activate-paired", "swap", "worker-receipt", "start-marker", "media-commit",
                 "resume-check", "enable", "worker-start", "runtime-enable", "runtime-start",
-                "entry-ready", "resume-paired")
+                "entry-ready", "resume-paired", "checked-never-ready")
         guest_steps = {"worker-shutdown-request", "worker-stop", "stage-record", "copy", "swap",
                        "worker-receipt", "start-marker", "media-commit", "enable", "worker-start"}
         for host_only in (False, True):
@@ -628,6 +629,8 @@ class WorkerCustodyTest(unittest.TestCase):
                 if host_only and interruption in guest_steps:
                     continue
                 for reboot in (False, True):
+                    if interruption == "checked-never-ready" and (not host_only or not reboot):
+                        continue
                     with self.subTest(interruption=interruption, reboot=reboot, host_only=host_only), \
                             tempfile.TemporaryDirectory(dir=self.path) as temporary:
                         self.exercise_paired_interruption(
@@ -637,6 +640,16 @@ class WorkerCustodyTest(unittest.TestCase):
     def test_host_only_activation_refusal_restores_the_installed_predecessor(self):
         self.exercise_paired_interruption(
             self.path, "activation-refused", subprocess.CalledProcessError, False, host_only=True)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Native release lock contract")
+    def test_host_only_resume_check_refusal_allows_forward_and_native_resume(self):
+        self.exercise_paired_interruption(
+            self.path, "check-refused", subprocess.CalledProcessError, False, host_only=True)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Native release lock contract")
+    def test_host_only_readiness_refusal_allows_forward_without_reboot(self):
+        self.exercise_paired_interruption(
+            self.path, "readiness-refused", subprocess.CalledProcessError, False, host_only=True)
 
     def exercise_paired_interruption(self, root, interruption, interrupted, reboot, *, host_only=False):
         hold, db, helpers, daemons, run = [root / name for name in
@@ -694,7 +707,7 @@ class WorkerCustodyTest(unittest.TestCase):
         manifest.write_text(json.dumps({"sourceCommit": predecessor}))
         generation = releases / "generation.json"
         temporary_generation = releases / f"generation.json.{uuid.uuid4()}"
-        old_service = releases / "previous"
+        old_service = releases / "displaced"
         state = {"runtime": True, "runtime_disabled": False, "worker": True,
                  "disabled": False, "maintenance": False, "disk_owned": True}
         prepared = promoted = settled = False
@@ -769,6 +782,8 @@ class WorkerCustodyTest(unittest.TestCase):
             elif phase == "resume-check":
                 self.assertTrue(promoted and not state["runtime"])
                 self.assertEqual(values, pair)
+                if interruption == "check-refused":
+                    raise subprocess.CalledProcessError(1, phase)
                 record = json.loads(generation.read_text())
                 record["phase"] = "checked"
                 generation.write_text(json.dumps(record))
@@ -780,6 +795,9 @@ class WorkerCustodyTest(unittest.TestCase):
             elif phase == "resume-paired":
                 self.assertTrue(promoted and state["runtime"] and state["worker"])
                 self.assertEqual(values, pair)
+                if interruption == "readiness-refused":
+                    raise subprocess.CalledProcessError(1, phase)
+                checkpoint("checked-never-ready")
                 state["maintenance"] = False
                 generation.unlink(missing_ok=True)
                 checkpoint("entry-ready")
@@ -898,9 +916,44 @@ class WorkerCustodyTest(unittest.TestCase):
                 self.assertFalse(generation.exists() or (hold / worker.PAIRED_PREPARATION).exists()
                                  or (run / worker.RELEASE_LOCK).exists())
                 return
-            with self.assertRaisesRegex(interrupted, interruption):
+            expected_failure = {"check-refused": "resume-check",
+                                "readiness-refused": "resume-paired"}.get(interruption, interruption)
+            with self.assertRaisesRegex(interrupted, expected_failure):
                 worker.paired_release(*args, host_only=host_only)
             lock = run / worker.RELEASE_LOCK
+            if interruption in ("check-refused", "readiness-refused", "checked-never-ready"):
+                record = json.loads(generation.read_text())
+                self.assertEqual(record["phase"], "prepared" if interruption == "check-refused" else "checked")
+                if reboot:
+                    self.assertTrue(lock.is_dir())
+                    (lock / worker.RELEASE_OWNER).unlink()
+                    lock.rmdir()
+                    state["runtime"] = not state["runtime_disabled"]
+                self.assertFalse(lock.exists())
+                if interruption != "check-refused":
+                    # Disable first so KeepAlive cannot load another runtime during promotion.
+                    state["runtime_disabled"] = True
+                    worker.transition_protected_runtime("stop")
+                self.assertTrue(state["maintenance"] and state["worker"])
+                self.assertFalse(state["runtime"] or lock.exists())
+                successor = ["c" * 40, "e" * 64]
+                # The prepared-release suite exercises the real forward promotion.
+                manifest.write_text(json.dumps({"sourceCommit": successor[0]}))
+                generation.write_text(json.dumps({
+                    "sourceCommit": successor[0], "transportSha256": successor[1],
+                    "predecessor": pair[0], "phase": "prepared",
+                }))
+                wrapper = runpy.run_path(str(SOURCE.with_name("protected-release.test.py")))
+                result, stderr, events, running = wrapper["PreparedReleaseCommandTest"]().run_release(
+                    "resume", arguments=successor, runtime_status=113, release_lock=lock,
+                    observe_lock=True)
+                self.assertEqual(result, 0, stderr)
+                self.assertEqual(events, ["control:status", "resume-check", "launchctl:enable",
+                                          "control:start", "resume"])
+                self.assertTrue(running and state["worker"])
+                self.assertFalse(lock.exists())
+                self.assertEqual(admitted()["pins"], previous)
+                return
             if interruption == "marker-write":
                 self.assertFalse((hold / worker.PAIRED_PREPARATION).exists())
             else:

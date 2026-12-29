@@ -35,6 +35,7 @@ def load(name):
 health = load("member-worker-health")
 prepare = load("member-worker-prepare")
 media = load("member-worker-media")
+service_media = load("compose-member-worker-service")
 resources = load("member_worker_resources")
 sys.modules["member_worker_resources"] = resources
 control = load("member-worker-guest")
@@ -925,17 +926,32 @@ class BootstrapTests(unittest.TestCase):
                         matching_service_engine_pin(), \
                         patch.object(media, "fetch_relay_sources", return_value=sources), \
                         patch.object(media.urllib.request, "urlopen") as network:
-                    with self.assertRaisesRegex(ValueError, "active predecessor control medium"):
+                    with self.assertRaisesRegex(ValueError, "exact live OCI image digest"):
                         media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64)
                     with self.assertRaisesRegex(ValueError, "remains disabled"):
                         media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64,
-                                      fresh_install=True)
+                                      live_image_digest="sha256:" + "b" * 64)
                 self.assertFalse(stage.exists())
                 network.assert_not_called()
                 with self.assertRaisesRegex(ValueError, "never a refreshed seed"):
                     media.refresh_seed(stage, "service")
 
-    def test_forward_composition_derives_image_from_the_pinned_control_not_ingress(self):
+    def test_production_composition_refuses_stale_relay_engine_before_outputs(self):
+        revision, pins = media.SERVICE_RELAY_SOURCE
+        old_closure = (revision, {**pins, "member_worker_relay_engine.py": "0" * 64})
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory).resolve() / "new-stage"
+            with patch.object(media.sys, "platform", "darwin"), \
+                    patch.object(media.os, "getuid", return_value=501), \
+                    patch.object(media, "SERVICE_RELAY_SOURCE", old_closure), \
+                    patch.object(media, "fetch_relay_sources") as fetch:
+                with self.assertRaisesRegex(ValueError, "guest and pinned relay engine"):
+                    media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64,
+                                  live_image_digest="sha256:" + "b" * 64)
+                fetch.assert_not_called()
+            self.assertFalse(stage.exists())
+
+    def test_service_preflight_passes_only_the_pinned_predecessor_digest(self):
         image = "sha256:" + "b" * 64
 
         def control(digest):
@@ -950,40 +966,43 @@ class BootstrapTests(unittest.TestCase):
             return output.getvalue()
 
         active = control(image)
-        installer = SimpleNamespace(
-            CONTRACT="member-worker-service-v1", LIMITS={"control.iso": len(active)},
-            production_pins=lambda: {"control.iso": hashlib.sha256(active).hexdigest()},
-        )
-        self.assertEqual(media.predecessor_image(io.BytesIO(active), installer), image)
-        with tempfile.TemporaryDirectory() as directory:
-            stage = Path(directory).resolve() / "new-stage"
-            with (patch.object(media.sys, "platform", "darwin"),
-                  patch.object(media.os, "getuid", return_value=501),
-                  patch.object(media, "fetch_relay_sources") as fetch,
-                  patch.object(prepare, "source_owner", return_value=installer),
-                  patch.object(media.importlib.util, "spec_from_file_location") as spec,
-                  patch.object(media.importlib.util, "module_from_spec", return_value=prepare)):
-                spec.return_value.loader.exec_module = lambda _module: None
-                with self.assertRaisesRegex(ValueError, "does not match the predecessor installer pin"):
-                    media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64,
-                                  predecessor_control=io.BytesIO(control("sha256:" + "c" * 64)))
-                fetch.assert_not_called()
-            self.assertFalse(stage.exists())
+        installer = {
+            "CONTRACT": "member-worker-service-v1",
+            "LIMITS": {"control.iso": len(active)},
+            "Refused": RuntimeError,
+            "production_pins": lambda: {"control.iso": hashlib.sha256(active).hexdigest()},
+        }
+        args = ["/synthetic/stage", "--inputs", "/synthetic/image.tar", "--inputs-sha256", "a" * 64,
+                "--predecessor-control-stdin", "--owner-copilot"]
+        with patch.object(service_media, "runpy") as loader:
+            loader.run_path.return_value = installer
+            with self.assertRaisesRegex(ValueError, "does not match the predecessor installer pin"):
+                service_media.main(args, io.BytesIO(control("sha256:" + "c" * 64)))
+            loader.run_path.assert_called_once_with(
+                str(Path(__file__).with_name("member-worker-install.py")))
+            composer = MagicMock()
+            loader.run_path.side_effect = [installer, {"prepare": composer}]
+            service_media.main(args, io.BytesIO(active))
+            composer.assert_called_once_with(
+                Path("/synthetic/stage"), "service", Path("/synthetic/image.tar"), "a" * 64,
+                image_digest=None, copilot_control_proof=False, owner_copilot=True,
+                live_image_digest=image,
+            )
 
-    def test_production_composition_refuses_stale_relay_engine_before_outputs(self):
-        revision, pins = media.SERVICE_RELAY_SOURCE
-        old_closure = (revision, {**pins, "member_worker_relay_engine.py": "0" * 64})
-        with tempfile.TemporaryDirectory() as directory:
-            stage = Path(directory).resolve() / "new-stage"
-            with patch.object(media.sys, "platform", "darwin"), \
-                    patch.object(media.os, "getuid", return_value=501), \
-                    patch.object(media, "SERVICE_RELAY_SOURCE", old_closure), \
-                    patch.object(media, "fetch_relay_sources") as fetch:
-                with self.assertRaisesRegex(ValueError, "guest and pinned relay engine"):
-                    media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64,
-                                  fresh_install=True)
-                fetch.assert_not_called()
-            self.assertFalse(stage.exists())
+    def test_service_preflight_uses_the_admitted_target_for_a_fresh_install(self):
+        image = "sha256:" + "b" * 64
+        args = ["/synthetic/stage", "--inputs", "/synthetic/image.tar", "--inputs-sha256", "a" * 64,
+                "--fresh-install", "--image-digest", image]
+        with patch.object(service_media, "runpy") as loader:
+            composer = MagicMock()
+            loader.run_path.return_value = {"prepare": composer}
+            service_media.main(args, None)
+            loader.run_path.assert_called_once_with(str(Path(__file__).with_name("member-worker-media.py")))
+            composer.assert_called_once_with(
+                Path("/synthetic/stage"), "service", Path("/synthetic/image.tar"), "a" * 64,
+                image_digest=image, copilot_control_proof=False, owner_copilot=False,
+                live_image_digest=image,
+            )
 
     def test_production_composition_admits_manifest_and_refuses_image_or_profile_override(self):
         sources = {name: "pass\n" for name in prepare.RELAY_FILES}
@@ -1040,12 +1059,12 @@ class BootstrapTests(unittest.TestCase):
                     if refusal is None:
                         with self.assertRaisesRegex(RuntimeError, "Native preparation boundary unavailable"):
                             media.prepare(stage, "service", inputs, media.digest(inputs),
-                                          fresh_install=True)
+                                          live_image_digest="sha256:" + "b" * 64)
                         native.assert_called_once_with(stage, production=True)
                     else:
                         with self.assertRaisesRegex(ValueError, refusal):
                             media.prepare(stage, "service", inputs, media.digest(inputs),
-                                          image_digest=image_digest, fresh_install=True)
+                                          image_digest=image_digest, live_image_digest="sha256:" + "b" * 64)
                         native.assert_not_called()
                     network.assert_not_called()
                     process.assert_not_called()
@@ -1078,10 +1097,10 @@ else:
                     patch.object(media, "fetch_relay_sources") as fetch:
                 with self.assertRaisesRegex(ValueError, "exact qualified OCI archive"):
                     media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64,
-                                  copilot_control_proof=True, fresh_install=True)
+                                  copilot_control_proof=True, live_image_digest="sha256:" + "b" * 64)
                 with self.assertRaisesRegex(ValueError, "exact qualified OCI archive"):
                     media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64,
-                                  owner_copilot=True, fresh_install=True)
+                                  owner_copilot=True, live_image_digest="sha256:" + "b" * 64)
                 with self.assertRaisesRegex(ValueError, "only for service media"):
                     media.prepare(stage, "relay-proof", Path("/synthetic/image.tar"), "c" * 64,
                                   owner_copilot=True)

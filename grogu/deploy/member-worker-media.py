@@ -12,7 +12,6 @@ import stat
 import subprocess
 import sys
 import tarfile
-import tempfile
 import time
 import urllib.request
 
@@ -180,42 +179,16 @@ def verify_owner_service_oci(archive, image_digest):
     guest.inspect_service_oci(archive, image_digest)
 
 
-def predecessor_image(source, installer):
-    pin = installer.production_pins()["control.iso"]
-    limit = installer.LIMITS["control.iso"]
-    size = 0
-    hasher = hashlib.sha256()
-    with tempfile.TemporaryFile() as sealed:
-        while chunk := source.read(1024 * 1024):
-            size += len(chunk)
-            if size > limit:
-                raise ValueError("The predecessor control medium exceeds the installer's limit.")
-            hasher.update(chunk)
-            sealed.write(chunk)
-        if hasher.hexdigest() != pin:
-            raise ValueError("The active control medium does not match the predecessor installer pin.")
-        sealed.seek(0)
-        manifest = json.loads(subprocess.check_output(
-            ["/usr/bin/tar", "-xOf", "-", "manifest.json"], stdin=sealed, timeout=30))
-    if (not isinstance(manifest, dict)
-            or manifest.get("kind") != installer.CONTRACT
-            or manifest.get("operation") != "service"
-            or not isinstance(image := manifest.get("imageDigest"), str)
-            or not re.fullmatch(r"sha256:[0-9a-f]{64}", image)):
-        raise ValueError("The pinned predecessor control medium has no service image digest.")
-    return image
-
-
 def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_digest=None,
             browser_proof_artifact=None, *, copilot_control_proof=False, owner_copilot=False,
-            predecessor_control=None, fresh_install=False):
+            live_image_digest=None):
     if sys.platform != "darwin" or os.getuid() == 0:
         raise ValueError("Use the native operator Mac without sudo.")
     if operation == "service":
-        if (predecessor_control is not None) == fresh_install:
-            raise ValueError("Service media requires either the active predecessor control medium or a fresh install.")
-    elif predecessor_control is not None or fresh_install:
-        raise ValueError("Only service media accepts predecessor or fresh-install inputs.")
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", live_image_digest or ""):
+            raise ValueError("Service media requires the exact live OCI image digest.")
+    elif live_image_digest is not None:
+        raise ValueError("Only service media accepts a live image digest.")
     if browser_proof_artifact is not None:
         if operation != "relay-proof":
             raise ValueError("The fixed browser artifact is only for operator relay-proof.")
@@ -260,9 +233,6 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
     spec = importlib.util.spec_from_file_location("prepare", Path(__file__).with_name("member-worker-prepare.py"))
     owner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(owner)
-    if predecessor_control is not None:
-        live_image_digest = predecessor_image(
-            predecessor_control, owner.source_owner("member-worker-install"))
     if owner_copilot:
         revision, pins = OWNER_SERVICE_RELAY_SOURCE
     elif production:
@@ -298,8 +268,6 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
         if pins["seccompSha256"] != PINS["seccomp.json"][1]:
             raise ValueError("Production composition differs from the admitted ordinary seccomp profile.")
         image_digest = admitted_digest
-        if fresh_install:
-            live_image_digest = image_digest
         private(inputs)
         if inputs.stat().st_size > media_limit or digest(inputs) != inputs_sha:
             raise ValueError("Production image differs from its bounded delivery hash.")
@@ -453,11 +421,8 @@ if __name__ == "__main__":
     parser.add_argument("--inputs-sha256")
     parser.add_argument("--recipe", type=Path)
     parser.add_argument("--image-digest")
-    predecessor = parser.add_mutually_exclusive_group()
-    predecessor.add_argument("--predecessor-control-stdin", action="store_true",
-                             help="Read the active control ISO and verify the predecessor installer pin.")
-    predecessor.add_argument("--fresh-install", action="store_true",
-                             help="Compose for a new worker with no installed predecessor.")
+    parser.add_argument("--live-image-digest",
+                        help="Exact installed OCI digest, or the target digest for a fresh install.")
     parser.add_argument("--browser-proof-artifact", type=Path,
                         help="Exact admitted per-job browser artifact; operator relay-proof only.")
     parser.add_argument("--copilot-control-proof", action="store_true",
@@ -469,8 +434,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         if (args.refresh_seed or args.export_plan) and (args.inputs or args.inputs_sha256 or args.recipe
-                                                      or args.image_digest or args.predecessor_control_stdin
-                                                      or args.fresh_install
+                                                      or args.image_digest or args.live_image_digest
                                                       or args.browser_proof_artifact
                                                       or args.copilot_control_proof or args.owner_copilot):
             raise ValueError("Seed refresh and plan export do not accept build inputs.")
@@ -484,7 +448,6 @@ if __name__ == "__main__":
             prepare(args.stage, args.operation, args.inputs, args.inputs_sha256, args.recipe,
                     args.image_digest, args.browser_proof_artifact,
                     copilot_control_proof=args.copilot_control_proof, owner_copilot=args.owner_copilot,
-                    predecessor_control=sys.stdin.buffer if args.predecessor_control_stdin else None,
-                    fresh_install=args.fresh_install)
+                    live_image_digest=args.live_image_digest)
     except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError) as error:
         sys.exit(f"Control media preparation failed: {error}")

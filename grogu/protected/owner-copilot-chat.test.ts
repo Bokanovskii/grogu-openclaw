@@ -103,6 +103,8 @@ describe("native worker failure receipts", () => {
     exercise(false, "worker-exit"));
   test("owner Health keeps the original disk error when workspace retirement also fails", () =>
     exercise(false, "send-and-retirement"));
+  test("native turns retry GitHub search before opening without it", () =>
+    exercise(false, undefined, false, false, true));
 });
 
 for (const [suite, name, warmOnly, workspaceFailureOnly, sharedOnly, telemetryOnly] of [
@@ -531,6 +533,7 @@ async function prepareNativeTurns(
   });
   const failedFallbackOpenPrompt = "Synthetic fallback session open failure.";
   let failFallbackOpen = false;
+  let failSearchStartup = false;
   let stallSearchStartup = false;
   let stalledSearchOpen: { workspaceId: string; sessionId: string; retired: boolean } | undefined;
   const emptySparkyPrompt = "Synthetic native empty Sparky question.";
@@ -1503,8 +1506,28 @@ async function prepareNativeTurns(
               }
               if (frame?.type === "open") {
                 assert.equal(frame.sessionId, job.journal.sessionId);
-                if (frame.githubSearchStartup === "bounded" && stallSearchStartup) {
-                  stallSearchStartup = false;
+                if (stalledSearchOpen && frame.githubSearchStartup) {
+                  assert.ok(stalledSearchOpen.retired, "Retire the failed worker before retry.");
+                  assert.notEqual(request.workspaceId, stalledSearchOpen.workspaceId);
+                  assert.equal(frame.sessionId, stalledSearchOpen.sessionId);
+                  stalledSearchOpen = undefined;
+                }
+                if (
+                  frame.githubSearchStartup === "bounded" &&
+                  (failSearchStartup || stallSearchStartup)
+                ) {
+                  const startupFailure = failSearchStartup
+                    ? { type: "githubToolsUnavailable" }
+                    : {
+                        type: "githubSearchStartupTimeout",
+                        phase: "github-catalog",
+                        elapsedMs: 8_002,
+                      };
+                  if (failSearchStartup) {
+                    failSearchStartup = false;
+                  } else {
+                    stallSearchStartup = false;
+                  }
                   stalledSearchOpen = {
                     workspaceId: request.workspaceId,
                     sessionId: frame.sessionId,
@@ -1513,17 +1536,8 @@ async function prepareNativeTurns(
                   return {
                     ...base,
                     admitted: true,
-                    frame: {
-                      type: "githubSearchStartupTimeout",
-                      phase: "github-catalog",
-                      elapsedMs: 8_002,
-                    },
+                    frame: startupFailure,
                   };
-                }
-                if (frame.githubSearchStartup === "disabled") {
-                  assert.ok(stalledSearchOpen?.retired, "Retire the stalled worker before retry.");
-                  assert.notEqual(request.workspaceId, stalledSearchOpen.workspaceId);
-                  assert.equal(frame.sessionId, stalledSearchOpen.sessionId);
                 }
                 if (frame.model === copilotModel && !frame.prepareSdk && failFallbackOpen) {
                   failFallbackOpen = false;
@@ -3155,7 +3169,69 @@ async function prepareNativeTurns(
     failureCase?: NativeWorkerFailureCase,
     sharedOnly = false,
     telemetryOnly = false,
+    searchStartupOnly = false,
   ) {
+    if (searchStartupOnly) {
+      const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+      const send = async (text: string, requestId = randomUUID()) => {
+        const reply = await call("admin", `/chats/${chat.id}/turns`, {
+          method: "POST",
+          body: {
+            provider: "github-copilot",
+            model: copilotModel,
+            text,
+            requestId,
+            account: "server",
+          },
+        });
+        const done = (await reply.text())
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+          .at(-1);
+        assert.ifError(failure);
+        assert.equal(done.type, "done");
+        return done;
+      };
+
+      await send("Start a synthetic chat with GitHub search.");
+      stallSearchStartup = true;
+      const recovered = await send("Read with GitHub search after a synthetic timeout.");
+      assert.equal(stallSearchStartup, false, "The run must exercise the timeout before recovery.");
+      assert.equal(recovered.diagnostics?.missingTools, undefined);
+
+      const searchTurnCount = copilotTurns;
+      failSearchStartup = true;
+      stallSearchStartup = true;
+      const requestId = randomUUID();
+      const degraded = await send(missingToolsPrompt, requestId);
+      assert.equal(degraded.diagnostics.outcome, "complete");
+      assert.equal(degraded.diagnostics.issue, undefined);
+      const missingTools = [
+        { name: "automations_propose", reason: "missing_from_sdk_catalog" },
+        { name: "view", reason: "missing_from_sdk_catalog" },
+        { name: "web_search", reason: "github_search_startup_timeout" },
+      ];
+      assert.deepEqual(degraded.diagnostics.missingTools, missingTools);
+      const reloadedChat = await ok(await call("admin", `/chats/${chat.id}`));
+      assert.deepEqual(reloadedChat.latestTurnIssue, {
+        runId: degraded.diagnostics.runId,
+        outcome: "complete",
+        missingTools,
+      });
+      assert.equal(copilotTurns, searchTurnCount + 1);
+      const savedSearch = await ok(await call("admin", `/chats/${chat.id}/turn-diagnostics`));
+      assert.deepEqual(savedSearch.diagnostics[0], degraded.diagnostics);
+      assert.deepEqual(
+        timingRecords.find((record) => record.requestId === requestId)
+          ?.nativeGithubSearchStartupTimeouts,
+        [{ phase: "github-catalog", elapsedMs: 8_002 }],
+      );
+      const healthy = await send("Read with GitHub search after startup recovers.");
+      assert.equal(healthy.diagnostics?.missingTools, undefined);
+      assert.equal((await ok(await call("admin", `/chats/${chat.id}`))).latestTurnIssue, null);
+      return;
+    }
     if (telemetryOnly) {
       const writer = createProtectedTelemetryWriter(stateDir);
       const now = Date.now();
@@ -4894,58 +4970,7 @@ async function prepareNativeTurns(
       (await ok(await call("recipient", `${fallbackPath}/turn-diagnostics`))).diagnostics,
       [timeoutError.diagnostics, fallbackDetails, failedOpenEvents.at(-1).diagnostics],
     );
-    const searchTurnCount = copilotTurns;
     failure = undefined;
-    stallSearchStartup = true;
-    const searchRequestId = randomUUID();
-    const searchReply = await call("admin", `/chats/${chat.id}/turns`, {
-      method: "POST",
-      body: {
-        provider: "github-copilot",
-        model: copilotModel,
-        text: missingToolsPrompt,
-        requestId: searchRequestId,
-        account: "server",
-      },
-    });
-    const searchDone = (await searchReply.text())
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line))
-      .at(-1);
-    assert.ifError(failure);
-    assert.equal(searchDone.type, "done");
-    assert.equal(searchDone.diagnostics.outcome, "complete");
-    assert.equal(searchDone.diagnostics.issue, undefined);
-    const missingTools = [
-      { name: "automations_propose", reason: "missing_from_sdk_catalog" },
-      { name: "view", reason: "missing_from_sdk_catalog" },
-      { name: "web_search", reason: "github_search_startup_timeout" },
-    ];
-    assert.deepEqual(searchDone.diagnostics.missingTools, missingTools);
-    const reloadedChat = await ok(await call("admin", `/chats/${chat.id}`));
-    assert.deepEqual(reloadedChat.latestTurnIssue, {
-      runId: searchDone.diagnostics.runId,
-      outcome: "complete",
-      missingTools,
-    });
-    assert.equal(copilotTurns, searchTurnCount + 1);
-    const savedSearch = await ok(await call("admin", `/chats/${chat.id}/turn-diagnostics`));
-    assert.deepEqual(savedSearch.diagnostics[0], searchDone.diagnostics);
-    assert.deepEqual(
-      timingRecords.find(({ requestId }) => requestId === searchRequestId)
-        ?.nativeGithubSearchStartupTimeouts,
-      [{ phase: "github-catalog", elapsedMs: 8_002 }],
-    );
-    const healthySearchReply = await copilotTurn("admin", chat.id);
-    const healthySearchDone = (await healthySearchReply.text())
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line))
-      .at(-1);
-    assert.equal(healthySearchDone.type, "done");
-    assert.equal(healthySearchDone.diagnostics?.missingTools, undefined);
-    assert.equal((await ok(await call("admin", `/chats/${chat.id}`))).latestTurnIssue, null);
     const browserDiscoveryReply = await call("admin", `/chats/${chat.id}/turns`, {
       method: "POST",
       body: {

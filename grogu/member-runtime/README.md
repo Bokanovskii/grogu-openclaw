@@ -88,6 +88,8 @@ session. Do not use either as a drop-in replacement for eager preparation.
 Before removing the wait, prove that the first request still offers the same
 search definition while MCP is pending or down, and that calls still use the
 SDK's GitHub account binding, permissions, and citation path.
+SDK 2.0.4 supports URLs for custom MCP servers, not for the built-in GitHub
+server. The test-only URL override is not a supported endpoint contract.
 
 The offline CI gate runs the real SDK client against a fake RPC transport.
 It charges 500 ms of simulated time to each of three preparation calls.

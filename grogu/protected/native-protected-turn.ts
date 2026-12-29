@@ -2665,6 +2665,7 @@ export async function runNativeProtectedTurn(options: {
     }
     const openWithIdentityRecovery = async () => {
       let githubSearchStartup: "bounded" | "disabled" = "bounded";
+      let retriedSearchStartup = false;
       let retriedIdentity = false;
       for (;;) {
         try {
@@ -2682,6 +2683,10 @@ export async function runNativeProtectedTurn(options: {
               throw error;
             }
             await attemptAuthority.revalidate();
+            if (!retriedSearchStartup) {
+              retriedSearchStartup = true;
+              continue;
+            }
             searchFailure =
               primary instanceof NativeGithubSearchStartupTimeout
                 ? "github_search_startup_timeout"

@@ -46,6 +46,12 @@ before it starts the scheduler or opens the listener.
 Its breakdown reports overlapping durations, not a sum. Loading the native
 turn dependencies does not admit a chat turn, construct tools, or resolve a
 member's authority.
+
+If GitHub search fails during a foreground worker open, the host retires
+that worker and checks the member's authority again. It tries once more
+with search before it opens a worker without search. Each search attempt
+can wait up to eight seconds. Healthy and warm opens do not pay for a retry.
+
 The authenticated `/chat-warm` hint also opens the projection reader if it
 retired. The reader uses its usual 30-minute idle timeout. Warming it neither
 reads a member's chat nor extends the idle timeout of an already warm reader.

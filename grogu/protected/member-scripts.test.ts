@@ -128,6 +128,18 @@ function fixture(
       }
     }
     assertCurrent();
+    if (
+      request.op === "workspace.open" &&
+      request.journalBytes !== undefined &&
+      "opened" in result &&
+      !("scratchBytes" in result)
+    ) {
+      result = {
+        ...result,
+        scratchBytes: 256 * 1024 ** 2,
+        journalLimitBytes: 210 * 1024 ** 2,
+      };
+    }
     return {
       version: request.version,
       requestId: request.requestId,
@@ -247,6 +259,70 @@ test("native journal routing refuses unsupported, older or replaced media before
     assert.equal(calls.at(-1)?.op, "readiness.nativeJournal");
     assert.ok(calls.every(({ op }) => op.startsWith("readiness")));
   }
+});
+
+test("native journal rejects failed preparation and a later Send when scratch is full", async (t) => {
+  const bootGeneration = randomUUID();
+  const { scope } = invocation();
+  const journalBytes = 450 * 1024 ** 2 + 1;
+  const scratchBytes = 615 * 1024 ** 2;
+  const notes: Record<string, number> = {};
+  const { broker, calls } = fixture(async (request) => {
+    if (request.op === "readiness.native") {
+      return { ready: true, bootGeneration };
+    }
+    if (request.op === "readiness.nativeJournal") {
+      return { ready: true, bootGeneration, journalRouting: true };
+    }
+    if (request.op === "workspace.open") {
+      assert.equal(request.journalBytes, journalBytes);
+      return {
+        error: "storage-full",
+        scratchBytes,
+        workspaceOpenDiagnostic: "admission:journal-limit",
+      };
+    }
+    return undefined;
+  });
+  t.after(() => broker.shutdown());
+  const prepareFailure = new Error("Unable to prepare the journal.");
+  const send = (failPreparation = false) =>
+    broker.openNativeCopilot(
+      scope,
+      nativeOpenFrame(),
+      undefined,
+      undefined,
+      undefined,
+      (name, value) => {
+        notes[name] = value;
+      },
+      async () => {
+        if (failPreparation) {
+          throw prepareFailure;
+        }
+        return {
+          leaseId: randomUUID(),
+          restore: {
+            files: [{ name: "events.jsonl", bytes: journalBytes, sha256: "a".repeat(64) }],
+            read: async () => assert.fail("Scratch must be available before journal transfer."),
+          },
+        };
+      },
+    );
+  await assert.rejects(send(true), (error) => error === prepareFailure);
+  assert.ok(calls.every(({ op }) => op.startsWith("readiness")));
+  await assert.rejects(send(), {
+    code: "storage_full",
+    status: 507,
+    message:
+      "This chat is too large to continue. You can still read its history. Start a new chat to continue.",
+  });
+  assert.equal(calls.at(-1)?.op, "workspace.open");
+  assert.deepEqual(notes, {
+    journalBytes,
+    journalScratchBytes: scratchBytes,
+    journalLimitRefused: 1,
+  });
 });
 
 test("fresh and reopened Sends claim separate workers and join only their own in-progress open", async (t) => {
@@ -747,7 +823,6 @@ test("reopened Send joins an idle refresh queued behind a stale history open", a
   const bootGeneration = randomUUID();
   const { scope } = invocation();
   const github = { kind: "delegated-copilot", token: "github_pat_synthetic_only" } as const;
-  const dispatched = Promise.withResolvers<string>();
   const refuse = Promise.withResolvers<void>();
   let supersededId: string | undefined;
   const { broker, calls } = fixture(async (request) => {
@@ -759,7 +834,6 @@ test("reopened Send joins an idle refresh queued behind a stale history open", a
       case "workspace.open":
         if (!supersededId) {
           supersededId = request.workspaceId;
-          dispatched.resolve(supersededId);
           await refuse.promise;
           return { error: "not-ready" };
         }
@@ -775,11 +849,42 @@ test("reopened Send joins an idle refresh queued behind a stale history open", a
     refuse.resolve();
     await broker.shutdown();
   });
-  broker.requestHot(scope, "binding", "fixture", github, undefined, undefined, {
-    generation: randomUUID(),
-    withRestore: (open) => open(async () => assert.fail("The worker refused stale capacity.")),
-  });
-  const staleId = await dispatched.promise;
+  function savedJournal(generation: string): NonNullable<Parameters<typeof broker.requestHot>[6]> {
+    const sdkSessionId = randomUUID();
+    const leaseId = randomUUID();
+    return {
+      generation,
+      withRestore: (open) =>
+        open(async (worker) => ({
+          sdkSessionId,
+          leaseId,
+          lease: {
+            ...worker,
+            leaseId,
+            profileId: scope.memberId,
+            chatId: scope.sessionId,
+            lifecycleRevision: randomUUID(),
+            expected: { generation, sdkSessionId },
+          },
+          restore: {
+            files: [{ name: "events.jsonl", bytes: 1, sha256: "a".repeat(64) }],
+            read: async () => assert.fail("Workspace refusal must precede journal transfer."),
+          },
+        })),
+    };
+  }
+  broker.requestHot(
+    scope,
+    "binding",
+    "fixture",
+    github,
+    undefined,
+    undefined,
+    savedJournal(randomUUID()),
+  );
+  await setImmediate();
+  const staleId = supersededId;
+  assert.ok(staleId, "The first worker must reach workspace admission.");
   const generation = randomUUID();
   broker.requestHot(
     scope,
@@ -788,11 +893,7 @@ test("reopened Send joins an idle refresh queued behind a stale history open", a
     github,
     undefined,
     undefined,
-    {
-      generation,
-      withRestore: (open) =>
-        open(async () => assert.fail("The worker refused replacement capacity.")),
-    },
+    savedJournal(generation),
     "idle",
   );
   const timingNotes: string[] = [];

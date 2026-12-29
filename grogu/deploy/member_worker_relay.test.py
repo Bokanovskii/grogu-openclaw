@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import socketserver
 import struct
@@ -119,7 +120,8 @@ class FramingTest(unittest.TestCase):
             (mount / "stage").mkdir()
             relay = relay_module.Relay(SimpleNamespace(available=True, native_network=True))
             workspace = SimpleNamespace(identity=WORKSPACE_ID, mount=mount, job=None, closing=False,
-                                        settled=False, used_jobs=set(), file_busy=False)
+                                        settled=False, used_jobs=set(), file_busy=False,
+                                        journal_limit=protocol.SCRATCH_BYTES)
             relay.workspaces[WORKSPACE_ID] = workspace
             scope = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID}
             start = request("native.start", **scope, journal={
@@ -216,7 +218,8 @@ class FramingTest(unittest.TestCase):
             self.assertNotIn("journalRouting", relay.dispatch(readiness))
             self.assertTrue(relay.dispatch({**readiness, "journalRouting": True})["journalRouting"])
             workspace = SimpleNamespace(identity=WORKSPACE_ID, mount=mount, job=None, closing=False,
-                                        settled=False, used_jobs=set(), file_busy=False)
+                                        settled=False, used_jobs=set(), file_busy=False,
+                                        journal_limit=protocol.SCRATCH_BYTES)
             relay.workspaces[WORKSPACE_ID] = workspace
             scope = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID}
             self.assertTrue(relay.dispatch(request("native.start", **scope, journal={
@@ -265,7 +268,8 @@ class FramingTest(unittest.TestCase):
             relay = relay_module.Relay(SimpleNamespace(available=True, native_network=True))
             workspace = SimpleNamespace(identity=WORKSPACE_ID, mount=mount, job=None, closing=False,
                                         settled=False, used_jobs=set(), file_busy=False,
-                                        group=group, staging_group=staging_group)
+                                        group=group, staging_group=staging_group,
+                                        journal_limit=protocol.SCRATCH_BYTES)
             relay.workspaces[WORKSPACE_ID] = workspace
             scope = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID}
             with patch.object(threading.Thread, "start"):
@@ -337,7 +341,7 @@ class FramingTest(unittest.TestCase):
             {**final, "data": ""},
             {**final, "data": "YWI="},
             {**final, "totalBytes": offset},
-            {**final, "totalBytes": protocol.SCRATCH_BYTES + 1},
+            {**final, "totalBytes": protocol.MAX_NATIVE_JOURNAL_BYTES + 1},
             {**final, "data": full + "AAAA"},
         ):
             with self.assertRaises(protocol.Refused):
@@ -445,6 +449,144 @@ class FramingTest(unittest.TestCase):
                 with patch.object(engine, "cgroup_memory", return_value=policy.startup_reservation_bytes):
                     self.assertTrue(relay.dispatch(warm)["opened"])
 
+    def test_native_journal_scratch_geometry_leaves_room_for_a_turn(self):
+        missing = [tool for tool in ("mkfs.ext4", "dumpe2fs", "mount") if not shutil.which(tool)]
+        if missing:
+            message = "ext4 test tools are unavailable: " + ", ".join(missing)
+            if os.environ.get("CI"):
+                self.fail(message)
+            self.skipTest(message)
+        engine = sys.modules["member_worker_relay_engine"]
+        resources = sys.modules["member_worker_resources"]
+        mib = 1024**2
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "journal.img"
+            for size in (100, 169, 200, 250, 256, 300, 408, 450, 891):
+                for fork in (False, True):
+                    with self.subTest(size=size, fork=fork):
+                        journal = size * mib - 1024
+                        reserved = resources.native_journal_scratch_bytes(journal, fork)
+                        with image.open("wb") as stream:
+                            stream.truncate(reserved)
+                        subprocess.run([*engine.NATIVE_JOURNAL_EXT4_FORMAT, str(image)],
+                                       check=True, capture_output=True)
+                        report = subprocess.run(["dumpe2fs", "-h", str(image)], check=True,
+                                                capture_output=True, text=True).stdout
+                        fields = dict(line.split(":", 1) for line in report.splitlines()
+                                      if ":" in line)
+                        self.assertEqual(int(fields["Reserved block count"]), 0)
+                        # Leave one block per directory created before the guest measures free space.
+                        free = (int(fields["Free blocks"]) - 4) * int(fields["Block size"])
+                        required = (journal * (2 if fork else 1)
+                                    + resources.NATIVE_JOURNAL_TURN_BYTES
+                                    + resources.NATIVE_JOURNAL_WORK_BYTES)
+                        self.assertGreaterEqual(free, required)
+
+    def test_native_journal_scratch_distinguishes_pending_reservations_from_full_disk(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        journal = 450 * 1024**2
+        reserved = relay_module.native_journal_scratch_bytes(journal, False)
+        opening = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID,
+                          journalBytes=journal)
+        disk = SimpleNamespace(free=protocol.SCRATCH_BYTES + 2 * reserved)
+        limit = journal + engine.NATIVE_JOURNAL_TURN_BYTES
+        with (patch.object(engine, "guest_memory", return_value=(4 * 1024**3, 2 * 1024**3)),
+              patch.object(engine, "memory_stalled", return_value=False),
+              patch.object(engine.shutil, "disk_usage", return_value=disk),
+              patch.object(relay_module, "Workspace",
+                           return_value=SimpleNamespace(identity=WORKSPACE_ID,
+                                                        journal_limit=limit)) as workspace):
+            policy = engine.MemoryAdmission(protocol.SCRATCH_BYTES)
+            relay = relay_module.Relay(SimpleNamespace(available=True, native_network=True),
+                                       memory_admission=policy)
+            oversize = relay.dispatch({**opening, "journalBytes": journal + 1})
+            self.assertEqual(oversize["error"], "storage-full")
+            self.assertEqual(oversize["workspaceOpenDiagnostic"], "admission:journal-limit")
+            workspace.assert_not_called()
+            relay.opening[TRANSFER_ID] = reserved
+            disk.free -= 1
+            refused = relay.dispatch(opening)
+            self.assertEqual(refused["error"], "capacity")
+            self.assertEqual(refused["workspaceOpenDiagnostic"], "admission:scratch-reserve")
+            workspace.assert_not_called()
+            disk.free += 1
+            admitted = relay.dispatch(opening)
+            self.assertEqual(admitted["scratchBytes"], reserved)
+            self.assertEqual(admitted["journalLimitBytes"], limit)
+            workspace.assert_called_once_with(
+                WORKSPACE_ID, REQUEST_ID, scratch_bytes=reserved,
+                journal_bytes=journal, journal_fork=False)
+            relay.workspaces.clear()
+            relay.opening.clear()
+            disk.free = protocol.SCRATCH_BYTES + reserved - 1
+            refused = relay.dispatch(opening)
+            self.assertEqual(refused["error"], "storage-full")
+            self.assertEqual(refused["scratchBytes"], reserved)
+            workspace.assert_called_once()
+            closing = SimpleNamespace(
+                identity=TRANSFER_ID,
+                scratch_released=False, scratch_retirement_failure=None, closing=True, job=None,
+                image_path=SimpleNamespace(stat=lambda: SimpleNamespace(
+                    st_blocks=protocol.SCRATCH_BYTES // 512)),
+            )
+            relay.workspaces[TRANSFER_ID] = closing
+
+            def release(_timeout):
+                del relay.workspaces[TRANSFER_ID]
+                disk.free += protocol.SCRATCH_BYTES
+                return True
+
+            with patch.object(relay.capacity_changed, "wait", side_effect=release) as wait:
+                self.assertTrue(relay.dispatch(opening)["opened"])
+                wait.assert_called_once()
+
+    def test_journal_restore_reports_full_disk_without_admitting_the_chunk(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(files_module, "UID", os.getuid()), \
+                patch.object(files_module, "GID", os.getgid()):
+            journal = files_module.NativeJournalTransfer(Path(directory) / "sdk", {
+                "sessionId": WORKSPACE_ID, "leaseId": TRANSFER_ID, "restore": True,
+            }, protocol.SCRATCH_BYTES)
+            with patch.object(files_module.os, "write",
+                              side_effect=OSError(errno.ENOSPC, "synthetic full disk")):
+                with self.assertRaises(protocol.Refused) as refusal:
+                    journal.restore({"leaseId": TRANSFER_ID, "name": "events.jsonl", "offset": 0,
+                                     "chunk": {"data": "YQ==", "totalBytes": 1, "eof": True}})
+            self.assertEqual(refusal.exception.code, "storage-full")
+            self.assertFalse(journal.ready())
+            self.assertFalse(journal.restored)
+            self.assertTrue(journal.storage_full)
+
+    def test_near_limit_journal_seals_a_photo_and_refuses_a_second_over_budget(self):
+        resources = sys.modules["member_worker_resources"]
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(files_module, "UID", os.getuid()), \
+                patch.object(files_module, "GID", os.getgid()):
+            prior = protocol.SCRATCH_BYTES - 1024
+            limit = prior + resources.NATIVE_JOURNAL_TURN_BYTES
+            journal = files_module.NativeJournalTransfer(Path(directory) / "sdk", {
+                "sessionId": WORKSPACE_ID, "leaseId": TRANSFER_ID, "restore": False,
+            }, limit)
+            journal.begin()
+            state = journal.root / "session-state" / WORKSPACE_ID
+            (state / "workspace.yaml").write_bytes(b"fixture: true\n")
+            with (state / "events.jsonl").open("wb") as events:
+                events.truncate(prior)
+                events.seek(prior)
+                image = base64.b64encode(bytes(24 * 1024**2))
+                events.write(b'{"type":"session.binary_asset","data":"' + image + b'"}\n')
+            journal.seal()
+            sealed = journal.manifest({"leaseId": TRANSFER_ID})
+            self.assertGreater(sealed["files"][0]["bytes"], protocol.SCRATCH_BYTES)
+            journal.resume_after_admission()
+            with (state / "events.jsonl").open("ab") as events:
+                events.truncate(limit)
+            with self.assertRaises(protocol.Refused) as refusal:
+                journal.seal()
+            self.assertEqual(refusal.exception.code, "storage-full")
+            self.assertTrue(journal.storage_full)
+            self.assertFalse(journal.sealed)
+
     def test_foreground_open_charges_balloon_growth_during_the_memory_sample(self):
         engine = sys.modules["member_worker_relay_engine"]
         mib = 1024**2
@@ -491,12 +633,12 @@ class FramingTest(unittest.TestCase):
             workspace = SimpleNamespace(identity=WORKSPACE_ID, group=group)
             policy = engine.MemoryAdmission(0)
             pressure.return_value = True
-            self.assertEqual(policy.capacity_refusal([workspace], set()), "memory-pressure")
+            self.assertEqual(policy.capacity_refusal([workspace], {}), "memory-pressure")
             pressure.return_value = False
             memory.return_value = (total, 500 * mib)
-            self.assertEqual(policy.capacity_refusal([workspace], set()), "memory-pressure")
+            self.assertEqual(policy.capacity_refusal([workspace], {}), "memory-pressure")
             memory.return_value = (total, available)
-            self.assertIsNone(policy.capacity_refusal([workspace], set()))
+            self.assertIsNone(policy.capacity_refusal([workspace], {}))
             self.assertEqual((group / "memory.high").read_text(), "max")
 
     def test_native_job_mounts_only_the_admitted_chat_directory(self):
@@ -752,6 +894,7 @@ class FramingTest(unittest.TestCase):
             workspace = SimpleNamespace(
                 identity=WORKSPACE_ID, member_key=REQUEST_ID, mount=mount, job=None,
                 closing=False, settled=False, file_busy=False, used_jobs=set(),
+                journal_limit=protocol.SCRATCH_BYTES,
                 last_used=time.monotonic(),
             )
             with patch.object(relay_module, "Workspace", return_value=workspace):
@@ -942,7 +1085,7 @@ class FramingTest(unittest.TestCase):
                     draft.identity: relay_module.WarmWorkspace(False, now - 30),
                     "constructing": relay_module.WarmWorkspace(True, now - 35),
                 }
-                relay.opening.add("constructing")
+                relay.opening["constructing"] = protocol.SCRATCH_BYTES
 
                 with patch.object(threading.Thread, "start") as cleanup:
                     self.assertFalse(relay.dispatch(request(

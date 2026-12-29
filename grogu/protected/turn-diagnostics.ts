@@ -365,7 +365,7 @@ export function turnErrorIssue(
     case "main_journal_open_failed":
       return { phase: "sdk_session", reason: "sdk_error", summary: error.message };
     case "storage_full":
-      return { phase: "persistence", reason: "disk_full", summary: "Storage is full." };
+      return { phase: "persistence", reason: "disk_full", summary: error.message };
     case "save_failed":
     case "result_failed":
       return {

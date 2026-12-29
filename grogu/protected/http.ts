@@ -6886,10 +6886,15 @@ export function createProtectedHttp(options: {
             workerStartFailure = signal.aborted
               ? undefined
               : nativeWorkerStartFailure(error, { step: timing.workerStartOperation() });
-            const workerStageIssue = signal.aborted ? undefined : nativeWorkerStartFailure(failure);
             cleanupFailure = signal.aborted ? undefined : workerCleanupFailure(error);
             const primary =
               failure instanceof MemberWorkerRetirementError ? failure.primary : failure;
+            const storageIssue =
+              primary instanceof ProtectedError && primary.code === "storage_full"
+                ? primary
+                : undefined;
+            const workerStageIssue =
+              signal.aborted || storageIssue ? undefined : nativeWorkerStartFailure(failure);
             const resumeIssue =
               primary instanceof ProtectedError &&
               ["main_journal_resume_failed", "main_journal_open_failed"].includes(primary.code)
@@ -6933,21 +6938,23 @@ export function createProtectedHttp(options: {
                   : undefined;
             const issue = signal.aborted
               ? new ProtectedError(409, "interrupted", "The turn was interrupted.")
-              : workerStageIssue
-                ? new ProtectedError(
-                    503,
-                    filesystemOutage ? "script_unavailable" : "script_worker_failed",
-                    workspaceStartMessage,
-                  )
-                : (resumeIssue ??
-                  workerIssue ??
-                  (phase !== "persistence" && (modelFallback || replacementPreparationFailed)
-                    ? new ProtectedError(
-                        502,
-                        "model_fallback_unavailable",
-                        "Sparky is unavailable and the replacement model could not answer. Try again or choose another model.",
-                      )
-                    : publicError(failure)));
+              : storageIssue
+                ? storageIssue
+                : workerStageIssue
+                  ? new ProtectedError(
+                      503,
+                      filesystemOutage ? "script_unavailable" : "script_worker_failed",
+                      workspaceStartMessage,
+                    )
+                  : (resumeIssue ??
+                    workerIssue ??
+                    (phase !== "persistence" && (modelFallback || replacementPreparationFailed)
+                      ? new ProtectedError(
+                          502,
+                          "model_fallback_unavailable",
+                          "Sparky is unavailable and the replacement model could not answer. Try again or choose another model.",
+                        )
+                      : publicError(failure)));
             errorCode = issue.code;
             if (
               !signal.aborted &&
@@ -6973,6 +6980,7 @@ export function createProtectedHttp(options: {
                   summary: workspaceStartMessage,
                 }
               : !signal.aborted &&
+                  !storageIssue &&
                   !resumeIssue &&
                   !workerIssue &&
                   failure === error &&

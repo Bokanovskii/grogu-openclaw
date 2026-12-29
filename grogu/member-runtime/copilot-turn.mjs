@@ -282,6 +282,18 @@ function sparkyServerFailure(failure) {
   );
 }
 
+export function isNativeDiskFull(error) {
+  const seen = new Set();
+  for (let current = error; current && typeof current === "object" && !seen.has(current);) {
+    if (["ENOSPC", "EDQUOT", "SQLITE_FULL"].includes(current.code)) {
+      return true;
+    }
+    seen.add(current);
+    current = current.cause;
+  }
+  return false;
+}
+
 function nativeRequestFailure(error, replaySafe) {
   const { dlpBlock, errorType, turnId, providerErrorCode, errorCode } = error?.data ?? {};
   const statusCode = error?.data?.statusCode ?? error?.statusCode ?? error?.status;
@@ -356,7 +368,7 @@ function nativeRequestFailure(error, replaySafe) {
   if (status !== null) {
     return failure("http_error", false);
   }
-  if (["ENOSPC", "EDQUOT", "SQLITE_FULL"].includes(error?.code)) {
+  if (isNativeDiskFull(error)) {
     return failure("disk_full", false);
   }
   if (error?.code === "ETIMEDOUT" || error?.code === "UND_ERR_BODY_TIMEOUT") {

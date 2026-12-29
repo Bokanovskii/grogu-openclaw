@@ -49,7 +49,13 @@ function warmWorker(
           if (request.priority === "warm" && options.refuseWarmOpen?.()) {
             throw new MemberWorkerFailure("capacity", request.op);
           }
-          result = { opened: true };
+          result = {
+            opened: true,
+            ...(request.journalBytes !== undefined && {
+              scratchBytes: 256 * 1024 ** 2,
+              journalLimitBytes: 210 * 1024 ** 2,
+            }),
+          };
           break;
         case "native.start":
           result = { accepted: true };

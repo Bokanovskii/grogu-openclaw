@@ -214,6 +214,11 @@ export const protectedTurnNotes = [
   "modelCacheReadTokens",
   "modelReasoningTokens",
   "nativeFirstRequestBytes",
+  "journalBytes",
+  "journalScratchBytes",
+  "journalLimitBytes",
+  "journalScratchRefused",
+  "journalLimitRefused",
   "nativeSdkFirstTextMs",
   "nativeWorkerPrepareMs",
   "nativeWorkerContainerCreateMs",
@@ -862,6 +867,14 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         turn_request_lookup_ms:
           requestLookup && Math.round(requestLookup.end - requestLookup.start),
         last_text_to_done_ms: notes.replyEndToDoneMs,
+        journal_bytes: notes.journalBytes,
+        journal_scratch_bytes: notes.journalScratchBytes,
+        journal_limit_bytes: notes.journalLimitBytes,
+        journal_scratch_refusal: notes.journalLimitRefused
+          ? ("journal_limit" as const)
+          : notes.journalScratchRefused
+            ? ("guest_disk" as const)
+            : undefined,
         journal_publish_ms: duration(marks.journalPublishStarted, marks.journalPublishSettled),
         journal_publish_to_result_ms: duration(marks.journalPublishSettled, marks.resultRead),
         finish_artifact_scan_ms: notes.finishArtifactScanMs,

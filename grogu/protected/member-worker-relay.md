@@ -248,8 +248,34 @@ The guest bootstrap owns engine package pins, private engine sockets, and aggreg
 The relay consumes admitted facts. It does not launch another engine or import member-selected images.
 The production pin must name the exact image digest and reviewed seccomp bytes.
 
-Each workspace has one fixed, allocated 256 MiB ext4 loop filesystem inside the existing 8 GiB guest disk.
-Filesystem metadata consumes part of this budget, so usable file capacity is less than 256 MiB.
+Each workspace has an allocated ext4 filesystem inside the 8 GiB guest disk.
+Non-journal workspaces keep a fixed 256 MiB image.
+For a native journal, the host sends the size of the admitted saved generation.
+The guest reserves at least 256 MiB, or more if the journal needs it.
+A side-chat fork reserves space for both the source and the new journal.
+
+The guest allows 96 MiB for this turn's journal growth and 32 MiB for other temporary files.
+A 24 MiB photo batch takes up to 32 MiB before journal metadata.
+The image estimate adds one byte in 16 for filesystem metadata and rounds up to a whole MiB.
+Journal images use 4 KiB blocks and one 256-byte inode per 16 KiB. No blocks are reserved for root.
+The formatter keeps the space that the guest allocated to the image.
+The guest checks the actual free space after it mounts the image.
+Restore and seal use the same limit, with the work allowance and any source copy deducted.
+The guest refuses a saved journal above 450 MiB before inference. This limit applies at Send.
+An admitted reply can grow past the limit and still save. Readers can still open the saved history.
+At 450 MiB, a normal Send needs 615 MiB of scratch. A fork needs 1,093 MiB for both copies.
+The guest ran out of memory when the SDK opened a 768 MiB test journal. That can also stop another member's worker.
+The signed guest saved concurrent replies for 1, 300, and 450 MiB journals.
+That test did not establish that two 450 MiB journals can run at once.
+The guest applies one free-space floor and one workspace count across all members.
+If other workspaces hold the space, the host can wait and the guest can retire idle workspaces.
+If the request cannot fit after those workspaces release space, the guest reports `storage_full`.
+If restore or seal runs out of space, the host reports `storage_full`.
+A native SDK close that reports disk exhaustion exits with status 74.
+The relay records that status as a failed journal write, not a sealed reply.
+The last committed journal stays available.
+Deploy the host, signed Swift worker, guest relay, and member runtime together.
+Older workers do not accept the journal size fields.
 The guest mounts it with `nosuid,nodev,noexec`. Only its derived `work` directory enters the container.
 After mounting, the producer sets the actual filesystem root to mode `0700`.
 The new ext4 root inode replaces the underlying mountpoint inode, so pre-mount permissions do not protect recovery custody.

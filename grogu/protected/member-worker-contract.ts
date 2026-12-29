@@ -110,12 +110,18 @@ export const statusFields = {
   exitCode: Type.Union([Type.Integer({ minimum: 0, maximum: 255 }), Type.Null()]),
   textBytes: Type.Integer({ minimum: 0, maximum: MEMBER_WORKER_TEXT_BYTES }),
   textTruncated: Type.Boolean(),
+  journalStorageFull: Type.Optional(Type.Literal(true)),
 };
 export const readFields = {
   data: Type.String({ maxLength: 4 * Math.ceil(MEMBER_WORKER_CHUNK_BYTES / 3) }),
   eof: Type.Boolean(),
   totalBytes: Type.Integer({ minimum: 0, maximum: 256 * 1024 * 1024 }),
 };
+export const MEMBER_WORKER_MAX_JOURNAL_BYTES = 8 * 1024 ** 3;
+export const memberWorkerScratchBytes = Type.Integer({
+  minimum: 1,
+  maximum: Number.MAX_SAFE_INTEGER,
+});
 export const memberWorkerJournalNameSchema = Type.Union([
   Type.Literal("events.jsonl"),
   Type.Literal("workspace.yaml"),
@@ -1057,7 +1063,13 @@ export function parseNativeSessionExchange(
 export type NativeChatWorkspace = { profileDirectory: string; chatId: string };
 
 export type WorkspaceRequest =
-  | { op: "workspace.open"; memberKey: string; priority?: "warm" | "chat-warm" }
+  | {
+      op: "workspace.open";
+      memberKey: string;
+      priority?: "warm" | "chat-warm";
+      journalBytes?: number;
+      journalFork?: true;
+    }
   | {
       op: "workspace.write";
       path: string;
@@ -1165,6 +1177,7 @@ export class MemberWorkerFailure extends ProtectedError {
     readonly admissionTermination?: Static<typeof ProtectedWorkerAdmissionTerminationSchema>,
     readonly workspaceOpenDiagnostic?: string,
     publicIssue?: ProtectedError,
+    readonly scratchBytes?: number,
   ) {
     super(
       publicIssue?.status ?? 503,
@@ -1187,6 +1200,20 @@ export class MemberWorkerNativeAdmissionRefusal extends MemberWorkerFailure {
   }
 }
 class MemberWorkerRelayRefusal extends MemberWorkerFailure {}
+
+export function memberWorkerJournalStorageFull(
+  stage: "open" | "save" | "journal-limit" = "save",
+): ProtectedError {
+  return new ProtectedError(
+    507,
+    "storage_full",
+    stage === "journal-limit"
+      ? "This chat is too large to continue. You can still read its history. Start a new chat to continue."
+      : stage === "open"
+        ? "There is not enough space to open this chat. No reply was started."
+        : "There is not enough space to save this reply. The previous chat history is unchanged.",
+  );
+}
 
 const nativeCompleteGuardSchema = Type.Union([
   Type.Literal("first-message-pending"),
@@ -1350,7 +1377,7 @@ export function nativeWorkerStartFailure(
   if (
     error instanceof MemberWorkerFailure &&
     error.operation === "workspace.open" &&
-    error.reason === "capacity"
+    (error.reason === "capacity" || error.reason === "storage-full")
   ) {
     return {
       operation: error.operation,
@@ -1592,17 +1619,22 @@ export function parseMemberWorkerResponse<T extends TProperties>(
     Object.entries(value).filter(([name]) => !Object.hasOwn(envelope.properties, name)),
   );
   if ("error" in result) {
+    const storageFullAllowed =
+      operation.op === "native.journal.manifest" ||
+      operation.op === "native.journal.restore" ||
+      operation.op === "native.exchange" ||
+      (operation.op === "workspace.open" && operation.journalBytes !== undefined);
     if (
       (result.error === "workspace-open-failed" && operation.op !== "workspace.open") ||
+      (result.error === "storage-full" && !storageFullAllowed) ||
       !Value.Check(
         Type.Object(
           {
-            error:
-              operation.op === "native.exchange"
-                ? Type.Union([ProtectedWorkerRefusalSchema, Type.Literal("invalid-native-reply")])
-                : operation.op === "workspace.close"
-                  ? Type.Union([ProtectedWorkerRefusalSchema, WorkerWorkspaceCloseRefusalSchema])
-                  : ProtectedWorkerRefusalSchema,
+            error: Type.Union([
+              ProtectedWorkerRefusalSchema,
+              ...(operation.op === "native.exchange" ? [Type.Literal("invalid-native-reply")] : []),
+              ...(operation.op === "workspace.close" ? [WorkerWorkspaceCloseRefusalSchema] : []),
+            ]),
             ...(operation.op === "native.start" &&
               result.error === "execution-failed" && {
                 termination: Type.Optional(ProtectedWorkerTerminationSchema),
@@ -1618,6 +1650,14 @@ export function parseMemberWorkerResponse<T extends TProperties>(
             ...(operation.op === "workspace.open" &&
               result.error === "capacity" && {
                 workspaceOpenDiagnostic: Type.Optional(WorkspaceOpenCapacitySchema),
+              }),
+            ...(operation.op === "workspace.open" &&
+              result.error === "storage-full" && {
+                workspaceOpenDiagnostic: Type.Union([
+                  Type.Literal("admission:scratch-reserve"),
+                  Type.Literal("admission:journal-limit"),
+                ]),
+                scratchBytes: memberWorkerScratchBytes,
               }),
           },
           { additionalProperties: false },
@@ -1644,6 +1684,16 @@ export function parseMemberWorkerResponse<T extends TProperties>(
       typeof result.workspaceOpenDiagnostic === "string"
         ? result.workspaceOpenDiagnostic
         : undefined,
+      result.error === "storage-full"
+        ? memberWorkerJournalStorageFull(
+            result.workspaceOpenDiagnostic === "admission:journal-limit"
+              ? "journal-limit"
+              : operation.op === "workspace.open" || operation.op === "native.journal.restore"
+                ? "open"
+                : "save",
+          )
+        : undefined,
+      typeof result.scratchBytes === "number" ? result.scratchBytes : undefined,
     );
   }
   if (!Value.Check(Type.Object(fields, { additionalProperties: false }), result)) {
@@ -1667,7 +1717,14 @@ export function parseMemberWorkerJournalRead(
   ) {
     throw new Error("The SDK journal read was outside its admitted chunk range.");
   }
-  const { data, totalBytes, eof } = parseMemberWorkerResponse(request, readFields, response);
+  const { data, totalBytes, eof } = parseMemberWorkerResponse(
+    request,
+    {
+      ...readFields,
+      totalBytes: Type.Integer({ minimum: 1, maximum: MEMBER_WORKER_MAX_JOURNAL_BYTES }),
+    },
+    response,
+  );
   const expected = Math.min(MEMBER_WORKER_CHUNK_BYTES, totalBytes - offset);
   if (expected < 1 || expected > limit || eof !== (offset + expected === totalBytes)) {
     throw new Error("The SDK journal read returned an invalid extent.");

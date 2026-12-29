@@ -30,6 +30,7 @@ from member_worker_relay_protocol import COPILOT_EVENT_LIMIT, COPILOT_TEXT_BYTES
 from member_worker_relay_network import JobNetwork
 from member_worker_resources import (
     CGROUP, GUEST_ROOT, EXECUTION_SECONDS,
+    MAX_NATIVE_JOURNAL_BYTES, NATIVE_JOURNAL_TURN_BYTES, NATIVE_JOURNAL_WORK_BYTES,
     MEMBER_FILES_TAG, MEMBER_FILES_MOUNT,
     container_args, create_leaf, docker, verify_aggregate,
     LeafSetupUnsettled, TaskBudgetRefused, task_budget_custody, set_browser_task_budget,
@@ -44,6 +45,9 @@ WORKSPACE_LOOP_ALLOCATION = threading.Lock()
 SDK_IDLE_TTL = 120
 SDK_IDLE_SLOTS = 4
 MAX_WORKSPACE_CUSTODY = 16
+WORKSPACE_EXT4_FORMAT = ("mkfs.ext4", "-q", "-F", "-m", "0", "-O", "^has_journal")
+NATIVE_JOURNAL_EXT4_FORMAT = (*WORKSPACE_EXT4_FORMAT, "-b", "4096", "-i", "16384", "-I", "256",
+                              "-E", "lazy_itable_init=0,nodiscard")
 LANGUAGES = {
     "bash": ("/bin/bash", "--noprofile", "--norc", "--"),
     "python": ("/usr/bin/python3", "-B"),
@@ -402,7 +406,8 @@ def detach_workspace_loop(image, mount, loops, *, recovering=False, deadline=Non
 
 
 class Workspace:
-    def __init__(self, identity, member_key):
+    def __init__(self, identity, member_key, *, scratch_bytes=SCRATCH_BYTES,
+                 journal_bytes=None, journal_fork=False):
         started = time.monotonic()
         deadline = started + 4
         self.identity = identity
@@ -420,6 +425,7 @@ class Workspace:
         self.settled = False
         self.retiring_group = False
         self.scratch_released = False
+        self.journal_limit = SCRATCH_BYTES
         self.scratch_retirement_failure = None
         self.lock = threading.RLock()
         group = staging = image = mount = attach_started = False
@@ -437,15 +443,16 @@ class Workspace:
             image = True
             try:
                 stage = "fallocate"
-                os.posix_fallocate(fd, 0, SCRATCH_BYTES)
+                os.posix_fallocate(fd, 0, scratch_bytes)
             finally:
                 os.close(fd)
             stage = "mountpoint"
             self.mount.mkdir(mode=0o700)
             mount = True
             stage = "mkfs"
-            command(["mkfs.ext4", "-q", "-F", "-m", "0", "-O", "^has_journal",
-                     "-E", "lazy_itable_init=0", str(self.image_path)], deadline=deadline)
+            format_args = (NATIVE_JOURNAL_EXT4_FORMAT if journal_bytes is not None else
+                           (*WORKSPACE_EXT4_FORMAT, "-E", "lazy_itable_init=0"))
+            command([*format_args, str(self.image_path)], deadline=deadline)
             stage = "loop"
             # losetup --find does not reserve the selected device before attaching it.
             if not WORKSPACE_LOOP_ALLOCATION.acquire(blocking=False):
@@ -472,6 +479,12 @@ class Workspace:
                 path = work / name
                 path.mkdir(mode=0o700)
                 os.chown(path, UID, GID)
+            if journal_bytes is not None:
+                fs = os.statvfs(self.mount)
+                self.journal_limit = (fs.f_bavail * fs.f_frsize - NATIVE_JOURNAL_WORK_BYTES
+                                      - (journal_bytes if journal_fork else 0))
+                if self.journal_limit < journal_bytes + NATIVE_JOURNAL_TURN_BYTES:
+                    raise WorkspaceOpenRefused("storage-full", "admission:scratch-reserve")
             stage = "file-worker"
             self.worker = FileWorker(self.group, deadline)
         except WorkspaceOpenUnsettled:
@@ -504,7 +517,7 @@ class Workspace:
             reason = "workspace-open-failed"
             if isinstance(failure, WorkspaceOpenRefused):
                 reason = failure.code
-            elif isinstance(failure, OSError) and failure.errno == errno.ENOSPC:
+            elif isinstance(failure, OSError) and failure.errno in (errno.ENOSPC, errno.EDQUOT):
                 reason = "capacity"
             raise WorkspaceOpenRefused(reason, diagnostic) from None
 
@@ -977,6 +990,10 @@ class Job:
                     if self.copilot_proof and not container_exited:
                         raise Refused("execution-failed")
                     self.exit_code = state["ExitCode"]
+                    if (self.journal is not None and self.journal_close_requested
+                            and container_exited and self.exit_code == 74):
+                        self.journal.storage_full = True
+                        failed = True
         except TaskBudgetRefused as error:
             logging.getLogger(__name__).error("Browser task budget admission refused: %s", error)
             self.engine.fence("engine-browser-task-budget")
@@ -1128,6 +1145,9 @@ class Job:
         with self.lock:
             return {"state": self.state, "settled": self.settled, "exitCode": self.exit_code,
                     "textBytes": len(self.text), "textTruncated": self.truncated,
+                    **({"journalStorageFull": True}
+                       if (self.state == "failed" and self.journal is not None
+                           and self.journal.storage_full) else {}),
                     **({"sdkCacheReceipt": self.sdk_receipt} if self.sdk_receipt else {})}
 
 
@@ -1244,7 +1264,8 @@ class MemoryAdmission:
         self.shrink_budget = budget
         return True
 
-    def capacity_refusal(self, workspaces, opening, *, warm=False):
+    def capacity_refusal(self, workspaces, opening, *, warm=False, scratch_bytes=SCRATCH_BYTES,
+                         journal=False):
         if self.shrink_budget is not None and warm:
             return "memory-shrink"
         total, available = self.sample()
@@ -1256,8 +1277,26 @@ class MemoryAdmission:
             available -= remaining
         if self.reclaiming or available * 100 <= 15 * total:
             return "memory-pressure"
-        scratch_slots = len(opening) + 1 + int(warm)
-        if shutil.disk_usage(GUEST_ROOT).free < self.disk_reserve + scratch_slots * SCRATCH_BYTES:
+        pending_scratch = sum(opening.values())
+        required_scratch = pending_scratch + scratch_bytes + int(warm) * SCRATCH_BYTES
+        reclaimable = 0
+        if journal:
+            for workspace in workspaces:
+                if (workspace.identity in opening or workspace.scratch_released
+                        or workspace.scratch_retirement_failure is not None
+                        or workspace.job is not None and workspace.job.cleanup_failure is not None):
+                    continue
+                try:
+                    reclaimable += workspace.image_path.stat().st_blocks * 512
+                except FileNotFoundError:
+                    # Retirement already unlinked the image. The free-space sample follows.
+                    continue
+        disk = shutil.disk_usage(GUEST_ROOT)
+        if journal and disk.free + reclaimable < self.disk_reserve + scratch_bytes:
+            # An opening image can hold blocks but is not yet published. Recheck
+            # once it settles rather than crediting its nominal reservation as free.
+            return "scratch-reserve" if opening else "storage-full"
+        if disk.free < self.disk_reserve + required_scratch:
             return "scratch-reserve"
         # Charge growth that is not yet visible in the kernel's counters.
         pending = len(opening) * self.startup_reservation_bytes
@@ -1464,10 +1503,11 @@ class Engine:
             info = image.lstat()
             mount = ROOT / "mounts" / identity
             if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0
-                    or stat.S_IMODE(info.st_mode) != 0o600 or not 0 <= info.st_size <= SCRATCH_BYTES):
+                    or stat.S_IMODE(info.st_mode) != 0o600
+                    or not 0 <= info.st_size <= MAX_NATIVE_JOURNAL_BYTES):
                 raise Refused("not-ready")
             # Allocation creates the image before either a mountpoint or a loop device.
-            if info.st_size < SCRATCH_BYTES and (mount in mounts or any(
+            if (info.st_size < SCRATCH_BYTES or info.st_size % (1024**2)) and (mount in mounts or any(
                     entry["back-file"] == str(image) for entry in loops["loopdevices"])):
                 raise Refused("not-ready")
             group = CGROUP / ("grogu-relay-" + identity)

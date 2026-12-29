@@ -39,6 +39,16 @@ their traffic group over roughly one second, keeping the latest time and
 largest header latency.
 App retries with the same report ID count once.
 
+Schema 4 adds optional `file`, `line`, and `column` columns for app crashes.
+The file is a JavaScript basename, not a path or URL. Its stem contains
+1 to 100 ASCII letters, digits, underscores, or hyphens. Line and column
+are integers from 1 to 9,999,999. A missing or invalid value leaves all
+three columns null and does not reject the crash. Health groups crashes
+by these columns. No message, address, or function name is stored.
+The migration preserves existing rows. Update the public entry and runtime
+together. After migration, fix forward because schema 3 runtimes cannot
+read or write a schema 4 store.
+
 `kind = 'host'` records runtime and entry startup failures, observed tunnel
 readiness drops, worker kernel panics, and bounded guest storage faults. The entry samples the local tunnel
 readiness endpoint during its existing maintenance check; an interruption

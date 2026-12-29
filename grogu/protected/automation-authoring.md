@@ -125,6 +125,12 @@ change the list. The host checks current eligibility when the model makes a prop
 See [Claude prompt cache](../member-runtime/README.md#claude-prompt-cache)
 for how a change to this list affects the provider cache.
 
+The tool takes one action per call: `create` for a draft or `edit` for changes
+to a saved automation. The host supplies the supported
+cron time zone when the model omits it. For edits, the host uses the version
+shown by the read or list tool in the current turn. It refuses to prepare a
+card if that version changed. Saving the card also checks the version.
+
 `thinking.nativeChoices` groups aliases for the same model effort.
 `thinking.orchestrationLevels` lists harness modes such as `ultra` separately.
 An absent native list means that the model's native choices are unknown.

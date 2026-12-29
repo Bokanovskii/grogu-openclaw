@@ -81,6 +81,12 @@ export function createProtectedAutomationsChatBindings(input: {
   ) => Promise<NonNullable<ProtectedAutomationProposal["topicConflicts"]>>;
   publishProposal: (proposal: ProtectedAutomationProposal) => Promise<void>;
 }): AutomationsChatBindings {
+  const observedVersions = new Map<string, string>();
+  const presentObserved = (record: StoredAutomationRecord) => {
+    const automation = input.present(record);
+    observedVersions.set(automation.id, automation.version);
+    return automation;
+  };
   const runCurrent = async <T>(run: () => Promise<T>): Promise<T> => {
     input.authority.assertCurrent();
     await input.revalidate();
@@ -122,7 +128,7 @@ export function createProtectedAutomationsChatBindings(input: {
           total: automations.length,
           offset,
           limit,
-          automations: automations.slice(offset, offset + limit).map(input.present),
+          automations: automations.slice(offset, offset + limit).map(presentObserved),
           managedAutomations,
         };
       });
@@ -131,7 +137,7 @@ export function createProtectedAutomationsChatBindings(input: {
       return runCurrent(async () => {
         const automation = await readOwned(automationId);
         return automation
-          ? { status: "found", writeApplied: false, automation: input.present(automation) }
+          ? { status: "found", writeApplied: false, automation: presentObserved(automation) }
           : { status: "not_found", writeApplied: false };
       });
     },
@@ -205,7 +211,7 @@ export function createProtectedAutomationsChatBindings(input: {
               writeApplied: false,
               topics,
               message:
-                "No card was shown. Call automations_propose again with the same draft. Set fields.topicIds to the IDs of topics this automation will check, or [] if none. Do not ask the member.",
+                "No card was shown. Call automations_propose again with the same draft. Set create.topicIds to the IDs of topics this automation will check, or [] if none. Do not ask the member.",
             };
           }
         }
@@ -221,7 +227,8 @@ export function createProtectedAutomationsChatBindings(input: {
         return { status: "proposed", writeApplied: false, draft: validation.draft };
       });
     },
-    async proposePatch({ automationId, expectedVersion, patch }) {
+    async proposePatch({ automationId, patch }) {
+      const expectedVersion = observedVersions.get(automationId);
       return runCurrent(async () => {
         if (!isAutomationsChatProposalPatch(patch)) {
           return invalidProposal([
@@ -235,6 +242,14 @@ export function createProtectedAutomationsChatBindings(input: {
         const current = await readOwned(automationId);
         if (!current) {
           return { status: "not_found", writeApplied: false };
+        }
+        if (expectedVersion === undefined) {
+          return {
+            status: "invalid",
+            writeApplied: false,
+            errors: [],
+            message: "Read the saved automation before proposing changes.",
+          };
         }
         if (current.version !== expectedVersion) {
           return {

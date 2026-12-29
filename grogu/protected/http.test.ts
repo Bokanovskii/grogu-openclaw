@@ -5376,9 +5376,9 @@ void test("an automation update proposal keeps the run model and requires a vers
         usedModels.push({ provider, id: model });
         const tools = turn.automationChat;
         assert.ok(tools);
+        assert.equal((await tools.read({ automationId: automation.id })).status, "found");
         const proposal = await tools.proposePatch({
           automationId: automation.id,
-          expectedVersion: automation.version,
           patch: { name: "Revised project updates" },
         });
         assert.equal(proposal.status, "proposed");

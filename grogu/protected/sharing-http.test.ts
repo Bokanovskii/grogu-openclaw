@@ -2996,6 +2996,7 @@ void test("Main proposes an edit to an enabled automation while its writes drain
   const secondPatch = { whenToNotify: "Only when weekend hours change." };
   const patches = [patch, secondPatch];
   let guidanceRequested = false;
+  let automationRead = false;
   let proposalsRequested = 0;
   const canonical = await canonicalProtectedTurns(t, stateDir, "active", async (body, respond) => {
     assert.ok(Array.isArray(body.messages));
@@ -3027,6 +3028,26 @@ void test("Main proposes an edit to an enabled automation while its writes drain
       );
       return;
     }
+    if (!automationRead) {
+      automationRead = true;
+      respond(
+        {
+          tool_calls: [
+            {
+              index: 0,
+              id: "synthetic-automation-read",
+              type: "function",
+              function: {
+                name: "automations_read",
+                arguments: JSON.stringify({ automationId: enabled.id }),
+              },
+            },
+          ],
+        },
+        false,
+      );
+      return;
+    }
     entered.resolve();
     await allowProposal.promise;
     const fields = patches[proposalsRequested++];
@@ -3040,10 +3061,7 @@ void test("Main proposes an edit to an enabled automation while its writes drain
             function: {
               name: "automations_propose",
               arguments: JSON.stringify({
-                mode: "edit",
-                automationId: enabled.id,
-                expectedVersion: enabled.version,
-                fields,
+                edit: { automationId: enabled.id, ...fields },
               }),
             },
           },

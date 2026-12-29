@@ -54,19 +54,23 @@ void test("a native proposal edit preserves nullable fallback validation at work
     [{ provider: "sparky" }, false],
     ["gpt-6-luna", false],
   ] as const) {
-    const proposal = {
-      mode: "edit",
-      automationId: randomUUID(),
-      expectedVersion: "1",
-      fields: { fallbackModel },
-    };
+    const proposal = { edit: { automationId: randomUUID(), fallbackModel } };
     assert.equal(Value.Check(schema, proposal), expected);
     assert.equal(Boolean(parseAutomationProposalParameters(proposal)), expected);
   }
-  const saved = { mode: "edit", automationId: randomUUID(), expectedVersion: "1" };
-  for (const fields of [{}, { contextAccess: "member" }, { model: "gpt-6-luna" }]) {
-    assert.equal(parseAutomationProposalParameters({ ...saved, fields }), undefined);
+  const saved = { automationId: randomUUID() };
+  for (const changes of [
+    {},
+    { contextAccess: "member" },
+    { model: "gpt-6-luna" },
+    { name: "Changed", expectedVersion: "1" },
+    { fields: { name: "Changed" } },
+  ]) {
+    const proposal = { edit: { ...saved, ...changes } };
+    assert.equal(Value.Check(schema, proposal), false);
+    assert.equal(parseAutomationProposalParameters(proposal), undefined);
   }
+  assert.equal(parseAutomationProposalParameters({ create: {}, edit: saved }), undefined);
 });
 const model: ProtectedModel = {
   provider: "sparky",
@@ -88,37 +92,28 @@ void test("a new chat proposal requires a method and defaults omitted choices", 
     name: baseDraft.name,
     instructions: baseDraft.instructions,
   };
-  const create = { mode: "create", fields };
+  const create = { ...fields };
   for (const howToCheck of [undefined, null, "   "]) {
     assert.equal(
       parseAutomationProposalParameters({
-        ...create,
-        fields: {
-          ...fields,
-          schedule,
-          ...(howToCheck !== undefined && { howToCheck }),
-        },
+        create: { ...create, schedule, ...(howToCheck !== undefined && { howToCheck }) },
       }),
       undefined,
     );
   }
   const howToCheck = "Compare the latest tag on the project's release page with the last alert.";
-  assert.deepEqual(
-    parseAutomationProposalParameters({ ...create, fields: { ...fields, howToCheck } }),
-    {
-      mode: "create",
-      draft: {
-        ...fields,
-        howToCheck,
-        schedule: { kind: "every", everyMs: 86_400_000 },
-        whenToNotify: "Only notify when there is a new, useful result. Stay quiet otherwise.",
-      },
+  assert.deepEqual(parseAutomationProposalParameters({ create: { ...create, howToCheck } }), {
+    mode: "create",
+    draft: {
+      ...fields,
+      howToCheck,
+      schedule: { kind: "every", everyMs: 86_400_000 },
+      whenToNotify: "Only notify when there is a new, useful result. Stay quiet otherwise.",
     },
-  );
+  });
   assert.deepEqual(
     parseAutomationProposalParameters({
-      ...create,
-      fields: { ...fields, schedule, howToCheck, whenToNotify: baseDraft.whenToNotify },
+      create: { ...create, schedule, howToCheck, whenToNotify: baseDraft.whenToNotify },
     }),
     {
       mode: "create",
@@ -129,26 +124,25 @@ void test("a new chat proposal requires a method and defaults omitted choices", 
 });
 
 void test("the chat proposal defaults an omitted cron zone without changing API validation", () => {
-  const fields = automationProposalParameters([]).properties.fields.properties;
-  const apiFields = ProtectedAutomationPatchRequestSchema.properties;
-  for (const field of ["instructions", "howToCheck"] as const) {
-    const { description, ...parameter } = fields[field];
-    assert.ok(description, `Missing guidance for ${field}`);
-    assert.deepEqual(parameter, apiFields[field], `Only proposal metadata can change ${field}`);
-  }
   const schedule = { kind: "cron", expr: "0 8 * * *" };
-  const proposal = {
-    mode: "edit",
-    automationId: randomUUID(),
-    expectedVersion: "1",
-    fields: { schedule },
-  };
-  assert.ok(Value.Check(automationProposalParameters([]), proposal));
+  const proposal = { edit: { automationId: randomUUID(), schedule } };
+  const schema = automationProposalParameters([]);
+  assert.ok(Value.Check(schema, proposal));
+  assert.ok(
+    Value.Check(schema, {
+      edit: { ...proposal.edit, schedule: { ...schedule, tz: "America/Los_Angeles" } },
+    }),
+  );
+  assert.equal(
+    Value.Check(schema, {
+      edit: { ...proposal.edit, schedule: { ...schedule, tz: "US/Pacific" } },
+    }),
+    false,
+  );
   assert.deepEqual(parseAutomationProposalParameters(proposal), {
     mode: "edit",
     edit: {
-      automationId: proposal.automationId,
-      expectedVersion: "1",
+      automationId: proposal.edit.automationId,
       patch: { schedule: { ...schedule, tz: "America/Los_Angeles" } },
     },
   });
@@ -351,28 +345,24 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
     },
   });
   const fixture = {
-    mode: "create",
-    fields: {
-      name: "Museum hours",
-      instructions: "Watch for changes to the Seattle Art Museum's opening hours.",
-      howToCheck: "Compare hours on the museum's official visitor page with the previous check.",
-      whenToNotify: "Notify only when the hours change.",
-      model: "claude-haiku-5.5",
-      thinking: "medium",
-      fallbackModel: { ...baseDraft.model, thinking: "ultra" },
-      schedule: { kind: "cron", expr: "0 9 * * 1", tz: "US/Pacific" },
-    },
+    name: "Museum hours",
+    instructions: "Watch for changes to the Seattle Art Museum's opening hours.",
+    howToCheck: "Compare hours on the museum's official visitor page with the previous check.",
+    whenToNotify: "Notify only when the hours change.",
+    model: "claude-haiku-5.5",
+    thinking: "medium",
+    fallbackModel: { ...baseDraft.model, thinking: "ultra" },
+    schedule: { kind: "cron", expr: "0 9 * * 1", tz: "US/Pacific" },
   };
   const propose = (args: unknown) => {
-    const proposal = parseAutomationProposalParameters(args);
+    const proposal = parseAutomationProposalParameters({ create: args });
     assert.ok(proposal?.mode === "create");
     return tool.proposeCreate({ draft: proposal.draft });
   };
   assert.equal(
     parseAutomationProposalParameters({
-      mode: "create",
-      fields: {
-        ...fixture.fields,
+      create: {
+        ...fixture,
         quietHours: { start: "22:00", end: "07:00", tz: "America/Los_Angeles" },
       },
     }),
@@ -380,20 +370,27 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
   );
   const invalid = await propose(fixture);
   const schema = automationProposalParameters(tool.proposalModelIds);
-  assert.equal(Value.Check(schema, fixture), false);
+  assert.equal(Value.Check(schema, { create: fixture }), false);
   assert.equal(invalid.status, "invalid");
   assert.equal(invalid.errors[0]?.field, "model");
   assert.equal(invalid.errors[0]?.code, "unsupported_model");
   assert.match(invalid.errors[0]?.message ?? "", /gpt-6-luna/u);
-  const { model: _chatModel, ...defaultDraft } = fixture.fields;
-  const defaultProposal = { mode: "create", fields: defaultDraft };
-  assert.equal(Value.Check(schema, defaultProposal), true);
+  const { model: _chatModel, ...defaultProposal } = fixture;
+  assert.equal(
+    Value.Check(schema, {
+      create: {
+        ...defaultProposal,
+        schedule: { ...defaultProposal.schedule, tz: "America/Los_Angeles" },
+      },
+    }),
+    true,
+  );
   for (const badProposal of [
     { ...defaultProposal, expectedVersion: "1" },
-    { ...defaultProposal, fields: { ...defaultDraft, fallbackModel: null } },
-    { ...defaultProposal, fields: { name: defaultDraft.name } },
+    { ...defaultProposal, fallbackModel: null },
+    { name: defaultProposal.name },
   ]) {
-    assert.equal(parseAutomationProposalParameters(badProposal), undefined);
+    assert.equal(parseAutomationProposalParameters({ create: badProposal }), undefined);
   }
   const invalidSchedule = await propose(defaultProposal);
   assert.equal(invalidSchedule.status, "invalid");
@@ -413,7 +410,7 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
     [{ field: "schedule.tz", code: "unsupported_schedule" }],
   );
   assert.equal(proposals.length, 0);
-  fixture.fields.schedule.tz = "America/Los_Angeles";
+  fixture.schedule.tz = "America/Los_Angeles";
   const selection = await propose(defaultProposal);
   assert.equal(selection.status, "select_topics");
   assert.deepEqual(selection.topics, candidates);
@@ -422,14 +419,14 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
 
   const corrected = await propose({
     ...defaultProposal,
-    fields: { ...defaultDraft, topicIds: ["museum-hours", topicConflict.topicId] },
+    topicIds: ["museum-hours", topicConflict.topicId],
   });
   assert.equal(corrected.status, "proposed");
   assert.equal(corrected.writeApplied, false);
   assert.equal(proposals.length, 1);
   assert.equal(proposals[0]?.kind, "create");
-  assert.deepEqual(proposals[0]?.draft.schedule, fixture.fields.schedule);
-  assert.deepEqual(proposals[0]?.draft.fallbackModel, fixture.fields.fallbackModel);
+  assert.deepEqual(proposals[0]?.draft.schedule, fixture.schedule);
+  assert.deepEqual(proposals[0]?.draft.fallbackModel, fixture.fallbackModel);
   assert.equal(proposals[0]?.draft.agentId, "grogu");
   assert.deepEqual(proposals[0]?.draft.model, { provider: luna.provider, id: luna.id });
   assert.equal(proposals[0]?.draft.contextAccess, "member");
@@ -437,7 +434,7 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
   assert.deepEqual(proposals[0]?.topicConflicts, [topicConflict]);
   const noSelection = await propose({
     ...defaultProposal,
-    fields: { ...defaultDraft, topicIds: [] },
+    topicIds: [],
   });
   assert.equal(noSelection.status, "proposed");
   assert.equal(proposals.length, 2);
@@ -446,8 +443,8 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
 
   matches = [];
   const noTimeZone = await propose({
-    mode: "create",
-    fields: { ...defaultDraft, schedule: { kind: "cron", expr: "0 8 * * *" } },
+    ...defaultProposal,
+    schedule: { kind: "cron", expr: "0 8 * * *" },
   });
   assert.equal(noTimeZone.status, "proposed");
   assert.equal(proposals.at(-1)?.topicIds, undefined);
@@ -458,8 +455,8 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
   });
 
   const isolated = await propose({
-    mode: "create",
-    fields: { ...defaultDraft, contextAccess: "isolated" },
+    ...defaultProposal,
+    contextAccess: "isolated",
   });
   assert.equal(isolated.status, "proposed");
   assert.equal(proposals.at(-1)?.draft.contextAccess, "isolated");

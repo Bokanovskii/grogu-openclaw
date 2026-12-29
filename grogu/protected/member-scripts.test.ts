@@ -815,7 +815,6 @@ test("reopened Send joins an idle refresh queued behind a stale history open", a
   const bootGeneration = randomUUID();
   const { scope } = invocation();
   const github = { kind: "delegated-copilot", token: "github_pat_synthetic_only" } as const;
-  const dispatched = Promise.withResolvers<string>();
   const refuse = Promise.withResolvers<void>();
   let supersededId: string | undefined;
   const { broker, calls } = fixture(async (request) => {
@@ -827,7 +826,6 @@ test("reopened Send joins an idle refresh queued behind a stale history open", a
       case "workspace.open":
         if (!supersededId) {
           supersededId = request.workspaceId;
-          dispatched.resolve(supersededId);
           await refuse.promise;
           return { error: "not-ready" };
         }
@@ -843,11 +841,42 @@ test("reopened Send joins an idle refresh queued behind a stale history open", a
     refuse.resolve();
     await broker.shutdown();
   });
-  broker.requestHot(scope, "binding", "fixture", github, undefined, undefined, {
-    generation: randomUUID(),
-    withRestore: (open) => open(async () => assert.fail("The worker refused stale capacity.")),
-  });
-  const staleId = await dispatched.promise;
+  function savedJournal(generation: string): NonNullable<Parameters<typeof broker.requestHot>[6]> {
+    const sdkSessionId = randomUUID();
+    const leaseId = randomUUID();
+    return {
+      generation,
+      withRestore: (open) =>
+        open(async (worker) => ({
+          sdkSessionId,
+          leaseId,
+          lease: {
+            ...worker,
+            leaseId,
+            profileId: scope.memberId,
+            chatId: scope.sessionId,
+            lifecycleRevision: randomUUID(),
+            expected: { generation, sdkSessionId },
+          },
+          restore: {
+            files: [{ name: "events.jsonl", bytes: 1, sha256: "a".repeat(64) }],
+            read: async () => assert.fail("Workspace refusal must precede journal transfer."),
+          },
+        })),
+    };
+  }
+  broker.requestHot(
+    scope,
+    "binding",
+    "fixture",
+    github,
+    undefined,
+    undefined,
+    savedJournal(randomUUID()),
+  );
+  await setImmediate();
+  const staleId = supersededId;
+  assert.ok(staleId, "The first worker must reach workspace admission.");
   const generation = randomUUID();
   broker.requestHot(
     scope,
@@ -856,11 +885,7 @@ test("reopened Send joins an idle refresh queued behind a stale history open", a
     github,
     undefined,
     undefined,
-    {
-      generation,
-      withRestore: (open) =>
-        open(async () => assert.fail("The worker refused replacement capacity.")),
-    },
+    savedJournal(generation),
     "idle",
   );
   const timingNotes: string[] = [];
@@ -892,6 +917,47 @@ test("reopened Send joins an idle refresh queued behind a stale history open", a
   );
   assert.notEqual(openedIds[1], staleId);
   assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 1);
+});
+
+test("failed journal preparation rejects before opening a workspace and does not block the next Send", async (t) => {
+  const bootGeneration = randomUUID();
+  const { broker, calls } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, bootGeneration };
+      case "readiness.nativeJournal":
+        return { ready: true, bootGeneration, journalRouting: true };
+      case "native.start":
+        return { accepted: true };
+      case "native.exchange":
+        return { admitted: true, frame: request.frame ? { type: "ready" } : null };
+    }
+    return undefined;
+  });
+  t.after(() => broker.shutdown());
+  const { scope } = invocation();
+  const failure = new Error("Unable to prepare the journal.");
+  await assert.rejects(
+    broker.openNativeCopilot(
+      scope,
+      nativeOpenFrame(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      async () => {
+        throw failure;
+      },
+    ),
+    (error) => error === failure,
+  );
+  assert.equal(calls.filter(({ op }) => op.startsWith("workspace.")).length, 0);
+  const next = await broker.openNativeCopilot(
+    { ...scope, sessionId: randomUUID() },
+    nativeOpenFrame(),
+  );
+  await next.close();
+  assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 1);
 });
 
 test("warm renewal preserves ready workspace custody past the original idle deadline", async (t) => {
@@ -3127,6 +3193,44 @@ test("native workspace capacity waits past fifteen seconds and records one summa
   } finally {
     await session.close();
   }
+});
+
+test("a member at its scratch limit does not hold the workspace open queue", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let restrictedKey: string | undefined;
+  const admitted: Array<{ workspaceId: string; memberKey: string }> = [];
+  let restrictedAttempts = 0;
+  let restrictedFree = false;
+  const f = nativeCapacityFixture(t, (request) => {
+    assert.ok(request.op === "workspace.open");
+    restrictedKey ??= request.memberKey;
+    if (request.memberKey === restrictedKey && !restrictedFree) {
+      restrictedAttempts++;
+      return { error: "capacity", workspaceOpenDiagnostic: "admission:member-scratch" };
+    }
+    admitted.push(request);
+    return { opened: true };
+  });
+  const first = invocation("restricted");
+  const blocked = f.broker.openNativeCopilot(first.scope, nativeOpenFrame());
+  await tickUntil(t, () => restrictedAttempts > 1);
+  const sameMember = f.broker.openNativeCopilot(invocation("restricted").scope, nativeOpenFrame());
+  const otherMember = f.broker.openNativeCopilot(invocation("other").scope, nativeOpenFrame());
+  await tickUntil(t, () => admitted.length === 1);
+  const other = await otherMember;
+  assert.notEqual(admitted[0]?.memberKey, restrictedKey);
+  await other.close();
+  restrictedFree = true;
+  await tickUntil(t, () => admitted.length === 3);
+  const [firstSession, nextSession] = await Promise.all([blocked, sameMember]);
+  const initial = f.calls.find((call) => call.op === "workspace.open");
+  assert.ok(initial?.op === "workspace.open");
+  assert.equal(
+    admitted[1]?.workspaceId,
+    initial.workspaceId,
+    "The blocked member keeps its original place.",
+  );
+  await Promise.all([firstSession.close(), nextSession.close()]);
 });
 
 test("Stop ends a native workspace capacity wait with its own reason", async (t) => {

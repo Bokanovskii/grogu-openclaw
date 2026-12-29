@@ -453,9 +453,13 @@ class FramingTest(unittest.TestCase):
                 with patch.object(engine, "cgroup_memory", return_value=policy.startup_reservation_bytes):
                     self.assertTrue(relay.dispatch(warm)["opened"])
 
-    @unittest.skipUnless(shutil.which("mkfs.ext4") and shutil.which("dumpe2fs"),
-                         "ext4 tools are unavailable")
     def test_native_journal_scratch_geometry_leaves_room_for_a_turn(self):
+        missing = [tool for tool in ("mkfs.ext4", "dumpe2fs", "mount") if not shutil.which(tool)]
+        if missing:
+            message = "ext4 test tools are unavailable: " + ", ".join(missing)
+            if os.environ.get("CI"):
+                self.fail(message)
+            self.skipTest(message)
         engine = sys.modules["member_worker_relay_engine"]
         resources = sys.modules["member_worker_resources"]
         mib = 1024**2
@@ -556,6 +560,26 @@ class FramingTest(unittest.TestCase):
                 "member-scratch")
             self.assertIsNone(policy.capacity_refusal(
                 [live], opening, scratch_bytes=256 * mib, member_key=TRANSFER_ID, journal=True))
+
+    def test_member_scratch_pressure_only_reclaims_its_own_warm_workspace(self):
+        policy = SimpleNamespace(capacity_refusal=MagicMock(return_value="member-scratch"))
+        relay = relay_module.Relay(SimpleNamespace(available=True), memory_admission=policy)
+        own = SimpleNamespace(identity=WORKSPACE_ID, member_key=REQUEST_ID,
+                              job=None, closing=False, last_used=2)
+        other = SimpleNamespace(identity=TRANSFER_ID, member_key=TRANSFER_ID,
+                                job=None, closing=False, last_used=1)
+        relay.workspaces = {item.identity: item for item in (own, other)}
+        relay.warm = {item.identity: relay_module.WarmWorkspace(True, item.last_used)
+                      for item in (own, other)}
+        with (patch.object(threading.Thread, "start") as cleanup,
+              patch.object(relay.capacity_changed, "wait", return_value=False) as wait):
+            result = relay.dispatch(request("workspace.open", workspaceId=REQUEST_ID,
+                                            memberKey=REQUEST_ID, journalBytes=300 * 1024**2))
+        self.assertEqual(result["workspaceOpenDiagnostic"], "admission:member-scratch")
+        self.assertTrue(own.closing)
+        self.assertFalse(other.closing)
+        cleanup.assert_called_once()
+        wait.assert_called_once()
 
     def test_journal_restore_reports_full_disk_without_admitting_the_chunk(self):
         with tempfile.TemporaryDirectory() as directory, \

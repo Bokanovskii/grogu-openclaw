@@ -263,6 +263,8 @@ The guest checks the actual free space after it mounts the image.
 Restore and seal use the same limit, with the work allowance and any source copy deducted.
 Each member can reserve at most half of the guest disk capacity above the free-space floor.
 The guest counts both opening and live workspaces against that limit.
+If a Send reaches its member's limit, the guest first retires that member's idle workspaces.
+The host lets other members try to open a workspace while that Send waits.
 If other workspaces hold the space, the guest reports capacity pressure and the host can wait.
 If the request cannot fit after those workspaces release their space, the guest reports `storage_full` before inference.
 If restore or seal runs out of space, the host reports `storage_full`.

@@ -615,6 +615,15 @@ class Relay:
                                 or not warm_recheck and self.reclaim_reopened()):
                             raise
                         warm_recheck = True
+                    elif (isinstance(error, WorkspaceOpenRefused)
+                          and error.diagnostic == "admission:member-scratch"):
+                        member = request["memberKey"]
+                        if not (any(item.member_key == member and item.closing
+                                    for item in self.workspaces.values())
+                                or any(identity in self.warm and self.warm[identity].preempted
+                                       and owner == member
+                                       for identity, (owner, _) in self.opening.items())):
+                            raise
                     elif not (any(item.preempted for item in self.warm.values())
                               or any(item.closing for item in self.workspaces.values())):
                         raise
@@ -696,8 +705,8 @@ class Relay:
             if refusal is not None:
                 if refusal == "storage-full":
                     raise WorkspaceOpenRefused("storage-full", "admission:scratch-reserve")
-                if not warm and refusal != "member-scratch":
-                    self.reclaim_idle()
+                if not warm:
+                    self.reclaim_idle(member_key if refusal == "member-scratch" else None)
                 raise WorkspaceOpenRefused("capacity", f"admission:{refusal}")
         if custody_full:
             raise WorkspaceOpenRefused("capacity", "admission:workspace-custody")
@@ -720,20 +729,32 @@ class Relay:
         self.preempt_warm(*oldest)
         return True
 
-    def reclaim_idle(self):
+    def reclaim_idle(self, member_key=None):
+        def owns_warm(identity):
+            if member_key is None:
+                return True
+            workspace = self.workspaces.get(identity)
+            if workspace is not None:
+                return workspace.member_key == member_key
+            reservation = self.opening.get(identity)
+            return reservation is not None and reservation[0] == member_key
+
+        warm_workspaces = [(identity, warm) for identity, warm in self.warm.items()
+                           if owns_warm(identity)]
         residents = [
             workspace for workspace in self.workspaces.values()
-            if self.sdk_idle is not None and workspace.job is not None
+            if (member_key is None or workspace.member_key == member_key)
+            and self.sdk_idle is not None and workspace.job is not None
             and workspace.job.sdk_park_resident and workspace.job.sdk_parked
             and not workspace.job.status()["settled"]
             and workspace.job.cleanup_failure is None
         ]
         if any(workspace.closing for workspace in residents) or any(
             identity in self.workspaces and self.workspaces[identity].closing
-            for identity in self.warm
+            for identity, _ in warm_workspaces
         ):
             return
-        opened = [entry for entry in self.warm.items() if entry[0] in self.workspaces]
+        opened = [entry for entry in warm_workspaces if entry[0] in self.workspaces]
         reopened = min((entry for entry in opened if entry[1].reopened),
                        key=lambda entry: self.workspaces[entry[0]].last_used, default=None)
         if reopened is not None:
@@ -745,9 +766,9 @@ class Relay:
             self.begin_close(oldest)
         elif opened:
             self.preempt_warm(*min(opened, key=lambda entry: entry[1].reserved_at))
-        elif self.warm and not any(item.preempted for item in self.warm.values()):
+        elif warm_workspaces and not any(item.preempted for _, item in warm_workspaces):
             # A reservation cannot release capacity until construction returns.
-            self.preempt_warm(*min(self.warm.items(),
+            self.preempt_warm(*min(warm_workspaces,
                                    key=lambda entry: (not entry[1].reopened, entry[1].reserved_at)))
 
     def begin_close(self, workspace):

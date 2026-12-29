@@ -129,6 +129,16 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertIn("below the build floor", log.getvalue())
         self.assertEqual(list((self.home / cleanup.MANAGED).iterdir()), [])
 
+    def test_release_stage_keeps_five_gib_above_the_host_floor(self):
+        space = SimpleNamespace(free=37 * 1024**3 - 1)
+        command = [sys.executable, "-c", "raise SystemExit(8)"]
+        with patch.object(cleanup.shutil, "disk_usage", return_value=space):
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(cleanup.run_stage(self.home, "release", command, revision="a" * 40), 75)
+            space.free += 1
+            self.assertEqual(cleanup.run_stage(self.home, "release", command, revision="a" * 40), 8)
+        self.assertEqual(list((self.home / cleanup.MANAGED).iterdir()), [])
+
     def media_fixture(self, live, previous=None):
         db = self.home / "db"
         state = db / "ai.grogu.host-storage"
@@ -198,12 +208,12 @@ class HostStorageCleanup(unittest.TestCase):
               patch.object(cleanup, "worker_alerts", side_effect=ConnectionRefusedError),
               patch.object(cleanup, "publish") as publish,
               patch.object(cleanup.shutil, "disk_usage", return_value=SimpleNamespace(free=100))):
-            with patch.object(cleanup, "BUILD_FLOOR", 100):
+            with patch.object(cleanup, "RELEASE_BUILD_FLOOR", 100):
                 cleanup.driver("operator", "release")
                 record = publish.call_args.args[0]
                 self.assertEqual(record["deferred"], "protected entry is not ready")
                 self.assertEqual(record["failures"], [])
-            with patch.object(cleanup, "BUILD_FLOOR", 101), self.assertRaises(SystemExit):
+            with patch.object(cleanup, "RELEASE_BUILD_FLOOR", 101), self.assertRaises(SystemExit):
                 cleanup.driver("operator", "release")
             self.assertEqual(publish.call_args.args[0]["failures"][0]["path"], "release build floor")
 
@@ -318,6 +328,29 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertEqual(result["failures"], [])
         self.assertFalse(candidate.exists())
         self.assertTrue(fresh.exists())
+
+    def test_media_closeout_only_clears_the_owned_registration(self):
+        _, state, _, _ = self.media_fixture("a" * 40, "b" * 40)
+        candidate = "c" * 40
+        witness = "d" * 40
+        with (patch.object(cleanup, "ROOT_STATE", state), patch.object(cleanup, "ensure_root_state"),
+              patch.object(cleanup, "RELEASE_LOCK", self.home / "release.lock"),
+              redirect_stdout(io.StringIO())):
+            cleanup.register_candidate_media("active-release", [candidate, witness])
+            record = state / cleanup.CANDIDATE_REGISTRATION
+            original = record.read_bytes()
+            cleanup.register_candidate_media("old-release", [], settled_commit=candidate)
+            cleanup.register_candidate_media("active-release", [], settled_commit="e" * 40)
+            self.assertEqual(record.read_bytes(), original)
+            cleanup.RELEASE_LOCK.mkdir()
+            cleanup.register_candidate_media("active-release", [], settled_commit=candidate)
+            self.assertTrue(cleanup.RELEASE_LOCK.is_dir())
+            cleanup.RELEASE_LOCK.rmdir()
+            self.assertEqual(cleanup.candidate_registration(int(time.time())), (None, [], None))
+            cleanup.register_candidate_media("new-release", [witness])
+            cleanup.register_candidate_media("active-release", [], settled_commit=candidate)
+            self.assertEqual(cleanup.candidate_registration(int(time.time())),
+                             ("new-release", [witness], None))
 
     def test_missing_or_malformed_candidate_registration_removes_only_run_media(self):
         db, state, retiring, roles = self.media_fixture("a" * 40)

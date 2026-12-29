@@ -29,11 +29,14 @@ INSTALLER = "member-worker-install.py"
 ARCHIVE = "backend.tgz"
 FRONTEND_ARCHIVE = "frontend.tar"
 NATIVE_RELEASE = "/Library/PrivilegedHelperTools/ai.grogu.protected-release"
+HOST_STORAGE = "/Library/PrivilegedHelperTools/ai.grogu.host-storage.py"
 MEDIA = {"control.iso", "initrd", "kernel", "root.img", "seed.iso", "worker"}
 MAX_RECEIPT = 8192
 GIB = 1024**3
 SLOT_LIMIT = 16 * GIB
 HOST_FLOOR = 32 * GIB
+# The paired production run drew 4.888 GiB from build through settlement.
+RELEASE_HEADROOM = 5 * GIB
 PYTHON = "/usr/bin/python3"
 
 
@@ -113,7 +116,9 @@ def small(path):
 
 
 def validate(packet):
-    require(isinstance(packet, dict) and set(packet) == {"commit", "previous", "files"} and
+    require(isinstance(packet, dict) and
+            {"commit", "previous", "files"} <= packet.keys() <=
+            {"commit", "previous", "files", "mediaRegistration"} and
             all(isinstance(packet[key], str) and re.fullmatch(r"[a-f0-9]{40}", packet[key])
                 for key in ("commit", "previous")),
             "The packet must pin full commits for the predecessor and candidate.")
@@ -127,6 +132,11 @@ def validate(packet):
             "Pin the frontend archive alone, or the backend archive, installer and any changed guest media.")
     require(FRONTEND_ARCHIVE in files or packet["commit"] != packet["previous"],
             "A backend packet must pin distinct commits for the predecessor and candidate.")
+    if "mediaRegistration" in packet:
+        registration = packet["mediaRegistration"]
+        require(INSTALLER in files and
+                isinstance(registration, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", registration),
+                "Only a backend packet can name its candidate media registration.")
     return packet
 
 
@@ -200,6 +210,12 @@ def clear(root):
 
 def settle(root, packet):
     write_receipt(root, packet, "settled")
+    if registration := packet.get("mediaRegistration"):
+        result = subprocess.run([PYTHON, "-B", "-I", "-S", HOST_STORAGE,
+                                 "settle-candidate-media", registration, packet["commit"]],
+                                env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}, check=False)
+        require(result.returncode == 0,
+                "Media registration did not settle. Retained exact slots; use resume.")
     clear(root)
 
 
@@ -210,21 +226,28 @@ def prepare(root, source, expected, preview=False):
     require(hashlib.sha256(raw).hexdigest() == expected, "The reviewed packet hash differs.")
     packet = validate(json.loads(raw))
     if preview:
-        size = transfer(source, packet)
+        size = transfer(source, packet, limit=SLOT_LIMIT - RELEASE_HEADROOM)
         print(f"Verified release packet {packet['commit']}: {size} bytes. No slots changed.")
         return
     with locked(root):
         current = read_receipt(root)
-        require(current is None or current["phase"] != "applying",
-                "The retained release must settle before a new prepare.")
-        clear(root)
+        if current is not None:
+            if current["phase"] == "prepared" and current["packet"] == packet:
+                transfer(root / "staged", packet, staged=True)
+                print(f"Release packet {packet['commit']} is already prepared.")
+                return
+            require(current["phase"] != "applying",
+                    "Resume the applying release before preparing another.")
+            settle(root, current["packet"])
+        else:
+            clear(root)
         build = root / "build"
         prepared = False
         try:
             build.mkdir(mode=0o700)
             if any(name.startswith("payload/") for name in packet["files"]):
                 (build / "payload").mkdir(mode=0o700)
-            limit = min(SLOT_LIMIT, shutil.disk_usage(root).free - HOST_FLOOR)
+            limit = min(SLOT_LIMIT, shutil.disk_usage(root).free - HOST_FLOOR) - RELEASE_HEADROOM
             size = transfer(source, packet, build, limit)
             if (build / "payload").is_dir():
                 sync_directory(build / "payload")
@@ -309,11 +332,12 @@ def apply(root, expected=None, *, resume=False):
                 raise ValueError("The reviewed predecessor is not ready or another release owns native custody.")
         try:
             transfer(staged, packet, staged=True)
-            require(recover or shutil.disk_usage(root).free >= HOST_FLOOR,
-                    "The host is below the release ingress free-space floor.")
+            if not recover:
+                require(shutil.disk_usage(root).free >= HOST_FLOOR + RELEASE_HEADROOM,
+                        "A new release needs 32 GiB free plus 5 GiB publication headroom.")
         except (ValueError, OSError):
             if not resume:
-                clear(root)
+                settle(root, packet)
             raise
         write_receipt(root, packet, "applying")
         with contextlib.ExitStack() as stack:

@@ -23,13 +23,14 @@ import sys
 import tempfile
 import time
 import uuid
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
 
 GIB = 1024**3
 CLEANUP_FLOOR = 34 * GIB
 BUILD_FLOOR = 33_564_160 * 1024
+RELEASE_BUILD_FLOOR = 37 * GIB
 WARNING_DELAY = 2 * 3600
 WARNING_RECOVERY = 36 * GIB
 PRUNE_RETRY = 3600
@@ -348,20 +349,27 @@ def valid_release_commits(commits):
     return all(isinstance(commit, str) and RELEASE_COMMIT.fullmatch(commit) for commit in commits)
 
 
-def register_candidate_media(operation, commits):
+def register_candidate_media(operation, commits, *, settled_commit=None):
     if not CANDIDATE_ID.fullmatch(operation) or not valid_release_commits(commits):
         raise ValueError("Candidate registration requires a release ID and full lowercase source commits.")
     ensure_root_state()
-    with release_lock(True) as acquired:
+    # Settlement only drops a matched claim. Serialize registry writes without
+    # creating a native lock directory that could survive an interrupted closeout.
+    native = release_lock(True) if settled_commit is None else nullcontext(True)
+    with lease(ROOT_STATE / "daemon.lock", os.O_RDWR | os.O_CREAT, wait=True), native as acquired:
         if not acquired:
             raise ValueError("Protected release lock is held; retry after the current operation.")
         now = int(time.time())
         if os.path.lexists(ROOT_STATE / CANDIDATE_REGISTRATION):
-            current, _, error = candidate_registration(now)
+            current, named, error = candidate_registration(now)
             if error:
                 raise ValueError(f"Candidate registration must be inspected before replacing it: {error}")
+            if settled_commit is not None and (current != operation or settled_commit not in named):
+                return
             if current is not None and current != operation:
                 raise ValueError(f"Candidate media is registered to {current}; let its release settle first.")
+        elif settled_commit is not None:
+            return
         named = sorted(set(commits))
         expires = now + CANDIDATE_MEDIA_TTL if named else now
         save({"operation": operation, "commits": named, "expiresAt": expires}, CANDIDATE_REGISTRATION)
@@ -1567,10 +1575,10 @@ def driver(operator, mode):
         # A repair release may need to proceed without reclamation. The build floor still applies.
         if mode == "release" and record.get("deferred") == "protected release lock is held":
             record["failures"].append(entry("release cleanup", record["deferred"]))
-        if mode == "release" and record["freeAfter"] < BUILD_FLOOR:
+        if mode == "release" and record["freeAfter"] < RELEASE_BUILD_FLOOR:
             record["failures"].append(entry("release build floor", (
                 f"free space {record['freeAfter'] // 1024:,} KiB is below "
-                f"{BUILD_FLOOR // 1024:,} KiB after cleanup")))
+                f"{RELEASE_BUILD_FLOOR // 1024:,} KiB after cleanup")))
         publish(record)
         if record["failures"]:
             raise SystemExit(1)
@@ -1784,11 +1792,11 @@ def supervise(command, env, lock):
                 child.wait()
 
 
-def require_floor(path, label):
+def require_floor(path, label, *, floor=BUILD_FLOOR):
     free = shutil.disk_usage(path).free
-    if free < BUILD_FLOOR:
+    if free < floor:
         print(f"{label} refused: free space {free // 1024:,} KiB is below the build floor "
-              f"{BUILD_FLOOR // 1024:,} KiB after cleanup. Run "
+              f"{floor // 1024:,} KiB after cleanup. Run "
               "`sudo /Library/PrivilegedHelperTools/ai.grogu.host-storage.py release OPERATOR` "
               "and read /private/var/log/ai.grogu.host-storage.jsonl for what it kept.",
               file=sys.stderr, flush=True)
@@ -1805,7 +1813,8 @@ def run_stage(home, kind, command, *, revision=None):
     with managed_lease(root):
         for item in sweep_scratch(root, uid, True)["failures"]:
             print(f"Scratch not removed: {item['path']}: {item['reason']}", file=sys.stderr)
-        if not require_floor(home, "Stage"):
+        # Match the release controller's measured 5 GiB allowance above its 32 GiB floor.
+        if not require_floor(home, "Stage", floor=RELEASE_BUILD_FLOOR if kind == "release" else BUILD_FLOOR):
             return 75
         stage = Path(tempfile.mkdtemp(prefix=f"{prefix}-", dir=root))
         lock_context = lease(stage / LEASE, os.O_RDWR | os.O_CREAT | os.O_EXCL)
@@ -1898,6 +1907,10 @@ def main(args):
         closeout_legacy_worker(args[1], aliases, apply=args[2] == "apply")
     elif len(args) >= 2 and args[0] == "register-candidate-media" and root:
         register_candidate_media(args[1], args[2:])
+    elif len(args) == 3 and args[0] == "settle-candidate-media" and root:
+        if not RELEASE_COMMIT.fullmatch(args[2]):
+            raise SystemExit("Media settlement requires the exact full candidate commit.")
+        register_candidate_media(args[1], [], settled_commit=args[2])
     elif (len(args) >= 3 and args[0] == "tmp-scratch" and root
           and (args[2] == "keep" or args[2] == "unkeep" and len(args) >= 4)):
         try:
@@ -1942,7 +1955,8 @@ def main(args):
                          "closeout-legacy-worker OPERATOR preview|apply, "
                          "closeout-controller OPERATOR BASENAME, "
                          "tmp-scratch OPERATOR keep [BASENAME ...] | unkeep BASENAME ..., "
-                         "register-candidate-media RELEASE_ID [FULL_COMMIT ...], or paired-disk-witness.")
+                         "register-candidate-media RELEASE_ID [FULL_COMMIT ...], "
+                         "settle-candidate-media RELEASE_ID FULL_COMMIT, or paired-disk-witness.")
 
 
 def terminate(signum, _frame):

@@ -22,11 +22,11 @@ build() {
   node grogu/protected/build-runtime-source.mjs "$1"
   node grogu/protected/build-startup-plugins.mjs "$1"
 }
-if [[ -f "$storage_helper" && ! -L "$storage_helper" ]]; then
-  export -f build
-  /usr/bin/python3 -I -S "$storage_helper" cache-use \
-    /usr/bin/python3 -I -S "$storage_helper" stage build \
-    /bin/bash -ec 'build "$1"' bash "$1"
-else
-  build "$1"
+if [[ ! -f "$storage_helper" || -L "$storage_helper" ]]; then
+  echo "Install the reviewed host storage helper before building a backend release." >&2
+  exit 69
 fi
+export -f build
+/usr/bin/python3 -I -S "$storage_helper" cache-use \
+  /usr/bin/python3 -I -S "$storage_helper" stage release "$1" \
+  /bin/bash -ec 'build "$1"' bash "$1"

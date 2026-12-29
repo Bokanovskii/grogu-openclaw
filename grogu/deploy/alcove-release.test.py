@@ -39,8 +39,8 @@ class FixedReleaseSlots(unittest.TestCase):
         self.stack.enter_context(patch.object(release, "NATIVE_LOCK", self.lock))
         self.stack.enter_context(patch.object(release, "SERVICE", self.service))
         self.stack.enter_context(patch.object(release, "WORKER", self.worker))
-        self.stack.enter_context(patch.object(release.shutil, "disk_usage",
-                                             return_value=SimpleNamespace(free=100 * release.GIB)))
+        self.space = self.stack.enter_context(patch.object(
+            release.shutil, "disk_usage", return_value=SimpleNamespace(free=100 * release.GIB)))
         self.live = "a" * 40
         response = self.stack.enter_context(patch.object(release.urllib.request, "urlopen"))
         running = response.return_value.__enter__.return_value
@@ -57,13 +57,16 @@ class FixedReleaseSlots(unittest.TestCase):
     def live(self, commit):
         (self.service / "service/grogu-release.json").write_text(json.dumps({"sourceCommit": commit}))
 
-    def seal(self, previous, commit, names=(release.ARCHIVE, release.INSTALLER, "payload/control.iso")):
+    def seal(self, previous, commit, names=(release.ARCHIVE, release.INSTALLER, "payload/control.iso"),
+             *, registration=None):
         pins = {}
         for name in names:
             data = f"synthetic release bytes: {name}".encode()
             (self.packet / name).write_bytes(data)
             pins[name] = hashlib.sha256(data).hexdigest()
         manifest = {"commit": commit, "previous": previous, "files": pins}
+        if registration is not None:
+            manifest["mediaRegistration"] = registration
         raw = json.dumps(manifest).encode()
         (self.packet / "release.json").write_bytes(raw)
         return hashlib.sha256(raw).hexdigest()
@@ -102,6 +105,53 @@ class FixedReleaseSlots(unittest.TestCase):
                 self.assert_empty()
         self.assertEqual(self.native.call_count, 10)
 
+    def test_settlement_retries_media_closeout_without_republishing(self):
+        commit = "b" * 40
+        sha = self.seal(self.live, commit, registration="candidate-proof")
+        release.prepare(self.root, self.packet, sha)
+        self.native.side_effect = [
+            SimpleNamespace(returncode=0),
+            SimpleNamespace(returncode=1),
+            SimpleNamespace(returncode=0),
+        ]
+        with self.assertRaisesRegex(ValueError, "Media registration did not settle"):
+            release.apply(self.root, commit)
+        self.assertEqual(release.read_receipt(self.root)["phase"], "settled")
+        release.apply(self.root, resume=True)
+        command = [release.PYTHON, "-B", "-I", "-S", release.HOST_STORAGE,
+                   "settle-candidate-media", "candidate-proof", commit]
+        self.assertEqual([call.args[0] for call in self.native.call_args_list[1:]], [command, command])
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_new_prepare_settles_an_unapplied_packets_registration(self):
+        old, new = "b" * 40, "c" * 40
+        release.prepare(self.root, self.packet, self.seal(self.live, old, registration="old-proof"))
+        self.native.return_value = SimpleNamespace(returncode=0)
+        release.prepare(self.root, self.packet, self.seal(self.live, new))
+        self.native.assert_called_once()
+        self.assertEqual(self.native.call_args.args[0][-3:], ["settle-candidate-media", "old-proof", old])
+        receipt = release.read_receipt(self.root)
+        self.assertEqual((receipt["phase"], receipt["packet"]["commit"]), ("prepared", new))
+        self.assertEqual(self.live, "a" * 40)
+
+    def test_preparation_preserves_publication_headroom_and_apply_rechecks_it(self):
+        commit = "b" * 40
+        sha = self.seal(self.live, commit)
+        packet_bytes = sum((self.packet / name).stat().st_size for name in
+                           (release.ARCHIVE, release.INSTALLER, "payload/control.iso"))
+        minimum = 37 * release.GIB
+        self.space.return_value.free = minimum + packet_bytes - 1
+        with self.assertRaisesRegex(ValueError, "exceeds the available ingress budget"):
+            release.prepare(self.root, self.packet, sha)
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.space.return_value.free += 1
+        release.prepare(self.root, self.packet, sha)
+        self.space.return_value.free = minimum - 1
+        with self.assertRaisesRegex(ValueError, "32 GiB free plus 5 GiB"):
+            release.apply(self.root, commit)
+        self.native.assert_not_called()
+        self.assertEqual(list(self.root.iterdir()), [])
+
     def test_interrupted_paired_apply_keeps_one_exact_packet_for_native_recovery(self):
         commit = "b" * 40
         sha = self.seal(self.live, commit)
@@ -117,7 +167,7 @@ class FixedReleaseSlots(unittest.TestCase):
             release.apply(self.root, commit)
         self.assertEqual({p.name for p in self.root.iterdir()}, {"staged", release.RECEIPT})
         replacement = self.seal(self.live, "c" * 40)
-        with self.assertRaisesRegex(ValueError, "must settle"):
+        with self.assertRaisesRegex(ValueError, "Resume the applying release"):
             release.prepare(self.root, self.packet, replacement)
 
         def recovered(command, **_kwargs):

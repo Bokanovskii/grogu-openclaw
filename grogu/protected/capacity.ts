@@ -12,7 +12,7 @@ import {
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import type { ProtectedAutomationStorageUsage } from "../../src/state/protected-automations.js";
 import { chatFilesDirectory, chatSdkJournalDirectory } from "./chat-files.js";
-import { validProtectedChatId } from "./chat-session-store.js";
+import { protectedChatVersion, validProtectedChatId } from "./chat-session-store.js";
 import type { ProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import {
@@ -208,7 +208,7 @@ export async function measureProtectedStorage(
           onPersonalChat?.({
             id: entry.id,
             title: entry.title ?? "New chat",
-            version: String(entry.updatedAt),
+            version: protectedChatVersion(entry),
             updatedAt: entry.updatedAt,
             approximateBytes: bytes,
           });

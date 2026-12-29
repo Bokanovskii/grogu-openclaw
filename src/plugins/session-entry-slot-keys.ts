@@ -120,6 +120,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "agentRuntimeOverride",
   "protectedAgentId",
   "protectedTitlePending",
+  "protectedTitleRevision",
   "protectedAuthoringKind",
   "protectedAutomationId",
   "protectedAutomationRunId",

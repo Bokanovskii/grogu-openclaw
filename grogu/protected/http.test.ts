@@ -3935,7 +3935,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   assert.equal(chat.selectedAgentId, "grogu");
   const route = `/chats/${chat.id}`;
   await t.test(
-    "renames only an owned idle chat at its current version and persists on reload",
+    "renames only an owned chat, rejects overlapping title changes, and persists on reload",
     async () => {
       const rename = (
         subject: string,
@@ -3967,33 +3967,26 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
       chat = (await maximumTitle.json()).chat;
       assert.equal(chat.title, "x".repeat(160));
 
-      const renaming = first.call("alice", `${route}/title`, {
+      const competing = first.call("alice", `${route}/title`, {
         method: "PATCH",
         headers: { "if-match": chat.version, "x-synthetic-hold-rename": "1" },
-        body: '{"title":"  Alice renamed  "}',
+        body: '{"title":"Concurrent"}',
       });
       await renameStarted.promise;
+      let renamed: Response;
       try {
-        const busy = await rename("alice", "Concurrent");
-        assert.equal(busy.status, 409);
-        assert.equal((await busy.json()).error.code, "busy");
-        assert.equal(
-          (
-            await first.call("alice", route, {
-              method: "DELETE",
-              headers: { "if-match": chat.version },
-            })
-          ).status,
-          409,
-        );
+        renamed = await rename("alice", "  Alice renamed  ");
       } finally {
         releaseRename.resolve();
       }
-      const renamed = await renaming;
       assert.equal(renamed.status, 200, await renamed.clone().text());
+      const staleRename = await competing;
+      assert.equal(staleRename.status, 412);
+      assert.equal((await staleRename.json()).error.code, "version_conflict");
       const updated = (await renamed.json()).chat;
       assert.equal(updated.title, "Alice renamed");
-      assert.ok(Number(updated.version) > Number(chat.version));
+      assert.notEqual(updated.version, chat.version);
+      assert.equal(updated.updatedAt, chat.updatedAt);
       assert.deepEqual(updated.messages, chat.messages);
       assert.equal(updated.selectedAgentId, chat.selectedAgentId);
       assert.equal((await rename("alice", "Old version")).status, 412);
@@ -4171,13 +4164,6 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
       assert.ok(runtimeEntered, `Turn stream ended before the fixture runtime entered: ${text}`);
     });
   await Promise.race([entered, streamEnded]);
-  const busyRename = await first.call("alice", `${route}/title`, {
-    method: "PATCH",
-    headers: { "if-match": selectedChat.version },
-    body: '{"title":"Busy rename"}',
-  });
-  assert.equal(busyRename.status, 409);
-  assert.equal((await busyRename.json()).error.code, "busy");
   assert.equal(first.observedAgents[0]?.id, "grogu");
   assert.match(first.observedAgents[0]?.instructions ?? "", /everyday Alcove agent/);
   assert.match(

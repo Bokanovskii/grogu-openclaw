@@ -8646,6 +8646,11 @@ void test("chat downloads serve the original HEIC bytes with their detected imag
 
 void test("chat links grant live read-only access until revoked", async (t) => {
   const sideChoice = "Which room?\n\n```options\nHold Cedar\nHold Birch\n```";
+  const firstReplyReady = Promise.withResolvers<void>();
+  const finishFirstReply = Promise.withResolvers<void>();
+  const renameReady = Promise.withResolvers<void>();
+  const finishRename = Promise.withResolvers<void>();
+  const finishSecondReply = Promise.withResolvers<void>();
   const {
     stateDir,
     usersRoot,
@@ -8659,13 +8664,35 @@ void test("chat links grant live read-only access until revoked", async (t) => {
     errorCode,
     id,
     removeMember,
-  } = await createSharingFixture(t, async (turn) => {
-    if (turn.input.text === "Side question") {
-      await publishSyntheticReply(turn, sideChoice);
-      return true;
-    }
-    return undefined;
-  });
+  } = await createSharingFixture(
+    t,
+    async (turn) => {
+      if (turn.input.text === "First synthetic question") {
+        const publish = await admitSyntheticReply(turn);
+        firstReplyReady.resolve();
+        await finishFirstReply.promise;
+        await publish("Synthetic reply to First synthetic question");
+        return true;
+      }
+      if (turn.input.text === "Second synthetic question") {
+        await finishSecondReply.promise;
+      }
+      if (turn.input.text === "Side question") {
+        await publishSyntheticReply(turn, sideChoice);
+        return true;
+      }
+      return undefined;
+    },
+    undefined,
+    {
+      async revalidateIdentity(request) {
+        if (request.headers.has("x-synthetic-hold-rename")) {
+          renameReady.resolve();
+          await finishRename.promise;
+        }
+      },
+    },
+  );
 
   const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
   const turn = async (text: string, replyTo?: ProtectedReplyPost) => {
@@ -8688,7 +8715,32 @@ void test("chat links grant live read-only access until revoked", async (t) => {
   } finally {
     ownerFiles.dispose();
   }
-  await turn("First synthetic question");
+  const rename = (version: string, title: string, headers?: Record<string, string>) =>
+    call("owner", `/chats/${chat.id}/title`, {
+      method: "PATCH",
+      body: { title },
+      headers: { "if-match": version, ...headers },
+    });
+  const firstTurn = await call("owner", `/chats/${chat.id}/turns`, {
+    method: "POST",
+    body: { text: "First synthetic question", provider: "sparky", model: "synthetic" },
+  });
+  assert.equal(firstTurn.status, 200);
+  const firstStream = firstTurn.text();
+  try {
+    await Promise.race([
+      firstReplyReady.promise,
+      firstStream.then((stream) => assert.fail(`Reply finished before rename: ${stream}`)),
+    ]);
+    const renamed = await ok(await rename(chat.version, "Manual first title"));
+    assert.equal(renamed.chat.title, "Manual first title");
+  } finally {
+    finishFirstReply.resolve();
+  }
+  assert.match(await firstStream, /"type":"done"/u);
+  const { chat: firstSaved } = await ok(await call("owner", `/chats/${chat.id}`));
+  assert.equal(firstSaved.title, "Manual first title");
+  assert.equal(firstSaved.messages.at(-1)?.text, "Synthetic reply to First synthetic question");
   const upload = (name: string, text: string) => {
     const form = new FormData();
     form.set(
@@ -8778,7 +8830,27 @@ void test("chat links grant live read-only access until revoked", async (t) => {
   assert.equal((await call("recipient", `/files/${attachment.id}`, {})).status, 404);
   const firstAnswer = read.chat.messages.find(({ role }) => role === "assistant");
   assert.ok(firstAnswer);
-  await turn("Second synthetic question", { postId: firstAnswer.id, text: firstAnswer.text });
+  const secondReply = turn("Second synthetic question", {
+    postId: firstAnswer.id,
+    text: firstAnswer.text,
+  });
+  const racingRename = rename(attachmentView.chat.version, "Renamed during save", {
+    "x-synthetic-hold-rename": "1",
+  });
+  try {
+    await Promise.race([
+      renameReady.promise,
+      racingRename.then(() => assert.fail("Rename finished before the reply could save.")),
+    ]);
+    finishSecondReply.resolve();
+    await secondReply;
+  } finally {
+    finishSecondReply.resolve();
+    finishRename.resolve();
+  }
+  const raced = await ok(await racingRename);
+  assert.equal(raced.chat.title, "Renamed during save");
+  assert.equal(raced.chat.messages.at(-1)?.text, "Synthetic reply to Second synthetic question");
   const readAgain = await ok(await call("recipient", shared));
   assert.ok(Value.Check(ProtectedSharedChatResponseSchema, readAgain));
   assert.match(
@@ -8786,6 +8858,7 @@ void test("chat links grant live read-only access until revoked", async (t) => {
     /Synthetic reply to Second synthetic question/u,
   );
   assert.equal(readAgain.chat.messages.at(-2)?.replyToPostId, firstAnswer.id);
+  assert.equal(readAgain.chat.title, "Renamed during save");
 
   // Returning a reply does not grant access to its source side chat.
   // Sending a reply to the main chat writes through the process-wide state directory.
@@ -8883,14 +8956,9 @@ void test("chat links grant live read-only access until revoked", async (t) => {
   );
 
   // Renaming keeps the link and every grant.
-  const { chat: current } = await ok(await call("owner", `/chats/${chat.id}`));
-  await ok(
-    await call("owner", `/chats/${chat.id}/title`, {
-      method: "PATCH",
-      body: { title: "Renamed synthetic chat" },
-      headers: { "if-match": current.version },
-    }),
-  );
+  const renamed = await ok(await rename(raced.chat.version, "Renamed synthetic chat"));
+  assert.equal(renamed.chat.messages.at(-1)?.text, returned.text);
+  assert.equal((await rename(raced.chat.version, "Stale title")).status, 412);
   assert.equal(
     (await ok(await call("recipient", "/shared/chats"))).chats[0].title,
     "Renamed synthetic chat",

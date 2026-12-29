@@ -46,6 +46,9 @@ const checkObservationGuidance =
   "Summarize only the outcome, the strongest supporting evidence or blocker, and the next step. Do not paste source excerpts or repeat the topic brief.";
 const updateShape = "{updates: [{id, expectedRevision, changes: {...}}]}";
 const checkShape = "{updates: [{id, expectedRevision, observation, ...check fields}]}";
+const memberCheckShape =
+  '{action:"record_check", checks:[{id, expectedRevision, observation, nextCheck}]}';
+const memberCompleteShape = '{action:"complete", completions:[{id, expectedRevision, reason}]}';
 const observationDescription =
   "What changed or blocked progress, with the strongest evidence and next step.";
 const observation = Type.Optional(
@@ -122,6 +125,16 @@ const flatCheck = object({
   operationId: nonblank(128),
   ...checkFields,
 });
+const memberCheckFields = { ...checkFields, expectedRevision: Type.Optional(revision) };
+const memberFlatCheck = object({ ...flatCheck.properties, ...memberCheckFields });
+const memberBatchCheck = object({
+  ...checkBatch.properties,
+  updates: Type.Array(object(memberCheckFields), updatesBounds),
+});
+
+export function hasResearchCheckSchedule(check: Record<string, unknown>) {
+  return Object.keys(scheduling).some((field) => check[field] !== undefined);
+}
 const exactLookup = object({
   action: Type.Literal("lookup"),
   id,
@@ -325,7 +338,13 @@ export const memberCompleteBatch = object({
   action: Type.Literal("complete"),
   completions: Type.Array(memberCompleteItem, updatesBounds),
 });
-const memberToolVariants = [...memberVariants, memberMergeBatch, memberCompleteBatch];
+const memberToolVariants = [
+  ...memberVariants.map((schema) =>
+    schema === flatCheck ? memberFlatCheck : schema === checkBatch ? memberBatchCheck : schema,
+  ),
+  memberMergeBatch,
+  memberCompleteBatch,
+];
 export const memberToolSchema = Type.Intersect([Type.Object({}), Type.Union(memberToolVariants)], {
   type: "object",
 });
@@ -385,10 +404,13 @@ export const producerResearchModelParameters = Type.Union(
   { properties: { updates: memberUpdates }, additionalProperties: false },
 );
 
-export type Request = Exclude<
-  Static<typeof requestSchema>,
-  Static<typeof lookupBrowsePage> | Static<typeof fullLookupByIds>
->;
+export type Request =
+  | Exclude<
+      Static<typeof requestSchema>,
+      Static<typeof lookupBrowsePage> | Static<typeof fullLookupByIds>
+    >
+  | Static<typeof memberFlatCheck>
+  | Static<typeof memberBatchCheck>;
 const shortTitleGuidance =
   "Use a plain Research title of 2–5 words, such as Fed December decision. Put longer descriptions in brief.";
 
@@ -436,13 +458,14 @@ const researchCheckRefusals = {
   duplicateUpdate:
     "Invalid research_topics update arguments. Each topic id may appear once in updates.",
   duplicateCheck:
-    "Invalid research_topics record_check arguments. Each topic id may appear once in updates.",
+    "Invalid research_topics record_check arguments. Each topic id may appear once per call.",
   briefTooLarge: "Research brief exceeds 65536 UTF-8 bytes. Reconcile it before saving.",
   memberBriefTooLarge: `Shorten brief to ${memberBriefWriteBytes} UTF-8 bytes or less. Keep the current state and how to check.`,
   memberObservationTooLarge: `Shorten observation to ${memberFindingWriteBytes} UTF-8 bytes or less. Keep one finding, its strongest evidence, and the next step.`,
   notesTooLong:
     "Research notes must be at most 2,000 characters. Move details and history to brief.",
   revision: "Research ledger revision changed. Reread and reconcile before editing.",
+  checkScheduleRevision: `To change the schedule, look up the topic and send ${memberCheckShape}. Copy revision to expectedRevision.`,
   operation:
     "Research operationId was already used with different check facts. Reread the topic before recording another check.",
   monitoringState:
@@ -508,9 +531,10 @@ export function readResearchCheckRefusal(error: unknown) {
     const expected = `research-check:${reason}`;
     if (code === expected) {
       const detail: unknown = Object.getOwnPropertyDescriptor(error, "message")?.value;
-      const batchItem = typeof detail === "string" && /^Check updates\.(\d{1,2}): /u.exec(detail);
+      const batchItem =
+        typeof detail === "string" && /^Check (checks|updates)\.(\d{1,2}): /u.exec(detail);
       if (batchItem) {
-        return { code: expected, message: `Check updates.${batchItem[1]}: ${message}` };
+        return { code: expected, message: `Check ${batchItem[1]}.${batchItem[2]}: ${message}` };
       }
       if (reason === "notesTooLong") {
         // Plugin loading can cross module instances. Recover only the fixed field path and count.
@@ -551,8 +575,8 @@ export const researchReadActions: ReadonlySet<Request["action"]> = new Set([
   "due",
   "source_list",
 ]);
-export function parseLedgerRequest(input: LedgerOperations["request"]["input"]) {
-  const request = parseRequest(input.request);
+export function parseLedgerRequest(input: LedgerOperations["request"]["input"], member = false) {
+  const request = parseRequest(input.request, member);
   if (!Number.isSafeInteger(input.now) || input.now < 0) {
     throw new Error("Research ledger requires a valid server time.");
   }
@@ -985,11 +1009,25 @@ export type MemberCommittedBytes = {
 };
 
 const actionSchemas = requestSchema.anyOf;
-const declaredArgumentNames = new Set(
-  [...actionSchemas, memberCheckInput, memberMergeBatch, memberCompleteBatch].flatMap(
-    ({ properties }) => Object.keys(properties),
-  ),
-);
+const declaredArgumentNames = new Set<string>();
+function collectArgumentNames(schema: TSchema) {
+  if (Type.IsObject(schema)) {
+    for (const [name, field] of Object.entries(schema.properties)) {
+      declaredArgumentNames.add(name);
+      collectArgumentNames(field);
+    }
+  } else if (Type.IsArray(schema)) {
+    collectArgumentNames(schema.items);
+  } else if (Type.IsUnion(schema)) {
+    schema.anyOf.forEach(collectArgumentNames);
+  }
+}
+collectArgumentNames(requestSchema);
+collectArgumentNames(memberResearchModelParameters);
+
+export function isResearchArgumentName(name: string) {
+  return declaredArgumentNames.has(name);
+}
 const categoryHint = "it only filters lookup and due; label a topic with tags";
 const unknownNameLimit = 8;
 const unknownNameLength = 64;
@@ -1028,24 +1066,35 @@ export function describeInvalidRequest(
   const nativeMerge = action === "merge" && input && Object.hasOwn(input, "updates");
   const groupedMerge = action === "merge" && input && Object.hasOwn(input, "merges");
   const groupedCompletion = action === "complete" && input && Object.hasOwn(input, "completions");
-  const schema = nativeCheck
-    ? memberCheckInput
-    : groupedMerge
+  const member = audience !== "request";
+  const checkSchema =
+    action === "record_check"
+      ? nativeCheck
+        ? memberCheckInput
+        : batchCheck
+          ? member
+            ? memberBatchCheck
+            : checkBatch
+          : member
+            ? memberFlatCheck
+            : flatCheck
+      : undefined;
+  const schema =
+    checkSchema ??
+    (groupedMerge
       ? memberMergeBatch
       : groupedCompletion
         ? memberCompleteBatch
         : nativeMerge
           ? memberMergeInput
-          : batchCheck
-            ? checkBatch
-            : action === "lookup" && input && Object.hasOwn(input, "id")
-              ? exactLookup
-              : (researchLookupIdsSchema(input) ??
-                (action === "lookup" && input && Object.hasOwn(input, "after")
-                  ? lookupBrowsePage
-                  : actionSchemas.find(
-                      (candidate) => candidate.properties.action.const === action,
-                    )));
+          : action === "lookup" && input && Object.hasOwn(input, "id")
+            ? exactLookup
+            : (researchLookupIdsSchema(input) ??
+              (action === "lookup" && input && Object.hasOwn(input, "after")
+                ? lookupBrowsePage
+                : actionSchemas.find(
+                    (candidate) => candidate.properties.action.const === action,
+                  ))));
   if (!input || !schema) {
     const names = new Set(actionSchemas.map((candidate) => candidate.properties.action.const));
     return `Invalid research_topics arguments: action must be one of ${[...names].join(", ")}.`;
@@ -1059,13 +1108,30 @@ export function describeInvalidRequest(
   const isObservation = (field: string) =>
     field === "observation" || field.endsWith(".observation");
   const isBrief = (field: string) => field === "brief" || field.endsWith(".brief");
+  const hints = new Set<string>();
   const addUnknown = (where: string, names: string[]) => {
-    const visible =
-      audience === "request"
-        ? names
-        : audience === "member-reply"
-          ? names.filter((name) => declaredArgumentNames.has(name))
-          : [];
+    const visible = audience === "request" ? names : names.filter(isResearchArgumentName);
+    if (audience === "member-reply" && action !== "list" && action !== "lookup") {
+      if (visible.includes("status")) {
+        hints.add(`To close a topic, send ${memberCompleteShape}.`);
+        hints.add(
+          "If you need the current revision, look up the topic and copy revision to expectedRevision.",
+        );
+        hints.add('For an owner correction, send {action:"reopen", id, expectedRevision}.');
+      }
+      if (
+        action === "record_check" &&
+        visible.some(
+          (name) =>
+            Object.hasOwn(memberChanges.properties, name) &&
+            !Object.hasOwn(memberChecks.items.properties, name),
+        )
+      ) {
+        hints.add(
+          `To edit a topic, send {action:"update", updates:[{id, expectedRevision, changes}]}.`,
+        );
+      }
+    }
     for (const name of visible.slice(0, unknownNameLimit)) {
       const shown =
         name.length > unknownNameLength ? `${name.slice(0, unknownNameLength)}...` : name;
@@ -1159,6 +1225,20 @@ export function describeInvalidRequest(
   if (unknown.length > 0) {
     parts.push(`Unknown: ${unknown.join(", ")}.`);
   }
+  parts.push(...hints);
+  if (
+    audience === "member-reply" &&
+    missing.some((name) => /(?:^|\.)(?:expectedRevision|sourceRevision)$/u.test(name))
+  ) {
+    parts.push(
+      action === "source_set"
+        ? "Use source_list and copy revision to expectedRevision."
+        : "Look up each topic and copy revision to expectedRevision or sourceRevision.",
+    );
+  }
+  if (action === "record_check" && member) {
+    parts.push(`Send ${memberCheckShape}. Put check fields directly in each item.`);
+  }
   for (const [where, fields] of allowed) {
     parts.push(`Allowed${where ? ` in ${where}` : ""}: ${fields.join(", ")}.`);
   }
@@ -1181,7 +1261,7 @@ export function describeInvalidRequest(
   if (action === "update" && (missing.includes("updates") || invalid.has("updates"))) {
     parts.push(`Send ${updateShape}. Put each topic's changed fields inside changes.`);
   }
-  if (batchCheck) {
+  if (batchCheck && !member) {
     parts.push(`Send ${checkShape}. Put check fields directly in each item, not inside changes.`);
   }
   if (schema === exactLookupBatch && "full" in input && input.full === true) {
@@ -1191,10 +1271,13 @@ export function describeInvalidRequest(
 }
 
 export function parseResearchRequestShape(value: unknown, member = false) {
-  if (!Check(requestSchema, value)) {
-    throw new Error(describeInvalidRequest(value, member ? "member-reply" : "request"));
+  if (
+    Check(requestSchema, value) ||
+    (member && (Check(memberBatchCheck, value) || Check(memberFlatCheck, value)))
+  ) {
+    return value;
   }
-  return value;
+  throw new Error(describeInvalidRequest(value, member ? "member-reply" : "request"));
 }
 
 export function requireUniqueResearchUpdates(

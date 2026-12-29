@@ -33,6 +33,7 @@ import {
   recordTopicObservations,
   requireMemberResearchWriteSize,
   requireTopicEnd,
+  hasResearchCheckSchedule,
   readResearchAutomationEndId,
   researchDeadlineRule,
   researchInactivityMs,
@@ -382,7 +383,7 @@ class Ledger {
   }
 
   execute(input: LedgerOperations["request"]["input"], prepared = false) {
-    const { request, now, flatCheck } = parseLedgerRequest(input);
+    const { request, now, flatCheck } = parseLedgerRequest(input, Boolean(this.memberStorage));
     const dispatch = () => this.dispatch(request, now, input, flatCheck);
     if (researchReadActions.has(request.action)) {
       return runSqliteDeferredTransactionSync(this.records.db, dispatch);
@@ -1102,6 +1103,10 @@ class Ledger {
       case "record_check": {
         const applyCheck = (check: (typeof request.updates)[number]) => {
           const topic = r.topic(check.id);
+          const changeSchedule = hasResearchCheckSchedule(check);
+          if (r.member && check.expectedRevision === undefined && changeSchedule) {
+            throw new ResearchCheckRefusal("checkScheduleRevision");
+          }
           const signature = fingerprint([
             check.expectedRevision,
             check.workState ?? null,
@@ -1129,7 +1134,9 @@ class Ledger {
           ) {
             return { ...r.get(topic.id), skipped: "assigned_checker" as const };
           }
-          r.expectRevision(topic, check.expectedRevision);
+          if (!r.member || check.expectedRevision !== undefined) {
+            r.expectRevision(topic, check.expectedRevision);
+          }
           if (check.newInformation && !check.observation) {
             throw new ResearchCheckRefusal("observation");
           }
@@ -1152,9 +1159,11 @@ class Ledger {
             check.workState === undefined &&
             check.monitoringReason == null &&
             check.nextDueAtMs == null
-              ? topic.nextDueAtMs !== null && topic.nextDueAtMs > now
-                ? { workState: "monitoring" as const }
-                : fallback
+              ? check.expectedRevision === undefined && topic.workState === "waiting"
+                ? { workState: "waiting" as const }
+                : topic.nextDueAtMs !== null && topic.nextDueAtMs > now
+                  ? { workState: "monitoring" as const }
+                  : fallback
               : check;
           const scheduledCheck = assignedChecker
             ? undefined
@@ -1217,7 +1226,9 @@ class Ledger {
           } catch (error) {
             if (!flatCheck && error instanceof ResearchCheckRefusal) {
               throw Object.assign(
-                new Error(`Check updates.${index}: ${error.message}`, { cause: error }),
+                new Error(`Check ${r.member ? "checks" : "updates"}.${index}: ${error.message}`, {
+                  cause: error,
+                }),
                 {
                   code: error.code,
                 },

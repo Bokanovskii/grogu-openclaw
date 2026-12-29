@@ -475,7 +475,7 @@ test("invalid research arguments name the failing field of the requested action"
   );
 });
 
-test("Research refusals name only extra fields declared by another action", () => {
+test("Research refusals name known fields and tell models how to close a topic", () => {
   const recordCheck = (key: string) => ({
     action: "record_check",
     id: "topic",
@@ -487,12 +487,18 @@ test("Research refusals name only extra fields declared by another action", () =
     action: "update",
     updates: [{ id: "topic", expectedRevision: 1, changes: { [key]: "private" } }],
   });
+  assert.match(
+    describeInvalidRequest(update("status"), "member-reply"),
+    /updates\.0\.changes\.status.*\{action:"complete", completions:\[\{id, expectedRevision, reason\}\]\}.*look up the topic/u,
+  );
   for (const [input, field, location] of [
     [{ action: "lookup", queries: ["Topic"], id: "topic" }, "id", "id"],
     [{ action: "lookup", privateSubmittedKey: "private" }, "unknown_field", "root"],
     [recordCheck("reason"), "reason", "reason"],
     [recordCheck("privateSubmittedKey"), "unknown_field", "root"],
     [update("reason"), "reason", "updates.changes"],
+    [update("status"), "status", "updates.changes"],
+    [update("nextCheck"), "nextCheck", "updates.changes"],
     [update("privateSubmittedKey"), "unknown_field", "updates.changes"],
   ] as const) {
     assert.throws(() => parseRequest(input));

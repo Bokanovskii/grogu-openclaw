@@ -25,6 +25,7 @@ import {
 import type { HostResultPost } from "./member-publication.schema.js";
 import {
   parseRequest,
+  readResearchCheckRefusal,
   researchTopicPageBytes,
   type MemberMutationProjection,
   type MemberCommittedBytes,
@@ -381,7 +382,7 @@ describe("encrypted MEMBER research owner", () => {
       details: { serviceCount: 2 },
     });
     await expect(call({ action: "record_check", id: "not-seen" })).rejects.toThrow(
-      /^Invalid research_topics record_check arguments\. Missing: expectedRevision\./u,
+      /Unknown research topic/u,
     );
   });
 
@@ -479,6 +480,75 @@ describe("encrypted MEMBER research owner", () => {
     await expect(
       call({ action: "complete", id, reason: "The museum published its new hours." }),
     ).resolves.toMatchObject({ details: { deleted: true } });
+  });
+
+  it("records an unseen topic check without overwriting its schedule", async () => {
+    const owner = open(path.join(path.dirname(databasePath), "unseen-check.sqlite"));
+    const observedRevisions = new Map<string, number>();
+    const tool = createResearchTopicsTool(
+      { ...caller, assertInvocationCurrent: assertCurrent },
+      assertCurrent,
+      {
+        member: {
+          ledger: owner,
+          checkRunId: "unseen-check",
+          observedRevisions,
+          observationSource: { kind: "chat", sessionId: caller.sessionId },
+          assertCurrent,
+          withMutationAdmission: (operation) => operation(assertCurrent, admit),
+        },
+      },
+    );
+    const call = (input: object) => {
+      const prepared = tool.prepareArguments?.(input);
+      assert.ok(Check(tool.parameters, prepared));
+      return tool.execute("unseen-check", prepared);
+    };
+    const nextCheck = { atMs: Date.now() + 60_000, reason: "Keep the current schedule." };
+    const id = "unseen-topic";
+    await call({
+      action: "add",
+      id,
+      title: "Watch fares",
+      completionRule: "Fare drops.",
+      nextCheck,
+    });
+    const input = {
+      action: "record_check",
+      checks: [{ id, observation: "No change." }],
+    };
+    await expect(call(input)).resolves.toMatchObject({
+      details: { topics: [{ id, revision: 1 }] },
+    });
+    await expect(
+      call({ action: "record_check", checks: [{ id, nextCheck: "waiting" }] }),
+    ).rejects.toSatisfy((error: unknown) =>
+      /^Check checks\.0: .*checks.*expectedRevision/u.test(
+        readResearchCheckRefusal(error)?.message ?? "",
+      ),
+    );
+    observedRevisions.set(id, 1);
+    await expect(call(input)).resolves.toMatchObject({
+      details: { topics: [{ id, replayed: true }] },
+    });
+    await expect(call({ action: "lookup", id, full: true })).resolves.toMatchObject({
+      details: {
+        serviceCount: 1,
+        nextDueAtMs: nextCheck.atMs,
+        monitoringReason: nextCheck.reason,
+        observations: expect.arrayContaining([expect.objectContaining({ text: "No change." })]),
+      },
+    });
+    const atMs = nextCheck.atMs + 60_000;
+    await expect(
+      call({
+        action: "record_check",
+        updates: [{ id, nextCheck: { atMs, reason: "Rescheduled." } }],
+      }),
+    ).resolves.toMatchObject({ details: { topics: [{ id }] } });
+    await expect(call({ action: "lookup", id })).resolves.toMatchObject({
+      details: { nextDueAtMs: atMs, monitoringReason: "Rescheduled." },
+    });
   });
 
   it("accepts clear member Research calls without relaxing write safety", async () => {
@@ -621,7 +691,7 @@ describe("encrypted MEMBER research owner", () => {
       ],
       ["check: inactive", { ...check, id: "matrix-expiring", expectedRevision: 2 }, /pending/u],
       ["check: revision conflict", { ...check, expectedRevision: 2 }, /revision changed/u],
-      ["check: missing revision", { ...check, id: "matrix-unseen" }, /invalid arguments/u],
+      ["check: unseen revision", { ...check, id: "matrix-unseen" }],
       [
         "check: missing id",
         { action: "record_check", observation: check.observation },

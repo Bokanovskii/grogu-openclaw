@@ -523,9 +523,13 @@ An assigned checker can also use the revision supplied in its run prompt.
 The member tool accepts `update` with `updates: [{id, changes}]` and
 `record_check` with `checks: [{id, observation}]`. For a check, use
 `nextCheck: {atMs, reason}` to schedule monitoring or `"waiting"` to wait
-for input. The host
-sets the check operation ID. Merge with `merges: [{id, sourceId, changes}]`
-and complete with `completions: [{id, reason}]`. A merge's `changes` must
+for input. A routine check can omit `expectedRevision` without a prior lookup.
+It keeps an existing future schedule or a wait for input. To set `nextCheck`,
+use a revision from the current turn or pass it as `expectedRevision`.
+The host sets the check operation ID. Merge with `merges: [{id, sourceId, changes}]`.
+To close a topic, use `complete` with `completions: [{id, expectedRevision, reason}]`.
+If you do not have the current revision, look it up. Do not edit `status`.
+A merge's `changes` must
 include the reconciled `title` and `brief`. Grouped member writes run in order
 and return one receipt per item. A refused item does not block the rest.
 If update details exceed the reply budget, the receipts still report the

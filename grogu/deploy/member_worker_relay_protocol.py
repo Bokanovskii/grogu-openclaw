@@ -123,7 +123,7 @@ def journal_offset(value, chunk_bytes=CHUNK_BYTES):
     return value
 
 
-def validate_journal_chunk(value, offset):
+def journal_chunk_extent(value, offset):
     journal_offset(offset, JOURNAL_RESTORE_CHUNK_BYTES)
     if (not isinstance(value, dict) or set(value) != {"data", "totalBytes", "eof"}
             or type(value["eof"]) is not bool):
@@ -132,6 +132,14 @@ def validate_journal_chunk(value, offset):
     expected = min(JOURNAL_RESTORE_CHUNK_BYTES, total - offset)
     if value["eof"] != (offset + expected == total):
         raise Refused("invalid_range")
+    data = value["data"]
+    if not isinstance(data, str) or len(data) != 4 * ((expected + 2) // 3):
+        raise Refused("invalid_bytes")
+    return expected
+
+
+def validate_journal_chunk(value, offset):
+    expected = journal_chunk_extent(value, offset)
     decoded = decode_chunk(value["data"], JOURNAL_RESTORE_CHUNK_BYTES)
     if len(decoded) != expected:
         raise Refused("invalid_bytes")
@@ -177,6 +185,9 @@ def validate_request(value):
         if value["priority"] not in ("warm", "chat-warm"):
             raise Refused("invalid-request")
         optional.add("priority")
+    if op == "native.journal.restore" and "expectedBootGeneration" in value:
+        handle(value["expectedBootGeneration"])
+        optional.add("expectedBootGeneration")
     if set(value) != {"version", "requestId", "op"} | FIELDS[op] | optional:
         raise Refused("invalid_fields")
     if value["version"] != VERSION:
@@ -197,7 +208,7 @@ def validate_request(value):
         if value["name"] not in ("events.jsonl", "workspace.yaml"):
             raise Refused("invalid_path")
         if op == "native.journal.restore":
-            validate_journal_chunk(value["chunk"], value["offset"])
+            journal_chunk_extent(value["chunk"], value["offset"])
         else:
             journal_offset(value["offset"])
     if op == "workspace.write":

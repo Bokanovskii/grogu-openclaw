@@ -33,6 +33,8 @@ Each frame is at most 96 KiB with two exceptions for host-to-worker requests.
 A `native.exchange` that carries a `turn` has a 512 KiB limit. This room keeps
 the automation prompt and tool catalog together after JSON escaping.
 `native.journal.restore` sends up to 1.5 MiB of decoded data per request.
+Swift verifies the boot generation before it forwards the original frame.
+The guest checks the envelope, then decodes the data once at the journal writer.
 The host combines encrypted storage reads into one frame and waits for one
 exact acknowledgment. It checks the file hash before it sends its last frame.
 The host and guest use the same restore size. Journal export, other operations,

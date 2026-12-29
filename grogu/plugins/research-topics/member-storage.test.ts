@@ -2589,7 +2589,7 @@ describe("encrypted MEMBER research owner", () => {
     await expect(run({ action: "add", id: "quota", title: "Recreated" })).rejects.toThrow("closed");
   });
 
-  it("preserves eligible rounds, exact category filtering, and content-revision-free check replay", async () => {
+  it("ranks eligible work by weighted wait and preserves category filtering and check replay", async () => {
     await run({
       action: "add",
       id: "round-first",
@@ -2597,13 +2597,14 @@ describe("encrypted MEMBER research owner", () => {
       priority: "low",
       tags: ["round"],
     });
-    await run({
-      action: "add",
-      id: "round-next",
-      title: "Next",
-      priority: "high",
-      tags: ["round"],
-    });
+    await run(
+      { action: "add", id: "round-next", title: "Next", priority: "high", tags: ["round"] },
+      admit,
+      ledger,
+      caller,
+      undefined,
+      now - 60_000,
+    );
     await run({
       action: "add",
       id: "round-waiting",
@@ -2613,8 +2614,8 @@ describe("encrypted MEMBER research owner", () => {
     });
     await expect(run({ action: "due", category: "round" })).resolves.toMatchObject({
       topics: [
+        { id: "round-next", serviceCount: 0 },
         { id: "round-first", revision: 1, serviceCount: 0 },
-        { id: "round-next", serviceCount: 1 },
       ],
     });
     await expect(run({ action: "due", category: "rou" })).resolves.toMatchObject({ topics: [] });
@@ -2628,7 +2629,7 @@ describe("encrypted MEMBER research owner", () => {
         assertCurrent,
         false,
       ),
-    ).resolves.toMatchObject({ topics: [{ id: "round-first" }], dueCount: 2 });
+    ).resolves.toMatchObject({ topics: [{ id: "round-next" }], dueCount: 2 });
     const check = {
       action: "record_check",
       id: "round-first",
@@ -2651,6 +2652,135 @@ describe("encrypted MEMBER research owner", () => {
     });
   });
 
+  it("ranks due deadlines and new chat evidence before priority, then rotates equal work", async () => {
+    const owner = open(path.join(path.dirname(databasePath), "due-urgency.sqlite"));
+    const day = 86_400_000;
+    const category = "urgency";
+    const at = (value: unknown, atMs: number) =>
+      run(value, admit, owner, caller, { kind: "chat", sessionId: caller.sessionId }, atMs);
+    for (const [id, priority, expiresAtMs] of [
+      ["old-high", "high", now + 3 * day],
+      ["new-high", "high", now + 2 * day],
+      ["chat-finding", "low", now + 2 * day],
+      ["deadline", "low", now + 3_600_000],
+    ] as const) {
+      await at(
+        { action: "add", id, title: id, priority, expiresAtMs, tags: [category] },
+        now - day,
+      );
+    }
+    for (const [id, atMs] of [
+      ["old-high", now - (2 * day) / 3],
+      ["new-high", now - day / 2],
+      ["chat-finding", now - day / 2],
+    ] as const) {
+      await at(
+        {
+          action: "record_check",
+          id,
+          expectedRevision: 1,
+          operationId: `check-${id}`,
+          workState: "monitoring",
+          monitoringReason: "Wait for the operator's next update",
+          nextDueAtMs: now,
+        },
+        atMs,
+      );
+    }
+    await at(
+      {
+        action: "update",
+        updates: [
+          {
+            id: "chat-finding",
+            expectedRevision: 1,
+            changes: { observation: "The member confirmed the venue.", newInformation: true },
+          },
+        ],
+      },
+      now - 1,
+    );
+    await expect(at({ action: "due", category }, now)).resolves.toMatchObject({
+      topics: [{ id: "deadline" }, { id: "chat-finding" }, { id: "old-high" }, { id: "new-high" }],
+    });
+    await at(
+      {
+        action: "record_check",
+        id: "deadline",
+        expectedRevision: 1,
+        operationId: "deadline-checked",
+        workState: "monitoring",
+        monitoringReason: "Wait for the operator's next update",
+        nextDueAtMs: now + 60_000,
+      },
+      now,
+    );
+    await expect(at({ action: "due", category, limit: 3 }, now + 60_000)).resolves.toMatchObject({
+      topics: [{ id: "chat-finding" }, { id: "old-high" }, { id: "new-high" }],
+    });
+  });
+
+  it("ranks forty topics for three checks each minute without starving any priority", async () => {
+    const owner = open(path.join(path.dirname(databasePath), "due-aging.sqlite"));
+    const minute = 60_000;
+    const ids = Array.from({ length: 40 }, (_, i) => `aging-${String(i).padStart(2, "0")}`);
+    for (const [i, id] of ids.entries()) {
+      await run(
+        { action: "add", id, title: id, priority: i < 5 ? "high" : i < 30 ? "normal" : "low" },
+        admit,
+        owner,
+      );
+    }
+    const seen = new Set<string>();
+    for (let pass = 1; pass <= 30; pass++) {
+      const atMs = now + pass * minute;
+      const result = await owner.run(
+        (scope) =>
+          scope.execute({
+            type: "request",
+            input: { request: { action: "due", limit: 3 }, now: atMs, includeDueCount: true },
+          }),
+        assertCurrent,
+        false,
+      );
+      assert.ok(
+        result && typeof result === "object" && "topics" in result && Array.isArray(result.topics),
+      );
+      const updates = result.topics.map((topic: unknown) => {
+        assert.ok(
+          topic &&
+            typeof topic === "object" &&
+            "id" in topic &&
+            typeof topic.id === "string" &&
+            "revision" in topic &&
+            typeof topic.revision === "number",
+        );
+        const { id, revision } = topic;
+        seen.add(id);
+        return {
+          id,
+          expectedRevision: revision,
+          workState: "monitoring" as const,
+          monitoringReason: "Continuous ready-queue fixture",
+          nextDueAtMs: atMs + minute,
+        };
+      });
+      assert.equal(updates.length, 3);
+      await run(
+        {
+          action: "record_check",
+          operationId: `aging-pass-${pass}`,
+          updates,
+        },
+        admit,
+        owner,
+        caller,
+        undefined,
+        atMs,
+      );
+    }
+    expect(seen).toEqual(new Set(ids));
+  });
   it("refuses plaintext reuse and missing keys without changing personal storage", async () => {
     const missing = open(databasePath, {
       ...workerContext,

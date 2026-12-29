@@ -608,7 +608,7 @@ either topic while completion is pending.
 field. `revision` changes on content edits, merges, completion, and reopening. Provider
 accounting and routine research service facts do not invalidate content edits.
 
-## Research rounds and provider budgets
+## Research order and provider budgets
 
 New general research is ready immediately. There is no implicit six-hour timer,
 recurring cadence, exclusive claim, or queue file. `waiting` work is not selected.
@@ -617,20 +617,22 @@ without a work state, the tool selects monitoring and reuses any saved field.
 An answer or decision can wait for evidence or retry without the `watch` purpose.
 Changing back to ready/waiting clears the monitoring reason and due time.
 
-`due` sorts eligible topics by:
+In managed Research, `due` returns expired topics first so Research can close
+them without fetching.
+It then ranks eligible work by:
 
-1. Lowest persistent `serviceCount`.
-2. Priority: high, normal, low.
-3. Oldest `waitingSinceMs`, then ID.
+1. Earliest natural deadline within the next 24 hours, if Research has not
+   checked the topic in that window. An inactivity limit does not count.
+2. New evidence since the last recorded check, including evidence from chat.
+3. Longest wait since the last check, or since creation for an unchecked topic.
+   Multiply the wait by 3 for high, 2 for normal, and 1 for low priority.
+   Break ties by the oldest check or creation time, then topic ID.
 
-`score` reports that round, priority, waiting time, and tie-break ID. A fixed set
-of eligible topics each gets a completed unit before another round repeats.
-New topics join the next round: their initial service count is the minimum count
-of currently eligible work plus one, or zero when none is eligible. They remain
-ready without a timer, but cannot jump ahead of topics still waiting in the
-current round, even when a new high-priority topic arrives before every unit.
-Existing topics keep their service history. Merge preserves the higher service
-count, so deduplication does not reset that history.
+The order does not use `serviceCount`. Existing topics keep their counts.
+Merge preserves the higher count.
+
+The standalone ledger still returns `score` and sorts by service round,
+then priority, waiting time, and topic ID.
 
 `record_check` takes `updates: [{id, expectedRevision, observation, ...}]`. Put
 check fields directly in each item, not inside `changes`. The batch applies

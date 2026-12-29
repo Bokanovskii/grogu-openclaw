@@ -36,6 +36,7 @@ import {
   readResearchAutomationEndId,
   researchDeadlineRule,
   researchInactivityMs,
+  researchInactivityRule,
   researchTopicEnd,
   usesResearchInactivity,
   type LedgerOperations,
@@ -770,18 +771,77 @@ class Ledger {
               ),
             )
             .orderBy((eb) => eb.case().when("expiresAtMs", "<=", now).then(0).else(1).end())
-            .orderBy("serviceCount")
-            .orderBy((eb) =>
-              eb
-                .case()
-                .when("priority", "=", "high")
-                .then(0)
-                .when("priority", "=", "normal")
-                .then(1)
-                .else(2)
-                .end(),
+            .$if(r.member, (selection) =>
+              selection
+                .orderBy(
+                  (eb) => {
+                    const checkedAt = eb.fn.coalesce("lastCheckedAtMs", eb.val(-1));
+                    return eb
+                      .case()
+                      .when(
+                        eb.and([
+                          eb("expiresAtMs", ">", now),
+                          eb("expiresAtMs", "<=", now + 86_400_000),
+                          eb(checkedAt, "<", eb("expiresAtMs", "-", 86_400_000)),
+                          eb(
+                            eb.fn.coalesce("completionRule", eb.val("")),
+                            "not like",
+                            `%${researchInactivityRule}`,
+                          ),
+                        ]),
+                      )
+                      .then(eb.ref("expiresAtMs"))
+                      .end();
+                  },
+                  (order) => order.asc().nullsLast(),
+                )
+                .orderBy((eb) =>
+                  eb
+                    .case()
+                    .when("lastFindingAtMs", ">", eb.fn.coalesce("lastCheckedAtMs", eb.val(-1)))
+                    .then(0)
+                    .else(1)
+                    .end(),
+                ),
             )
-            .orderBy("waitingSinceMs")
+            .$if(!r.member, (selection) => selection.orderBy("serviceCount"))
+            .$if(r.member, (selection) =>
+              selection.orderBy(
+                (eb) =>
+                  eb(
+                    eb.parens(
+                      eb(eb.val(now), "-", eb.fn.coalesce("lastCheckedAtMs", "createdAtMs")),
+                    ),
+                    "*",
+                    eb
+                      .case()
+                      .when("priority", "=", "high")
+                      .then(3)
+                      .when("priority", "=", "normal")
+                      .then(2)
+                      .else(1)
+                      .end(),
+                  ),
+                "desc",
+              ),
+            )
+            .$if(r.member, (selection) =>
+              selection.orderBy((eb) => eb.fn.coalesce("lastCheckedAtMs", "createdAtMs")),
+            )
+            .$if(!r.member, (selection) =>
+              selection
+                .orderBy((eb) =>
+                  eb
+                    .case()
+                    .when("priority", "=", "high")
+                    .then(0)
+                    .when("priority", "=", "normal")
+                    .then(1)
+                    .else(2)
+                    .end(),
+                )
+                .orderBy("waitingSinceMs"),
+            )
             .orderBy("id")
             .limit(request.limit ?? 10),
         ).rows;
@@ -789,10 +849,9 @@ class Ledger {
           return { topics, dueCount: topics[0]?.dueCount ?? 0 };
         }
         if (r.member) {
-          return compactTopicPage(topics, ({ id, serviceCount, priority, waitingSinceMs }) => ({
+          return compactTopicPage(topics, ({ id, serviceCount }) => ({
             ...compactTopicLookup(r.get(id)),
             serviceCount,
-            score: { round: serviceCount, priority, waitingSinceMs, tieBreak: id },
           }));
         }
         return researchReadResult(
@@ -887,7 +946,7 @@ class Ledger {
           lastCheckedAtMs: null,
           lastNotifiedAtMs: null,
           lastFindingAtMs: null,
-          serviceCount: r.newTopicRound(now),
+          serviceCount: r.member ? 0 : r.newTopicRound(now),
           waitingSinceMs: now,
           lastCheckOperationId: null,
           lastCheckFingerprint: null,

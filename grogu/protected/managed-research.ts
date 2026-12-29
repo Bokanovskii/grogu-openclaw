@@ -46,7 +46,7 @@ export function assertMemberAutomationEditable(profileId: string, automationId: 
 
 export const managedResearchInstructions = [
   "Advance useful eligible research topics for this member.",
-  "Start with research_topics due limit:3. Work in the returned order: the least-served round first, then priority. Do not check waiting topics or monitoring topics that are not due.",
+  "Start with research_topics due limit:3. Work in the returned order.",
   "Use Grogu's available web, browser, or script tools for fresh evidence. Public web search and fetch need no Research source registration.",
   "Use this fresh Grogu automation turn directly; do not delegate Research to child agents.",
   "Save evidence, findings, and uncertainty in the existing topic owner.",

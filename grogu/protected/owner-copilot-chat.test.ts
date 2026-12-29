@@ -6249,6 +6249,8 @@ async function prepareNativeTurns(
       return releaseCatalog.promise;
     };
     try {
+      await ok(await call("admin", `/chats/${chat.id}`));
+      await catalogStarted.promise;
       const coldSend = call("admin", `/chats/${chat.id}/turns`, {
         method: "POST",
         body: {
@@ -6258,7 +6260,6 @@ async function prepareNativeTurns(
           requestId: randomUUID(),
         },
       });
-      await catalogStarted.promise;
       const coldResponse = await coldSend;
       const coldStream = await coldResponse.text();
       assert.equal(coldResponse.status, 200, coldStream);

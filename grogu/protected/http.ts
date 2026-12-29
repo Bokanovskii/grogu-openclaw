@@ -4673,21 +4673,11 @@ export function createProtectedHttp(options: {
             : undefined;
         await timing.admissionStep("finalAccess", revalidate);
         profileAuthority.assertCurrent();
-        const proposalModelKey = automationModelsKey(signInProfileId, confinedAutomationModels);
         const preparedProposalModels = proposalCatalog
-          ? readPreparedAutomationModels(proposalModelKey)
+          ? readPreparedAutomationModels(
+              automationModelsKey(signInProfileId, confinedAutomationModels),
+            )
           : undefined;
-        if (proposalCatalog && !preparedProposalModels) {
-          void refreshPreparedAutomationModels(
-            request,
-            {
-              profileId: signInProfileId,
-              assertCurrent: assertGrant,
-              revalidate: () => checkGrant(assertGrant),
-            },
-            confinedAutomationModels,
-          );
-        }
         const proposalModelIds =
           proposalCatalog &&
           automationProposalModelIds([

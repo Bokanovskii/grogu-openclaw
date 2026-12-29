@@ -114,9 +114,9 @@ The `automations_propose` tool shows model choices in a fixed order. The host
 prepares these choices in the background at startup and when the app opens
 or warms a chat. A Send reads the current list without waiting for the provider.
 The host rebuilds the in-memory list after a restart.
-If the host has no valid list yet, the Send uses the built-in choices and starts
-a background lookup. After one minute, the next app hint, chat open, or chat warm
-can start a refresh. Sends that have a valid list do not start a refresh.
+If the host has no valid list yet, the Send uses the built-in choices.
+After one minute, the next app hint, chat open, or chat warm can start a refresh.
+Send admission never starts a proposal catalog refresh.
 
 A successful refresh can add or remove a model. A failed refresh keeps the last
 valid list. The host discards a list when model account access changes or the

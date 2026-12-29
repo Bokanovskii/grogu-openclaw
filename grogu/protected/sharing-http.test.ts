@@ -5188,7 +5188,7 @@ void test("member automation adds a topic and records fresh evidence by name on 
       assert.doesNotMatch(turn.input.text, /First call research_topics lookup with automationId/u);
       assert.match(
         turn.input.text,
-        /If a post has a Research topic, pass only its ID in topicIds\./u,
+        /(?:a|the) post has a Research topic, pass only its ID in topicIds\./u,
       );
       assert.deepEqual(
         (await state.execute("stage-notes", { notes: "Last processed at 1000" })).details,
@@ -6113,6 +6113,10 @@ void test(
         t,
         async (turn) => {
           modelTurns += 1;
+          assert.equal(turn.completeAutomation, undefined, "Managed Research cannot complete.");
+          if (providerState.native) {
+            return; // The real dispatcher owns decisions in the native fixture runs.
+          }
           const tool = factory.create({
             sessionKey: turn.target.sessionKey,
             sessionId: turn.id,
@@ -6134,7 +6138,6 @@ void test(
             assert.ok(isRecord(due) && Array.isArray(due.topics));
             assert.equal(due.topics[0]?.id, "scheduled-ready");
           }
-          assert.equal(turn.completeAutomation, undefined, "Managed Research cannot complete.");
           turn.decideNotification?.(false);
         },
         "outsider",
@@ -11434,7 +11437,11 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
     assert.ok(prompt);
     assert.ok(prompt.includes(notificationRule));
     assert.doesNotMatch(prompt, /notify:true only when the member has something new/u);
-    assert.match(prompt, /For Run now, follow the member's notification intent/u);
+    assert.match(prompt, /Follow the member's notification intent/u);
+    assert.match(
+      prompt,
+      /If this result does not qualify, call notification_decision with notify:false/u,
+    );
     assert.equal(payload.title, "Grogu · First synthetic alert");
     assert.match(payload.url, new RegExp(`^/#main/${chatId}/`));
     assert.equal(payload.body, headline);

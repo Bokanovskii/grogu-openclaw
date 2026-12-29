@@ -6799,21 +6799,23 @@ export function createProtectedHttp(options: {
                   : undefined;
             const issue = signal.aborted
               ? new ProtectedError(409, "interrupted", "The turn was interrupted.")
-              : workerStageIssue
-                ? new ProtectedError(
-                    503,
-                    filesystemOutage ? "script_unavailable" : "script_worker_failed",
-                    workspaceStartMessage,
-                  )
-                : (resumeIssue ??
-                  workerIssue ??
-                  (phase !== "persistence" && (modelFallback || replacementPreparationFailed)
-                    ? new ProtectedError(
-                        502,
-                        "model_fallback_unavailable",
-                        "Sparky is unavailable and the replacement model could not answer. Try again or choose another model.",
-                      )
-                    : publicError(failure)));
+              : primary instanceof ProtectedError && primary.code === "storage_full"
+                ? primary
+                : workerStageIssue
+                  ? new ProtectedError(
+                      503,
+                      filesystemOutage ? "script_unavailable" : "script_worker_failed",
+                      workspaceStartMessage,
+                    )
+                  : (resumeIssue ??
+                    workerIssue ??
+                    (phase !== "persistence" && (modelFallback || replacementPreparationFailed)
+                      ? new ProtectedError(
+                          502,
+                          "model_fallback_unavailable",
+                          "Sparky is unavailable and the replacement model could not answer. Try again or choose another model.",
+                        )
+                      : publicError(failure)));
             errorCode = issue.code;
             if (
               !signal.aborted &&

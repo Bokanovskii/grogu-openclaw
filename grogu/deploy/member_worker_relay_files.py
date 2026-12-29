@@ -1,6 +1,7 @@
 """Exact-byte temporary file operations on a supervisor-owned scratch filesystem."""
 
 import base64
+import errno
 import hashlib
 import os
 import stat
@@ -28,8 +29,10 @@ class NativeJournalTransfer:
 
     names = frozenset(("events.jsonl", "workspace.yaml"))
 
-    def __init__(self, root, journal):
+    def __init__(self, root, journal, limit=SCRATCH_BYTES):
         self.root = root
+        self.limit = limit
+        self.storage_full = False
         self.lease_id = handle(journal["leaseId"])
         state = root / "session-state"
         for path in (root, state):
@@ -78,24 +81,27 @@ class NativeJournalTransfer:
         if (previous is None and offset != 0
                 or previous is not None and (previous != (offset, total) or offset >= total)
                 or total + sum(size for other, (_, size) in self.restored.items() if other != name)
-                   > SCRATCH_BYTES):
+                   > self.limit):
             raise Refused("invalid_range")
         flags = os.O_WRONLY if offset else os.O_WRONLY | os.O_CREAT | os.O_EXCL
-        fd, info = self._file(name, flags)
         try:
-            if info.st_size != offset:
-                raise Refused("invalid_range")
-            if offset == 0:
-                os.fchown(fd, UID, GID)
-            os.lseek(fd, offset, os.SEEK_SET)
-            written = 0
-            while written < len(data):
-                count = os.write(fd, data[written:])
-                if not count:
-                    raise Refused("file_write_failed")
-                written += count
-        finally:
-            os.close(fd)
+            fd, info = self._file(name, flags)
+            try:
+                if info.st_size != offset:
+                    raise Refused("invalid_range")
+                if offset == 0:
+                    os.fchown(fd, UID, GID)
+                os.lseek(fd, offset, os.SEEK_SET)
+                written = 0
+                while written < len(data):
+                    count = os.write(fd, data[written:])
+                    if not count:
+                        raise Refused("file_write_failed")
+                    written += count
+            finally:
+                os.close(fd)
+        except OSError as error:
+            self._raise_storage_error(error)
         end = offset + len(data)
         self.restored[name] = (end, total)
         return {"nextOffset": end, "complete": end == total}
@@ -115,12 +121,27 @@ class NativeJournalTransfer:
         # The native job calls this only after its SDK writer settles or waits for admission.
         if self.phase != "running":
             raise Refused("not-ready")
+        try:
+            self._seal()
+        except OSError as error:
+            self._raise_storage_error(error)
+
+    def _raise_storage_error(self, error):
+        if error.errno in (errno.ENOSPC, errno.EDQUOT):
+            self.storage_full = True
+            raise Refused("storage-full") from error
+        raise error
+
+    def _seal(self):
         sealed = {}
         for name in self.names:
             fd, info = self._file(name, os.O_RDONLY)
             try:
-                if not 0 < info.st_size <= SCRATCH_BYTES:
+                if not 0 < info.st_size:
                     raise Refused("invalid_range")
+                if info.st_size + sum(size for _, size, _ in sealed.values()) > self.limit:
+                    self.storage_full = True
+                    raise Refused("storage-full")
                 digest = hashlib.sha256()
                 remaining = info.st_size
                 while remaining:
@@ -135,8 +156,6 @@ class NativeJournalTransfer:
                 sealed[name] = identity, info.st_size, digest.hexdigest()
             finally:
                 os.close(fd)
-        if sum(size for _, size, _ in sealed.values()) > SCRATCH_BYTES:
-            raise Refused("invalid_range")
         self.sealed = sealed
         self.phase = "sealed"
 

@@ -797,7 +797,14 @@ async function prepareNativeTurns(
                   }
                 : { ...base, error: "not-ready" };
             }
-            return { ...base, opened: true };
+            return {
+              ...base,
+              opened: true,
+              ...(request.journalBytes !== undefined && {
+                scratchBytes: 256 * 1024 ** 2,
+                journalLimitBytes: 210 * 1024 ** 2,
+              }),
+            };
           case "workspace.status": {
             const journal = journalJobs.get(request.jobId);
             if (journal && !journal.closed) {

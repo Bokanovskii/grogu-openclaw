@@ -45,6 +45,9 @@ const idPattern = /^[a-zA-Z0-9_-]{1,128}$/u;
 const toolNamePattern = /^[a-zA-Z0-9_.:-]{1,128}$/u;
 const modelPattern = /^[a-zA-Z0-9._/-]{1,128}$/u;
 const decoder = new TextDecoder("utf-8", { fatal: true });
+const journalStorageFullExit = 74;
+
+class NativeJournalStorageFull extends Error {}
 
 const isId = (value) => typeof value === "string" && idPattern.test(value);
 const isModel = (value) => typeof value === "string" && modelPattern.test(value);
@@ -1421,6 +1424,7 @@ export async function runNativeCopilotSocket(
       NativeCopilotPreparationFailure,
       NativeCopilotRequestFailure,
       prepareNativeCopilotRuntime,
+      isNativeDiskFull,
     } = await import("./copilot-turn.mjs");
     if (socket.errored) {
       throw socket.errored;
@@ -1460,7 +1464,16 @@ export async function runNativeCopilotSocket(
           throw new Error("The native journal still has unsettled writes.");
         }
         if (retainedState?.journal && session && !journalFlushedForTiming) {
-          await session.flushJournal();
+          try {
+            await session.flushJournal();
+          } catch (error) {
+            if (isNativeDiskFull(error)) {
+              throw new NativeJournalStorageFull("Native journal storage is full.", {
+                cause: error,
+              });
+            }
+            throw error;
+          }
         }
         journalClosing = true;
         break;
@@ -2728,12 +2741,12 @@ if (import.meta.main) {
             },
       timingScratch: "/run/grogu-sdk-timing",
     });
-  } catch {
+  } catch (error) {
     process.stderr.write(
       protectedProcess
         ? "Native Copilot session did not settle normally.\n"
         : "Native Copilot could not disable process dumping; relay was not opened.\n",
     );
-    process.exitCode = 1;
+    process.exitCode = error instanceof NativeJournalStorageFull ? journalStorageFullExit : 1;
   }
 }

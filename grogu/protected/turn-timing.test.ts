@@ -223,6 +223,9 @@ test("System telemetry separates retry lookup, guest reasoning, host text, and f
   timing.at("resultRead", startedAt + 250);
   timing.at("doneSent", startedAt + 275);
   timing.note("replyEndToDoneMs", 75);
+  timing.note("journalBytes", 116_000_128);
+  timing.note("journalScratchBytes", 268_435_456);
+  timing.note("journalLimitBytes", 220_200_960);
   timing.note("finishArtifactScanMs", 2);
   timing.note("outcomeSaveMs", 19);
 
@@ -248,6 +251,9 @@ test("System telemetry separates retry lookup, guest reasoning, host text, and f
     sdk_model_settings_ms: 12,
     sdk_tool_binding_ms: 3,
     last_text_to_done_ms: 75,
+    journal_bytes: 116_000_128,
+    journal_scratch_bytes: 268_435_456,
+    journal_limit_bytes: 220_200_960,
     journal_publish_ms: 30,
     journal_publish_to_result_ms: 5,
     finish_artifact_scan_ms: 2,
@@ -262,6 +268,7 @@ test("System telemetry separates retry lookup, guest reasoning, host text, and f
   )?.[3];
   assert.ok(Object.keys(expected).every((key) => fields?.includes(key)));
   assert.ok(fields?.includes("turn_request_lookup_ms"));
+  assert.ok(fields?.includes("journal_scratch_refusal"));
   const unobserved = createProtectedTurnTiming(startedAt).turnTiming("failed", false);
   assert.ok(Object.keys(expected).every((key) => Reflect.get(unobserved, key) === undefined));
   assert.equal(unobserved.turn_request_lookup_ms, undefined);

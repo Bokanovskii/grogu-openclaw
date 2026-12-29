@@ -75,6 +75,14 @@ When changing telemetry, update its contract and `telemetry_catalog` coverage
 in the same change. Describe new event types at their schema and keep SQL table
 columns discoverable. The store contract test verifies catalog coverage.
 
+Native chat `turn.timing` records `journal_bytes` for the saved generation.
+It records `journal_scratch_bytes` for the guest allocation, or the requested
+allocation if the guest refuses it. On admission, `journal_limit_bytes` records
+the usable journal limit after the guest reserves space for temporary work.
+Use that limit, not the image size, to flag a chat above half its allowance.
+`journal_scratch_refusal = 'guest_disk'`
+marks a refusal before inference. These fields do not contain chat content.
+
 When a host tool throws, the saved Activity row shows a failure even if the
 SDK accepts the text reply and the model continues. The `tool.call` event
 records the operation, host stage, and a stable failure code. Unexpected

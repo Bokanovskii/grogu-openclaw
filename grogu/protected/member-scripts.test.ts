@@ -128,6 +128,18 @@ function fixture(
       }
     }
     assertCurrent();
+    if (
+      request.op === "workspace.open" &&
+      request.journalBytes !== undefined &&
+      "opened" in result &&
+      !("scratchBytes" in result)
+    ) {
+      result = {
+        ...result,
+        scratchBytes: 256 * 1024 ** 2,
+        journalLimitBytes: 210 * 1024 ** 2,
+      };
+    }
     return {
       version: request.version,
       requestId: request.requestId,
@@ -247,6 +259,62 @@ test("native journal routing refuses unsupported, older or replaced media before
     assert.equal(calls.at(-1)?.op, "readiness.nativeJournal");
     assert.ok(calls.every(({ op }) => op.startsWith("readiness")));
   }
+});
+
+test("native journal refuses a Send before starting a worker when scratch is full", async (t) => {
+  const bootGeneration = randomUUID();
+  const journalBytes = 256 * 1024 ** 2 - 1024;
+  const scratchBytes = 350 * 1024 ** 2;
+  const notes: Record<string, number> = {};
+  const { broker, calls } = fixture(async (request) => {
+    if (request.op === "readiness.native") {
+      return { ready: true, bootGeneration };
+    }
+    if (request.op === "readiness.nativeJournal") {
+      return { ready: true, bootGeneration, journalRouting: true };
+    }
+    if (request.op === "workspace.open") {
+      assert.equal(request.journalBytes, journalBytes);
+      return {
+        error: "storage-full",
+        scratchBytes,
+        workspaceOpenDiagnostic: "admission:scratch-reserve",
+      };
+    }
+    return undefined;
+  });
+  t.after(() => broker.shutdown());
+  await assert.rejects(
+    broker.openNativeCopilot(
+      invocation().scope,
+      nativeOpenFrame(),
+      undefined,
+      undefined,
+      undefined,
+      (name, value) => {
+        notes[name] = value;
+      },
+      async () => ({
+        leaseId: randomUUID(),
+        sdkSessionId: randomUUID(),
+        restore: {
+          files: [
+            { name: "events.jsonl", bytes: journalBytes - 128, sha256: "a".repeat(64) },
+            { name: "workspace.yaml", bytes: 128, sha256: "b".repeat(64) },
+          ],
+          read: async () =>
+            assert.fail("Scratch must be available before reading a restore chunk."),
+        },
+      }),
+    ),
+    { code: "storage_full", status: 507 },
+  );
+  assert.equal(calls.at(-1)?.op, "workspace.open");
+  assert.deepEqual(notes, {
+    journalBytes,
+    journalScratchBytes: scratchBytes,
+    journalScratchRefused: 1,
+  });
 });
 
 test("fresh and reopened Sends claim separate workers and join only their own in-progress open", async (t) => {

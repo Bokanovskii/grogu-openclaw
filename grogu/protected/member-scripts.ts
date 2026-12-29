@@ -35,6 +35,7 @@ import {
   nativeWorkerStartFailure,
   workerStartupOperation,
   decodeMemberWorkerChunk,
+  memberWorkerScratchBytes,
   parseMemberWorkerResponse,
   readFields,
   statusFields,
@@ -102,6 +103,11 @@ type Scope = {
   memoryAdmission?: true;
   warm?: string;
   exactWarm?: true;
+  journalScratch?: {
+    bytes: number;
+    fork?: true;
+    note?: ProtectedTurnTimer["note"];
+  };
   backgroundRun?: true;
   /** Set while openNativeWorkspace waits; it reports the wait instead of each refusal. */
   quietWorkspaceRefusals?: true;
@@ -146,6 +152,7 @@ type NativeInvocation = Pick<
   >[0]["authority"]["streamAuthority"];
   firstChatId?: string;
   exactChat?: true;
+  journalFork?: true;
   warmAlternate?: Parameters<typeof openMemberWorkerNativeSession>[0]["warmAlternate"];
   chatWorkspace?: NativeChatWorkspace;
   prepareChatWorkspace?: (signal: AbortSignal) => Promise<{
@@ -688,7 +695,9 @@ export function createProtectedScriptBroker(options: {
     return (
       error instanceof MemberWorkerFailure &&
       error.operation === "workspace.open" &&
-      (error.reason === "capacity" || error.reason === "workspace-open-failed")
+      (error.reason === "capacity" ||
+        error.reason === "workspace-open-failed" ||
+        error.reason === "storage-full")
     );
   }
 
@@ -767,10 +776,18 @@ export function createProtectedScriptBroker(options: {
                 ...(scope.warm && {
                   priority: scope.exactWarm ? ("chat-warm" as const) : ("warm" as const),
                 }),
+                ...(scope.journalScratch && {
+                  journalBytes: scope.journalScratch.bytes,
+                  ...(scope.journalScratch.fork && { journalFork: true as const }),
+                }),
               },
               {
                 opened: Type.Literal(true),
                 scratchKeepalive: Type.Optional(Type.Literal(true)),
+                ...(scope.journalScratch && {
+                  scratchBytes: memberWorkerScratchBytes,
+                  journalLimitBytes: memberWorkerScratchBytes,
+                }),
               },
               false,
               () => {
@@ -780,6 +797,12 @@ export function createProtectedScriptBroker(options: {
               },
             );
             scope.opened = true;
+            if (scope.journalScratch && typeof receipt.scratchBytes === "number") {
+              scope.journalScratch.note?.("journalScratchBytes", receipt.scratchBytes);
+            }
+            if (scope.journalScratch && typeof receipt.journalLimitBytes === "number") {
+              scope.journalScratch.note?.("journalLimitBytes", receipt.journalLimitBytes);
+            }
             if (scriptDeadline && receipt.scratchKeepalive) {
               scope.scratchKeepalive = true;
             }
@@ -787,6 +810,16 @@ export function createProtectedScriptBroker(options: {
               scheduleScratchRenewal(scope);
             }
           } catch (error) {
+            if (
+              scope.journalScratch &&
+              error instanceof MemberWorkerFailure &&
+              error.reason === "storage-full"
+            ) {
+              if (error.scratchBytes !== undefined) {
+                scope.journalScratch.note?.("journalScratchBytes", error.scratchBytes);
+              }
+              scope.journalScratch.note?.("journalScratchRefused", 1);
+            }
             if (
               scope.warm &&
               dispatched &&
@@ -898,7 +931,7 @@ export function createProtectedScriptBroker(options: {
             },
           );
         } catch (error) {
-          if (!workspaceOpenRefused(error)) {
+          if (!workspaceOpenRefused(error) || error.reason === "storage-full") {
             throw error;
           }
           const now = Date.now();
@@ -2751,17 +2784,6 @@ export function createProtectedScriptBroker(options: {
             backgroundRun: warm ? undefined : invocation.backgroundRun,
           },
         );
-        try {
-          await (warm ? open(scope) : openNativeWorkspace(scope, markSetup));
-          markSetup?.("nativeWorkspaceReady");
-        } catch (error) {
-          try {
-            await close(scope);
-          } catch (cleanupError) {
-            throw new MemberWorkerRetirementError(error, cleanupError);
-          }
-          throw error;
-        }
         let chatWorkspace = invocation.chatWorkspace;
         let journal: (NativeJournalOptions & { sdkSessionId?: string }) | undefined;
         let restoredJournal: NativeSession["restoredJournal"];
@@ -2777,6 +2799,10 @@ export function createProtectedScriptBroker(options: {
             const worker = fence();
             const { lease, ...journalOptions } = await prepareJournal(worker, fence);
             journal = { ...journalOptions, jobId };
+            const bytes =
+              journal.restore?.files.reduce((total, file) => total + file.bytes, 0) ?? 0;
+            scope.journalScratch = { bytes, fork: invocation.journalFork, note: noteSetup };
+            noteSetup?.("journalBytes", bytes);
             if (warm) {
               if (journal.restore && journal.sdkSessionId && lease) {
                 restoredJournal = { worker, readWorkerFence: fence, restoredLease: lease };
@@ -2787,6 +2813,8 @@ export function createProtectedScriptBroker(options: {
               }
             }
           }
+          await (warm ? open(scope) : openNativeWorkspace(scope, markSetup));
+          markSetup?.("nativeWorkspaceReady");
           if (invocation.prepareChatWorkspace) {
             const prepared = await track(
               scope,

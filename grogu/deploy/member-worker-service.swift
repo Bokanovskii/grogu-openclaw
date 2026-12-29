@@ -26,6 +26,7 @@ let chunkLimit = 48 * 1024
 let journalRestoreChunkLimit = chunkLimit * 32
 let journalRestoreFrameLimit = journalRestoreChunkLimit * 4 / 3 + frameLimit
 let workspaceLimit = 256 * 1024 * 1024
+let maxNativeJournalBytes = 8 * 1024 * 1024 * 1024
 
 // Source-qualified candidate only, never a flag, caller digest, or worker self-hash.
 // Freeze this marker before measuring final worker bytes; signer, payload pins, and
@@ -521,6 +522,14 @@ struct ControlRequest {
         try require(
           priority as? String == "warm" || priority as? String == "chat-warm",
           "Invalid speculative workspace priority.")
+      }
+      if let journalBytes = object["journalBytes"] {
+        keys.insert("journalBytes")
+        let bytes = try boundedInteger(journalBytes, maximum: maxNativeJournalBytes)
+        if let journalFork = object["journalFork"] {
+          keys.insert("journalFork")
+          try require(bytes > 0 && boolean(journalFork), "Invalid journal fork reservation.")
+        }
       }
     case "workspace.write":
       keys.formUnion(["path", "transferId", "offset", "totalBytes", "sha256", "data"])
@@ -1050,6 +1059,12 @@ struct ControlRequest {
           "invalid-request", "capacity", "not-found", "conflict", "not-ready",
           "execution-failed", "internal-error", "workspace-missing",
         ].contains(error) || (op == "workspace.open" && error == "workspace-open-failed")
+          || (error == "storage-full" && (
+            op == "native.journal.manifest"
+              || op == "native.journal.restore"
+              || (op == "workspace.open" && object["journalBytes"] != nil)
+              || op == "native.exchange"
+          ))
           || (op == "workspace.close" && error == "workspace-scratch-retained"),
         "Unknown guest error.")
       if error == "workspace-open-failed" {
@@ -1065,6 +1080,13 @@ struct ControlRequest {
           (diagnostic as? String)?.range(
             of: #"^\#(GuestDeathConsole.workspaceOpenCapacity)\z"#, options: .regularExpression) != nil,
           "Invalid guest workspace capacity refusal.")
+      }
+      if op == "workspace.open" && error == "storage-full" {
+        keys.formUnion(["workspaceOpenDiagnostic", "scratchBytes"])
+        try require(result["workspaceOpenDiagnostic"] as? String == "admission:scratch-reserve",
+          "Invalid journal scratch refusal.")
+        _ = try boundedInteger(result["scratchBytes"], maximum: 3 * maxNativeJournalBytes,
+          minimum: workspaceLimit)
       }
       if let termination = result["admissionTermination"] as? [String: Any] {
         keys.insert("admissionTermination")
@@ -1127,6 +1149,12 @@ struct ControlRequest {
           keys.insert("scratchKeepalive")
           try require(try boolean(capability), "Invalid scratch renewal capability.")
         }
+        if object["journalBytes"] != nil {
+          keys.formUnion(["scratchBytes", "journalLimitBytes"])
+          let scratchBytes = try boundedInteger(result["scratchBytes"], maximum: maxNativeJournalBytes,
+            minimum: workspaceLimit)
+          _ = try boundedInteger(result["journalLimitBytes"], maximum: scratchBytes, minimum: 1)
+        }
       case "workspace.keepalive":
         keys.insert("retained")
         try require(try boolean(result["retained"]), "Workspace ownership was not renewed.")
@@ -1171,18 +1199,18 @@ struct ControlRequest {
           try require(Set(file.keys) == ["name", "bytes", "sha256"] && digest.utf8.count == 64
             && digest.allSatisfy({ "0123456789abcdef".contains($0) }),
             "Invalid SDK journal file manifest.")
-          extent += try boundedInteger(file["bytes"], maximum: workspaceLimit, minimum: 1)
+          extent += try boundedInteger(file["bytes"], maximum: maxNativeJournalBytes, minimum: 1)
         }
-        try require(extent <= workspaceLimit, "SDK journal manifest exceeds scratch capacity.")
+        try require(extent <= maxNativeJournalBytes, "SDK journal manifest exceeds scratch capacity.")
       case "native.journal.restore":
         keys.formUnion(["nextOffset", "complete"])
         guard let record = object["chunk"] as? [String: Any]
         else { throw WorkerError.refused("Invalid SDK journal restore chunk.") }
         let offset = try journalOffset(object["offset"], chunkBytes: journalRestoreChunkLimit)
         let total = try boundedInteger(
-          record["totalBytes"], maximum: workspaceLimit, minimum: offset + 1)
+          record["totalBytes"], maximum: maxNativeJournalBytes, minimum: offset + 1)
         let end = offset + min(journalRestoreChunkLimit, total - offset)
-        let next = try boundedInteger(result["nextOffset"], maximum: workspaceLimit)
+        let next = try boundedInteger(result["nextOffset"], maximum: maxNativeJournalBytes)
         let complete = try boolean(result["complete"])
         try require(next == end && complete == boolean(record["eof"]),
           "Guest did not acknowledge the exact SDK journal bytes.")
@@ -1359,6 +1387,11 @@ struct ControlRequest {
         let settled = try boolean(result["settled"])
         let executionSettled = try boolean(result["executionSettled"])
         let workspaceClosed = try boolean(result["workspaceClosed"])
+        if let full = result["journalStorageFull"] {
+          keys.insert("journalStorageFull")
+          try require(state == "failed" && boolean(full),
+            "Invalid native journal storage failure.")
+        }
         if let receipt = result["sdkCacheReceipt"] {
           keys.insert("sdkCacheReceipt")
           try require(executionSettled && state == "exited" && canonicalUUID(receipt),
@@ -1433,7 +1466,7 @@ func boolean(_ value: Any?) throws -> Bool {
 }
 
 private func journalOffset(_ value: Any?, chunkBytes: Int = chunkLimit) throws -> Int {
-  let offset = try boundedInteger(value, maximum: workspaceLimit - 1)
+  let offset = try boundedInteger(value, maximum: maxNativeJournalBytes - 1)
   try require(offset % chunkBytes == 0, "Invalid SDK journal chunk offset.")
   return offset
 }
@@ -1442,7 +1475,7 @@ private func journalChunkEnd(
   _ object: [String: Any], offset: Int, limit: Int, restore: Bool = false
 ) throws -> Int {
   let chunkBytes = restore ? journalRestoreChunkLimit : chunkLimit
-  let total = try boundedInteger(object["totalBytes"], maximum: workspaceLimit, minimum: offset + 1)
+  let total = try boundedInteger(object["totalBytes"], maximum: maxNativeJournalBytes, minimum: offset + 1)
   let expected = min(chunkBytes, total - offset)
   let end = offset + expected
   try require(expected <= limit && boolean(object["eof"]) == (end == total),

@@ -437,7 +437,10 @@ function resolvePnpmLockOverridePlan(lockfile: unknown) {
       if (!multiVersionPackageNames.has(dependencyName)) {
         continue;
       }
-      const version = exactVersionFromOverrideSpec(String(dependencySpec));
+      const version =
+        typeof dependencySpec === "string"
+          ? resolveSnapshot({ dependencyName, reference: dependencySpec, snapshots })?.version
+          : undefined;
       if (!version || !versionsByName.get(dependencyName)?.has(version)) {
         continue;
       }

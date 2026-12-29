@@ -596,18 +596,20 @@ class Relay:
         with self.capacity_changed:
             while True:
                 try:
-                    self._reserve_workspace(identity, priority, scratch_bytes, journal_bytes is not None)
+                    self._reserve_workspace(identity, request["memberKey"], priority,
+                                            scratch_bytes, journal_bytes is not None)
                     break
                 except Refused as error:
                     remaining = reclaim_deadline - time.monotonic()
-                    if (error.code not in ("capacity", "storage-full") or self.memory_admission is None
+                    if (error.code != "capacity" or self.memory_admission is None
                             or remaining <= 0):
                         raise
                     if warm:
                         if (not isinstance(error, WorkspaceOpenRefused)
                                 or error.diagnostic not in ("admission:workspace-custody",
                                                            "admission:startup-memory",
-                                                           "admission:memory-pressure")):
+                                                           "admission:memory-pressure",
+                                                           "admission:scratch-reserve")):
                             raise
                         if not (any(item.closing for item in self.workspaces.values())
                                 or not warm_recheck and self.reclaim_reopened()):
@@ -664,7 +666,8 @@ class Relay:
             if self.workspace_receipt is not None:
                 self.workspace_receipt(receipt)
 
-    def _reserve_workspace(self, identity, priority, scratch_bytes=SCRATCH_BYTES, journal=False):
+    def _reserve_workspace(self, identity, member_key, priority, scratch_bytes=SCRATCH_BYTES,
+                           journal=False):
         warm = priority is not None
         if self.stopping or not self.engine.available:
             raise Refused("not-ready")
@@ -685,20 +688,22 @@ class Relay:
         if self.memory_admission is not None:
             try:
                 refusal = self.memory_admission.capacity_refusal(
-                    self.workspaces.values(), self.opening, warm=warm, scratch_bytes=scratch_bytes)
+                    self.workspaces.values(), self.opening, warm=warm, scratch_bytes=scratch_bytes,
+                    member_key=member_key, journal=journal)
             except (OSError, ValueError):
                 LOG.warning("Workspace admission refused: guest memory measurements unavailable")
                 raise Refused("not-ready") from None
             if refusal is not None:
-                if not warm:
+                if refusal == "storage-full":
+                    raise WorkspaceOpenRefused("storage-full", "admission:scratch-reserve")
+                if not warm and refusal != "member-scratch":
                     self.reclaim_idle()
-                reason = "storage-full" if journal and refusal == "scratch-reserve" else "capacity"
-                raise WorkspaceOpenRefused(reason, f"admission:{refusal}")
+                raise WorkspaceOpenRefused("capacity", f"admission:{refusal}")
         if custody_full:
             raise WorkspaceOpenRefused("capacity", "admission:workspace-custody")
         if warm:
             self.warm[identity] = WarmWorkspace(priority == "chat-warm", time.monotonic())
-        self.opening[identity] = scratch_bytes
+        self.opening[identity] = (member_key, scratch_bytes)
 
     def preempt_warm(self, identity, warm):
         warm.preempted = True

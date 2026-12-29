@@ -1373,7 +1373,7 @@ export function nativeWorkerStartFailure(
   if (
     error instanceof MemberWorkerFailure &&
     error.operation === "workspace.open" &&
-    error.reason === "capacity"
+    (error.reason === "capacity" || error.reason === "storage-full")
   ) {
     return {
       operation: error.operation,
@@ -1622,6 +1622,7 @@ export function parseMemberWorkerResponse<T extends TProperties>(
       (operation.op === "workspace.open" && operation.journalBytes !== undefined);
     if (
       (result.error === "workspace-open-failed" && operation.op !== "workspace.open") ||
+      (result.error === "storage-full" && !storageFullAllowed) ||
       !Value.Check(
         Type.Object(
           {
@@ -1629,7 +1630,6 @@ export function parseMemberWorkerResponse<T extends TProperties>(
               ProtectedWorkerRefusalSchema,
               ...(operation.op === "native.exchange" ? [Type.Literal("invalid-native-reply")] : []),
               ...(operation.op === "workspace.close" ? [WorkerWorkspaceCloseRefusalSchema] : []),
-              ...(storageFullAllowed ? [Type.Literal("storage-full")] : []),
             ]),
             ...(operation.op === "native.start" &&
               result.error === "execution-failed" && {

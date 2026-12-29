@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import socketserver
 import struct
@@ -418,7 +419,8 @@ class FramingTest(unittest.TestCase):
         total, available = 4096 * mib, 2048 * mib
         with (patch.object(engine, "guest_memory", return_value=(total, available)) as memory,
               patch.object(engine, "memory_stalled", return_value=False),
-              patch.object(engine.shutil, "disk_usage", return_value=SimpleNamespace(free=8192 * mib))):
+              patch.object(engine.shutil, "disk_usage",
+                           return_value=SimpleNamespace(free=8192 * mib, total=8192 * mib))):
             policy = engine.MemoryAdmission(0)
             relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
                                        memory_admission=policy)
@@ -429,7 +431,10 @@ class FramingTest(unittest.TestCase):
             squeezed_budget_accepted = policy.prepare_budget(2560 * mib, total, available, idle=True)
             self.assertTrue(policy.prepare_budget(3072 * mib, total, available, idle=True))
             with (patch.object(relay_module, "Workspace",
-                               side_effect=lambda identity, _: SimpleNamespace(identity=identity, group=None)) as workspace,
+                               side_effect=lambda identity, member: SimpleNamespace(
+                                   identity=identity, group=None, member_key=member,
+                                   scratch_bytes=protocol.SCRATCH_BYTES,
+                                   scratch_released=False)) as workspace,
                   patch.object(relay.capacity_changed, "wait") as wait):
                 refusal = relay.dispatch(warm)
                 self.assertEqual(refusal["error"], "capacity")
@@ -448,13 +453,43 @@ class FramingTest(unittest.TestCase):
                 with patch.object(engine, "cgroup_memory", return_value=policy.startup_reservation_bytes):
                     self.assertTrue(relay.dispatch(warm)["opened"])
 
-    def test_native_journal_scratch_charges_the_actual_pending_reservation(self):
+    @unittest.skipUnless(shutil.which("mkfs.ext4") and shutil.which("dumpe2fs"),
+                         "ext4 tools are unavailable")
+    def test_native_journal_scratch_geometry_leaves_room_for_a_turn(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        resources = sys.modules["member_worker_resources"]
+        mib = 1024**2
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "journal.img"
+            for size in (100, 169, 200, 250, 256, 300, 408, 450, 891):
+                for fork in (False, True):
+                    with self.subTest(size=size, fork=fork):
+                        journal = size * mib - 1024
+                        reserved = resources.native_journal_scratch_bytes(journal, fork)
+                        with image.open("wb") as stream:
+                            stream.truncate(reserved)
+                        subprocess.run([*engine.NATIVE_JOURNAL_EXT4_FORMAT, str(image)],
+                                       check=True, capture_output=True)
+                        report = subprocess.run(["dumpe2fs", "-h", str(image)], check=True,
+                                                capture_output=True, text=True).stdout
+                        fields = dict(line.split(":", 1) for line in report.splitlines()
+                                      if ":" in line)
+                        self.assertEqual(int(fields["Reserved block count"]), 0)
+                        # Leave one block per directory created before the guest measures free space.
+                        free = (int(fields["Free blocks"]) - 4) * int(fields["Block size"])
+                        required = (journal * (2 if fork else 1)
+                                    + resources.NATIVE_JOURNAL_TURN_BYTES
+                                    + resources.NATIVE_JOURNAL_WORK_BYTES)
+                        self.assertGreaterEqual(free, required)
+
+    def test_native_journal_scratch_distinguishes_pending_reservations_from_full_disk(self):
         engine = sys.modules["member_worker_relay_engine"]
         journal = protocol.SCRATCH_BYTES - 1024
         reserved = relay_module.native_journal_scratch_bytes(journal, False)
         opening = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID,
                           journalBytes=journal)
-        disk = SimpleNamespace(free=protocol.SCRATCH_BYTES + 2 * reserved - 1)
+        disk = SimpleNamespace(free=protocol.SCRATCH_BYTES + 2 * reserved - 1,
+                               total=8192 * 1024**2)
         limit = journal + 40 * 1024**2
         with (patch.object(engine, "guest_memory", return_value=(4 * 1024**3, 2 * 1024**3)),
               patch.object(engine, "memory_stalled", return_value=False),
@@ -465,11 +500,10 @@ class FramingTest(unittest.TestCase):
             policy = engine.MemoryAdmission(protocol.SCRATCH_BYTES)
             relay = relay_module.Relay(SimpleNamespace(available=True, native_network=True),
                                        memory_admission=policy)
-            relay.opening[TRANSFER_ID] = reserved
+            relay.opening[TRANSFER_ID] = (TRANSFER_ID, reserved)
             refused = relay.dispatch(opening)
-            self.assertEqual(refused["error"], "storage-full")
+            self.assertEqual(refused["error"], "capacity")
             self.assertEqual(refused["workspaceOpenDiagnostic"], "admission:scratch-reserve")
-            self.assertEqual(refused["scratchBytes"], reserved)
             workspace.assert_not_called()
             disk.free += 1
             admitted = relay.dispatch(opening)
@@ -478,6 +512,50 @@ class FramingTest(unittest.TestCase):
             workspace.assert_called_once_with(
                 WORKSPACE_ID, REQUEST_ID, scratch_bytes=reserved,
                 journal_bytes=journal, journal_fork=False)
+            relay.workspaces.clear()
+            relay.opening.clear()
+            disk.free = protocol.SCRATCH_BYTES + reserved - 1
+            refused = relay.dispatch(opening)
+            self.assertEqual(refused["error"], "storage-full")
+            self.assertEqual(refused["scratchBytes"], reserved)
+            workspace.assert_called_once()
+            closing = SimpleNamespace(
+                identity=TRANSFER_ID, member_key=TRANSFER_ID, scratch_bytes=protocol.SCRATCH_BYTES,
+                scratch_released=False, scratch_retirement_failure=None, closing=True, job=None,
+                image_path=SimpleNamespace(stat=lambda: SimpleNamespace(
+                    st_blocks=protocol.SCRATCH_BYTES // 512)),
+            )
+            relay.workspaces[TRANSFER_ID] = closing
+
+            def release(_timeout):
+                del relay.workspaces[TRANSFER_ID]
+                disk.free += protocol.SCRATCH_BYTES
+                return True
+
+            with patch.object(relay.capacity_changed, "wait", side_effect=release) as wait:
+                self.assertTrue(relay.dispatch(opening)["opened"])
+                wait.assert_called_once()
+
+    def test_journal_member_budget_counts_opening_and_live_scratch_without_starving_others(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        mib = 1024**2
+        with (patch.object(engine, "guest_memory", return_value=(4 * 1024**3, 2 * 1024**3)),
+              patch.object(engine, "memory_stalled", return_value=False),
+              patch.object(engine, "cgroup_memory", return_value=512 * mib),
+              patch.object(engine.shutil, "disk_usage",
+                           return_value=SimpleNamespace(free=4096 * mib, total=8192 * mib))):
+            policy = engine.MemoryAdmission(256 * mib)
+            opening = {TRANSFER_ID: (REQUEST_ID, 1900 * mib)}
+            live = SimpleNamespace(identity=WORKSPACE_ID, member_key=REQUEST_ID,
+                                   scratch_bytes=1900 * mib, scratch_released=False, group="fixture",
+                                   scratch_retirement_failure=None, job=None,
+                                   image_path=SimpleNamespace(stat=lambda: SimpleNamespace(
+                                       st_blocks=1900 * mib // 512)))
+            self.assertEqual(policy.capacity_refusal(
+                [live], opening, scratch_bytes=256 * mib, member_key=REQUEST_ID, journal=True),
+                "member-scratch")
+            self.assertIsNone(policy.capacity_refusal(
+                [live], opening, scratch_bytes=256 * mib, member_key=TRANSFER_ID, journal=True))
 
     def test_journal_restore_reports_full_disk_without_admitting_the_chunk(self):
         with tempfile.TemporaryDirectory() as directory, \
@@ -546,7 +624,8 @@ class FramingTest(unittest.TestCase):
         with (patch.object(Path, "read_text", autospec=True, side_effect=read),
               patch.object(engine, "balloon_page_size", return_value=4096),
               patch.object(engine, "memory_stalled", return_value=False),
-              patch.object(engine.shutil, "disk_usage", return_value=SimpleNamespace(free=8192 * mib)),
+              patch.object(engine.shutil, "disk_usage",
+                           return_value=SimpleNamespace(free=8192 * mib, total=8192 * mib)),
               patch.object(relay_module, "Workspace") as workspace):
             policy = engine.MemoryAdmission(0)
             relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
@@ -565,7 +644,8 @@ class FramingTest(unittest.TestCase):
         with (tempfile.TemporaryDirectory() as directory,
               patch.object(engine, "guest_memory", return_value=(total, available)) as memory,
               patch.object(engine, "memory_stalled", return_value=False) as pressure,
-              patch.object(engine.shutil, "disk_usage", return_value=SimpleNamespace(free=8192 * mib))):
+              patch.object(engine.shutil, "disk_usage",
+                           return_value=SimpleNamespace(free=8192 * mib, total=8192 * mib))):
             group = Path(directory)
             (group / "memory.current").write_text(str(700 * mib))
             (group / "memory.high").write_text("max")
@@ -1024,7 +1104,7 @@ class FramingTest(unittest.TestCase):
                     draft.identity: relay_module.WarmWorkspace(False, now - 30),
                     "constructing": relay_module.WarmWorkspace(True, now - 35),
                 }
-                relay.opening["constructing"] = protocol.SCRATCH_BYTES
+                relay.opening["constructing"] = (REQUEST_ID, protocol.SCRATCH_BYTES)
 
                 with patch.object(threading.Thread, "start") as cleanup:
                     self.assertFalse(relay.dispatch(request(

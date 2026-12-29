@@ -81,7 +81,9 @@ allocation if the guest refuses it. On admission, `journal_limit_bytes` records
 the usable journal limit after the guest reserves space for temporary work.
 Use that limit, not the image size, to flag a chat above half its allowance.
 `journal_scratch_refusal = 'guest_disk'`
-marks a refusal before inference. These fields do not contain chat content.
+marks a scratch request that cannot fit before inference. Startup diagnostics
+record it as `storage-full`. Space held by other workspaces produces a retryable
+`capacity` refusal instead. These fields do not contain chat content.
 
 When a host tool throws, the saved Activity row shows a failure even if the
 SDK accepts the text reply and the model continues. The `tool.call` event

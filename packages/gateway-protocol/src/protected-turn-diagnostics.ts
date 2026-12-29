@@ -158,6 +158,7 @@ export type ProtectedToolFailureEvidence = Static<typeof ProtectedToolFailureEvi
 export const ProtectedWorkerRefusalSchema = Type.Union([
   Type.Literal("invalid-request"),
   Type.Literal("capacity"),
+  Type.Literal("storage-full"),
   Type.Literal("not-found"),
   Type.Literal("workspace-missing"),
   Type.Literal("workspace-open-failed"),
@@ -173,7 +174,7 @@ export const WorkspaceOpenDiagnosticSchema = Type.String({
   pattern: `^${workspaceOpenStage}:(errno-(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])|io|timeout|value-error|refused)$`,
 });
 export const WorkspaceOpenCapacitySchema = Type.String({
-  pattern: `^(admission:(image-maintenance|member-warm-custody|workspace-custody|memory-shrink|memory-pressure|scratch-reserve|startup-memory)|loop:busy|${workspaceOpenStage}:errno-28)$`,
+  pattern: `^(admission:(image-maintenance|member-warm-custody|workspace-custody|memory-shrink|memory-pressure|member-scratch|scratch-reserve|startup-memory)|loop:busy|${workspaceOpenStage}:errno-28)$`,
 });
 export const ProtectedWorkerTerminationSchema = node({
   exitCode: Type.Integer({ minimum: 1, maximum: 255 }),
@@ -225,7 +226,7 @@ export const protectedWorkerStartFailureSchema = Type.Union([
   }),
   node({
     operation: Type.Literal("workspace.open"),
-    refusalReason: Type.Literal("capacity"),
+    refusalReason: Type.Union([Type.Literal("capacity"), Type.Literal("storage-full")]),
     errorClass: Type.Literal("worker_refusal"),
     workspaceOpenDiagnostic: Type.Optional(WorkspaceOpenCapacitySchema),
   }),

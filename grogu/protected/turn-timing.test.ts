@@ -6,6 +6,7 @@ import { trackWorkerRequest } from "../../src/infra/worker-request-diagnostics.j
 import { protectedToolCallLimit } from "../../src/state/protected-tool-telemetry.js";
 import { AutomationHostToolsFailed } from "./automation-run-tools.js";
 import { messagesWindowProblem } from "./main-connector-tools/contract.js";
+import { MemberWorkerFailure, nativeWorkerStartFailure } from "./member-worker-contract.js";
 import { processLoadNotes } from "./process-load.js";
 import { telemetryCatalog } from "./telemetry-catalog.js";
 import { telemetryEvent } from "./telemetry-contract.js";
@@ -26,6 +27,22 @@ function finishedRecord(
   timing.finish("complete");
   return JSON.parse(String(lines[0])) as Record<string, unknown>;
 }
+
+test("workspace storage exhaustion keeps its refusal reason in startup telemetry", () => {
+  const failure = new MemberWorkerFailure(
+    "storage-full",
+    "workspace.open",
+    undefined,
+    undefined,
+    "admission:scratch-reserve",
+  );
+  assert.deepEqual(nativeWorkerStartFailure(failure, { step: "workspace.open" }), {
+    operation: "workspace.open",
+    refusalReason: "storage-full",
+    errorClass: "worker_refusal",
+    workspaceOpenDiagnostic: "admission:scratch-reserve",
+  });
+});
 
 test("an automation fails only when every host invocation has a confirmed Alcove fault", () => {
   type Calls = ReturnType<typeof createProtectedTurnTiming>["toolCalls"];

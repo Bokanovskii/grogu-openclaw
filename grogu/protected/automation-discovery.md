@@ -257,10 +257,9 @@ Requests do not migrate or rebuild legacy history, and chat reads do not open SD
 The service verifies retained report excerpts against the SDK journal.
 Older references to the retired SQLite transcript do not show an excerpt.
 
-If a Main reply asks to create an automation, the tool returns a queued
-result. The service saves the request with the reply before it creates or
-starts the automation. The final receipt appears in Main. If the operation
-does not settle, retry with the same request ID.
+If a member asks for a scheduled check in a reply to a Research offer, the
+chat can propose an automation linked to the topic. The member must save
+the proposal before the service starts the automation.
 
 When Main has a committed SDK journal, `DELETE /chats/:id/messages/tail`
 requires the current `If-Match` version and a JSON body with `userMessageId`

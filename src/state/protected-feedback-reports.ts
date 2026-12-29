@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import type { ProtectedReportClientFailure } from "@openclaw/gateway-protocol/protected";
 import { sql } from "kysely";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
@@ -15,10 +16,9 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import {
-  clearReportChatReferences,
   openReportChatReference,
-  readProtectedReportChatStoredData,
   reportChatReferenceContext,
+  retireProtectedReports,
 } from "./protected-feedback-chat.js";
 import {
   protectedReportRequestFailureBytes,
@@ -254,6 +254,7 @@ export function submitProtectedFeedbackReport(
     automation?: ProtectedReportRecord["automation"];
     chatReference?: ProtectedReportChatReference;
     savedFailure?: { outcome: "failed" | "stopped"; at: number | null };
+    clientFailure?: ProtectedReportClientFailure;
   } & ReportTarget,
 ):
   | {
@@ -372,7 +373,7 @@ export function submitProtectedFeedbackReport(
             ).limit(1),
           ).rows[0];
       const failure =
-        reportFailure(run, input.requestId ?? null) ??
+        reportFailure(run, input.requestId ?? null, undefined, input.clientFailure) ??
         (input.savedFailure && {
           ...input.savedFailure,
           requestId: null,
@@ -499,7 +500,6 @@ function reportRecord(
   row: StoredReport & {
     display_name: string | null;
   },
-  now: number,
 ): ProtectedReportRecord {
   const run = row.run_id
     ? executeSqliteQuerySync(
@@ -510,10 +510,6 @@ function reportRecord(
           .where("run.id", "=", row.run_id),
       ).rows[0]
     : undefined;
-  const evidence =
-    row.evidence_state === "available" && row.created_at <= now - protectedFeedbackRetentionMs
-      ? "expired"
-      : row.evidence_state;
   return {
     id: row.id,
     status: row.status,
@@ -530,7 +526,7 @@ function reportRecord(
     provider: row.provider,
     model: row.model,
     agentId: row.agent_id,
-    evidence,
+    evidence: row.evidence_state,
     description: openReportDescription(db, row),
     chatId: row.chat_id,
     responseId: row.response_id.startsWith(protectedReportRequestPrefix) ? null : row.response_id,
@@ -543,16 +539,17 @@ function reportRecord(
       ? { automation: { automationId: row.automation_id, runId: row.automation_run_id } }
       : {}),
     metrics: run ? toRun(run) : null,
-    files: evidence === "available" && run ? parseProducedFiles(run.files_json) : [],
+    files: row.evidence_state === "available" && run ? parseProducedFiles(run.files_json) : [],
   };
 }
 
-const reportSelect = (queries: Db) =>
+const reportSelect = (queries: Db, now: number) =>
   queries
     .selectFrom("protected_feedback_reports as r")
     .leftJoin("user_profiles as p", "p.id", "r.profile_id")
     .selectAll("r")
-    .select("p.display_name");
+    .select("p.display_name")
+    .where("r.created_at", ">", now - protectedFeedbackRetentionMs);
 
 export function listProtectedFeedbackReports(
   database: OpenClawStateDatabase,
@@ -569,12 +566,10 @@ export function listProtectedFeedbackReports(
     .selectFrom("protected_feedback_reports as r")
     .select(["r.profile_id", "r.chat_id", sql<number>`count(*)`.as("count")])
     .where("r.status", "=", "open")
+    .where("r.created_at", ">", cutoff)
     .groupBy(["r.profile_id", "r.chat_id"]);
-  const openGroups = executeSqliteQuerySync(
-    database.db,
-    input.allTime ? open : open.where("r.created_at", ">", cutoff),
-  ).rows;
-  const list = reportSelect(queries)
+  const openGroups = executeSqliteQuerySync(database.db, open).rows;
+  const list = reportSelect(queries, input.now)
     .$if(input.status === "open", (query) => query.where("r.status", "=", "open"))
     .orderBy("r.created_at", "desc")
     .orderBy("r.id", "desc");
@@ -585,12 +580,12 @@ export function listProtectedFeedbackReports(
     : list;
   const rows = executeSqliteQuerySync(
     database.db,
-    input.allTime ? pageQuery.limit(pageSize + 1) : pageQuery.where("r.created_at", ">", cutoff),
+    input.allTime ? pageQuery.limit(pageSize + 1) : pageQuery,
   ).rows;
   const page = input.allTime ? rows.slice(0, pageSize) : rows;
   const last = page.at(-1);
   return {
-    reports: page.map((row) => reportRecord(database.db, row, input.now)),
+    reports: page.map((row) => reportRecord(database.db, row)),
     openCount: openGroups.reduce((count, row) => count + row.count, 0),
     targets: [...openGroups, ...rows]
       .filter(({ chat_id }) => chat_id)
@@ -611,8 +606,10 @@ export function readProtectedFeedbackReport(
 ): ProtectedReportRecord | undefined {
   ensureProtectedFeedbackSchema(database);
   const queries = getNodeSqliteKysely<FeedbackDatabase>(database.db);
-  const row = executeSqliteQuerySync(database.db, reportSelect(queries).where("r.id", "=", id))
-    .rows[0];
+  const row = executeSqliteQuerySync(
+    database.db,
+    reportSelect(queries, Date.now()).where("r.id", "=", id),
+  ).rows[0];
   if (!row) {
     return undefined;
   }
@@ -623,7 +620,7 @@ export function readProtectedFeedbackReport(
       .select("reference")
       .where("report_id", "=", id),
   ).rows[0];
-  const report = reportRecord(database.db, row, Date.now());
+  const report = reportRecord(database.db, row);
   return {
     ...report,
     chatIncluded: report.evidence === "available" && reference !== undefined,
@@ -650,7 +647,8 @@ export function setProtectedFeedbackReportStatus(
             status: input.status,
             reviewed_at: input.status === "reviewed" ? input.now : null,
           })
-          .where("id", "=", input.id),
+          .where("id", "=", input.id)
+          .where("created_at", ">", input.now - protectedFeedbackRetentionMs),
       );
       return result.numAffectedRows === 1n;
     },
@@ -673,20 +671,12 @@ export function removeProtectedMemberFeedbackRows(
     return [];
   }
   const queries = getNodeSqliteKysely<FeedbackDatabase>(db);
-  const removed = readProtectedReportChatStoredData(db, overheadBytes, profileId);
   const removedRatings = readProtectedResponseFeedbackStoredData(db, overheadBytes, profileId);
-  clearReportChatReferences(db, { profileId });
   executeSqliteQuerySync(
     db,
     queries.deleteFrom("protected_response_feedback").where("profile_id", "=", profileId),
   );
-  executeSqliteQuerySync(
-    db,
-    queries
-      .updateTable("protected_feedback_reports")
-      .set({ evidence_state: "member_removed", failure_json: null })
-      .where("profile_id", "=", profileId),
-  );
+  const removedReports = retireProtectedReports(db, overheadBytes, { profileId });
   executeSqliteQuerySync(
     db,
     queries
@@ -694,18 +684,5 @@ export function removeProtectedMemberFeedbackRows(
       .set({ ...clearedProtectedRunEvidence, member_label: "Removed member" })
       .where("profile_id", "=", profileId),
   );
-  const retained = new Map<string, ProtectedStoredDataEntry>();
-  for (const entry of readProtectedReportChatStoredData(db, overheadBytes, profileId)) {
-    retained.set(entry.id, entry);
-  }
-  return [
-    ...removedRatings.map((entry) => ({ removed: entry })),
-    ...removed.map((entry) => {
-      const remaining = retained.get(entry.id);
-      if (!remaining) {
-        throw new Error("Protected member removal lost a retained report evidence row.");
-      }
-      return { removed: entry, retained: remaining };
-    }),
-  ];
+  return [...removedRatings.map((entry) => ({ removed: entry })), ...removedReports];
 }

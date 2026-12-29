@@ -73,6 +73,7 @@ import {
   protectedApiRequestIdHeader,
   protectedApiTestHeader,
   protectedAppFailure,
+  protectedClientFailureHeader,
 } from "./api-response-outcomes.js";
 import {
   listProtectedMainPosts,
@@ -82,7 +83,7 @@ import {
   type ProtectedAutomationLifecycleAuthority,
 } from "./automation-lifecycle-store.js";
 import { commitProtectedAutomationFinishedResult } from "./automation-results-store.js";
-import { automationReplyFinalization, automationRunTools } from "./automation-run-tools.js";
+import { AutomationNotificationIncomplete, automationRunTools } from "./automation-run-tools.js";
 import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
 import { createAutomationStateTool } from "./automations-chat/automation-state.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
@@ -2995,6 +2996,7 @@ void test("Main proposes an edit to an enabled automation while its writes drain
   const secondPatch = { whenToNotify: "Only when weekend hours change." };
   const patches = [patch, secondPatch];
   let guidanceRequested = false;
+  let automationRead = false;
   let proposalsRequested = 0;
   const canonical = await canonicalProtectedTurns(t, stateDir, "active", async (body, respond) => {
     assert.ok(Array.isArray(body.messages));
@@ -3026,6 +3028,26 @@ void test("Main proposes an edit to an enabled automation while its writes drain
       );
       return;
     }
+    if (!automationRead) {
+      automationRead = true;
+      respond(
+        {
+          tool_calls: [
+            {
+              index: 0,
+              id: "synthetic-automation-read",
+              type: "function",
+              function: {
+                name: "automations_read",
+                arguments: JSON.stringify({ automationId: enabled.id }),
+              },
+            },
+          ],
+        },
+        false,
+      );
+      return;
+    }
     entered.resolve();
     await allowProposal.promise;
     const fields = patches[proposalsRequested++];
@@ -3039,10 +3061,7 @@ void test("Main proposes an edit to an enabled automation while its writes drain
             function: {
               name: "automations_propose",
               arguments: JSON.stringify({
-                mode: "edit",
-                automationId: enabled.id,
-                expectedVersion: enabled.version,
-                fields,
+                edit: { automationId: enabled.id, ...fields },
               }),
             },
           },
@@ -3343,12 +3362,14 @@ void test("Main sends only new ledger posts plus an explicitly quoted older post
     now: number,
     topicShortTitle?: string,
     researchReplay?: true,
+    topicId?: string,
+    allowTopicMove?: true,
   ) => {
     const result = await publishProtectedMainPost(stateDir, authority, {
       chatId,
       lifecycleRevision,
       now,
-      researchReplay,
+      researchReplay: researchReplay ? () => ({ text, allowTopicMove }) : undefined,
       message: {
         id: postId,
         text,
@@ -3359,6 +3380,7 @@ void test("Main sends only new ledger posts plus an explicitly quoted older post
           runId,
           resultId,
           audience: "owner",
+          ...(topicId && { topicId }),
           ...(topicShortTitle && { topicShortTitle }),
         },
       },
@@ -3366,8 +3388,36 @@ void test("Main sends only new ledger posts plus an explicitly quoted older post
     assert.equal(result.status, "published");
     return result.post;
   };
-  const original = await post(alerts[0]!, postedAt, "Synthetic short title");
-  assert.deepEqual(await post(alerts[0]!, postedAt + 1, undefined, true), original);
+  const original = await post(
+    alerts[0]!,
+    postedAt,
+    "Synthetic short title",
+    undefined,
+    "original-topic",
+  );
+  assert.deepEqual(
+    await post(alerts[0]!, postedAt + 1, undefined, true, "original-topic"),
+    original,
+  );
+  await assert.rejects(
+    post(alerts[0]!, postedAt + 1, undefined, true, "survivor"),
+    /does not match its publication request/u,
+  );
+  assert.deepEqual(
+    await post(alerts[0]!, postedAt + 1, undefined, true, "survivor", true),
+    original,
+  );
+  await assert.rejects(
+    post(
+      { ...alerts[0]!, text: "Different synthetic finding." },
+      postedAt + 1,
+      undefined,
+      true,
+      "survivor",
+      true,
+    ),
+    /does not match its publication request/u,
+  );
   for (const alert of alerts.slice(1, 12)) {
     await post(alert, postedAt);
   }
@@ -5138,7 +5188,7 @@ void test("member automation adds a topic and records fresh evidence by name on 
       assert.doesNotMatch(turn.input.text, /First call research_topics lookup with automationId/u);
       assert.match(
         turn.input.text,
-        /If a post has a Research topic, pass only its ID in topicIds\./u,
+        /(?:a|the) post has a Research topic, pass only its ID in topicIds\./u,
       );
       assert.deepEqual(
         (await state.execute("stage-notes", { notes: "Last processed at 1000" })).details,
@@ -6056,12 +6106,17 @@ void test(
       encryption,
       chats,
       storageLimits,
+      useCanonicalTurns,
       useCanonicalResearchRun,
     } = await awaitPhase("case", "fixture.prepare", () =>
       createSharingFixture(
         t,
         async (turn) => {
           modelTurns += 1;
+          assert.equal(turn.completeAutomation, undefined, "Managed Research cannot complete.");
+          if (providerState.native) {
+            return; // The real dispatcher owns decisions in the native fixture runs.
+          }
           const tool = factory.create({
             sessionKey: turn.target.sessionKey,
             sessionId: turn.id,
@@ -6083,7 +6138,6 @@ void test(
             assert.ok(isRecord(due) && Array.isArray(due.topics));
             assert.equal(due.topics[0]?.id, "scheduled-ready");
           }
-          assert.equal(turn.completeAutomation, undefined, "Managed Research cannot complete.");
           turn.decideNotification?.(false);
         },
         "outsider",
@@ -6429,10 +6483,37 @@ void test(
       JSON.stringify({ run: readyRuns.runs[0], providerRequests: canonical.requests.length }),
     );
     assert.equal(canonical.requests.length, 3);
+    const firstModelRequest: unknown = JSON.parse(canonical.requests[0]!);
+    assert.ok(isRecord(firstModelRequest) && Array.isArray(firstModelRequest.tools));
+    const sendTool = firstModelRequest.tools.find(
+      (tool) => isRecord(tool) && isRecord(tool.function) && tool.function.name === "sessions_send",
+    );
+    assert.ok(isRecord(sendTool) && isRecord(sendTool.function));
+    const parameters = sendTool.function.parameters;
+    assert.ok(isRecord(parameters) && isRecord(parameters.properties));
+    assert.ok(isRecord(parameters.properties.suggestScheduledCheck));
     assert.deepEqual(canonical.topicTitles, ["A synthetic ready question"]);
     assert.ok(
       readyRuns.runs.every((run: { resultId: unknown }) => typeof run.resultId === "string"),
     );
+    await waitForTelemetry(stateDir, readyRuns.runs[0].id);
+    {
+      using telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+        readOnly: true,
+      });
+      const observed = telemetry
+        .prepare(
+          `SELECT json_extract(facts_json, '$.tool') AS tool,
+                  json_extract(facts_json, '$.notification_notify') AS notify
+           FROM events WHERE trace_id = ? AND type = 'tool.call'
+             AND json_type(facts_json, '$.notification_notify') IS NOT NULL`,
+        )
+        .all(readyRuns.runs[0].id);
+      assert.deepEqual(
+        observed.map(({ tool, notify }) => [tool, notify]),
+        [["notification_decision", 1]],
+      );
+    }
     const completedPasses = modelTurns;
     measurePass = () =>
       (attribution = measureNativeTurnBroker(t, "research-fresh", canonical, stop));
@@ -6470,6 +6551,8 @@ void test(
     );
     assert.equal(canonical.stagedOperations.length, 2);
     const pending = createResearchStorage();
+    const survivorId = "scheduled-survivor";
+    let offeredPost: ProtectedMessage | undefined;
     try {
       const main = (await chats.list(topicAuthority)).find((chat) => chat.main);
       assert.ok(main, "Managed staging must resolve the member's actual native Main.");
@@ -6498,6 +6581,8 @@ void test(
           assert.equal(publication.sessionKey, chats.scope(topicAuthority, main.id).sessionKey);
           assert.equal(publication.destinationLifecycleRevision, mainEntry.lifecycleRevision);
           assert.ok(publication.receiptJson, "The native adapter must confirm actual delivery.");
+          const firstOffer = publication.runId === readyRuns.runs[0].id;
+          assert.equal(publication.scheduledCheckOffer, firstOffer ? 1 : 0);
           const receipt: unknown = JSON.parse(publication.receiptJson);
           assert.ok(isRecord(receipt));
           assert.equal(receipt.kind, "owner_inbox");
@@ -6518,9 +6603,12 @@ void test(
           assert.equal(cards[0]?.id, receipt.messageId);
           assert.equal(
             cards[0]?.text,
-            `**From Research: ${cards[0]?.automationAlert?.topicTitle}**\n\nSynthetic queued Research finding.`,
+            `**From Research: ${cards[0]?.automationAlert?.topicTitle}**\n\nSynthetic queued Research finding.${firstOffer ? "\n\nWant a scheduled check? Reply to review a proposal." : ""}`,
           );
           assert.equal(cards[0]?.automationAlert?.topicId, publication.topicId);
+          if (firstOffer) {
+            offeredPost = cards[0];
+          }
           seenRuns.add(publication.runId);
           seenOperations.add(publication.operationId);
         }
@@ -6532,6 +6620,40 @@ void test(
       assert.equal(historical?.revision, 1);
       assert.equal(seenRuns.size, 2);
       assert.equal(seenOperations.size, canonical.stagedOperations.length);
+      await pending.mutate(topicAuthority, "member", (assertCurrent, mutation) =>
+        pending.ledger(topicAuthority, "member").run(
+          async (scope) => {
+            const sourceId = offeredPost?.automationAlert?.topicId;
+            assert.ok(sourceId);
+            const { topic } = await scope.execute({ type: "memberTopic", input: { id: sourceId } });
+            assert.ok(topic);
+            await scope.execute({
+              type: "request",
+              input: {
+                request: parseRequest({ action: "add", id: survivorId, title: "Merged question" }),
+                now: Date.now(),
+              },
+            });
+            await scope.execute({
+              type: "request",
+              input: {
+                request: parseRequest({
+                  action: "merge",
+                  id: survivorId,
+                  expectedRevision: 1,
+                  sourceId,
+                  sourceRevision: topic.revision,
+                  changes: { title: "Merged Research question", brief: "Continue the check." },
+                }),
+                now: Date.now(),
+              },
+            });
+          },
+          assertCurrent,
+          true,
+          mutation,
+        ),
+      );
     } finally {
       await pending.close();
     }
@@ -6539,6 +6661,70 @@ void test(
     assert.ok(
       runChat.chat.messages.some((message: { text: string }) =>
         message.text.includes(priorResearchMarker),
+      ),
+    );
+    assert.ok(offeredPost?.automationAlert?.topicId);
+    assert.notEqual(offeredPost.automationAlert.topicId, survivorId);
+    useCanonicalTurns({
+      models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
+      async run(turn) {
+        assert.ok(
+          turn.replyContextText?.includes(`fields.topicIds: ${JSON.stringify([survivorId])}`),
+        );
+        assert.equal(turn.replyToPostId, undefined);
+        const reply = await admitSyntheticReply(turn);
+        const proposal = await turn.automationChat?.proposeCreate({
+          draft: {
+            name: "Synthetic scheduled check",
+            instructions: "Check for a new finding.",
+            howToCheck: "Read the synthetic fixture.",
+            whenToNotify: "When a new finding appears.",
+            model: "synthetic",
+            contextAccess: "member",
+            schedule: { kind: "every", everyMs: 60_000 },
+            topicIds: [survivorId],
+          },
+        });
+        assert.ok(proposal);
+        assert.equal(proposal.status, "proposed", JSON.stringify(proposal));
+        assert.equal(proposal.writeApplied, false);
+        await reply("Review the proposed check.");
+      },
+      async steer() {
+        assert.fail("This fixture does not steer turns.");
+      },
+    });
+    const intakePath = `/chats/${intake.id}`;
+    const { chat: currentIntake } = await ok(await invoke(intakePath));
+    await ok(
+      await invoke(intakePath, {
+        method: "DELETE",
+        headers: { "if-match": currentIntake.version },
+      }),
+    );
+    const response = await invoke("/first-turns", {
+      method: "POST",
+      body: {
+        provider: "sparky",
+        model: "synthetic",
+        requestId: randomUUID(),
+        text: "Yes, please.",
+        replyTo: { postId: offeredPost.id, text: offeredPost.text },
+      },
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    const stream = await response.text();
+    assert.match(stream, /"type":"done"/u);
+    const proposalEvent = stream
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+      .find(({ type }) => type === "automation-proposal");
+    assert.deepEqual(proposalEvent?.receipt.topicIds, [survivorId]);
+    const automations = await ok(await invoke("/automations"));
+    assert.ok(
+      !automations.automations.some(
+        ({ name }: { name: string }) => name === "Synthetic scheduled check",
       ),
     );
   },
@@ -7272,57 +7458,107 @@ void test("requested files negotiate independent ownership, exact downloads, and
   assert.equal((await request(`/artifacts/${saved.id}`)).status, 401);
 });
 
-void test("reworded reposts settle refused automation Main posts one at a time", async (t) => {
+void test("automation Main posts settle intent and get one corrective step after refusal", async (t) => {
   const postToMain = (text: string) => ({
     sessionKey: "main",
-    message: `[[GROGU_NOTIFICATION]]\n${text}\n[[/GROGU_NOTIFICATION]]`,
+    message: text,
   });
-  const updates = ["The ferry is running again.", "The library reopens on Friday."].map(postToMain);
-  const ferryRepost = postToMain("Ferry service has resumed.");
-  const libraryRepost = postToMain("The library will open its doors again Friday.");
-  const pending: unknown[] = [];
-  let repostBoth = false;
+  let scenario:
+    | "refused"
+    | "corrected"
+    | "implicit"
+    | "quiet"
+    | "corrected-quiet"
+    | "marked-final"
+    | "unconfirmed"
+    | "release" = "refused";
+  let corrections = 0;
+  let firstTurn: { chatId: string; runId: string } | undefined;
+  const correctionEntered = Promise.withResolvers<void>();
   const { app, call, ok } = await createSharingFixture(t, async (turn) => {
-    const decide = turn.decideNotification;
-    assert.ok(decide);
     await withHostSessionAccess(turn.sessionAccess, async () => {
       const send = createSessionsSendTool({ signal: turn.signal });
-      const recovery = automationReplyFinalization(turn.pendingAutomationReply, undefined, true);
-      await Promise.all(
-        updates.map(async (post, index) => {
-          const callId = `post-${index}`;
-          if (index === 1) {
-            const plan = recovery.planTool({
-              type: "tool",
-              turnId: turn.id,
-              callId,
-              name: "sessions_send",
-              arguments: post,
-            });
-            if (typeof plan === "object") {
-              return;
-            }
-          }
-          await assert.rejects(send.execute(callId, post), { code: "notification_not_requested" });
-        }),
-      );
-      decide(true);
-      pending.push(turn.pendingAutomationReply?.());
-      const staged = await send.execute("retry-first", ferryRepost);
-      assert.partialDeepStrictEqual(staged.details, { state: "pending-source-commit" });
-      assert.deepEqual((await send.execute("retry-first", ferryRepost)).details, staged.details);
-      pending.push(turn.pendingAutomationReply?.());
-      if (repostBoth) {
-        await assert.rejects(send.execute("retry-first", libraryRepost), {
-          code: "research-check:publicationOperationConflict",
+      if (turn.input.text.startsWith("You chose to notify")) {
+        assert.notEqual(scenario, "marked-final");
+        assert.match(
+          turn.input.text,
+          scenario === "corrected" || scenario === "corrected-quiet"
+            ? /no post was accepted in Main\. post_topic_context_changed:/u
+            : /no post was accepted in Main\. notification_not_useful:/u,
+        );
+        assert.equal(turn.id, firstTurn?.chatId);
+        assert.notEqual(turn.runId, firstTurn?.runId);
+        assert.ok(turn.decideNotification);
+        corrections++;
+        if (scenario === "corrected") {
+          const accepted = await send.execute("corrected", postToMain("The ferry runs again."));
+          assert.partialDeepStrictEqual(accepted.details, { state: "pending-source-commit" });
+          await assert.rejects(send.execute("duplicate", postToMain("The ferry runs again.")), {
+            code: "post_not_due",
+          });
+        } else if (scenario === "corrected-quiet") {
+          turn.decideNotification(false);
+        } else if (scenario === "release") {
+          correctionEntered.resolve();
+          await new Promise<void>((_, reject) => {
+            turn.signal.addEventListener("abort", () => reject(turn.signal.reason), { once: true });
+          });
+        }
+      } else if (scenario === "implicit") {
+        const post = postToMain(
+          "[[GROGU_NOTIFICATION]]\n[[GROGU_NOTIFICATION]]\nThe library opens Friday.\n[[/GROGU_NOTIFICATION]]",
+        );
+        const accepted = await send.execute("settled", post);
+        assert.partialDeepStrictEqual(accepted.details, { state: "pending-source-commit" });
+        assert.deepEqual((await send.execute("settled", post)).details, accepted.details);
+      } else if (scenario === "quiet") {
+        await assert.rejects(send.execute("routine", postToMain("No new updates.")), {
+          code: "notification_not_useful",
         });
-        pending.push(turn.pendingAutomationReply?.("recovery"));
-        const second = await send.execute("retry-second", libraryRepost);
-        assert.partialDeepStrictEqual(second.details, { state: "pending-source-commit" });
-        pending.push(turn.pendingAutomationReply?.(), turn.pendingAutomationReply?.("recovery"));
+        assert.equal(turn.pendingAutomationReply?.("recovery"), "decide");
+        turn.decideNotification?.(false);
+        await assert.rejects(send.execute("quiet", postToMain("The library opens Friday.")), {
+          code: "notification_not_requested",
+        });
+      } else if (scenario === "unconfirmed") {
+        assert.ok(turn.decideNotification);
+        assert.ok(turn.noteAutomationMainPostRefusal);
+        turn.decideNotification(true);
+        turn.noteAutomationMainPostRefusal("post_outcome_unconfirmed", "The receipt was lost.");
+        await assert.rejects(send.execute("retry", postToMain("The library opens Friday.")), {
+          code: "post_outcome_unconfirmed",
+        });
+      } else if (scenario === "marked-final") {
+        assert.ok(turn.noteAutomationMainPostRefusal);
+        turn.noteAutomationMainPostRefusal(
+          "post_unavailable",
+          "The run has no available Main posting tool.",
+        );
+      } else {
+        firstTurn = { chatId: turn.id, runId: turn.runId };
+        if (scenario === "corrected" || scenario === "corrected-quiet") {
+          assert.ok(turn.noteAutomationMainPostRefusal);
+          turn.noteAutomationMainPostRefusal(
+            "post_topic_context_changed",
+            "Read the current topic before posting again with topicIds.",
+          );
+        } else {
+          await assert.rejects(send.execute("refused", postToMain("No new updates.")), {
+            code: "notification_not_useful",
+          });
+          turn.decideNotification?.(true);
+        }
       }
     });
-    await publishSyntheticReply(turn, "Both updates were posted to Main.");
+    if (scenario === "corrected" && !turn.input.text.startsWith("You chose to notify")) {
+      throw new AutomationNotificationIncomplete("post");
+    }
+    await publishSyntheticReply(
+      turn,
+      scenario === "marked-final"
+        ? "[[GROGU_NOTIFICATION]]\nThe bridge reopens Monday.\n[[/GROGU_NOTIFICATION]]"
+        : "Synthetic run report.",
+    );
     return true;
   });
   const { defaultAgentId: agentId } = await ok(await call("owner", "/automations/catalog"));
@@ -7365,22 +7601,84 @@ void test("reworded reposts settle refused automation Main posts one at a time",
   );
   assert.ok(wake);
   await wake.run();
-  assert.deepEqual(pending, ["post", "post"]);
+  assert.equal(corrections, 1);
   const history: unknown = await ok(await call("owner", `${route}/run-history`));
   assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, history));
   assert.partialDeepStrictEqual(history.runs[0], {
     status: "failed",
     errorCode: "result_failed",
-    diagnostics: { issue: { reason: "delivery_failed", toolName: "sessions_send" } },
+    diagnostics: {
+      issue: {
+        reason: "delivery_failed",
+        toolName: "sessions_send",
+        summary:
+          "The run requested a notification but did not stage its Main post. Last refusal: notification_not_useful.",
+      },
+    },
   });
-  repostBoth = true;
-  pending.length = 0;
+  scenario = "corrected";
   await wake.run();
-  assert.deepEqual(pending, ["post", "post", "post_unconfirmed", undefined, undefined]);
+  assert.equal(corrections, 2);
   const completed: unknown = await ok(await call("owner", `${route}/run-history`));
   assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, completed));
   assert.partialDeepStrictEqual(completed.runs[0], { status: "succeeded", errorCode: null });
   assert.ok(completed.runs[0]?.resultId);
+  scenario = "implicit";
+  await wake.run();
+  scenario = "quiet";
+  await wake.run();
+  assert.equal(corrections, 2);
+  scenario = "corrected-quiet";
+  await wake.run();
+  assert.equal(corrections, 3);
+  const quiet: unknown = await ok(await call("owner", `${route}/run-history`));
+  assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, quiet));
+  assert.partialDeepStrictEqual(quiet.runs[0], { status: "succeeded", errorCode: null });
+  scenario = "unconfirmed";
+  await wake.run();
+  const unconfirmed: unknown = await ok(await call("owner", `${route}/run-history`));
+  assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, unconfirmed));
+  assert.partialDeepStrictEqual(unconfirmed.runs[0], {
+    status: "failed",
+    errorCode: "result_failed",
+    diagnostics: {
+      issue: {
+        reason: "delivery_failed",
+        summary: "The Main post was not confirmed. Do not retry it.",
+      },
+    },
+  });
+  assert.equal(corrections, 3);
+  scenario = "marked-final";
+  await wake.run();
+  assert.equal(corrections, 3);
+  await ok(await call("owner", "/automations/inbox"));
+  const { chatId: main } = await ok(await call("owner", "/conversations/main"));
+  const { chat } = await ok(await call("owner", `/chats/${main}`));
+  const posts = chat.messages
+    .filter(({ automationAlert }: { automationAlert?: unknown }) => Boolean(automationAlert))
+    .map(({ text }: { text: string }) => text);
+  assert.equal(posts.length, 3);
+  assert.ok(posts.some((text: string) => text.endsWith("The ferry runs again.")));
+  assert.ok(posts.some((text: string) => text.endsWith("The library opens Friday.")));
+  assert.equal(
+    posts.filter((text: string) => text.endsWith("The bridge reopens Monday.")).length,
+    1,
+  );
+  assert.ok(posts.every((text: string) => !text.includes("GROGU_NOTIFICATION")));
+  scenario = "release";
+  const execution = wake.run();
+  await correctionEntered.promise;
+  const draining = app.drainUserRequests(undefined, "release");
+  await execution;
+  assert.deepEqual(await draining, { drained: true, remainingUserRequests: 0 });
+  const interrupted: unknown = await ok(await call("owner", `${route}/run-history`));
+  assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, interrupted));
+  assert.partialDeepStrictEqual(interrupted.runs[0], {
+    status: "failed",
+    errorCode: "interrupted",
+  });
+  assert.equal(corrections, 4);
 });
 
 void test("one automation run delivers four topic posts and one push to the earliest post", (t) =>
@@ -10171,10 +10469,12 @@ void test("admin feedback and the owner grant read only the reported journal pre
 
 void test("Send reports retain owned refusal and failure facts without exposing foreign attempts", async (t) => {
   const {
+    app,
     call,
     ok,
     stateDir,
     stop,
+    removeMember,
     id: memberId,
     chats,
     seedJournal,
@@ -10231,19 +10531,30 @@ void test("Send reports retain owned refusal and failure facts without exposing 
     requestId: string,
     linkedChat?: string,
     submissionId = randomUUID(),
+    clientFailure?: object,
   ) =>
     call(member, "/reports", {
       method: "POST",
-      body: { requestId, submissionId, ...(linkedChat && { chatId: linkedChat }) },
+      body: { requestId, submissionId, ...(linkedChat && { chatId: linkedChat }), clientFailure },
     });
   const submissionId = randomUUID();
-  const refused = await ok(await post("owner", refuseId, chatId, submissionId), 201);
+  const refused = await ok(
+    await post("owner", refuseId, chatId, submissionId, { code: "timeout" }),
+    201,
+  );
   assert.equal(refused.feedback, null);
   assert.deepEqual(await ok(await post("owner", refuseId, chatId, submissionId)), refused);
   assert.deepEqual(await ok(await post("owner", refuseId), 409), { error: "already_reported" });
   const failed = await ok(await post("owner", failedId, chatId), 201);
   const lostId = randomUUID();
-  const lost = await ok(await post("owner", lostId, chatId), 201);
+  assert.equal(
+    (await post("owner", lostId, chatId, randomUUID(), { code: "http_error" })).status,
+    400,
+  );
+  const lost = await ok(
+    await post("owner", lostId, chatId, randomUUID(), { code: "http_error", httpStatus: 524 }),
+    201,
+  );
   const first = await ok(await post("owner", firstRefuseId), 201);
   const foreign = await ok(await post("recipient", refuseId, chatId), 201);
   const unseen = await ok(await post("recipient", randomUUID(), randomUUID()), 201);
@@ -10264,7 +10575,14 @@ void test("Send reports retain owned refusal and failure facts without exposing 
   assert.equal(lostReport.chatId, chatId);
   assert.equal(lostReport.evidence.prompt, "");
   assert.equal(lostReport.evidence.response, "");
-  assert.equal(lostReport.excerpt, "No result was recorded when this report was sent.");
+  assert.deepEqual(lostReport.failure, {
+    outcome: "failed",
+    code: "http_error",
+    summary: "The app reported that this Send failed.",
+    at: null,
+  });
+  assert.equal(lostReport.httpStatus, 524);
+  assert.equal(lostReport.traceId, null);
   const chat = await ok(await call("admin", `/admin/reports/${lost.report.id}/chat`));
   assert.equal(chat.chat.state, "available");
   const firstReport = await detail(first.report.id);
@@ -10278,6 +10596,7 @@ void test("Send reports retain owned refusal and failure facts without exposing 
   const foreignReport = await detail(foreign.report.id);
   const unseenReport = await detail(unseen.report.id);
   assert.deepEqual(foreignReport.failure, unseenReport.failure);
+  assert.equal(unseenReport.failure.summary, "No result was recorded when this report was sent.");
   assert.equal(foreignReport.chatId, null);
   assert.equal(foreignReport.traceId, null);
   assert.equal(foreignReport.metrics, null);
@@ -10348,11 +10667,44 @@ void test("Send reports retain owned refusal and failure facts without exposing 
     list.reports.find((item: { id: string }) => item.id === refused.report.id).failure,
     refusalReport.failure,
   );
+
+  const ratingChat = await createChat("owner");
+  await seedJournal("owner", ratingChat, "Synthetic rating question", "Synthetic rating reply");
+  const ratingRoute = `/chats/${ratingChat}`;
+  const { chat: ratedChat } = await ok(await call("owner", ratingRoute));
+  const responseId = ratedChat.messages.at(-1).id;
+  const old = await submitProtectedFeedbackReport(stateDir, {
+    profileId,
+    chatId: ratingChat,
+    responseId,
+    submissionId: randomUUID(),
+    memberLabel: "Synthetic member",
+    description: "Synthetic expired description",
+    now: Date.now() - 90 * 86400_000,
+    storageOverheadBytes: 4096,
+  });
+  assert.equal(old.kind, "created");
+  assert.equal((await call("admin", `/admin/reports/${old.report.id}`)).status, 404);
+  const feedbackRoute = `${ratingRoute}/responses/${responseId}/feedback`;
+  await ok(await call("owner", feedbackRoute, { method: "PUT", body: { rating: null } }));
+  const [, rating] = await Promise.all([
+    app.expireRetainedEvidence(Date.now()),
+    call("owner", feedbackRoute, { method: "PUT", body: { rating: "up" } }),
+  ]);
+  assert.deepEqual((await ok(rating)).feedback, { responseId, rating: "up", reportId: null });
+
   const expired = await expireProtectedReportEvidence(stateDir, Date.now() + 91 * 86400_000, 0);
   assert.ok(expired.some(({ removed }) => removed.id === `run:${settledRunId}`));
-  const afterCleanup = await detail(lost.report.id);
-  assert.deepEqual(afterCleanup.failure, settled.failure);
-  assert.equal(afterCleanup.traceId, settledRunId);
+  assert.ok(expired.some(({ removed }) => removed.id === `report:${lost.report.id}`));
+  assert.equal((await call("admin", `/admin/reports/${lost.report.id}`)).status, 404);
+  assert.equal((await call("admin", `/admin/reports/${first.report.id}`)).status, 404);
+  const removed = await ok(await post("recipient", randomUUID()), 201);
+  const retained = await ok(await post("owner", randomUUID()), 201);
+  const removedPath = `/admin/reports/${removed.report.id}`;
+  assert.equal((await call("admin", removedPath)).status, 200);
+  await removeMember("recipient");
+  assert.equal((await call("admin", removedPath)).status, 404);
+  assert.equal((await call("admin", `/admin/reports/${retained.report.id}`)).status, 200);
   await stop();
   using telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
     readOnly: true,
@@ -10364,6 +10716,10 @@ void test("Send reports retain owned refusal and failure facts without exposing 
     .get(refused.report.id);
   assert.equal(event?.http_status, 413);
   assert.equal(JSON.parse(String(event?.facts_json)).attempt_trace_id, refusalReport.traceId);
+  assert.equal(
+    telemetry.prepare("SELECT trace_id FROM traces WHERE trace_id = ?").get(lost.report.id),
+    undefined,
+  );
 });
 
 void test("Send reports survive chat deletion during capture but not loss of authority", async (t) => {
@@ -10643,11 +10999,51 @@ void test("the reports grant returns only the member chat prefix they attached",
     path: "/api/protected/v1/chats",
   });
   const appFailure = encoded && protectedAppFailure(encoded);
-  assert.ok(httpFailure && appFailure);
+  const sendEvent = {
+    kind: "send",
+    id: randomUUID(),
+    code: "http_error",
+    httpStatus: 524,
+    clientAt: Date.now(),
+    build: "dev",
+  };
+  const sendResponse = await call("owner", "/client-errors", { method: "POST", body: sendEvent });
+  assert.equal(sendResponse.status, 204);
+  const sendMetadata = sendResponse.headers.get(protectedClientFailureHeader);
+  const sendFailure = sendMetadata && protectedAppFailure(sendMetadata);
+  assert.deepEqual(sendFailure, {
+    failure_id: sendEvent.id,
+    at_ms: sendEvent.clientAt,
+    trace_id: null,
+    kind: "send",
+    reason: "http_error",
+    status: 524,
+    build: "dev",
+    count: 1,
+  });
+  assert.equal(
+    (
+      await call("owner", "/client-errors", {
+        method: "POST",
+        body: { ...sendEvent, requestId: randomUUID() },
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (await call("development", "/client-errors", { method: "POST", body: sendEvent })).status,
+    401,
+  );
+  assert.ok(httpFailure && appFailure && sendFailure);
   const { createProtectedTelemetryWriter } = await import("./telemetry-store.js");
   const writer = createProtectedTelemetryWriter(stateDir);
   try {
-    await writer.write({ traces: [], spans: [], events: [], failures: [httpFailure, appFailure] });
+    await writer.write({
+      traces: [],
+      spans: [],
+      events: [],
+      failures: [httpFailure, appFailure, sendFailure, sendFailure],
+    });
   } finally {
     await writer.close();
   }
@@ -10679,6 +11075,7 @@ void test("the reports grant returns only the member chat prefix they attached",
         route: "/api/protected/v1/chats",
         count: 1,
       },
+      { kind: "send", reason: "http_error", status: 524, build: "dev", count: 1 },
     ],
   );
   const reportHealth = await ok(
@@ -10847,7 +11244,7 @@ void test("report lists and descriptions hold the exact chat through HTTP cancel
     submissionId: randomUUID(),
     memberLabel: "Synthetic member",
     description: "Synthetic retained description",
-    now: Date.now() - 91 * 24 * 60 * 60_000,
+    now: Date.now(),
     storageOverheadBytes: 0,
   });
   assert.equal(report.kind, "created");
@@ -11093,7 +11490,11 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
     assert.ok(prompt);
     assert.ok(prompt.includes(notificationRule));
     assert.doesNotMatch(prompt, /notify:true only when the member has something new/u);
-    assert.match(prompt, /For Run now, follow the member's notification intent/u);
+    assert.match(prompt, /Follow the member's notification intent/u);
+    assert.match(
+      prompt,
+      /If this result does not qualify, call notification_decision with notify:false/u,
+    );
     assert.equal(payload.title, "Grogu · First synthetic alert");
     assert.match(payload.url, new RegExp(`^/#main/${chatId}/`));
     assert.equal(payload.body, headline);

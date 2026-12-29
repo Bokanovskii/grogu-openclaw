@@ -5,6 +5,13 @@ export type ReleaseTimingPhase =
   | "activate-candidate"
   | "activate-installed-body"
   | "activate-candidate-body"
+  | "drain"
+  | "remove-previous"
+  | "promote-renames"
+  | "artifact-recovery"
+  | "storage-measurement"
+  | "listener-ready"
+  | "first-send"
   | "forward"
   | "recover"
   | "resume"
@@ -15,6 +22,15 @@ export function stampReleaseTiming(phase: ReleaseTimingPhase, edge: "start" | "e
     writeSync(2, `protected.release-timing ${phase} ${edge} ${ns ?? process.hrtime.bigint()}\n`);
   } catch {
     // A lost receipt sink must not replace an admission result or interrupt a release.
+  }
+}
+
+export async function timeReleasePhase<T>(phase: ReleaseTimingPhase, run: () => Promise<T>) {
+  stampReleaseTiming(phase, "start");
+  try {
+    return await run();
+  } finally {
+    stampReleaseTiming(phase, "end");
   }
 }
 

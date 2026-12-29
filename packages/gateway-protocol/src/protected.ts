@@ -79,6 +79,9 @@ export {
   ProtectedRenewSchema,
   isProtectedRenew,
   ProtectedReportSubmissionSchema,
+  protectedSendFailureCodes,
+  isProtectedSendFailureEvent,
+  type ProtectedReportClientFailure,
   type ProtectedReportSubmission,
   isProtectedReportSubmission,
 } from "./protected-fields.js";

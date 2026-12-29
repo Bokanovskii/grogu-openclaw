@@ -26,6 +26,7 @@ import {
   MemberWorkerRetirementError,
   NATIVE_WORKSPACE_PUBLICATION_TOOL,
   guestNativeClaimRefusalSchema,
+  memberWorkerJournalStorageFull,
   parseMemberWorkerResponse,
   parseNativeSessionExchange,
   statusFields,
@@ -226,6 +227,7 @@ type TurnInput = {
   onSparkyRequestOutcome?: Parameters<typeof exchangeNativeSparkyResponse>[8];
   onSparkyGuestClose?: ProtectedTurnTimer["noteSparkyGuestClose"];
   onEvent(event: Output): void | Promise<void>;
+  onReplyReadyToSave?(): void;
   commitFirstMessage?(sealed: SealedSdkJournal, messageId: string): Promise<void>;
   commitJournal?(
     sealed: SealedSdkJournal,
@@ -1006,6 +1008,9 @@ export async function openMemberWorkerNativeSession(options: {
       signal.throwIfAborted();
       const status = await readStatus(current, signal);
       current.assertCurrent();
+      if (status.journalStorageFull) {
+        throw memberWorkerJournalStorageFull();
+      }
       if (status.settled) {
         if (status.state !== "exited" || status.exitCode !== 0 || !status.executionSettled) {
           throw unexpected();
@@ -1642,6 +1647,7 @@ export async function openMemberWorkerNativeSession(options: {
                 }
                 throw error;
               }
+              input.onReplyReadyToSave?.();
               if (sparkyInput || sparkyOutput) {
                 // The guest has finished the turn. Do not send it any more provider frames.
                 sparkyExchange?.abort.abort();
@@ -1708,6 +1714,9 @@ export async function openMemberWorkerNativeSession(options: {
               }
               break;
             case "requestFailed": {
+              if (journal && event.reason === "disk_full") {
+                throw memberWorkerJournalStorageFull();
+              }
               await closeSeatsOutput();
               const emptySparkyResponse = opening.sparky != null && event.reason === "no_response";
               throw new NativeWorkerRequestFailure(

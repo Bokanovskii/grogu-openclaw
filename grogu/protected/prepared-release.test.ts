@@ -580,6 +580,45 @@ void test("host-only backend preparation refuses different guest pins before run
   assert.match(await readFile(checks, "utf8"), /release-check/u);
 });
 
+void test("host-only preparation retires old code before drain and preserves the new rollback target", async (t) => {
+  const home = await realpath(await fixture(t));
+  const guestPins = { worker: "a".repeat(64), "control.iso": "b".repeat(64) };
+  const { service, node, predecessor, sourceCommit, bytes, sha256 } = await backendSource(
+    home,
+    guestPins,
+  );
+  const previous = path.join(home, "releases/previous");
+  await mkdir(previous, { recursive: true });
+  await writeFile(path.join(previous, "old-code"), "older rollback target");
+  await writeFile(node, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  let maintenance = true;
+  const control = await createProtectedDeploymentControl(
+    path.join(home, "config/entry-control.sock"),
+    async (action) => {
+      assert.equal(action, "probe");
+      return { maintenance, runtime: "ready" };
+    },
+    "entry",
+  );
+  t.after(() => control.close());
+  const release = createProtectedPreparedRelease(home);
+  const prepare = () =>
+    release.prepare("backend", sourceCommit, sha256, Readable.from([bytes]), {
+      installedGuestPins: guestPins,
+    });
+  const installedSource = async (directory: string) =>
+    JSON.parse(await readFile(path.join(directory, "grogu-release.json"), "utf8")).sourceCommit;
+
+  await assert.rejects(prepare(), /settled host-only release/u);
+  assert.equal(await readFile(path.join(previous, "old-code"), "utf8"), "older rollback target");
+  maintenance = false;
+  await prepare();
+  await assert.rejects(lstat(previous), { code: "ENOENT" });
+  assert.equal(await installedSource(service), predecessor);
+  await release.activate();
+  assert.equal(await installedSource(service), sourceCommit);
+  assert.equal(await installedSource(previous), predecessor);
+});
 async function promotedGeneration(t: TestContext, legacyEntry = false, promote = true) {
   const home = await realpath(await fixture(t));
   const releases = path.join(home, "releases");

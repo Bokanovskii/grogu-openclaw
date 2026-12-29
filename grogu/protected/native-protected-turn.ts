@@ -60,6 +60,8 @@ import {
 import { AutomationHostToolsFailed, automationReplyFinalization } from "./automation-run-tools.js";
 import {
   AUTOMATIONS_PROPOSE_TOOL_NAME,
+  NOTIFICATION_DECISION_TOOL_NAME,
+  automationProposalAction,
   automationProposalValidationParameters,
 } from "./automations-chat/contract.js";
 import {
@@ -196,7 +198,7 @@ const safeSessionSendValidation = new Set([
 
 const postOutcomeUnconfirmed = {
   code: "post_outcome_unconfirmed",
-  message: "Alcove could not confirm the post. Do not repeat it until its outcome is known.",
+  message: resultPostRefusals.post_outcome_unconfirmed,
 };
 
 function resultPostRefusal(error: unknown) {
@@ -435,9 +437,7 @@ function safeNativeToolFailureDetail(tool: string | undefined, error: unknown) {
     tool === "sessions_send" &&
     error instanceof ProtectedError &&
     error.status === 409 &&
-    (error.code === "notification_not_requested" ||
-      error.code === "notification_unmarked" ||
-      error.code === "notification_not_useful")
+    (error.code === "notification_not_requested" || error.code === "notification_not_useful")
   ) {
     return mainAutomationPostRefusals[error.code];
   }
@@ -738,29 +738,28 @@ function automationProposalRejection(
   input: unknown,
   validation: ReturnType<typeof describeHostToolValidation> | undefined,
 ) {
-  const mode =
-    isRecord(input) && (input.mode === "create" || input.mode === "edit") ? input.mode : undefined;
+  const action = automationProposalAction(input);
   const location = validation?.validationIssue?.fieldPath ?? validation?.field;
   const rule = validation?.validationIssue?.rule;
-  if (!mode) {
-    return "mode: choose create for a draft or edit for a saved automation.";
+  if (!action) {
+    return "Provide exactly one of create for a draft or edit for a saved automation.";
   }
-  const prefix = `${location ?? "fields"}: `;
+  const prefix = `${location ?? "arguments"}: `;
   if (rule === "additionalProperties") {
-    return `${prefix}remove properties not supported when mode is ${mode}.`;
+    return `${prefix}remove properties not supported for ${action}.`;
   }
   if (rule === "required") {
-    return `${prefix}this field is required when mode is ${mode}.`;
+    return `${prefix}this field is required for ${action}.`;
   }
-  if (location === "fields.model" && rule === "type") {
+  if (location === `${action}.model` && rule === "type") {
     return (
-      prefix + (mode === "edit" ? "use a model object for edit." : "use a model ID for create.")
+      prefix + (action === "edit" ? "use a model object for edit." : "use a model ID for create.")
     );
   }
   if (rule === "minProperties") {
     return `${prefix}provide at least one field to edit.`;
   }
-  return `${prefix}check the ${rule && rule !== "other" ? `${rule} rule in the` : "requirements in the"} tool schema for ${mode}.`;
+  return `${prefix}check the ${rule && rule !== "other" ? `${rule} rule in the` : "requirements in the"} tool schema for ${action}.`;
 }
 
 function hostToolSchemaFields(path: string): string[] {
@@ -1324,6 +1323,16 @@ export async function runNativeProtectedTurn(options: {
     const evidenceId = `${event.turnId}:${event.callId}`;
     const toolEvidence = turn.toolCalls;
     const resultPost = event.name === "sessions_send";
+    const noteMainPostRefusal = (refusal: { code: string; message: string }) => {
+      if (
+        resultPost &&
+        isRecord(event.arguments) &&
+        typeof event.arguments.sessionKey === "string" &&
+        event.arguments.sessionKey.trim() === "main"
+      ) {
+        turn.noteAutomationMainPostRefusal?.(refusal.code, refusal.message);
+      }
+    };
     if (resultPost) {
       toolEvidence?.start(evidenceId, event.name);
     }
@@ -1470,12 +1479,9 @@ export async function runNativeProtectedTurn(options: {
           ),
         });
       }
-      if (
-        proposalParameters &&
-        isRecord(toolInput) &&
-        (toolInput.mode === "create" || toolInput.mode === "edit")
-      ) {
-        toolEvidence?.noteAction(evidenceId, toolInput.mode);
+      const proposalAction = proposalParameters && automationProposalAction(toolInput);
+      if (proposalAction) {
+        toolEvidence?.noteAction(evidenceId, proposalAction);
       }
       if (
         toolEvidence &&
@@ -1512,6 +1518,14 @@ export async function runNativeProtectedTurn(options: {
         });
       }
       if (!tool || !admittedArguments) {
+        noteMainPostRefusal(
+          tool
+            ? {
+                code: "post_invalid_arguments",
+                message: "Check the required result-post arguments and limits.",
+              }
+            : { code: "post_unavailable", message: "The run has no available Main posting tool." },
+        );
         let unsupportedFields: string[] = [];
         const validation =
           tool &&
@@ -1647,6 +1661,9 @@ export async function runNativeProtectedTurn(options: {
       const postRefusal = resultPost
         ? (resultPostRefusal(error) ?? postOutcomeUnconfirmed)
         : undefined;
+      if (postRefusal) {
+        noteMainPostRefusal(postRefusal);
+      }
       const researchRefusal = research ? researchToolRefusal(error) : undefined;
       const refusal =
         postRefusal?.message ??
@@ -1736,6 +1753,14 @@ export async function runNativeProtectedTurn(options: {
       const outcome = projectHostToolResult(toolName, result.details);
       if (outcome) {
         toolEvidence.noteResultOutcome(evidenceId, outcome);
+      }
+      if (
+        toolName === NOTIFICATION_DECISION_TOOL_NAME &&
+        isRecord(result.details) &&
+        result.details.status === "decided" &&
+        typeof result.details.notify === "boolean"
+      ) {
+        toolEvidence.noteNotificationDecision(evidenceId, result.details.notify);
       }
     }
     if (researchReadAction && isRecord(result.details) && Array.isArray(result.details.topics)) {
@@ -1874,16 +1899,20 @@ export async function runNativeProtectedTurn(options: {
           toolEvidence?.noteArgumentFailure(evidenceId, { argument_code: "invalid_arguments" });
         }
       }
+      const postRefusal = resultPost
+        ? isRecord(result.details) && result.details.status === "forbidden"
+          ? { code: "post_unavailable", message: "The run has no available Main posting tool." }
+          : postOutcomeUnconfirmed
+        : undefined;
+      if (postRefusal) {
+        noteMainPostRefusal(postRefusal);
+      }
       noteFailure(
         messagesReason === "invalid-arguments" ? "invalid_arguments" : "error_result",
         undefined,
         undefined,
         gmailFailure?.code ?? messagesReason,
-        resultPost
-          ? isRecord(result.details) && result.details.status === "forbidden"
-            ? "post_unavailable"
-            : postOutcomeUnconfirmed.code
-          : undefined,
+        postRefusal?.code,
       );
     } else if (
       event.name === "web_fetch" &&
@@ -2360,6 +2389,7 @@ export async function runNativeProtectedTurn(options: {
     let searchFailure: "github_search_startup_timeout" | "github_search_startup_failed" | undefined;
     const input: Send = {
       onSdkCompaction: turn.sdkCompactionTelemetry,
+      onReplyReadyToSave: turn.onReplyReadyToSave,
       turn: request,
       traceSdk,
       images,

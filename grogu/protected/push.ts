@@ -15,6 +15,7 @@ import {
 } from "../../src/infra/push-web.js";
 import { isProtectedAdmissionCurrent, listProtectedAdmissions } from "./admission-store.js";
 import { listProtectedAutomationOwnerInbox } from "./automation-lifecycle-store.js";
+import { withoutAutomationNoticeMarkers } from "./automation-notification-text.js";
 import type { ProtectedWorkerOutageReason } from "./member-worker-health.js";
 import { plainReplyOptions } from "./reply-options.js";
 import {
@@ -611,13 +612,12 @@ export function notifyProtectedCopilotTokenExpiry(params: {
 export const COPILOT_TOKEN_SETTINGS_URL = "/settings/models/github-copilot";
 
 const automationAlertPreviewLimit = 120;
-
-/** Plain-text headline of a Main alert: its first meaningful line, Markdown removed, emoji kept. */
+/** Plain-text headline of a Main alert, with Markdown removed and emoji kept. */
 export function automationAlertPreview(
   text: string,
   limit = automationAlertPreviewLimit,
 ): string | undefined {
-  for (const line of plainReplyOptions(text).split(/\r?\n/u)) {
+  for (const line of withoutAutomationNoticeMarkers(plainReplyOptions(text)).split(/\r?\n/u)) {
     if (/^\*\*From .+\*\*$/u.test(line)) {
       continue;
     }
@@ -645,7 +645,8 @@ export function automationAlertPreview(
     }
     const cut = graphemes.slice(0, limit - 1).join("");
     const word = cut.lastIndexOf(" ");
-    return `${(word > limit / 2 ? cut.slice(0, word) : cut).trimEnd()}…`;
+    const endsAtWord = graphemes[limit - 1] === " " || cut.endsWith(" ");
+    return `${(endsAtWord || word < 0 ? cut : cut.slice(0, word)).trimEnd()}…`;
   }
   return undefined;
 }

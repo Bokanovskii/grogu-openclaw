@@ -4828,6 +4828,38 @@ test("a Sparky GitHub identity failure reports no readiness or private error det
   assert.equal(createSession.mock.callCount(), 2);
 });
 
+test("native journal close classifies a wrapped disk-full flush failure", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "native-close-disk-full-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const diskFull = Object.assign(new Error("Synthetic storage write failed."), { code: "ENOSPC" });
+  const failure = new Error("Synthetic SDK flush failed.", { cause: diskFull });
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    rpc: { mcp: browserDiscoveryRpc },
+    disconnect: async () => {
+      throw failure;
+    },
+  }));
+  const { send, receive, worker } = await nativeSocketFixture(t, {
+    retainedState: { directory: root, journal: true },
+  });
+  const settled = assert.rejects(worker, {
+    message: "Native journal storage is full.",
+    cause: failure,
+  });
+  send({
+    type: "open",
+    sessionId: randomUUID(),
+    model: "sparky/fixture",
+    github: null,
+    sparky: { model: "fixture" },
+  });
+  assert.equal((await receive()).type, "ready");
+  send({ type: "close" });
+  await settled;
+});
+
 test("the native socket acknowledges idle retention only for the last completed turn", async (t) => {
   const scratch = await mkdtemp(join(tmpdir(), "native-socket-timing-"));
   t.after(() => rm(scratch, { recursive: true, force: true }));

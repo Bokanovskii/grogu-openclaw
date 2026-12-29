@@ -29,6 +29,7 @@ from member_worker_relay_protocol import (
     handle, integer, receive, response, send, validate_boot_request, validate_boot_response,
     validate_request,
 )
+from member_worker_resources import MAX_ADMITTED_JOURNAL_BYTES, SCRATCH_BYTES, native_journal_scratch_bytes
 
 
 # Legacy startup stays disabled. The trusted bootstrap adapter owns production admission.
@@ -83,7 +84,7 @@ class Relay:
         self.memory_sample_failed = False
         self.workspaces = {}
         self.closed = OrderedDict()
-        self.opening = set()
+        self.opening = {}
         self.retained_scratch = set()
         self.warm = {}
         self.lock = threading.RLock()
@@ -101,6 +102,9 @@ class Relay:
             workspace_open = ({"workspaceOpenDiagnostic": error.diagnostic}
                               if isinstance(error, WorkspaceOpenRefused)
                               and error.diagnostic is not None else {})
+            if request["op"] == "workspace.open" and "journalBytes" in request and error.code == "storage-full":
+                workspace_open["scratchBytes"] = native_journal_scratch_bytes(
+                    request["journalBytes"], request.get("journalFork", False))
             return response(request, error=external_error(error), **termination, **workspace_open)
         except FileNotFoundError:
             return response(request, error="not-found")
@@ -213,6 +217,9 @@ class Relay:
                     with job.lock:
                         if job.journal is None or job.cancel.is_set():
                             raise Refused("not-ready")
+                        if (op == "native.journal.manifest" and request["leaseId"] == job.journal.lease_id
+                                and job.journal.storage_full):
+                            raise Refused("storage-full")
                         if op != "native.journal.restore":
                             if job.first_journal_message is None:
                                 if (not job.journal_writer_sealed
@@ -291,7 +298,8 @@ class Relay:
                 if "journal" in request:
                     if "sessionId" not in request["journal"] and warm is None:
                         raise Refused("not-ready")
-                    job.journal = NativeJournalTransfer(workspace.mount / "stage" / "sdk", request["journal"])
+                    job.journal = NativeJournalTransfer(
+                        workspace.mount / "stage" / "sdk", request["journal"], workspace.journal_limit)
                     if job.journal.ready():
                         job.journal_ready.set()
                 job.warm_sdk_timing = warm is not None and request.get("traceSdk") is True
@@ -576,13 +584,19 @@ class Relay:
         identity = request["workspaceId"]
         priority = request.get("priority")
         warm = priority is not None
+        journal_bytes = request.get("journalBytes")
+        journal_fork = request.get("journalFork", False)
+        if journal_bytes is not None and journal_bytes > MAX_ADMITTED_JOURNAL_BYTES:
+            raise WorkspaceOpenRefused("storage-full", "admission:journal-limit")
+        scratch_bytes = (SCRATCH_BYTES if journal_bytes is None
+                         else native_journal_scratch_bytes(journal_bytes, journal_fork))
         opened_at = time.monotonic()
         reclaim_deadline = opened_at + FOREGROUND_RECLAIM_SECONDS
         warm_recheck = False
         with self.capacity_changed:
             while True:
                 try:
-                    self._reserve_workspace(identity, priority)
+                    self._reserve_workspace(identity, priority, scratch_bytes, journal_bytes is not None)
                     break
                 except Refused as error:
                     remaining = reclaim_deadline - time.monotonic()
@@ -593,7 +607,8 @@ class Relay:
                         if (not isinstance(error, WorkspaceOpenRefused)
                                 or error.diagnostic not in ("admission:workspace-custody",
                                                            "admission:startup-memory",
-                                                           "admission:memory-pressure")):
+                                                           "admission:memory-pressure",
+                                                           "admission:scratch-reserve")):
                             raise
                         if not (any(item.closing for item in self.workspaces.values())
                                 or not warm_recheck and self.reclaim_reopened()):
@@ -608,7 +623,11 @@ class Relay:
                         raise
         try:
             try:
-                workspace = Workspace(identity, request["memberKey"])
+                workspace = Workspace(identity, request["memberKey"], **(
+                    {} if journal_bytes is None else {
+                        "scratch_bytes": scratch_bytes, "journal_bytes": journal_bytes,
+                        "journal_fork": journal_fork,
+                    }))
             except WorkspaceOpenRefused as refusal:
                 if workspace_disk_io(refusal.diagnostic):
                     self.engine.fence("engine-workspace-io")
@@ -629,10 +648,12 @@ class Relay:
                 if self.stopping:
                     self.begin_close(workspace)
                     raise Refused("not-ready")
-            return {"opened": True, **({"scratchKeepalive": True} if not warm else {})}
+            return {"opened": True, **({"scratchKeepalive": True} if not warm else {}),
+                    **({"scratchBytes": scratch_bytes, "journalLimitBytes": workspace.journal_limit}
+                       if journal_bytes is not None else {})}
         finally:
             with self.capacity_changed:
-                self.opening.remove(identity)
+                del self.opening[identity]
                 if warm and identity not in self.workspaces:
                     self.warm.pop(identity, None)
                 self.capacity_changed.notify_all()
@@ -644,7 +665,7 @@ class Relay:
             if self.workspace_receipt is not None:
                 self.workspace_receipt(receipt)
 
-    def _reserve_workspace(self, identity, priority):
+    def _reserve_workspace(self, identity, priority, scratch_bytes=SCRATCH_BYTES, journal=False):
         warm = priority is not None
         if self.stopping or not self.engine.available:
             raise Refused("not-ready")
@@ -655,7 +676,7 @@ class Relay:
         if warm:
             if self.memory_admission is None or not self.engine.native_network:
                 raise Refused("not-ready")
-        held = self.workspaces.keys() | self.opening
+        held = self.workspaces.keys() | self.opening.keys()
         custody = MAX_WORKSPACE_CUSTODY if self.memory_admission is not None else 2
         custody_full = len(held) + int(warm) >= custody
         if custody_full and not warm:
@@ -665,11 +686,14 @@ class Relay:
         if self.memory_admission is not None:
             try:
                 refusal = self.memory_admission.capacity_refusal(
-                    self.workspaces.values(), self.opening, warm=warm)
+                    self.workspaces.values(), self.opening, warm=warm, scratch_bytes=scratch_bytes,
+                    journal=journal)
             except (OSError, ValueError):
                 LOG.warning("Workspace admission refused: guest memory measurements unavailable")
                 raise Refused("not-ready") from None
             if refusal is not None:
+                if refusal == "storage-full":
+                    raise WorkspaceOpenRefused("storage-full", "admission:scratch-reserve")
                 if not warm:
                     self.reclaim_idle()
                 raise WorkspaceOpenRefused("capacity", f"admission:{refusal}")
@@ -677,7 +701,7 @@ class Relay:
             raise WorkspaceOpenRefused("capacity", "admission:workspace-custody")
         if warm:
             self.warm[identity] = WarmWorkspace(priority == "chat-warm", time.monotonic())
-        self.opening.add(identity)
+        self.opening[identity] = scratch_bytes
 
     def preempt_warm(self, identity, warm):
         warm.preempted = True

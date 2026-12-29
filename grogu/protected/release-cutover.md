@@ -87,7 +87,10 @@ the modes and group of the real service home, `state/` and `state/member-files/`
 (the worker installer shares them). A candidate that refuses that layout fails
 here, before any service stops. A failed `release-check` prints one bounded,
 redacted `Release-check failure:` line with the reason.
-It then starts maintenance and the bounded user drain.
+For a host-only release, preparation deletes the older `previous/` code after
+the candidate passes validation and while the installed runtime is still ready.
+An unsettled release blocks this deletion. The current `service/` stays intact.
+The publisher then starts maintenance and the bounded user drain.
 After native stop, both installed and candidate code must pass `release-check`.
 The check inspects child recovery without loading the chat runtime.
 Each check uses its release's compiled runtime source when available. Without
@@ -137,8 +140,11 @@ State, secrets, configuration, and the independent client tree never move.
 Retain one previous code release for recovery, not a copy of member data.
 
 The publisher writes `protected.release-timing <phase> <start|end> <ns>` to
-standard error. The markers time the installed and candidate checks, any
-recovery checks, and the native start request. After successful activation,
+standard error. The markers separate old-code deletion, promotion renames,
+drain, the native stop and start requests, and release checks. `runtime-stop`
+ends after the pinned helper returns from bootout and confirms that the old
+job unloaded. It does not separate the native call from the unload wait.
+After successful activation,
 `activate-installed-body` and `activate-candidate-body` report the inner
 timestamps from each check that emits a valid pair. `release-check-body`
 reports the inner timestamps for the check run by native control. Each body
@@ -147,6 +153,35 @@ Node startup and module loading before the command starts. Compare timestamps on
 the same macOS boot. An end marker records settlement, not success. The markers
 contain no member data. The publisher, entry bundle, and backend must each
 contain the instrumentation for a complete receipt.
+
+The runtime logs `artifact-recovery` before it opens the listener. It starts
+`storage-measurement` after the listener opens. `listener-ready` marks the internal socket bind,
+not the end of public maintenance. `first-send` marks the first foreground
+chat turn admitted by that process. It does not mean that the reply is saved.
+
+The measured time from the old runtime stopping to verified readiness fell
+from 48.2 s to 37.4 s. The stop helper took 2.0 s and ended at the start of
+that interval. The installed and candidate checks took 4.6 s and 3.7 s.
+Promotion renames took less than 1 ms. The start helper took 3.7 s, and the
+new process reached the listener in 22.5 s. These timings are not additive.
+
+The publisher removes the older `previous/` tree before maintenance. It keeps
+the running `service/` intact as the next rollback target. The storage scan
+took 7.0 s after the listener opened. A Send waits for current usage and limits
+before it can write. Interrupted artifact recovery still finishes before the
+listener opens.
+
+The installed and candidate checks certify the same stopped state before
+promotion. Promotion waits for confirmed unload, so the two runtimes cannot
+write to the same state. The new runtime finishes required recovery and access
+checks before it can admit a Send. Its largest remaining startup costs were
+member file verification (4.3 s), model runtime setup (4.2 s), and overlapping
+warm-up and recovery (3.8 s, of which required recovery took 3.7 s).
+
+Preparing models before the stop does not help: the new process must build
+its own model runtime. Reusing an earlier member file check is unsafe because
+the active runtime can change those files before it stops. Neither change
+offers a safe four-second saving, so the measured 37.4 s interruption stands.
 
 Failed candidate startup triggers automatic recovery only when the exact
 predecessor certification and storage metadata agree. The previous code must

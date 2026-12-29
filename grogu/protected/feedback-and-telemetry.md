@@ -51,6 +51,10 @@ above 1 second, so slow automation compaction is visible.
 
 Pass a report ID to read its description and retained evidence. New reports
 show the saved chat up to submission time, even for the owner's own chat.
+Reports, descriptions, and chat copies stop being available 90 days after
+submission, even before the cleanup job deletes them. Deleting a chat removes
+the chat copy at once, but the description stays until the report expires. Removing a member
+deletes that member's reports at once. Daily usage counts do not expire.
 The owner can read a linked automation result for their own reports.
 For a saved automation post in Main, the owner reader returns the exact
 `mainPost` from Main's delivery ledger. It does not need the run chat.
@@ -142,7 +146,7 @@ worker tells the model that no change was made and how to retry in the same turn
 The worker does not retry a write on its own.
 Owner-only tool receipts include `hostFailureDetail` for Research input
 validation, recognized Research or `sessions_send` refusals (including
-Main posts without a positive decision or a marked report), fixed
+Main posts during a quiet run or with no useful finding), fixed
 `sessions_history` input errors, and scratch input or write exceptions.
 An oversized Research note reports the affected field, its character count,
 and the limit to the model and in Health. It does not include the note itself.
@@ -306,6 +310,12 @@ chat route returns `not_retained`. If the server records the outcome later,
 it saves the outcome with the report. Storage limits
 still apply. A member can file up to 30 request reports in an hour.
 
+A request report can include an app failure code. The allowed codes are
+`network_error`, `timeout`, and `http_error`. Only `http_error` includes an
+HTTP status. If the server has no saved result, the report says the app
+reported the failure. A server result takes precedence, even if it arrives
+after the report.
+
 Report responses hold their exact chat targets at the runtime and public entry
 until delivery finishes or is canceled.
 
@@ -327,6 +337,11 @@ Find reported Send failures in `events` with `type = 'report.failure'`. The
 event contains the recorded outcome, code, HTTP status, model, time, and
 attempt trace ID when known. It does not contain the report text, message text,
 chat ID, or member ID.
+
+To count app Send failures in System telemetry or Health, use failures with
+`kind = 'send'`. These events contain an event ID, code, optional HTTP status,
+time, and app build. They contain no member, request, or chat ID and do not
+link to a report. A repeat with the same event ID does not add to the count.
 
 In **System admin → People**, the owner can give an approved member access to
 the `system-admin` skill and its read-only SQL tool. The grant is off by

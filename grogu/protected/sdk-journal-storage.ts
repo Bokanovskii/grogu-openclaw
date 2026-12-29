@@ -43,9 +43,21 @@ export function sdkJournalStoredChunkBytes(maxFileBytes: number | null) {
 }
 
 type JournalName = SdkJournalSnapshotManifest["files"][number]["name"];
-type VerifyJournal = (
+type AppendUnavailable =
+  | "no_prior_events"
+  | "events_did_not_grow"
+  | "prefix_changed"
+  | "not_record_boundary"
+  | "prefix_check_unavailable";
+type JournalChecks = { sealMs: number; storedPrefixMs: number; recordReadMs: number };
+export type VerifySdkJournal = (
   records: AsyncIterable<SdkJournalRecord>,
-  readAppend?: () => AsyncIterable<SdkJournalRecord>,
+  readAppend: (() => AsyncIterable<SdkJournalRecord>) | undefined,
+  staged: {
+    bytes: { journal_bytes: number; written_bytes: number };
+    appendUnavailable: AppendUnavailable;
+    checks: JournalChecks;
+  },
 ) => Promise<
   | StoredSdkJournal["importedIdentities"]
   | {
@@ -95,7 +107,7 @@ export async function publishSdkJournalSnapshot(options: {
   }): void;
   /** The per-file limit enforced by files.create, when the deployment sets one. */
   maxFileBytes: number | null;
-  verify?: VerifyJournal;
+  verify?: VerifySdkJournal;
   commit: (next: StoredSdkJournal, acknowledge: () => void) => Promise<void>;
   retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
 }): Promise<StoredSdkJournal> {
@@ -125,6 +137,9 @@ export async function publishSdkJournalSnapshot(options: {
   const readCommitted =
     prior && openCommittedSdkJournal({ chatId: lease.chatId, journal: prior, files });
   const transfer = { reusedBytes: 0, workerBytes: 0, prefixMismatches: 0 };
+  let writtenBytes = 0;
+  let appendUnavailable: AppendUnavailable = "no_prior_events";
+  const checks: JournalChecks = { sealMs: 0, storedPrefixMs: 0, recordReadMs: 0 };
   let eventAppend:
     | { offset: number; sha256: string; verifyPrefix: (() => Promise<void>)[] }
     | undefined;
@@ -206,15 +221,24 @@ export async function publishSdkJournalSnapshot(options: {
                 onStored: (verify) => verifyPrefix.push(verify),
               }),
             });
+            writtenBytes += data.byteLength;
           });
-          if (
-            appendOffset !== undefined &&
-            appendHash &&
-            appendOnRecordBoundary &&
-            prefixChunks === verifyPrefix.length &&
-            prefixHash?.digest("hex") === priorFile?.sha256
-          ) {
-            eventAppend = { offset: appendOffset, sha256: appendHash.digest("hex"), verifyPrefix };
+          if (options.verify && file.name === "events.jsonl" && priorFile?.bytes) {
+            if (appendOffset === undefined || !appendHash) {
+              appendUnavailable = "events_did_not_grow";
+            } else if (prefixHash?.digest("hex") !== priorFile.sha256) {
+              appendUnavailable = "prefix_changed";
+            } else if (!appendOnRecordBoundary) {
+              appendUnavailable = "not_record_boundary";
+            } else if (prefixChunks !== verifyPrefix.length) {
+              appendUnavailable = "prefix_check_unavailable";
+            } else {
+              eventAppend = {
+                offset: appendOffset,
+                sha256: appendHash.digest("hex"),
+                verifyPrefix,
+              };
+            }
           }
           transfer.reusedBytes += reused;
           break;
@@ -240,16 +264,29 @@ export async function publishSdkJournalSnapshot(options: {
       const read = openCommittedSdkJournal({ chatId: lease.chatId, journal: next, files });
       const append = eventAppend;
       const verified = await options.verify(
-        readSdkJournalRecords(next, read),
+        readSdkJournalRecords(next, read, undefined, checks),
         append &&
           async function* () {
-            yield* readSdkJournalRecords(next, read, append);
+            yield* readSdkJournalRecords(next, read, append, checks);
             // Staging copied this prefix. Check the stored ciphertext before
             // relying on the previous generation's projection.
-            for (const verify of append.verifyPrefix) {
-              await verify();
+            const started = performance.now();
+            try {
+              for (const verify of append.verifyPrefix) {
+                await verify();
+              }
+            } finally {
+              checks.storedPrefixMs += performance.now() - started;
             }
           },
+        {
+          bytes: {
+            journal_bytes: manifest.files.reduce((bytes, file) => bytes + file.bytes, 0),
+            written_bytes: writtenBytes,
+          },
+          appendUnavailable,
+          checks,
+        },
       );
       const withRequestIds = verified && "visibleRequestIds" in verified ? verified : undefined;
       const identityChange = verified && "identities" in verified ? verified.identities : verified;
@@ -353,6 +390,7 @@ async function* readSdkJournalRecords(
   journal: StoredSdkJournal,
   read: SnapshotSource["read"],
   append?: { offset: number; sha256: string },
+  checks?: JournalChecks,
 ): AsyncGenerator<SdkJournalRecord> {
   const file = journal.files.find(({ name }) => name === "events.jsonl");
   if (!file) {
@@ -367,7 +405,11 @@ async function* readSdkJournalRecords(
     offset < file.bytes;
   ) {
     const limit = Math.min(MEMBER_WORKER_CHUNK_BYTES, file.bytes - offset);
+    const readStart = checks && performance.now();
     const chunk = await read(file.name, offset, limit);
+    if (checks && readStart !== undefined) {
+      checks.recordReadMs += performance.now() - readStart;
+    }
     if (
       chunk.data.byteLength !== limit ||
       chunk.totalBytes !== file.bytes ||
@@ -376,7 +418,11 @@ async function* readSdkJournalRecords(
       throw new Error("The SDK journal changed during record verification.");
     }
     const data = chunk.data.subarray(Math.max(0, (append?.offset ?? 0) - offset));
+    const hashStart = checks && performance.now();
     hash.update(data);
+    if (checks && hashStart !== undefined) {
+      checks.sealMs += performance.now() - hashStart;
+    }
     offset += chunk.data.byteLength;
     const lines = (pending + decoder.decode(data, { stream: !chunk.eof })).split("\n");
     pending = lines.pop() ?? "";
@@ -393,7 +439,12 @@ async function* readSdkJournalRecords(
     const event: unknown = JSON.parse(pending);
     yield { event, range: { offset: recordOffset, bytes: Buffer.byteLength(pending) } };
   }
-  if (hash.digest("hex") !== (append?.sha256 ?? file.sha256)) {
+  const digestStart = checks && performance.now();
+  const digest = hash.digest("hex");
+  if (checks && digestStart !== undefined) {
+    checks.sealMs += performance.now() - digestStart;
+  }
+  if (digest !== (append?.sha256 ?? file.sha256)) {
     throw new Error("The committed SDK journal events failed checksum verification.");
   }
 }

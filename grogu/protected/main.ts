@@ -32,6 +32,7 @@ import {
 import { createMemberWorkerControl } from "./member-worker-control.js";
 import { NativeSparePreparationFailure } from "./member-worker-native-session.js";
 import { prepareNativeSparkyHeartbeat } from "./member-worker-native-sparky.js";
+import { stampReleaseTiming, timeReleasePhase } from "./release-timing.js";
 import {
   prepareProtectedRuntimeDistribution,
   ProtectedWorkerBuildError,
@@ -519,6 +520,7 @@ async function startProtectedRuntimeWithEntries({
     : undefined;
   const sparkyBaseUrl = config.models?.providers?.sparky?.baseUrl;
   const resolveSparkyKey = () => resolveSecretRefString(sparkySecret, { config });
+  let firstSendAccepted = false;
   const app = createProtectedHttp({
     origin,
     filesOrigin: settings.filesOrigin,
@@ -576,6 +578,12 @@ async function startProtectedRuntimeWithEntries({
       : undefined,
     verifyIdentity,
     answerAccessProof: verifyIdentity.answerProof,
+    onUserSendAccepted() {
+      if (!firstSendAccepted) {
+        firstSendAccepted = true;
+        stampReleaseTiming("first-send", "end");
+      }
+    },
     providerRelay: createProviderRelay(),
     memberMemory,
     memoryReview: createProtectedMemoryReview(),
@@ -665,8 +673,8 @@ async function startProtectedRuntimeWithEntries({
     });
   await Promise.race([recoveryReady.promise, schedulerStartup]);
   startupTrace.mark("protected.scheduler-recovery");
-  await app.initializeStorageMeasurement();
-  startupTrace.mark("protected.storage-measurement");
+  await timeReleasePhase("artifact-recovery", () => app.recoverInterruptedArtifacts());
+  startupTrace.mark("protected.artifact-recovery");
   const retention = await startProtectedUsageRetention(stateDir, app.expireRetainedEvidence);
   const tokenAlerts = startProtectedCopilotTokenAlerts(stateDir, accessIssuer);
   scheduler.record("usageRetentionMs");
@@ -890,6 +898,16 @@ async function startProtectedRuntimeWithEntries({
     () => {
       scheduler.record("listenerMs");
       startupTrace.mark("ready");
+      stampReleaseTiming("listener-ready", "end");
+      void timeReleasePhase("storage-measurement", () => app.initializeStorageMeasurement()).catch(
+        (error: unknown) => {
+          if (!runtimeLifetime.signal.aborted) {
+            process.stderr.write(
+              `Protected startup storage measurement failed (${publicError(error).code}); storage admission will measure on demand.\n`,
+            );
+          }
+        },
+      );
       listenerReady.resolve();
       void ingestFailureLoop();
     },

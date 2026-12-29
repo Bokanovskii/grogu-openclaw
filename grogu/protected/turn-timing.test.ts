@@ -6,6 +6,7 @@ import { trackWorkerRequest } from "../../src/infra/worker-request-diagnostics.j
 import { protectedToolCallLimit } from "../../src/state/protected-tool-telemetry.js";
 import { AutomationHostToolsFailed } from "./automation-run-tools.js";
 import { messagesWindowProblem } from "./main-connector-tools/contract.js";
+import { MemberWorkerFailure, nativeWorkerStartFailure } from "./member-worker-contract.js";
 import { processLoadNotes } from "./process-load.js";
 import { telemetryCatalog } from "./telemetry-catalog.js";
 import { telemetryEvent } from "./telemetry-contract.js";
@@ -26,6 +27,22 @@ function finishedRecord(
   timing.finish("complete");
   return JSON.parse(String(lines[0])) as Record<string, unknown>;
 }
+
+test("workspace storage exhaustion keeps its refusal reason in startup telemetry", () => {
+  const failure = new MemberWorkerFailure(
+    "storage-full",
+    "workspace.open",
+    undefined,
+    undefined,
+    "admission:scratch-reserve",
+  );
+  assert.deepEqual(nativeWorkerStartFailure(failure, { step: "workspace.open" }), {
+    operation: "workspace.open",
+    refusalReason: "storage-full",
+    errorClass: "worker_refusal",
+    workspaceOpenDiagnostic: "admission:scratch-reserve",
+  });
+});
 
 test("an automation fails only when every host invocation has a confirmed Alcove fault", () => {
   type Calls = ReturnType<typeof createProtectedTurnTiming>["toolCalls"];
@@ -223,8 +240,31 @@ test("System telemetry separates retry lookup, guest reasoning, host text, and f
   timing.at("resultRead", startedAt + 250);
   timing.at("doneSent", startedAt + 275);
   timing.note("replyEndToDoneMs", 75);
+  timing.note("journalBytes", 116_000_128);
+  timing.note("journalScratchBytes", 268_435_456);
+  timing.note("journalLimitBytes", 220_200_960);
   timing.note("finishArtifactScanMs", 2);
   timing.note("outcomeSaveMs", 19);
+  const saveChecks = {
+    seal_check_ms: 1,
+    stored_prefix_check_ms: 2,
+    record_read_ms: 3,
+    projection_ms: 4,
+    access_check_ms: 5,
+  };
+  timing.noteJournalSave("first_message", {
+    ...saveChecks,
+    journal_bytes: 100,
+    written_bytes: 100,
+    verification: "whole",
+    reason: "first_message",
+  });
+  timing.noteJournalSave("reply", {
+    ...saveChecks,
+    journal_bytes: 170,
+    written_bytes: 170,
+    verification: "append",
+  });
 
   const event = telemetryEvent.parse({
     type: "turn.timing",
@@ -248,7 +288,23 @@ test("System telemetry separates retry lookup, guest reasoning, host text, and f
     sdk_model_settings_ms: 12,
     sdk_tool_binding_ms: 3,
     last_text_to_done_ms: 75,
+    journal_bytes: 116_000_128,
+    journal_scratch_bytes: 268_435_456,
+    journal_limit_bytes: 220_200_960,
     journal_publish_ms: 30,
+    journal_first_message_save: {
+      ...saveChecks,
+      journal_bytes: 100,
+      written_bytes: 100,
+      verification: "whole",
+      reason: "first_message",
+    },
+    journal_reply_save: {
+      ...saveChecks,
+      journal_bytes: 170,
+      written_bytes: 170,
+      verification: "append",
+    },
     journal_publish_to_result_ms: 5,
     finish_artifact_scan_ms: 2,
     outcome_save_ms: 19,
@@ -262,6 +318,7 @@ test("System telemetry separates retry lookup, guest reasoning, host text, and f
   )?.[3];
   assert.ok(Object.keys(expected).every((key) => fields?.includes(key)));
   assert.ok(fields?.includes("turn_request_lookup_ms"));
+  assert.ok(fields?.includes("journal_scratch_refusal"));
   const unobserved = createProtectedTurnTiming(startedAt).turnTiming("failed", false);
   assert.ok(Object.keys(expected).every((key) => Reflect.get(unobserved, key) === undefined));
   assert.equal(unobserved.turn_request_lookup_ms, undefined);
@@ -461,6 +518,35 @@ test("stored tool outcomes describe evidence, not just whether the call returned
     ["empty", "truncated", "ok", "refused", "failed", "unknown", "interrupted"],
   );
   assert.doesNotMatch(JSON.stringify(events), /private target|exit 1/u);
+});
+
+test("notification telemetry preserves accepted true and false, but omits unknown choices", () => {
+  const timing = createProtectedTurnTiming(performance.now());
+  timing.toolCalls.retainForTrace();
+  for (const [id, tool, notify] of [
+    ["alert", "notification_decision", true],
+    ["quiet", "notification_decision", false],
+    ["invalid", "notification_decision", undefined],
+    ["other", "sessions_send", undefined],
+  ] as const) {
+    timing.toolCalls.start(id, tool);
+    if (notify !== undefined) {
+      timing.toolCalls.noteNotificationDecision(id, notify);
+    } else if (id === "invalid") {
+      timing.toolCalls.noteResultOutcome(id, "refused");
+    }
+    timing.toolCalls.finish(id, { status: "done" });
+  }
+  const facts = timing.qualificationSpans("send").toolEvents.map((row) => {
+    const event = telemetryEvent.parse(row);
+    assert.ok(event.type === "tool.call");
+    return event.facts;
+  });
+  assert.deepEqual(
+    facts.map((fact) => fact.notification_notify),
+    [true, false, undefined, undefined],
+  );
+  assert.equal(facts[2]?.outcome, "refused");
 });
 
 test("the telemetry contract accepts a specific Messages window refusal without submitted dates", () => {

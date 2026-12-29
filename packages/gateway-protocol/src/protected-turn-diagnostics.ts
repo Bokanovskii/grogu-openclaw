@@ -158,6 +158,7 @@ export type ProtectedToolFailureEvidence = Static<typeof ProtectedToolFailureEvi
 export const ProtectedWorkerRefusalSchema = Type.Union([
   Type.Literal("invalid-request"),
   Type.Literal("capacity"),
+  Type.Literal("storage-full"),
   Type.Literal("not-found"),
   Type.Literal("workspace-missing"),
   Type.Literal("workspace-open-failed"),
@@ -228,6 +229,17 @@ export const protectedWorkerStartFailureSchema = Type.Union([
     refusalReason: Type.Literal("capacity"),
     errorClass: Type.Literal("worker_refusal"),
     workspaceOpenDiagnostic: Type.Optional(WorkspaceOpenCapacitySchema),
+  }),
+  node({
+    operation: Type.Literal("workspace.open"),
+    refusalReason: Type.Literal("storage-full"),
+    errorClass: Type.Literal("worker_refusal"),
+    workspaceOpenDiagnostic: Type.Optional(
+      Type.Union([
+        Type.Literal("admission:scratch-reserve"),
+        Type.Literal("admission:journal-limit"),
+      ]),
+    ),
   }),
   node({
     operation: Type.Literal("workspace.open"),

@@ -39,6 +39,16 @@ their traffic group over roughly one second, keeping the latest time and
 largest header latency.
 App retries with the same report ID count once.
 
+Schema 4 adds optional `file`, `line`, and `column` columns for app crashes.
+The file is a JavaScript basename, not a path or URL. Its stem contains
+1 to 100 ASCII letters, digits, underscores, or hyphens. Line and column
+are integers from 1 to 9,999,999. A missing or invalid value leaves all
+three columns null and does not reject the crash. Health groups crashes
+by these columns. No message, address, or function name is stored.
+The migration preserves existing rows. Update the public entry and runtime
+together. After migration, fix forward because schema 3 runtimes cannot
+read or write a schema 4 store.
+
 `kind = 'host'` records runtime and entry startup failures, observed tunnel
 readiness drops, worker kernel panics, and bounded guest storage faults. The entry samples the local tunnel
 readiness endpoint during its existing maintenance check; an interruption
@@ -74,6 +84,17 @@ Install a runtime that accepts the new receipt before updating the guest.
 When changing telemetry, update its contract and `telemetry_catalog` coverage
 in the same change. Describe new event types at their schema and keep SQL table
 columns discoverable. The store contract test verifies catalog coverage.
+
+Native chat `turn.timing` records `journal_bytes` for the saved generation.
+It records `journal_scratch_bytes` for the guest allocation, or the requested
+allocation if the guest refuses it. On admission, `journal_limit_bytes` records
+the usable journal limit after the guest reserves space for temporary work.
+Use that limit, not the image size, to flag a chat above half its allowance.
+`journal_scratch_refusal = 'guest_disk'`
+marks a scratch request that cannot fit before inference. `journal_limit`
+marks a saved journal above the per-chat limit. Startup diagnostics record both
+as `storage-full`. Space held by other workspaces produces a retryable
+`capacity` refusal instead. These fields do not contain chat content.
 
 When a host tool throws, the saved Activity row shows a failure even if the
 SDK accepts the text reply and the model continues. The `tool.call` event
@@ -113,6 +134,10 @@ for that request.
 The shared `outcome` field distinguishes success, empty results, truncation,
 refusal, failure, and interruption. It is `unknown` when the host only knows that
 the tool call finished. Older rows can lack this field.
+For `notification_decision`, `notification_notify` records the Boolean the host
+accepted. It does not show whether a post was attempted or delivered. Rejected
+decisions, other tools, and older rows omit the field. No arguments or post
+content are retained.
 For `search_messages`, `messages_mode` distinguishes listing from literal search.
 `messages_explicit_dates` records whether the call supplied `day`, `since`, or
 `until`, without retaining the value. `messages_truncated` records whether a
@@ -155,6 +180,48 @@ Update the listener before a worker that reports new timing fields.
 any journal read needed for a generation without saved request IDs.
 `last_text_to_done_ms` measures the host finish delay.
 `journal_publish_ms` covers staged journal verification and commit.
+`journal_first_message_save` and `journal_reply_save` describe separate saves.
+`journal_bytes` counts plaintext bytes in the sealed snapshot. `written_bytes`
+counts plaintext bytes staged on the host, including discarded copies from
+retries. It excludes encryption overhead and does not measure guest transfer.
+The host always writes a complete generation. With `verification: append`,
+the host projects only the new records and checks the stored prefix.
+With `verification: whole`, `reason` names the condition that required full
+projection. The event records no journal content.
+`seal_check_ms` counts checksum work after staging. The staging interval
+already includes the initial seal check.
+`stored_prefix_check_ms` counts the encrypted prefix read and hash on the
+append path. `record_read_ms` counts reads that supply records to projection.
+`projection_ms` covers decoding, projection, and reply checks, excluding those
+reads and hashes. `access_check_ms` counts access revalidation before commit.
+If a save fails before access revalidation starts, it has no save facts.
+The first message has no saved prefix. Its reply and any continuation use
+full projection to match the saved message or the continued reply.
+For a later Send, the append path needs a growing event file with an unchanged
+prefix, a complete last record, and a stored-byte check for each prefix chunk.
+An unsupported suffix can include attachments or references to old events.
+Unsupported suffixes can use append verification only after the projection
+can prove that they leave old messages unchanged.
+
+Collect one or two days of live saves by journal size and verification path
+before choosing an optimization. Do not assume that a fast stage makes the
+rest of a save fast. Compare read-back, projection, and access separately.
+An attachment suffix is a candidate for append projection if it refers only
+to new records. Keep full projection for a rewrite or a reference that can
+change an old message.
+
+To reduce writes, prefer APFS copy-on-write clones of complete encrypted
+chunks within the same member's storage. A clone creates a separate file
+that shares existing disk blocks. Write only the partial boundary chunk
+and new tail. Keep the existing generation commit and retirement rules.
+Make sure that the exact bytes, order, and length of cloned chunks match the
+admitted prefix before commit. On reopen, verify stored bytes before the SDK
+can use them. Use a full write if cloning is unsupported or the prefix changed.
+With a 6 MB tail, this avoids up to 16, 33, or 116 MB of payload writes for
+prefixes of those sizes, minus any partial boundary chunk.
+A saved hash state alone cannot find damaged or swapped bytes. A future
+segment format needs an authenticated, ordered digest for each segment.
+Even then, the reader must verify the segment's actual bytes before use.
 `journal_publish_to_result_ms` covers the work between publication and the
 saved result check, including `finish_artifact_scan_ms`. `result_to_done_ms`
 covers the final checks and `outcome_save_ms` before the host sends done.

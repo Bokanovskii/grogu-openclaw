@@ -85,6 +85,11 @@ inventory. This loads the inventory reader before a first message arrives.
 First messages still read the current inventory to check for duplicate requests
 and apply chat limits.
 
+The runtime repairs interrupted artifact moves before it opens the listener.
+After the listener opens, it measures storage use. A Send that arrives during
+this scan waits for the result before it checks quota and writes. If the scan
+fails, storage admission measures current use before it accepts the write.
+
 The installed runtime keeps one model-context reader and one prompt-state worker
 for up to 30 minutes between requests. Extra workers still retire after one minute. Each turn reads
 its current transcript under the existing authority checks. There are no

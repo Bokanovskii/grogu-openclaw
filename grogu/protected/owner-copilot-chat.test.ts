@@ -692,6 +692,7 @@ async function prepareNativeTurns(
     Buffer.from(`${JSON.stringify({ type, id: randomUUID(), data })}\n`);
   let workspaceOpenError: Error | undefined;
   let workspaceOpenAttempts: number | undefined;
+  let rejectJournalLimit = false;
   const releaseStreamEntered = Promise.withResolvers<void>();
   let releaseDuringResearch = false;
   let releaseStreamJob: string | undefined;
@@ -800,6 +801,14 @@ async function prepareNativeTurns(
             if (workspaceOpenError) {
               throw workspaceOpenError;
             }
+            if (rejectJournalLimit && !request.priority) {
+              return {
+                ...base,
+                error: "storage-full",
+                workspaceOpenDiagnostic: "admission:journal-limit",
+                scratchBytes: 615 * 1024 ** 2,
+              };
+            }
             if (workspaceOpenAttempts !== undefined && !request.priority) {
               return workspaceOpenAttempts++ === 0
                 ? {
@@ -809,7 +818,14 @@ async function prepareNativeTurns(
                   }
                 : { ...base, error: "not-ready" };
             }
-            return { ...base, opened: true };
+            return {
+              ...base,
+              opened: true,
+              ...(request.journalBytes !== undefined && {
+                scratchBytes: 256 * 1024 ** 2,
+                journalLimitBytes: 210 * 1024 ** 2,
+              }),
+            };
           case "workspace.status": {
             const journal = journalJobs.get(request.jobId);
             if (journal && !journal.closed) {
@@ -1801,11 +1817,9 @@ async function prepareNativeTurns(
                   const proposal = frame.tools.find(({ name }) => name === "automations_propose");
                   assert.partialDeepStrictEqual(proposal?.parameters, {
                     properties: {
-                      fields: {
+                      create: {
                         properties: {
-                          model: {
-                            anyOf: [{ enum: scheduledModelIds }, { type: "object" }],
-                          },
+                          model: { enum: scheduledModelIds },
                         },
                       },
                     },
@@ -1839,10 +1853,10 @@ async function prepareNativeTurns(
                         callId: "setup-edit-invalid",
                         name: "automations_propose",
                         arguments: {
-                          mode: "edit",
-                          automationId: randomUUID(),
-                          expectedVersion: "1",
-                          fields: { model: "synthetic-private-model-value" },
+                          edit: {
+                            automationId: randomUUID(),
+                            model: "synthetic-private-model-value",
+                          },
                         },
                       },
                     };
@@ -1863,8 +1877,7 @@ async function prepareNativeTurns(
                         callId: "setup-proposal",
                         name: "automations_propose",
                         arguments: {
-                          mode: "create",
-                          fields: {
+                          create: {
                             ...proposal.draft,
                             model: proposal.draft.model.id,
                             schedule: { ...proposal.draft.schedule, expr: "0 9 * * *" },
@@ -1881,17 +1894,9 @@ async function prepareNativeTurns(
                       frame: {
                         type: "tool",
                         turnId: frame.turnId,
-                        callId: "setup-proposal",
-                        name: "automations_propose",
-                        arguments: {
-                          mode: "edit",
-                          automationId: savedSetup.id,
-                          expectedVersion: savedSetup.version,
-                          fields: {
-                            name: "Morning release check",
-                            howToCheck: savedSetup.howToCheck,
-                          },
-                        },
+                        callId: "setup-read",
+                        name: "automations_read",
+                        arguments: { automationId: savedSetup.id },
                       },
                     };
                   }
@@ -2267,8 +2272,8 @@ async function prepareNativeTurns(
                     status: "invalid",
                     code: "invalid_arguments",
                     message: edit
-                      ? "fields.model: use a model object for edit."
-                      : "fields.howToCheck: this field is required when mode is create.",
+                      ? "edit.model: use a model object for edit."
+                      : "create.howToCheck: this field is required for create.",
                   });
                   setupRetryCallId = edit ? "setup-create-invalid" : "setup-cron-invalid";
                 }
@@ -2297,8 +2302,7 @@ async function prepareNativeTurns(
                     callId: setupRetryCallId,
                     name: "automations_propose",
                     arguments: {
-                      mode: "create",
-                      fields:
+                      create:
                         setupRetryCallId === "setup-cron-invalid"
                           ? {
                               ...setupDraft,
@@ -2312,6 +2316,27 @@ async function prepareNativeTurns(
                                 whenToNotify: setupDraft.whenToNotify,
                                 schedule: setupDraft.schedule,
                               },
+                    },
+                  },
+                };
+              }
+              if (frame?.type === "toolResult" && frame.callId === "setup-read") {
+                assert.ok(savedSetup);
+                assert.match(frame.text, /"status":"found"/u);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "setup-proposal",
+                    name: "automations_propose",
+                    arguments: {
+                      edit: {
+                        automationId: savedSetup.id,
+                        name: "Morning release check",
+                        howToCheck: savedSetup.howToCheck,
+                      },
                     },
                   },
                 };
@@ -3510,6 +3535,38 @@ async function prepareNativeTurns(
         failure = undefined;
         workspaceOpenAttempts = undefined;
       }
+      const limitedRequestId = randomUUID();
+      rejectJournalLimit = true;
+      try {
+        const response = await call("admin", `/chats/${chat.id}/turns`, {
+          method: "POST",
+          headers,
+          body: {
+            provider: "github-copilot",
+            model: copilotModel,
+            account: "server",
+            text: "Synthetic saved journal over the limit.",
+            requestId: limitedRequestId,
+          },
+        });
+        assert.equal(response.status, 200);
+        const reply = await response.text();
+        assert.match(reply, /"code":"storage_full"/u);
+        assert.match(reply, /This chat is too large to continue\./u);
+        await waitForTelemetry(stateDir, { requestId: limitedRequestId }, "turn.diagnostics");
+        const health = await ok(await call("admin", `/admin/health?requestId=${limitedRequestId}`));
+        assert.equal(health.run.causeKey, "persistence:disk_full");
+        const diagnostics = health.events.find(
+          (event: { type: string }) => event.type === "turn.diagnostics",
+        );
+        assert.deepEqual(diagnostics?.facts.worker_start, {
+          operation: "workspace.open",
+          refusalReason: "storage-full",
+          errorClass: "worker_refusal",
+        });
+      } finally {
+        rejectJournalLimit = false;
+      }
       for (const [error, refusalReason, errorClass, code, message, controlPhase] of [
         [
           new MemberWorkerTransportFailure(
@@ -4083,7 +4140,7 @@ async function prepareNativeTurns(
           provider: model.provider,
           model: model.id,
           text,
-          ...(first ? { timeZone: "Pacific/Auckland" } : {}),
+          timeZone: first ? "Pacific/Auckland" : "Etc/GMT+5",
           thinking: "low",
           requestId: randomUUID(),
         },
@@ -4202,7 +4259,11 @@ async function prepareNativeTurns(
     assert.equal(prompts[0], "First synthetic question.");
     assert.equal(prompts[1], "What was the first question?");
     assert.match(promptContexts[0] ?? "", /local time zone for this turn is Pacific\/Auckland/u);
-    assert.equal(promptContexts[1], undefined, "A normal turn does not preload saved memory.");
+    assert.equal(
+      promptContexts[1],
+      "The client's local time zone for this turn is Etc/GMT+5. This does not establish the member's location.",
+      "The device zone must not preload saved memory.",
+    );
     assert.match(restoredHistories[0] ?? "", /First synthetic question\./u);
     assert.match(restoredHistories[0] ?? "", /Synthetic native reply\./u);
     const browserEvidenceRequestId = randomUUID();
@@ -5995,8 +6056,8 @@ async function prepareNativeTurns(
     assert.partialDeepStrictEqual(
       invalidProposalEvents.map(({ facts_json }) => JSON.parse(String(facts_json))),
       [
-        { action: "edit", argument_code: "type", argument_location: "fields.model" },
-        { action: "create", argument_code: "required", argument_location: "fields.howToCheck" },
+        { action: "edit", argument_code: "type", argument_location: "edit.model" },
+        { action: "create", argument_code: "required", argument_location: "create.howToCheck" },
         {
           action: "create",
           outcome: "refused",

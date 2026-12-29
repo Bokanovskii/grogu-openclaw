@@ -764,6 +764,7 @@ export type ResearchPublication = {
   receiptJson: string | null;
   blockedCode: string | null;
   destinationLifecycleRevision: string | null;
+  scheduledCheckOffer: 0 | 1;
 };
 export type LedgerDatabase = {
   topic_tombstones: { id: string; revision: number; operationId: string | null };
@@ -827,6 +828,7 @@ export type LedgerOperations = {
       automationId?: string;
       runId?: string;
       includeConfirmed?: boolean;
+      activeOfferAtMs?: number;
       recoveryOnly?: boolean;
       limit: number;
       after?: { createdAtMs: number; operationId: string };
@@ -944,6 +946,7 @@ const publicationPageSchema = object({
   automationId: Type.Optional(nonblank(128)),
   runId: Type.Optional(nonblank(128)),
   includeConfirmed: Type.Optional(Type.Boolean()),
+  activeOfferAtMs: Type.Optional(timestamp),
   recoveryOnly: Type.Optional(Type.Boolean()),
   limit: Type.Integer({ minimum: 1, maximum: 50 }),
   after: Type.Optional(object({ createdAtMs: timestamp, operationId: nonblank(128) })),

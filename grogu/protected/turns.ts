@@ -182,6 +182,7 @@ export type ProtectedTurn = {
   /** Server-bound to this scheduled adaptive run; only successful settlement can use its proposal. */
   proposeNextCheck?: (delayMs: number) => void;
   decideNotification?: (notify: boolean) => void;
+  noteAutomationMainPostRefusal?: (code: string, message: string) => void;
   /** Required settlement by default; recovery also guards optional notification effects. */
   pendingAutomationReply?: (
     scope?: "recovery",
@@ -211,6 +212,7 @@ export type ProtectedTurn = {
     modelOutputAttempt?: number,
   ) => void;
   markStep: ProtectedTurnTimer["at"];
+  onReplyReadyToSave?(): void;
   deferCompletedNativeCleanup?: (cleanup: () => void) => void;
   noteNativeSessionOpened?: ProtectedTurnTimer["nativeSessionOpened"];
   noteTiming?: ProtectedTurnTimer["note"];

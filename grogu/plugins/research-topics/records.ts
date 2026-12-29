@@ -331,6 +331,17 @@ export class Records {
         );
       }
       const publications = this.query.deleteFrom("research_publications").where("topicId", "=", id);
+      if (keepPublications) {
+        executeSqliteQuerySync(
+          this.db,
+          this.query
+            .updateTable("research_publications")
+            .set({ scheduledCheckOffer: 0 })
+            .where("topicId", "=", id)
+            .where("scheduledCheckOffer", "=", 1)
+            .where("resultId", "is", null),
+        );
+      }
       executeSqliteQuerySync(
         this.db,
         keepPublications

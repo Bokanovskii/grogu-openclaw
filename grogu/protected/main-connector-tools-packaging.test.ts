@@ -335,11 +335,13 @@ void test("a late topic lookup cannot replace the citation from a newer exact re
   const topic = { id: "fixture-topic", createdAtMs: 42 };
   const firstLookup = createDeferredCore<typeof topic>();
   let lookupCount = 0;
-  const sources = bindPersonalConnectionsSources(Buffer.alloc(32), "fixture-run", async () =>
-    lookupCount++ === 0 ? firstLookup.promise : topic,
-  );
-  const first = sources.prepare(topic.id, "search_messages");
-  const second = await sources.prepare(topic.id, "search_messages");
+  const sources = bindPersonalConnectionsSources(Buffer.alloc(32), "fixture-run");
+  const prepare = () =>
+    sources.prepare(topic.id, "search_messages", async () =>
+      lookupCount++ === 0 ? firstLookup.promise : topic,
+    );
+  const first = prepare();
+  const second = await prepare();
   second(JSON.stringify({ messages: [{ message_id: 2, ts: Date.UTC(2026, 8, 2) / 1000 }] }));
   firstLookup.resolve(topic);
   const bindFirst = await first;

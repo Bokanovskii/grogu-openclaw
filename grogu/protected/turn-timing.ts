@@ -44,6 +44,7 @@ import {
 } from "./reply-repeat-evidence.js";
 import type {
   ChatSearchFacts,
+  JournalSaveFacts,
   MessagesReadFacts,
   MessagesReadPhase,
   TelemetryWrite,
@@ -214,6 +215,11 @@ export const protectedTurnNotes = [
   "modelCacheReadTokens",
   "modelReasoningTokens",
   "nativeFirstRequestBytes",
+  "journalBytes",
+  "journalScratchBytes",
+  "journalLimitBytes",
+  "journalScratchRefused",
+  "journalLimitRefused",
   "nativeSdkFirstTextMs",
   "nativeWorkerPrepareMs",
   "nativeWorkerContainerCreateMs",
@@ -304,6 +310,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   const marks: Partial<Record<ProtectedTurnMark, number>> = {};
   const admissionSteps = new Map<AdmissionStep, { start: number; end: number }>();
   const notes: Partial<Record<Extra, number>> = {};
+  const journalSaves: Partial<Record<"first_message" | "reply", JournalSaveFacts>> = {};
   let admittedAt: number | undefined;
   let accessChecks = 0;
   let accessValidationMs = 0;
@@ -333,6 +340,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     evidence: ProtectedToolCall;
     action?: string;
     resultOutcome?: ToolOutcome;
+    notificationNotify?: boolean;
     shellExitCode?: number;
     earlierIdenticalCalls?: number;
     dispatchWaitMs?: number;
@@ -448,6 +456,9 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         tool: evidence.tool,
         status: evidence.status,
         outcome,
+        ...(call.notificationNotify !== undefined && {
+          notification_notify: call.notificationNotify,
+        }),
         ...(call.shellExitCode !== undefined && { exit_code: call.shellExitCode }),
         ...(call.attemptId && { attempt_id: call.attemptId }),
         ...(call.action && { action: call.action }),
@@ -726,6 +737,13 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           call.written = false;
         }
       },
+      noteNotificationDecision(id: string, notify: boolean) {
+        const call = calls.get(id);
+        if (call) {
+          call.notificationNotify = notify;
+          call.written = false;
+        }
+      },
       noteHostFailure(id: string, failure: NonNullable<TimedToolCall["hostFailure"]>) {
         const call = calls.get(id);
         if (call) {
@@ -862,7 +880,17 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         turn_request_lookup_ms:
           requestLookup && Math.round(requestLookup.end - requestLookup.start),
         last_text_to_done_ms: notes.replyEndToDoneMs,
+        journal_bytes: notes.journalBytes,
+        journal_scratch_bytes: notes.journalScratchBytes,
+        journal_limit_bytes: notes.journalLimitBytes,
+        journal_scratch_refusal: notes.journalLimitRefused
+          ? ("journal_limit" as const)
+          : notes.journalScratchRefused
+            ? ("guest_disk" as const)
+            : undefined,
         journal_publish_ms: duration(marks.journalPublishStarted, marks.journalPublishSettled),
+        journal_first_message_save: journalSaves.first_message,
+        journal_reply_save: journalSaves.reply,
         journal_publish_to_result_ms: duration(marks.journalPublishSettled, marks.resultRead),
         finish_artifact_scan_ms: notes.finishArtifactScanMs,
         outcome_save_ms: notes.outcomeSaveMs,
@@ -895,6 +923,9 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     },
     note: (name: ProtectedTurnNote, value: number) => {
       notes[name] = Math.round(value);
+    },
+    noteJournalSave(stage: "first_message" | "reply", facts: JournalSaveFacts) {
+      journalSaves[stage] = facts;
     },
     warmWorkerFailure(failure: ProtectedWorkerStartFailure) {
       warmWorkerFailure = failure;

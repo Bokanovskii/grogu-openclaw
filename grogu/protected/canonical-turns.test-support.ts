@@ -242,6 +242,7 @@ export async function canonicalProtectedTurns(
                     arguments: JSON.stringify({
                       sessionKey: "main",
                       topicIds: [completed.id],
+                      ...(completion === "active" && { suggestScheduledCheck: true }),
                       message:
                         "[[GROGU_NOTIFICATION]]\nSynthetic queued Research finding.\n[[/GROGU_NOTIFICATION]]",
                     }),

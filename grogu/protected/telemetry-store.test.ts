@@ -5,11 +5,16 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { protectedApiFailure } from "./api-response-outcomes.js";
+import {
+  encodeProtectedClientFailure,
+  protectedApiFailure,
+  protectedAppFailure,
+} from "./api-response-outcomes.js";
 import { telemetryCatalog } from "./telemetry-catalog.js";
 import type { TelemetryWrite } from "./telemetry-contract.js";
 import { publishHostFailure } from "./telemetry-failure-handoff.js";
 import { createProtectedTelemetryWriter } from "./telemetry-store.js";
+import { createTraceHealthReader } from "./trace-health.js";
 
 test("groups protected warm and automation action failures by redacted routes", () => {
   const base = "/api/protected/v1";
@@ -35,6 +40,106 @@ test("groups protected warm and automation action failures by redacted routes", 
       2,
     );
     assert.equal(failure && "route" in failure && failure.route, `${base}${route}`, requestPath);
+  }
+});
+
+test("migrates crash locations and groups valid places without dropping unlocated crashes", async (t) => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "alcove-crash-location-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const crash = {
+    kind: "crash",
+    reason: "uncaught_error",
+    error: "TypeError",
+    build: "dev",
+  };
+  const place = { file: "app-ABC_1.js", line: 9_999_999, column: 1 };
+  const report = (input: object) => {
+    const encoded = encodeProtectedClientFailure({ id: randomUUID(), ...input });
+    assert.ok(encoded);
+    assert.equal(
+      Object.hasOwn(JSON.parse(Buffer.from(encoded, "base64url").toString()), "message"),
+      false,
+    );
+    const failure = protectedAppFailure(encoded);
+    assert.ok(failure);
+    return failure;
+  };
+  const write = async (failures: TelemetryWrite["failures"]) => {
+    const writer = createProtectedTelemetryWriter(stateDir);
+    try {
+      await writer.write({ traces: [], spans: [], events: [], failures });
+    } finally {
+      await writer.close();
+    }
+  };
+  const existing = report(crash);
+  await write([existing]);
+  const db = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"));
+  try {
+    db.exec(`
+      ALTER TABLE failures DROP COLUMN file;
+      ALTER TABLE failures DROP COLUMN line;
+      ALTER TABLE failures DROP COLUMN column;
+      PRAGMA user_version=3;
+    `);
+    await write([
+      report({ ...crash, ...place, count: 3, message: "Not a failure fact" }),
+      report({ ...crash, ...place }),
+      report({ ...crash, ...place, column: 2 }),
+      report({ ...crash, file: place.file, line: place.line }),
+      report({ ...crash, ...place, file: "https://example.invalid/app.js" }),
+      report({ ...crash, ...place, line: "2" }),
+      report({ ...crash, ...place, line: 0 }),
+      report({ ...crash, ...place, line: 10_000_000 }),
+      report({ ...crash, ...place, column: 1.5 }),
+      report({
+        kind: "connection",
+        reason: "timeout",
+        error: "TimeoutError",
+        build: "dev",
+        method: "GET",
+        path: "/api/protected/v1/chats",
+        ...place,
+      }),
+    ]);
+    assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 4);
+    assert.deepEqual(
+      {
+        ...db
+          .prepare("SELECT file, line, column FROM failures WHERE failure_id = ?")
+          .get(existing.failure_id),
+      },
+      { file: null, line: null, column: null },
+    );
+    const reader = createTraceHealthReader(stateDir);
+    try {
+      const health = await reader.read({
+        kind: "overview",
+        from: existing.at_ms - 1,
+        to: Date.now() + 1,
+      });
+      assert.equal(health.kind, "ok");
+      const { apiResponses } = health.data;
+      assert.ok(
+        apiResponses && typeof apiResponses === "object" && "clientFailures" in apiResponses,
+      );
+      assert.ok(Array.isArray(apiResponses.clientFailures));
+      assert.deepEqual(
+        apiResponses.clientFailures
+          .map(({ kind, file, line, column, count }) => [kind, file, line, column, count])
+          .toSorted((a, b) => a[4] - b[4] || String(a[0]).localeCompare(String(b[0]))),
+        [
+          ["connection", undefined, undefined, undefined, 1],
+          ["crash", place.file, place.line, 2, 1],
+          ["crash", place.file, place.line, 1, 4],
+          ["crash", undefined, undefined, undefined, 7],
+        ],
+      );
+    } finally {
+      await reader.close();
+    }
+  } finally {
+    db.close();
   }
 });
 
@@ -244,6 +349,9 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
         "failures.build TEXT",
         "failures.count INTEGER!",
         "failures.test_traffic INTEGER",
+        "failures.file TEXT",
+        "failures.line INTEGER",
+        "failures.column INTEGER",
         "spans.trace_id TEXT!:1",
         "spans.span_id TEXT!:2",
         "spans.parent_span_id TEXT",
@@ -1041,7 +1149,13 @@ test("replays writes that could not reach SQLite and does not duplicate them aft
   }
 
   // Restore pre-cleanup bytes and a partial append left by an interrupted writer.
-  db.exec("ALTER TABLE failures DROP COLUMN test_traffic; PRAGMA user_version=2;");
+  db.exec(`
+    ALTER TABLE failures DROP COLUMN file;
+    ALTER TABLE failures DROP COLUMN line;
+    ALTER TABLE failures DROP COLUMN column;
+    ALTER TABLE failures DROP COLUMN test_traffic;
+    PRAGMA user_version=2;
+  `);
   const tornLine = '{"id":"interrupted';
   await writeFile(
     log,
@@ -1052,7 +1166,7 @@ test("replays writes that could not reach SQLite and does not duplicate them aft
   t.after(() => restarted.close());
   await restarted.write(batch("after-torn"));
   await restarted.close();
-  assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 3);
+  assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 4);
   assert.equal(
     db.prepare("SELECT test_traffic FROM failures WHERE failure_id = ?").get(failure.failure_id)
       ?.test_traffic,

@@ -1150,9 +1150,11 @@ void test("protected responses use neutral service wording", async (t) => {
   assert.equal(user.setupRequired, true);
   assert.equal(
     disclosure,
-    "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can fetch public URLs. GitHub Copilot or a public search site receives the words used for web searches. If you submit a feedback report, it links to the prompt and response, their sources and widgets, files created during that turn, and request metadata. If you explicitly include the full chat, the admin can also read retained messages, tool inputs and outputs, compaction summaries, model metadata and file references up to submission time, never later additions. Secrets and private model reasoning are excluded; file references do not provide downloads. Report descriptions and full-chat references are encrypted at rest. Reports and detailed per-turn metadata do not expire. Report evidence expires after 90 days. Chat deletion or member removal makes evidence unavailable sooner and removes ratings. The admin can still read the report description.",
+    "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can fetch public URLs. GitHub Copilot or a public search site receives the words used for web searches. If you submit a feedback report, it includes the full saved chat up to that point, not later messages. The admin can also see evidence for the selected reply or records about a failed Send, if available. Reports exclude secrets and private model reasoning. File references do not provide downloads. The server encrypts report descriptions and chat references. Reports and their evidence expire 90 days after submission. Deleting a chat removes the chat copy and ratings at once, but the report description stays until the report expires. Removing a member deletes their reports and ratings.",
   );
   assert.deepEqual(capabilities.memory, { review: false, delete: false });
+  assert.equal("reportRecordRetention" in capabilities, false);
+  assert.equal("reportEvidenceRetentionDays" in capabilities, false);
   const unavailableMemory = await app.fetch(
     new Request(`${origin}/api/protected/v1/memory`, {
       headers: { "x-grogu-profile": user.id },
@@ -2728,6 +2730,257 @@ void test("a new turn hides the previous issue before it publishes a successful 
     }
   }
   assert.fail("The successful turn did not publish done.");
+});
+
+void test("a follow-up Send waits while its chat saves a reply", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-save-wait-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  await prepareProtectedSharedState(stateDir, () => {});
+  const issuer = "https://identity.example";
+  await addProtectedSubject(stateDir, { issuer, subject: "alice" });
+  const origin = "https://family.example";
+  const expiresAt = Date.now() + 120_000;
+  const saving = new Map(
+    ["Hold save", "Fail save", "Hold for disconnect"].map((text) => [
+      text,
+      {
+        generating: Promise.withResolvers<void>(),
+        finishAnswer: Promise.withResolvers<void>(),
+        entered: Promise.withResolvers<void>(),
+        settle: Promise.withResolvers<void>(),
+      },
+    ]),
+  );
+  const dispatched: string[] = [];
+  const expiredRequestId = randomUUID();
+  const finalCheck = Promise.withResolvers<void>();
+  const releaseFinalCheck = Promise.withResolvers<void>();
+  let holdExpiredCheck = false;
+  let expiredChecks = 0;
+  const photo = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const app = createProtectedHttp({
+    origin,
+    accessIssuer: issuer,
+    stateDir,
+    usersRoot: await root(stateDir),
+    directory: { issuer, allowedSubjects: ["alice"] },
+    verifyIdentity: async (request) => ({
+      issuer,
+      subject: "alice",
+      kind: "human",
+      sessionId: createHash("sha256").update("alice").digest("hex"),
+      expiresAt,
+      assertCurrent() {},
+      async revalidate() {
+        if (holdExpiredCheck && request.headers.get("x-fixture-send") === expiredRequestId) {
+          assert.equal(++expiredChecks, 1, "An expired Send must not start another access check");
+          finalCheck.resolve();
+          await releaseFinalCheck.promise;
+        }
+      },
+    }),
+    maxChatsPerUser: 4,
+    maxFileBytes: 60_000,
+    storageLimits: { globalBytes: 2_000_000, userBytes: 1_000_000, freeFloorBytes: 1 },
+    turns: {
+      mainJournalWorker: syntheticHistoryWorker,
+      models: [
+        {
+          provider: "anthropic",
+          id: "synthetic",
+          label: "Synthetic",
+          attachments: { inputs: ["text", "image"], maxImages: 1 },
+        },
+      ],
+      async run(turn) {
+        const { text } = turn.input;
+        dispatched.push(text);
+        const hold = saving.get(text);
+        hold?.generating.resolve();
+        await hold?.finishAnswer.promise;
+        await turn.delta("Synthetic reply.");
+        const publish = await admitSyntheticReply(turn);
+        if (hold) {
+          turn.onReplyReadyToSave?.();
+          hold.entered.resolve();
+          await hold.settle.promise;
+        }
+        if (text === "Fail save") {
+          throw new ProtectedError(500, "save_failed", "The reply could not be saved.");
+        }
+        if (text === "Photo follow-up") {
+          assert.equal(turn.input.attachments?.[0]?.metadata.name, "photo.png");
+          assert.deepEqual(turn.input.attachments?.[0]?.bytes, photo);
+        }
+        await publish("Synthetic reply.");
+      },
+      async steer() {
+        assert.fail("This fixture does not steer replies.");
+      },
+    },
+  });
+  t.after(async () => {
+    releaseFinalCheck.resolve();
+    for (const hold of saving.values()) {
+      hold.finishAnswer.resolve();
+      hold.settle.resolve();
+    }
+    await app.shutdown();
+  });
+  const client: { profileId?: string } = {};
+  const call = (route: string, data?: object, signal?: AbortSignal, requestId?: string) =>
+    app.fetch(
+      new Request(`${origin}/api/protected/v1${route}`, {
+        ...(data && {
+          method: "POST",
+          body: data instanceof FormData ? data : JSON.stringify(data),
+        }),
+        headers: {
+          origin,
+          cookie: "alice",
+          ...(!(data instanceof FormData) && { "content-type": "application/json" }),
+          ...(client.profileId && { "x-grogu-profile": client.profileId }),
+          ...(requestId && { "x-fixture-send": requestId }),
+        },
+        signal,
+      }),
+    );
+  client.profileId = (await (await call("/me")).json()).user.id;
+  const created = await call("/chats", {});
+  assert.equal(created.status, 200);
+  const route = `/chats/${(await created.json()).chat.id}`;
+  const send = (
+    chat: string,
+    text: string,
+    {
+      withPhoto = false,
+      signal,
+      requestId = randomUUID(),
+    }: { withPhoto?: boolean; signal?: AbortSignal; requestId?: string } = {},
+  ) => {
+    const input = {
+      provider: "anthropic",
+      text,
+      credential: { accessToken: "synthetic-only" },
+      requestId,
+    };
+    const form = new FormData();
+    form.set("turn", JSON.stringify(input));
+    form.set("file", new File([new Uint8Array(photo)], "photo.png", { type: "image/png" }));
+    return {
+      requestId,
+      response: call(`${chat}/turns`, withPhoto ? form : input, signal, requestId),
+    };
+  };
+  const done = async (response: Promise<Response>) => {
+    const reply = await response;
+    const body = await reply.text();
+    assert.equal(reply.status, 200, body);
+    assert.match(body, /"type":"done"/u);
+  };
+  const waitForAdmission = () => {
+    const entered = Promise.withResolvers<void>();
+    const deadline = new AbortController();
+    const realTimeout = AbortSignal.timeout;
+    const timeout = t.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
+      if (milliseconds !== 10_000) {
+        return realTimeout(milliseconds);
+      }
+      timeout.mock.restore();
+      entered.resolve();
+      return deadline.signal;
+    });
+    return { entered: entered.promise, deadline };
+  };
+  const busyReceipt = async (chat: string, requestId: string) => {
+    const receipt = await call(`${chat}/turns/${requestId}`);
+    assert.equal(receipt.status, 409);
+    assert.equal(
+      (await receipt.json()).error.message,
+      "Admission is in progress. Read the receipt again.",
+    );
+  };
+  await done(send(route, "Seed parent").response);
+  const first = saving.get("Hold save")!;
+  const playing = await send(route, "Hold save").response;
+  await first.generating.promise;
+  const generatingRefusal = await send(route, "Still generating").response;
+  assert.equal(generatingRefusal.status, 409);
+  assert.equal((await generatingRefusal.json()).error.code, "busy");
+  first.finishAnswer.resolve();
+  await first.entered.promise;
+  const textWait = waitForAdmission();
+  const next = send(route, "Text follow-up");
+  await textWait.entered;
+  await busyReceipt(route, next.requestId);
+  const other = await send(route, "Second follow-up").response;
+  assert.equal(other.status, 409);
+  assert.equal((await other.json()).error.code, "busy");
+  assert.deepEqual(dispatched, ["Seed parent", "Hold save"]);
+  first.settle.resolve();
+  await Promise.all([done(Promise.resolve(playing)), done(next.response)]);
+  const saved = (await (await call(route)).json()).chat.messages as ProtectedMessage[];
+  assert.ok(saved.some((message) => message.requestId === next.requestId));
+
+  const fork = await call(`${route}/side`, { requestId: randomUUID() });
+  assert.equal(fork.status, 201, await fork.clone().text());
+  const side = `/chats/${(await fork.json()).chat.id}`;
+  const failing = saving.get("Fail save")!;
+  const failedReply = await send(side, "Fail save").response;
+  failing.finishAnswer.resolve();
+  await failing.entered.promise;
+  const photoWait = waitForAdmission();
+  const photoSend = send(side, "Photo follow-up", { withPhoto: true });
+  await photoWait.entered;
+  await busyReceipt(side, photoSend.requestId);
+  failing.settle.resolve();
+  assert.match(await failedReply.text(), /"code":"save_failed"/u);
+  await done(photoSend.response);
+  const sideMessages = (await (await call(side)).json()).chat.messages as ProtectedMessage[];
+  const attached = sideMessages.find((message) => message.requestId === photoSend.requestId);
+  assert.equal(attached?.attachments?.[0]?.size, photo.length);
+
+  const holding = saving.get("Hold for disconnect")!;
+  const held = await send(route, "Hold for disconnect").response;
+  holding.finishAnswer.resolve();
+  await holding.entered.promise;
+  const disconnect = new AbortController();
+  const abortWait = waitForAdmission();
+  const canceled = send(route, "Disconnected follow-up", { signal: disconnect.signal });
+  await abortWait.entered;
+  await busyReceipt(route, canceled.requestId);
+  disconnect.abort();
+  await canceled.response;
+  const receipt = await call(`${route}/turns/${canceled.requestId}`);
+  assert.equal((await receipt.json()).state, "not-admitted");
+  const timeoutWait = waitForAdmission();
+  const expired = send(route, "Expired follow-up", { requestId: expiredRequestId });
+  await timeoutWait.entered;
+  await busyReceipt(route, expired.requestId);
+  holdExpiredCheck = true;
+  holding.settle.resolve();
+  await Promise.race([
+    finalCheck.promise,
+    expired.response.then(() => assert.fail("The Send finished before its final access check")),
+  ]);
+  timeoutWait.deadline.abort();
+  const expiredReply = await expired.response;
+  assert.equal(expiredReply.status, 409);
+  assert.equal((await expiredReply.json()).error.code, "busy");
+  releaseFinalCheck.resolve();
+  await done(Promise.resolve(held));
+  assert.deepEqual(dispatched, [
+    "Seed parent",
+    "Hold save",
+    "Text follow-up",
+    "Fail save",
+    "Photo follow-up",
+    "Hold for disconnect",
+  ]);
 });
 
 void test("the widget stream event names the earlier widget of the same title in its chat", async (t) => {
@@ -5325,7 +5578,7 @@ void test("the owner sets member storage limits and is exempt from them", async 
   assert.match(blockedError.message, /shared storage/u);
 });
 
-void test("an automation update proposal keeps the run model and requires a versioned Save", async (t) => {
+void test("automation proposals use the device zone for create and keep the saved model and zone for edit", async (t) => {
   const stateDir = path.resolve(".artifacts", `automation-setup-model-${randomUUID()}`);
   const usersDir = path.join(stateDir, "users");
   await mkdir(usersDir, { recursive: true, mode: 0o700 });
@@ -5376,10 +5629,28 @@ void test("an automation update proposal keeps the run model and requires a vers
         usedModels.push({ provider, id: model });
         const tools = turn.automationChat;
         assert.ok(tools);
+        if (turn.input.text === "Draft a new calendar check.") {
+          const proposal = await tools.proposeCreate({
+            draft: {
+              name: "Synthetic morning check",
+              instructions: "Summarize public project updates.",
+              howToCheck: "Read the public project release notes.",
+              whenToNotify: "Only when there is a meaningful update.",
+              topicIds: [],
+              schedule: { kind: "cron", expr: "0 8 * * *" },
+            },
+          });
+          assert.equal(proposal.status, "proposed");
+          await publishSyntheticReply(turn, "Drafted a new check.");
+          return;
+        }
+        assert.equal((await tools.read({ automationId: automation.id })).status, "found");
         const proposal = await tools.proposePatch({
           automationId: automation.id,
-          expectedVersion: automation.version,
-          patch: { name: "Revised project updates" },
+          patch: {
+            name: "Revised project updates",
+            schedule: { kind: "cron", expr: "0 9 * * *" },
+          },
         });
         assert.equal(proposal.status, "proposed");
         await publishSyntheticReply(turn, "Ready for review.");
@@ -5413,7 +5684,7 @@ void test("an automation update proposal keeps the run model and requires a vers
     whenToNotify: "Only when there is a meaningful update.",
     agentId: "grogu",
     model: scheduledModel,
-    schedule: { kind: "every", everyMs: 60_000 },
+    schedule: { kind: "cron", expr: "0 8 * * *", tz: "America/New_York" },
   } satisfies ProtectedAutomationDraft;
   const created = await call("/automations", { method: "POST", body: JSON.stringify(draft) });
   assert.equal(created.status, 201, await created.clone().text());
@@ -5421,12 +5692,16 @@ void test("an automation update proposal keeps the run model and requires a vers
   const opened = await call("/chats", { method: "POST", body: "{}" });
   assert.equal(opened.status, 200, await opened.clone().text());
   const { chat } = await opened.json();
-  const turn = (selection: Pick<ProtectedTurnRequest, "provider" | "model" | "credential">) =>
+  const turn = (
+    selection: Pick<ProtectedTurnRequest, "provider" | "model" | "credential">,
+    text = "Propose a revised name and move the check to 9 AM.",
+  ) =>
     call(`/chats/${chat.id}/turns`, {
       method: "POST",
       body: JSON.stringify({
         ...selection,
-        text: "Propose a revised name for this automation.",
+        text,
+        timeZone: "Etc/GMT+5",
       }),
     });
   const unconnected = await turn({ provider: "github-copilot", model: "synthetic-copilot" });
@@ -5449,6 +5724,11 @@ void test("an automation update proposal keeps the run model and requires a vers
   assert.ok(proposed?.kind === "update");
   assert.equal(proposed.expectedVersion, automation.version);
   assert.deepEqual(proposed.draft.model, scheduledModel);
+  assert.deepEqual(proposed.draft.schedule, {
+    kind: "cron",
+    expr: "0 9 * * *",
+    tz: "America/New_York",
+  });
   assert.deepEqual(usedModels, [setupModel]);
   const original = await call(`/automations/${automation.id}`);
   assert.equal((await original.json()).automation.name, draft.name);
@@ -5468,4 +5748,19 @@ void test("an automation update proposal keeps the run model and requires a vers
   assert.equal(savedRecord.automation.name, "Revised project updates");
   assert.equal(savedRecord.automation.enabled, false);
   assert.deepEqual(savedRecord.automation.model, scheduledModel);
+  assert.deepEqual(savedRecord.automation.schedule, proposed.draft.schedule);
+
+  const newTurn = await turn(selection, "Draft a new calendar check.");
+  assert.equal(newTurn.status, 200);
+  const newEvents = (await newTurn.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as ProtectedTurnEvent);
+  const proposedCreate = newEvents.find((event) => event.type === "automation-proposal")?.receipt;
+  assert.ok(proposedCreate?.kind === "create");
+  assert.deepEqual(proposedCreate.draft.schedule, {
+    kind: "cron",
+    expr: "0 8 * * *",
+    tz: "Etc/GMT+5",
+  });
 });

@@ -95,13 +95,13 @@ function ownerGmailReadFailure(outcome: string | undefined, record: GmailReadRec
       `Gmail refused the inbox read with HTTP ${status}${reason}.${next}`,
     );
   }
-  const parse = record.responseParse;
-  if (
-    (parse !== "not-observed" && parse !== "approval" && parse !== "result") ||
-    record.stage === "preview-projection"
-  ) {
+  const parse =
+    record.stage === "preview-projection" && record.responseParse === "result"
+      ? "schema-mismatch"
+      : record.responseParse;
+  if (parse !== "not-observed" && parse !== "approval" && parse !== "result") {
     return refusal(
-      `gmail-read-${record.stage === "preview-projection" ? "unexpected-shape" : parse}`,
+      `gmail-read-${parse}`,
       "Gmail answered with a response that could not be read. Try again.",
     );
   }

@@ -54,6 +54,7 @@ export type HostSessionAccess = {
   };
   /** Set only when the resolver enforces same-owner isolated-run visibility. */
   readonly isolatedAutomationRunReads?: true;
+  readonly allowScheduledCheckOffers?: true;
   /** Byte ceiling for the serialized history reply on the host transport. */
   readonly historyReplyMaxBytes?: number;
   /** Authoritative history for an admitted session using a different store. */
@@ -72,6 +73,7 @@ export type HostSessionAccess = {
     message: string;
     operationId: string;
     topicId?: string;
+    suggestScheduledCheck?: true;
     /** Recheck the originating invocation immediately before each host mutation. */
     assertCurrent: () => void;
   }) => Promise<

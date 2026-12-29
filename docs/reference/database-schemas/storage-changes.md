@@ -2530,6 +2530,24 @@ The checkpoint normally does not apply to a read-only query that preserves exist
 
 For an urgent data-loss, security, or recovery fix, a maintainer may authorize a narrowly scoped exception before implementation. The appropriate public or private review record must capture the reason, temporary scope, rollback and validation plan, and any follow-up needed for the full design decision. The exception accelerates the design record; it does not waive review before merge.
 
+## Alcove Research scheduled check offers
+
+The Alcove Project coordinator accepted this design on December 28, 2026.
+The existing encrypted Research publication is the owner of the offer flag.
+The flag is not an automation, a record of the member's response, or telemetry.
+
+The writer reserves one offer per run and topic generation in the same
+transaction as the useful post. A linked checker prevents the offer. An
+uncommitted post can still be discarded, and the flag shares the post's
+retention and deletion rules. There is no new table or separate history.
+If two topics merge, the remaining topic inherits any offer bound to a result.
+A post that is not bound to a result keeps its finding but drops its offer
+when the topic completes or merges.
+
+Alcove admits existing envelopes with no offer flag and reads those rows as
+false. New writes use member ledger version 103. An older host cannot open
+that version. No background rewrite is needed.
+
 ## Protected tool call evidence
 
 The maintainer approved storing bounded, typed tool call evidence on existing

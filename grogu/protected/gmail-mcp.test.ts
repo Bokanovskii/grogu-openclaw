@@ -294,7 +294,37 @@ test("records why a successful Gmail HTTP response failed without retaining its 
     ["empty-body", () => new Response("", json)],
     ["not-json", () => new Response(syntheticBody, json)],
     ["not-json", () => new Response(syntheticBody, { headers: { "content-type": "text/html" } })],
-    ["unexpected-shape", ({ id }: Rpc) => rpcResponse(id, { text: syntheticBody })],
+    ["schema-mismatch", ({ id }: Rpc) => rpcResponse(id, { text: syntheticBody })],
+    [
+      "provider-error",
+      ({ id }: Rpc) =>
+        rpcResponse(id, {
+          resultType: "complete",
+          isError: true,
+          content: [{ type: "text", text: syntheticBody }],
+        }),
+    ],
+    [
+      "provider-error",
+      ({ id }: Rpc) =>
+        Response.json({ jsonrpc: "2.0", id, error: { code: -32603, message: syntheticBody } }),
+    ],
+    [
+      "provider-error",
+      () => Response.json({ jsonrpc: "2.0", error: { code: -32603, message: syntheticBody } }),
+    ],
+    [
+      "unexpected-shape",
+      () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new Error(syntheticBody));
+            },
+          }),
+          json,
+        ),
+    ],
     ["too-large", () => new Response(new Uint8Array(STDIO_DEFAULT_MAX_BUFFER_SIZE + 1), json)],
     [
       "stream-ended",

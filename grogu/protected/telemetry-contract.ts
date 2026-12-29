@@ -164,6 +164,34 @@ export const automationDeliveryReason = z.enum([
   "storage_full",
   "unavailable",
 ]);
+const journalSaveMeasurements = {
+  journal_bytes: z.int().nonnegative(),
+  written_bytes: z.int().nonnegative(),
+  seal_check_ms: time,
+  stored_prefix_check_ms: time,
+  record_read_ms: time,
+  projection_ms: time,
+  access_check_ms: time,
+};
+const journalSaveFacts = z.discriminatedUnion("verification", [
+  z.strictObject({ ...journalSaveMeasurements, verification: z.literal("append") }),
+  z.strictObject({
+    ...journalSaveMeasurements,
+    verification: z.literal("whole"),
+    reason: z.enum([
+      "first_message",
+      "first_message_reply",
+      "continuation",
+      "no_prior_events",
+      "events_did_not_grow",
+      "prefix_changed",
+      "not_record_boundary",
+      "prefix_check_unavailable",
+      "unsupported_suffix",
+    ]),
+  }),
+]);
+export type JournalSaveFacts = z.infer<typeof journalSaveFacts>;
 const turnTimingFacts = z.strictObject({
   ending: z.enum(["complete", "failed", "stopped", "refused"]),
   test_traffic: z.boolean().optional(),
@@ -189,7 +217,13 @@ const turnTimingFacts = z.strictObject({
   sdk_tool_binding_ms: time.optional(),
   first_text_guest_ms: time.optional(),
   last_text_to_done_ms: time.optional(),
+  journal_bytes: z.int().nonnegative().optional(),
+  journal_scratch_bytes: z.int().positive().optional(),
+  journal_limit_bytes: z.int().positive().optional(),
+  journal_scratch_refusal: z.enum(["guest_disk", "journal_limit"]).optional(),
   journal_publish_ms: time.optional(),
+  journal_first_message_save: journalSaveFacts.optional(),
+  journal_reply_save: journalSaveFacts.optional(),
   turn_request_lookup_ms: time.optional(),
   journal_publish_to_result_ms: time.optional(),
   finish_artifact_scan_ms: time.optional(),
@@ -397,7 +431,9 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     ...eventIdentity,
     type: z
       .literal("turn.timing")
-      .describe("Host, guest streaming, and finish timing, test traffic, and warm worker facts."),
+      .describe(
+        "Host, guest streaming, and finish timing, test traffic, and warm worker facts. journal_first_message_save and journal_reply_save report journal_bytes, written_bytes (staged plaintext, including retries), verification (append or whole, with a fixed reason for whole), seal_check_ms, stored_prefix_check_ms, record_read_ms, projection_ms, and access_check_ms.",
+      ),
     schema_version: z.literal(1),
     phase: z.null(),
     reason: z.null(),
@@ -546,7 +582,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     type: z
       .literal("tool.call")
       .describe(
-        "Host-observed tool operation and outcome. dispatch_wait_ms measures observed tool start to host dispatch; messages_queue_ms measures the Messages connector lease wait. browser_timing holds browser admission, cold startup wait, and dispatched Playwright call time in ms.",
+        "Host-observed tool operation and outcome. notification_notify records an accepted notification decision, not delivery. dispatch_wait_ms measures observed tool start to host dispatch; messages_queue_ms measures the Messages connector lease wait. browser_timing holds browser admission, cold startup wait, and dispatched Playwright call time in ms.",
       ),
     schema_version: z.literal(1),
     phase: z.null(),
@@ -556,6 +592,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
       tool: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/u),
       status: z.enum(["done", "failed", "interrupted"]),
       outcome: toolOutcome.optional(),
+      notification_notify: z.boolean().optional(),
       exit_code: z.int().min(0).max(255).optional(),
       attempt_id: id.optional(),
       action: z
@@ -776,7 +813,7 @@ export const telemetryWorkerWrite = z.strictObject({
 export type TelemetryWorkerWrite = z.infer<typeof telemetryWorkerWrite>;
 
 export const telemetryDatabaseName = "telemetry.sqlite";
-export const telemetrySchemaVersion = 3;
+export const telemetrySchemaVersion = 4;
 export const protectedTelemetryRetentionMs = 90 * 86_400_000;
 const automationPushUpdate = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("accepted"), eventId: id, acceptedAtMs: time }),

@@ -670,6 +670,19 @@ class Ledger {
       ...(evidence.automationId !== undefined && { automationId: evidence.automationId }),
     });
     if (merged) {
+      if (memberMerge) {
+        // A bound offer can already be in Main even without a receipt.
+        executeSqliteQuerySync(
+          r.db,
+          r.query
+            .updateTable("research_publications")
+            .set({ topicId: topic.id, topicCreatedAtMs: topic.createdAtMs })
+            .where("topicId", "=", memberMerge.id)
+            .where("topicCreatedAtMs", "=", memberMerge.createdAtMs)
+            .where("scheduledCheckOffer", "=", 1)
+            .where("resultId", "is not", null),
+        );
+      }
       r.delete(merged.id, undefined, r.member);
       return { ...result, mergedId: merged.id, affectedSessionRefs: result.sessionRefs };
     }

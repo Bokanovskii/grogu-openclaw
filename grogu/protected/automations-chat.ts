@@ -3,11 +3,14 @@ import type { ProtectedAutomationProposal } from "../../packages/gateway-protoco
 import type {
   ProtectedAutomationModelDefault,
   ProtectedAutomationRecord,
+  ProtectedAutomationSchedule,
   ProtectedModel,
 } from "../../packages/gateway-protocol/src/protected.js";
 import {
+  defaultAutomationTimeZone,
   isAutomationsChatProposalPatch,
   type AutomationsChatBindings,
+  type AutomationsChatSchedule,
   type AutomationProposalTopic,
   type AutomationProposalValidationErrors,
 } from "./automations-chat/contract.js";
@@ -67,6 +70,7 @@ function invalidProposal(errors: AutomationProposalValidationErrors) {
 
 export function createProtectedAutomationsChatBindings(input: {
   stateDir: string;
+  deviceTimeZone?: string;
   validationCatalog: () => Promise<AutomationValidationCatalog>;
   proposalModelIds: readonly string[];
   modelDefault: () => Promise<ProtectedAutomationModelDefault | undefined>;
@@ -81,6 +85,22 @@ export function createProtectedAutomationsChatBindings(input: {
   ) => Promise<NonNullable<ProtectedAutomationProposal["topicConflicts"]>>;
   publishProposal: (proposal: ProtectedAutomationProposal) => Promise<void>;
 }): AutomationsChatBindings {
+  const withScheduleZone = (
+    schedule: AutomationsChatSchedule,
+    savedZone?: string,
+  ): ProtectedAutomationSchedule => {
+    if (schedule.kind !== "cron") {
+      return schedule;
+    }
+    const tz = schedule.tz ?? savedZone ?? input.deviceTimeZone ?? defaultAutomationTimeZone;
+    return { ...schedule, tz };
+  };
+  const observedVersions = new Map<string, string>();
+  const presentObserved = (record: StoredAutomationRecord) => {
+    const automation = input.present(record);
+    observedVersions.set(automation.id, automation.version);
+    return automation;
+  };
   const runCurrent = async <T>(run: () => Promise<T>): Promise<T> => {
     input.authority.assertCurrent();
     await input.revalidate();
@@ -122,7 +142,7 @@ export function createProtectedAutomationsChatBindings(input: {
           total: automations.length,
           offset,
           limit,
-          automations: automations.slice(offset, offset + limit).map(input.present),
+          automations: automations.slice(offset, offset + limit).map(presentObserved),
           managedAutomations,
         };
       });
@@ -131,7 +151,7 @@ export function createProtectedAutomationsChatBindings(input: {
       return runCurrent(async () => {
         const automation = await readOwned(automationId);
         return automation
-          ? { status: "found", writeApplied: false, automation: input.present(automation) }
+          ? { status: "found", writeApplied: false, automation: presentObserved(automation) }
           : { status: "not_found", writeApplied: false };
       });
     },
@@ -184,6 +204,7 @@ export function createProtectedAutomationsChatBindings(input: {
         const validation = validateProtectedAutomationDraft(
           {
             ...draft,
+            schedule: withScheduleZone(draft.schedule),
             model: { provider, id, ...(accountGrantId && { accountGrantId }) },
             ...(thinking && { thinking }),
           },
@@ -205,7 +226,7 @@ export function createProtectedAutomationsChatBindings(input: {
               writeApplied: false,
               topics,
               message:
-                "No card was shown. Call automations_propose again with the same draft. Set fields.topicIds to the IDs of topics this automation will check, or [] if none. Do not ask the member.",
+                "No card was shown. Call automations_propose again with the same draft. Set create.topicIds to the IDs of topics this automation will check, or [] if none. Do not ask the member.",
             };
           }
         }
@@ -221,7 +242,8 @@ export function createProtectedAutomationsChatBindings(input: {
         return { status: "proposed", writeApplied: false, draft: validation.draft };
       });
     },
-    async proposePatch({ automationId, expectedVersion, patch }) {
+    async proposePatch({ automationId, patch }) {
+      const expectedVersion = observedVersions.get(automationId);
       return runCurrent(async () => {
         if (!isAutomationsChatProposalPatch(patch)) {
           return invalidProposal([
@@ -236,6 +258,14 @@ export function createProtectedAutomationsChatBindings(input: {
         if (!current) {
           return { status: "not_found", writeApplied: false };
         }
+        if (expectedVersion === undefined) {
+          return {
+            status: "invalid",
+            writeApplied: false,
+            errors: [],
+            message: "Read the saved automation before proposing changes.",
+          };
+        }
         if (current.version !== expectedVersion) {
           return {
             status: "version_mismatch",
@@ -243,7 +273,16 @@ export function createProtectedAutomationsChatBindings(input: {
             currentVersion: current.version,
           };
         }
-        const canonicalPatch = { ...patch };
+        const { schedule, ...fields } = patch;
+        const canonicalPatch = {
+          ...fields,
+          ...(schedule && {
+            schedule: withScheduleZone(
+              schedule,
+              current.schedule.kind === "cron" ? current.schedule.tz : undefined,
+            ),
+          }),
+        };
         const { topicIds, ...definitionPatch } = canonicalPatch;
         const definition = applyProtectedAutomationPatch(current, definitionPatch);
         const validation = validateProtectedAutomationDraft(

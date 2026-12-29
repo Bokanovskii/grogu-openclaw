@@ -43,7 +43,9 @@ a `412` means the member should reopen the automation before editing. Use
 run can still send an alert.
 
 Calendar schedules use `{ kind: "cron", expr, tz }` with five cron fields
-and a time zone advertised by the catalog. The editor offers daily,
+and a named time zone that the host supports, including `UTC`. The catalog's
+`timeZones` list keeps the legacy choice for older clients. It does not limit
+which named zones the host accepts. The editor offers daily,
 weekdays, and Saturday presets; custom expressions such as `0 8,20 * * *`
 use the same scheduler. Nonexistent spring-forward times are skipped, and
 repeated fall-back times run once at the first occurrence. Cron schedules do
@@ -124,6 +126,15 @@ saved GitHub credential expires. Renewing a short-lived inference token does not
 change the list. The host checks current eligibility when the model makes a proposal.
 See [Claude prompt cache](../member-runtime/README.md#claude-prompt-cache)
 for how a change to this list affects the provider cache.
+
+The tool takes one action per call: `create` for a draft or `edit` for changes
+to a saved automation. If a chat proposal omits the zone for a new calendar
+schedule, the host uses the device zone. If the device zone is absent, the
+host uses `America/Los_Angeles`. An edit keeps the saved
+calendar zone unless it supplies a different one. The host refuses an explicit
+zone that it does not support. For edits, the host uses the version
+shown by the read or list tool in the current turn. It refuses to prepare a
+card if that version changed. Saving the card also checks the version.
 
 `thinking.nativeChoices` groups aliases for the same model effort.
 `thinking.orchestrationLevels` lists harness modes such as `ultra` separately.

@@ -16,6 +16,7 @@ import {
 } from "../../packages/gateway-protocol/src/protected.js";
 import { MAX_DATE_TIMESTAMP_MS } from "../../packages/gateway-protocol/src/schema/cron-shared.js";
 import { computeNextRunAtMs } from "../../src/cron/schedule.js";
+import { resolveTimezone } from "../../src/infra/format-time/format-datetime.js";
 import { defaultAutomationTimeZone } from "./automations-chat/contract.js";
 
 export type AutomationValidationCatalog = ProtectedAutomationCatalog & {
@@ -532,15 +533,13 @@ function resolveSchedule(
   } else if (intraday) {
     expr = canonicalIntradayCron(schedule.expr);
   }
-  if (!cron.timeZones.includes(schedule.tz)) {
-    const exampleZone = cron.timeZones[0];
+  // Intl also accepts numeric offsets. Schedules use named zones.
+  if (!/^[A-Za-z]/u.test(schedule.tz) || !resolveTimezone(schedule.tz)) {
     return {
       error: error(
         "schedule.tz",
         "unsupported_schedule",
-        exampleZone
-          ? `Use a supported IANA time zone such as ${exampleZone}.`
-          : "Choose a supported time zone.",
+        "Use a supported IANA time zone such as Europe/Paris or UTC.",
       ),
     };
   }

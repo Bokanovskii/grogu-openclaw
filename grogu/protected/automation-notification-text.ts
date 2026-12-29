@@ -3,14 +3,12 @@ import { plainReplyOptions } from "./reply-options.js";
 
 export const automationNoticeOpen = "[[GROGU_NOTIFICATION]]";
 export const automationNoticeClose = "[[/GROGU_NOTIFICATION]]";
+export const scheduledCheckOfferLine = "Want a scheduled check? Reply to review a proposal.";
 
 export const mainAutomationPostRefusals = {
-  notification_not_requested:
-    "Post to Main only after notification_decision confirms a useful update.",
-  notification_unmarked:
-    "Put the report between [[GROGU_NOTIFICATION]] and [[/GROGU_NOTIFICATION]], each alone on its own line. Use exactly one pair.",
+  notification_not_requested: "This run is set to stay quiet. Keep the result in run history.",
   notification_not_useful:
-    "The marked report has only routine or internal run status. Post a member-facing finding, or keep the result in run history.",
+    "The report has only routine or internal run status. Post a member-facing finding, or keep the result in run history.",
 } as const;
 
 export const resultPostRefusals = {
@@ -25,6 +23,9 @@ export const resultPostRefusals = {
   post_self: "Choose another chat. You cannot post to the chat running this turn.",
   post_conflict: "This post was already saved with a different target or message.",
   post_main_reference_required: "Use main for Main delivery.",
+  post_not_due: "The Main post is already staged. Do not post again.",
+  post_outcome_unconfirmed:
+    "Alcove could not confirm the post. Do not repeat it until its outcome is known.",
   quota_exceeded: "There is not enough member storage to stage this post.",
   storage_full: "Host storage is too full to stage this post.",
   busy: "Another operation is using the publication state.",
@@ -93,4 +94,8 @@ export function withoutAutomationNoticeMarkers(text: string): string {
     return text;
   }
   return text.replaceAll(automationNoticeOpen, "").replaceAll(automationNoticeClose, "").trim();
+}
+
+export function automationPostNotice(text: string): string {
+  return extractAutomationNotice(text) ?? withoutAutomationNoticeMarkers(text);
 }

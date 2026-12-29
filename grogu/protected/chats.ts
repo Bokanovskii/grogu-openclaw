@@ -57,7 +57,7 @@ import { stripMarkdown } from "../../src/shared/text/strip-markdown.js";
 import type { ProtectedAgentCatalog } from "./agents.js";
 import { protectedAttachmentPolicy } from "./attachments.js";
 import { listProtectedMainPostHistory } from "./automation-lifecycle-store.js";
-import { extractAutomationNotice } from "./automation-notification-text.js";
+import { automationPostNotice, extractAutomationNotice } from "./automation-notification-text.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
 import type {
   createProtectedChatDisclosures,
@@ -93,8 +93,10 @@ import {
   readCommittedSdkJournalImage,
   readCommittedSdkJournalRecords,
   retireSdkJournalGeneration,
+  type VerifySdkJournal,
 } from "./sdk-journal-storage.js";
 import { composeSideReturnText } from "./side-return.js";
+import type { JournalSaveFacts } from "./telemetry-contract.js";
 import { readVerifiedTranscriptPrefix, type TranscriptPrefix } from "./transcript-prefix.js";
 import { JournalProjectionMismatch, journalHistoryMismatch } from "./turn-diagnostics.js";
 
@@ -105,6 +107,24 @@ export type ProtectedChatAuthority = {
 };
 
 type SdkJournalWorkerFence = Pick<SdkJournalLease, "bootGeneration" | "workspaceId" | "jobId">;
+
+async function settleJournalWorker(closing: Promise<void>, writeError: unknown) {
+  try {
+    await closing;
+  } catch (error) {
+    if (publicError(writeError).code !== "storage_full") {
+      throw error;
+    }
+    console.warn(
+      "[protected-journal-worker]",
+      JSON.stringify({
+        reason: "cleanup_failed_after_storage_full",
+        code: publicError(error).code,
+      }),
+    );
+  }
+}
+
 function missing(): never {
   throw new ProtectedError(404, "not_found", "Chat not found.");
 }
@@ -186,22 +206,19 @@ export function hasMemberFacingMainAlert(text: string, allowRoutine = false): bo
 }
 
 /** Names the rule a Main automation post breaks, so the model and telemetry see which one to fix. */
-export function mainAlertRefusal(
-  text: string,
-): "notification_unmarked" | "notification_not_useful" | undefined {
-  const notice = extractAutomationNotice(text);
-  if (!notice) {
-    return "notification_unmarked";
-  }
-  return filterAlertBody(notice, false) ? undefined : "notification_not_useful";
+export function mainAlertRefusal(text: string): "notification_not_useful" | undefined {
+  return filterAlertBody(automationPostNotice(text), false) ? undefined : "notification_not_useful";
 }
 
 function mainAlertText(
   text: string,
   alert: ProtectedAutomationAlert,
   allowRoutine: boolean,
+  stagedMainAlert: boolean,
 ): string {
-  const body = memberFacingAlertText(text, allowRoutine);
+  const body = stagedMainAlert
+    ? filterAlertBody(automationPostNotice(text), allowRoutine)
+    : memberFacingAlertText(text, allowRoutine);
   const literal = (label: string) => escapeMarkdownText(label.trim().replace(/\s+/gu, " "));
   const name = alert.automationName && literal(alert.automationName);
   const topic = alert.topicTitle && literal(alert.topicTitle);
@@ -212,10 +229,16 @@ export function mainJournalPost(input: {
   text: string;
   alert?: ProtectedAutomationAlert;
   allowRoutineAlert?: true;
+  stagedMainAlert?: true;
   operation?: SdkJournalImportedMessage["operation"];
 }): Omit<SdkJournalImportedMessage, "id" | "role" | "delivery"> & Pick<ProtectedMessage, "text"> {
   const text = input.alert
-    ? mainAlertText(input.text, input.alert, input.allowRoutineAlert === true)
+    ? mainAlertText(
+        input.text,
+        input.alert,
+        input.allowRoutineAlert === true,
+        input.stagedMainAlert === true,
+      )
     : input.text;
   if (!text.trim() && !isHiddenSdkJournalOperation(input)) {
     throw new ProtectedError(409, "delivery_pending", "There is no member-facing Main update.");
@@ -753,9 +776,7 @@ export function createProtectedChats(options: {
       async publish(
         manifest: unknown,
         readFile: Parameters<typeof publishSdkJournalSnapshot>[0]["source"]["read"],
-        importedIdentities?:
-          | StoredSdkJournal["importedIdentities"]
-          | NonNullable<Parameters<typeof publishSdkJournalSnapshot>[0]["verify"]>,
+        importedIdentities?: StoredSdkJournal["importedIdentities"] | VerifySdkJournal,
         continuationAuthority?: Pick<ProtectedChatAuthority, "assertCurrent">,
       ) {
         assertCurrent();
@@ -1255,7 +1276,12 @@ export function createProtectedChats(options: {
     const restore = openCommittedSdkJournal({ chatId: parent.sessionId, journal: source, files });
     let target: Awaited<ReturnType<typeof prepareSdkJournal>> | undefined;
     const session = await scripts.openNativeCopilot(
-      { ...authority, memberId: authority.profileId, sessionId: entry.sessionId },
+      {
+        ...authority,
+        memberId: authority.profileId,
+        sessionId: entry.sessionId,
+        journalFork: true,
+      },
       {
         type: "open",
         historyOnly: true,
@@ -1289,6 +1315,7 @@ export function createProtectedChats(options: {
       },
     );
     let committed = false;
+    let writeError: unknown;
     try {
       if (!target || !session.forkHistory || !session.sealJournal) {
         throw new Error("The admitted SDK worker cannot fork chat history.");
@@ -1322,11 +1349,14 @@ export function createProtectedChats(options: {
         };
       });
       committed = true;
+    } catch (error) {
+      writeError = error;
+      throw error;
     } finally {
       target?.settle();
       const closing = session.close();
       if (!committed) {
-        await closing;
+        await settleJournalWorker(closing, writeError);
       } else {
         // The child chat is committed; the broker makes the next open wait for this settlement.
         closing.catch((error: unknown) => {
@@ -1680,6 +1710,7 @@ export function createProtectedChats(options: {
       expectedGeneration: string | null;
       automationProposals?: readonly ProtectedAutomationProposal[];
       onReplyCommitted?(reply: CommittedSdkReply): void;
+      noteJournalSave?(stage: "first_message" | "reply", facts: JournalSaveFacts): void;
       resumeFirstRequestId?: string;
       firstEntry?: SessionEntry;
       worker: SdkJournalWorkerFence;
@@ -1734,6 +1765,22 @@ export function createProtectedChats(options: {
       }
       const hasAdmittedFirstMessage =
         checkpointsFirstMessage || input.resumeFirstRequestId !== undefined;
+      const journalAccessCheck = async (
+        continuation:
+          | (Pick<ProtectedChatAuthority, "assertCurrent"> & {
+              revalidate(): Promise<void>;
+            })
+          | undefined,
+        note: (accessMs: number) => void,
+      ) => {
+        const started = performance.now();
+        try {
+          await authority.revalidate();
+          await continuation?.revalidate();
+        } finally {
+          note(Math.round(performance.now() - started));
+        }
+      };
       let custody = await prepareSdkJournal(input, input.restoredLease);
       let publishingReply = false;
       if (
@@ -1777,7 +1824,8 @@ export function createProtectedChats(options: {
               throw new Error("The first SDK message was already admitted.");
             }
             try {
-              previous = await custody.publish(manifest, readFile, async (records) => {
+              const verify: VerifySdkJournal = async (records, _append, { bytes, checks }) => {
+                const projectionStarted = performance.now();
                 const projected = await projectSdkJournal(chatId, records, undefined, {
                   firstMessageId: expected.messageId,
                 });
@@ -1805,7 +1853,20 @@ export function createProtectedChats(options: {
                     },
                   );
                 }
-                await authority.revalidate();
+                const projectionMs =
+                  performance.now() - projectionStarted - checks.sealMs - checks.recordReadMs;
+                await journalAccessCheck(undefined, (accessMs) =>
+                  input.noteJournalSave?.("first_message", {
+                    ...bytes,
+                    verification: "whole",
+                    reason: "first_message",
+                    projection_ms: Math.round(Math.max(0, projectionMs)),
+                    seal_check_ms: Math.round(checks.sealMs),
+                    stored_prefix_check_ms: Math.round(checks.storedPrefixMs),
+                    record_read_ms: Math.round(checks.recordReadMs),
+                    access_check_ms: accessMs,
+                  }),
+                );
                 const identities: NonNullable<StoredSdkJournal["importedIdentities"]> = [
                   [
                     event,
@@ -1830,7 +1891,8 @@ export function createProtectedChats(options: {
                   ],
                 ];
                 return { identities, visibleRequestIds: [expected.requestId] };
-              });
+              };
+              previous = await custody.publish(manifest, readFile, verify);
             } finally {
               custody.settle();
             }
@@ -1917,14 +1979,17 @@ export function createProtectedChats(options: {
             }
             let replyRepeatEvidence: SdkJournalProjection["replyRepeatEvidence"];
             let reply: Omit<CommittedSdkReply, "generation"> | undefined;
-            const verify: NonNullable<
-              Parameters<typeof publishSdkJournalSnapshot>[0]["verify"]
-            > = async (records, readAppend) => {
+            const verify: VerifySdkJournal = async (
+              records,
+              readAppend,
+              { appendUnavailable, bytes, checks },
+            ) => {
               expected.mark?.("journalStaged");
               const continuationId = expected.continuation?.replyEventId;
               const projectionOptions = {
                 observeReplyRequestId: expected.noteReplyRepeat ? expected.requestId : undefined,
               };
+              const projectionStarted = performance.now();
               const appended =
                 readAppend && before && !hasAdmittedFirstMessage && !continuationId
                   ? await projectSdkJournalReplyAppend(
@@ -2006,8 +2071,38 @@ export function createProtectedChats(options: {
               if (!attachmentsMatch) {
                 throw new JournalProjectionMismatch("attachments");
               }
-              await authority.revalidate();
-              await expected.continuation?.authority.revalidate();
+              const projectionMs =
+                performance.now() -
+                projectionStarted -
+                checks.sealMs -
+                checks.storedPrefixMs -
+                checks.recordReadMs;
+              await journalAccessCheck(expected.continuation?.authority, (accessMs) => {
+                const measured = {
+                  ...bytes,
+                  projection_ms: Math.round(Math.max(0, projectionMs)),
+                  seal_check_ms: Math.round(checks.sealMs),
+                  stored_prefix_check_ms: Math.round(checks.storedPrefixMs),
+                  record_read_ms: Math.round(checks.recordReadMs),
+                  access_check_ms: accessMs,
+                };
+                input.noteJournalSave?.(
+                  "reply",
+                  appended
+                    ? { ...measured, verification: "append" }
+                    : {
+                        ...measured,
+                        verification: "whole",
+                        reason: hasAdmittedFirstMessage
+                          ? "first_message_reply"
+                          : continuationId
+                            ? "continuation"
+                            : readAppend
+                              ? "unsupported_suffix"
+                              : appendUnavailable,
+                      },
+                );
+              });
               expected.mark?.("journalVerified");
               replyRepeatEvidence = projected.replyRepeatEvidence;
               reply = {
@@ -2266,6 +2361,7 @@ export function createProtectedChats(options: {
                 };
               },
             );
+            let writeError: unknown;
             try {
               if (!custody || !session.sealJournal) {
                 throw new Error("The SDK journal edit was not admitted.");
@@ -2327,9 +2423,12 @@ export function createProtectedChats(options: {
               }
               const sealed = await session.sealJournal();
               return await custody.publish(sealed.manifest, sealed.source.read, verify);
+            } catch (error) {
+              writeError = error;
+              throw error;
             } finally {
               custody?.settle();
-              await session.close();
+              await settleJournalWorker(session.close(), writeError);
             }
           },
         });

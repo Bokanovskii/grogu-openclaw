@@ -79,7 +79,7 @@ function openTelemetryDatabase(directory: string, create = true): DatabaseSync {
       if (version === telemetrySchemaVersion) {
         return;
       }
-      if (version !== 0 && version !== 1 && version !== 2) {
+      if (version !== 0 && version !== 1 && version !== 2 && version !== 3) {
         throw new Error("Unsupported protected telemetry schema version");
       }
       if (version === 0) {
@@ -137,7 +137,7 @@ function openTelemetryDatabase(directory: string, create = true): DatabaseSync {
         CREATE INDEX events_type_recent ON events(type, at_ms);
         `);
       }
-      if (version !== 2) {
+      if (version < 2) {
         db.exec(`
         CREATE TABLE failures (
           failure_id TEXT PRIMARY KEY NOT NULL,
@@ -159,8 +159,13 @@ function openTelemetryDatabase(directory: string, create = true): DatabaseSync {
         CREATE INDEX failures_recent ON failures(at_ms);
         `);
       }
+      if (version < 3) {
+        db.exec("ALTER TABLE failures ADD COLUMN test_traffic INTEGER CHECK (test_traffic = 1)");
+      }
       db.exec(`
-        ALTER TABLE failures ADD COLUMN test_traffic INTEGER CHECK (test_traffic = 1);
+        ALTER TABLE failures ADD COLUMN file TEXT;
+        ALTER TABLE failures ADD COLUMN line INTEGER;
+        ALTER TABLE failures ADD COLUMN column INTEGER;
         PRAGMA user_version=${telemetrySchemaVersion};
       `);
     });

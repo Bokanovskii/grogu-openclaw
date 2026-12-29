@@ -236,7 +236,12 @@ class PreparedReleaseCommandTest(unittest.TestCase):
         status, stderr, events, running = self.run_release()
         self.assertEqual(status, 0, stderr)
         self.assertEqual(events, ["prepare-host-only", "begin", "control:stop", "activate", "control:start", "ready"])
-        self.assert_runtime_start_timing(stderr)
+        stop_start, stop_end, *start_lines = stderr.splitlines()
+        self.assertRegex(stop_start, r"^protected\.release-timing runtime-stop start [0-9]+$")
+        self.assertRegex(stop_end, r"^protected\.release-timing runtime-stop end [0-9]+$")
+        self.assertLess(int(stop_start.split()[-1]), int(stop_end.split()[-1]))
+        self.assertLess(int(stop_end.split()[-1]), int(start_lines[0].split()[-1]))
+        self.assert_runtime_start_timing("\n".join(start_lines))
         self.assertTrue(running)
 
     def assert_runtime_start_timing(self, stderr):

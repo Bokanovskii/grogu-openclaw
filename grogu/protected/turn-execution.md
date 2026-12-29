@@ -17,6 +17,11 @@ valid. No retry applies to HTTP 4xx, manual runs, interactive turns, or journal
 resumes. Run Health records the lookup failure even if the retry succeeds.
 
 Alcove accepts one active turn per chat. Independent chats can run together.
+If a reply is saving, one follow-up Send can wait up to ten seconds before
+admission. Another Send gets the usual busy response. The waiting request
+keeps its text, files, and request ID. Its receipt says admission is in progress.
+If the request disconnects before admission, the host does not start it.
+
 Alcove does not limit concurrent model requests or hold an execution slot while
 a provider responds. The host still controls local work such as storage writes,
 and each provider controls which model requests it accepts.
@@ -133,7 +138,7 @@ model images, SDK attachment entries, accepted references, and projected
 images. It classifies the first rejected entry without retaining filenames,
 hashes, MIME values, or file contents.
 The SDK can name a re-encoded image using the digest of the bytes it received
-(the converted JPEG for HEIC), rather than the digest of the saved derivative.
+(which can be a prepared JPEG copy), rather than the digest of the saved derivative.
 The first checkpoint checks that source digest against the admitted input.
 Downloads separately verify the saved derivative's bytes against the digest
 from the sealed journal, plus its size and detected type.

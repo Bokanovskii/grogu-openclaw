@@ -4976,6 +4976,7 @@ export function createProtectedHttp(options: {
     const automationChat = proposalModelIds
       ? createProtectedAutomationsChatBindings({
           stateDir: options.stateDir,
+          deviceTimeZone: input.timeZone,
           proposalModelIds,
           async modelDefault() {
             const preferences = await getCanonicalUserPreferences(

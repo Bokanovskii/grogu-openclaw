@@ -60,8 +60,8 @@ the topic that remains after a merge. The member must save the proposal.
 The host reports a missing admitted tool in turn diagnostics. Release this
 check with a guest image that offers the authoring tools on the first request.
 
-If a chat proposal omits the time zone for a calendar schedule, the tool uses
-`America/Los_Angeles`. The review card shows the resolved schedule.
+The review card shows the calendar time zone that the host resolves under the
+[chat proposal rules](automation-authoring.md).
 
 Ordinary and side-chat turns expose
 the member-private `research_topics` tool. Isolated automation

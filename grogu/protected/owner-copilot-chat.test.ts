@@ -4140,7 +4140,7 @@ async function prepareNativeTurns(
           provider: model.provider,
           model: model.id,
           text,
-          ...(first ? { timeZone: "Pacific/Auckland" } : {}),
+          timeZone: first ? "Pacific/Auckland" : "Etc/GMT+5",
           thinking: "low",
           requestId: randomUUID(),
         },
@@ -4259,7 +4259,11 @@ async function prepareNativeTurns(
     assert.equal(prompts[0], "First synthetic question.");
     assert.equal(prompts[1], "What was the first question?");
     assert.match(promptContexts[0] ?? "", /local time zone for this turn is Pacific\/Auckland/u);
-    assert.equal(promptContexts[1], undefined, "A normal turn does not preload saved memory.");
+    assert.equal(
+      promptContexts[1],
+      "The client's local time zone for this turn is Etc/GMT+5. This does not establish the member's location.",
+      "The device zone must not preload saved memory.",
+    );
     assert.match(restoredHistories[0] ?? "", /First synthetic question\./u);
     assert.match(restoredHistories[0] ?? "", /Synthetic native reply\./u);
     const browserEvidenceRequestId = randomUUID();

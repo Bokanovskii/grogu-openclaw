@@ -1605,6 +1605,29 @@ expectRefusal {
     "op": "native.journal.restore", "nextOffset": 2, "complete": true,
   ]) { _, new in new }))
 }
+var largeRestore = journalRestore
+largeRestore["chunk"] = [
+  "data": Data(repeating: 0x61, count: journalRestoreChunkLimit).base64EncodedString(),
+  "totalBytes": journalRestoreChunkLimit + 3,
+  "eof": false,
+]
+let largeRestoreBytes = try json(largeRestore)
+precondition(largeRestoreBytes.count > nativeTurnFrameLimit)
+let firstRestoreFrame = try ControlRequest(largeRestoreBytes)
+try firstRestoreFrame.validateResponse(json(restoredJournal.merging([
+  "op": "native.journal.restore", "nextOffset": journalRestoreChunkLimit, "complete": false,
+]) { _, new in new }))
+expectRefusal {
+  var oldOffset = journalRestore
+  oldOffset["offset"] = chunkLimit
+  oldOffset["chunk"] = ["data": "YWJj", "totalBytes": chunkLimit + 3, "eof": true]
+  _ = try ControlRequest(json(oldOffset))
+}
+expectRefusal {
+  let largerRead = try json(journalRead)
+  let padding = Data(repeating: 0x20, count: nativeTurnFrameLimit)
+  _ = try ControlRequest(largerRead + padding)
+}
 let manifestRequest = restoredJournal.merging([
   "op": "native.journal.manifest", "leaseId": requestID,
 ]) { _, new in new }

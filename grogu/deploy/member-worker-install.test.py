@@ -525,7 +525,8 @@ class WorkerCustodyTest(unittest.TestCase):
         archive = self.file("backend.tgz")
         media = self.path / "payload"
         media.mkdir(mode=0o700)
-        previous, pins = worker.MEDIA_REPLACEMENT_FROM_PINS, worker.PRODUCTION_PINS.copy()
+        previous = worker.MEDIA_REPLACEMENT_FROM_PINS
+        pins = previous.copy()
         for name in ("control.iso", "seed.iso"):
             data = name.encode()
             (media / name).write_bytes(data)
@@ -542,10 +543,15 @@ class WorkerCustodyTest(unittest.TestCase):
 
         installer.chmod(0o644)
         self.file("receipt.plist", plistlib.dumps({"pins": previous}))
+        service = self.path / "service"
+        service.mkdir()
+        installed = service / "grogu-release.json"
+        installed.write_text(json.dumps({"sourceCommit": "d" * 40}))
         args = ("a" * 40, hashlib.sha256(archive.read_bytes()).hexdigest(),
                 hashlib.sha256(installer.read_bytes()).hexdigest())
         with patch.object(worker, "__file__", str(installer)), \
                 patch.object(worker, "BASE", str(self.path)), \
+                patch.object(worker, "PROTECTED_HOME", str(self.path)), \
                 patch.object(worker, "PRODUCTION_PINS", pins), \
                 patch.object(worker, "MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256", previous["worker"]), \
                 patch.object(worker, "directory", fixture_directory), \
@@ -557,6 +563,9 @@ class WorkerCustodyTest(unittest.TestCase):
                 patch.object(worker, "read_prepared_pair", return_value=args[:2]), \
                 patch.object(worker, "protected_release_phase") as host, \
                 patch.object(worker, "checked", side_effect=worker.Refused("synthetic runtime stop")):
+            with self.assertRaisesRegex(worker.Refused, "predecessor changed before native admission"):
+                worker.paired_release(*args, expected_predecessor="c" * 40)
+            host.assert_not_called()
             with self.assertRaisesRegex(worker.Refused, "file custody"):
                 worker.paired_release(*args)
             host.assert_not_called()

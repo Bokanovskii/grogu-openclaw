@@ -1842,11 +1842,14 @@ def preflight_paired_stage(hold, archive, archive_sha, installer_sha, pins, chan
             verify_native_worker(source, 0o600, input_path=source_path)
 
 
-def paired_release(host, archive_sha, installer_sha, *, recover=False):
+def paired_release(host, archive_sha, installer_sha, expected_predecessor=None, *, recover=False):
     pair = host, archive_sha
     require(re.fullmatch(r"[a-f0-9]{40}", host) and
             all(re.fullmatch(r"[a-f0-9]{64}", pin) for pin in (archive_sha, installer_sha)),
             "Select the full reviewed source commit, archive SHA256 and installer SHA256.")
+    require(expected_predecessor is None or
+            re.fullmatch(r"[a-f0-9]{40}", expected_predecessor) and host != expected_predecessor,
+            "Select a distinct full reviewed predecessor commit.")
     previous, pins, changed = media_replacement_contract()
     require(previous["worker"] == MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256,
             "No reviewed clean-shutdown predecessor is pinned for this transition.")
@@ -1855,6 +1858,10 @@ def paired_release(host, archive_sha, installer_sha, *, recover=False):
     with directory(hold) as stage:
         inspect(stage, ROOT, 0o700, True)
         with paired_release_lock(release_id, recover) as retain, locked(), directory(BASE) as base:
+            if not recover and expected_predecessor is not None:
+                with open(PROTECTED_HOME + "/service/grogu-release.json", "rb") as installed:
+                    require(json.load(installed)["sourceCommit"] == expected_predecessor,
+                            "The reviewed host predecessor changed before native admission.")
             with os.fdopen(open_file(stage, "backend.tgz", ROOT, 0o600), "rb") as archive:
                 preflight_paired_stage(hold, archive, archive_sha, installer_sha, pins, changed)
                 entries = set(os.listdir(base))
@@ -1912,7 +1919,7 @@ def paired_release(host, archive_sha, installer_sha, *, recover=False):
 
 
 def main(arguments):
-    if len(arguments) == 4 and arguments[0] in ("release-paired", "recover-paired"):
+    if len(arguments) in (4, 5) and arguments[0] in ("release-paired", "recover-paired"):
         require(sys.platform == "darwin" and os.uname().machine == "arm64" and os.geteuid() == 0,
                 "This fixed owner requires a native administrator grant on arm64 macOS.")
         os.umask(0o077)

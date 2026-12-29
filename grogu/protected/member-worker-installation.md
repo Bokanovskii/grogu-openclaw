@@ -1125,7 +1125,31 @@ reason. The worker waits 30 more seconds for a terminal event, then exits. The
 next socket activation reclaims the disk as described above.
 Release shutdown does not use this escalation.
 
-Stage the reviewed guest inputs at the fixed input path. Use
+For a paired release that uses the installed entry, use
+`grogu/deploy/alcove-release.py` with an installer that accepts the reviewed
+predecessor as the last `release-paired` argument. The reviewed packet
+contains `backend.tgz`, `member-worker-install.py`, the changed files under
+`payload/`, and `release.json`. The `release.json` object names the full
+`previous` and `commit` revisions and a `files` map from each artifact path to
+its SHA-256. Review and pin the SHA-256 of `release.json` separately.
+
+```sh
+/usr/bin/python3 -B -I -S grogu/deploy/alcove-release.py prepare /absolute/input PACKET_SHA256 --preview
+sudo /usr/bin/python3 -B -I -S grogu/deploy/alcove-release.py prepare /absolute/input PACKET_SHA256
+sudo /usr/bin/python3 -B -I -S grogu/deploy/alcove-release.py apply
+```
+
+The controller owns `/private/var/db/ai.grogu.release`. It holds one staged
+packet and its receipt. The native installer checks the predecessor under
+the release lock. The controller removes its ingress after publication
+or a refusal that leaves a different commit ready. If native
+publication has not settled, use `resume` with the same controller. Do not
+replace the packet. The controller does not change installed entry modules,
+stage host-only or app releases, or stop a guest without native admission.
+The ingress cap is 16 GiB. Keep at least 32 GiB free after ingress and before
+apply. This check does not reserve space for native expansion or disk growth.
+
+For the standalone media operation, stage the reviewed guest inputs at the fixed input path. Use
 `activate-paired-release` instead of calling host `activate` and
 `replace-guest-media` separately. The installer holds an exclusive lock on
 `disk.img` through both switches. It requires a clean shutdown record from the

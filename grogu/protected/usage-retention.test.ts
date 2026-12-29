@@ -29,6 +29,7 @@ import {
   readProtectedTurnToolEvidence,
   removeProtectedChatFeedback,
   setProtectedFeedback,
+  setProtectedFeedbackReportStatus,
   submitProtectedFeedbackReport,
 } from "./feedback-store.js";
 import { buildHealthDetail, summarizeHealth } from "./health.js";
@@ -468,7 +469,7 @@ void test("usage survives the report evidence deadline and still counts each run
   );
 });
 
-void test("report records outlive their evidence without restoring revoked chat references", async (t) => {
+void test("report rows expire without restoring revoked chat references or removing ratings", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-report-retention-${randomUUID()}`);
   const keyFile = `${stateDir}.key`;
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
@@ -503,7 +504,7 @@ void test("report records outlive their evidence without restoring revoked chat 
     { issuer: "https://synthetic.example", subject: randomUUID() },
     { env: process.env },
   );
-  const create = async (createdAt: number, runAt?: number) => {
+  const create = async (createdAt: number, runAt?: number, saveChat = true) => {
     const chatId = randomUUID();
     const responseId = randomUUID();
     if (runAt !== undefined) {
@@ -547,21 +548,33 @@ void test("report records outlive their evidence without restoring revoked chat 
       description: "Synthetic description",
       now: createdAt,
       storageOverheadBytes: 0,
-      chatReference: {
-        title: "Synthetic",
-        digest: "0".repeat(64),
-        eventCount: 0,
-        capturedAt: createdAt,
-        files: [],
-      },
+      ...(saveChat && {
+        chatReference: {
+          title: "Synthetic",
+          digest: "0".repeat(64),
+          eventCount: 0,
+          capturedAt: createdAt,
+          files: [],
+        },
+      }),
     });
     assert.equal(report.kind, "created");
-    return { id: report.report.id, chatId };
+    return { id: report.report.id, chatId, responseId };
   };
   const expired = await create(atDeadline, atDeadline);
+  const noCopy = await create(atDeadline - 1, undefined, false);
   const revoked = await create(now, now);
   const late = await create(now - 1, atDeadline - 1);
   const overhead = 128;
+  const clearedReportRating = await setProtectedFeedback(stateDir, {
+    profileId,
+    chatId: expired.chatId,
+    responseId: expired.responseId,
+    rating: null,
+    now,
+    storageOverheadBytes: overhead,
+  });
+  assert.equal(clearedReportRating.feedback.reportId, expired.id);
   const inventory = () => readProtectedFeedbackStorageUsage(stateDir, overhead, () => {});
   const before = await inventory();
   const rating = before.find((entry) => entry.id.startsWith(`feedback:${revoked.chatId}:`));
@@ -608,30 +621,49 @@ void test("report records outlive their evidence without restoring revoked chat 
   const rerated = await setProtectedFeedback(stateDir, { ...standaloneRating, rating: "down" });
   assert.deepEqual(rerated.entry, rated.entry);
   const beforeExpiry = await inventory();
+  assert.ok(beforeExpiry.some((entry) => entry.id === `report:${expired.id}`));
+  assert.equal(await readProtectedFeedbackReport(stateDir, expired.id), undefined);
+  assert.equal(
+    await setProtectedFeedbackReportStatus(
+      stateDir,
+      { id: expired.id, status: "reviewed", now },
+      () => {},
+    ),
+    undefined,
+  );
+  const all = await listProtectedFeedbackReports(stateDir, { status: "all", now, allTime: {} });
+  assert.deepEqual(
+    all.reports.map((report) => report.id),
+    [revoked.id, late.id],
+  );
+  assert.equal(all.openCount, 2);
   const expiry = await expireProtectedReportEvidence(stateDir, now, overhead);
   const afterExpiry = new Map((await inventory()).map((entry) => [entry.id, entry]));
   assert.deepEqual(
     expiry.toSorted((a, b) => a.removed.id.localeCompare(b.removed.id)),
     beforeExpiry
-      .flatMap((removed) => {
+      .flatMap<ProtectedStoredDataRetirement>((removed) => {
         const retained = afterExpiry.get(removed.id);
         if (!retained) {
-          return [{ removed }];
+          return [removed.id.startsWith("feedback:") ? { removed, reusable: true } : { removed }];
         }
         return removed.bytes !== retained.bytes ? [{ removed, retained }] : [];
       })
       .toSorted((a, b) => a.removed.id.localeCompare(b.removed.id)),
   );
   assert.deepEqual(expiry.map(({ removed }) => removed.id.split(":")[0]).toSorted(), [
+    "feedback",
+    "report",
+    "report",
     "report-chat",
     "run",
   ]);
   assert.deepEqual(await expireProtectedReportEvidence(stateDir, now, overhead), []);
-  const first = await readProtectedFeedbackReport(stateDir, expired.id);
+  assert.equal(await readProtectedFeedbackReport(stateDir, expired.id), undefined);
+  assert.equal(await readProtectedFeedbackReport(stateDir, noCopy.id), undefined);
+  assert.ok(afterExpiry.has(`feedback:${noCopy.chatId}:${noCopy.responseId}`));
   const second = await readProtectedFeedbackReport(stateDir, revoked.id);
-  assert.equal(first?.description, "Synthetic description");
-  assert.equal(first?.evidence, "expired");
-  assert.equal(first?.chatReference, null);
+  assert.equal(second?.description, "Synthetic description");
   assert.equal(second?.evidence, "deleted");
   assert.equal(second?.chatReference, null);
   const lateEvidence = await readProtectedFeedbackReport(stateDir, late.id);
@@ -639,11 +671,6 @@ void test("report records outlive their evidence without restoring revoked chat 
   assert.deepEqual(
     lateEvidence?.files.map((file) => file.id),
     ["synthetic-file"],
-  );
-  const all = await listProtectedFeedbackReports(stateDir, { status: "all", now, allTime: {} });
-  assert.deepEqual(
-    all.reports.map((report) => report.id),
-    [revoked.id, late.id, expired.id],
   );
   const legacy = await listProtectedFeedbackReports(stateDir, { status: "all", now });
   assert.deepEqual(

@@ -10354,10 +10354,12 @@ void test("admin feedback and the owner grant read only the reported journal pre
 
 void test("Send reports retain owned refusal and failure facts without exposing foreign attempts", async (t) => {
   const {
+    app,
     call,
     ok,
     stateDir,
     stop,
+    removeMember,
     id: memberId,
     chats,
     seedJournal,
@@ -10550,11 +10552,44 @@ void test("Send reports retain owned refusal and failure facts without exposing 
     list.reports.find((item: { id: string }) => item.id === refused.report.id).failure,
     refusalReport.failure,
   );
+
+  const ratingChat = await createChat("owner");
+  await seedJournal("owner", ratingChat, "Synthetic rating question", "Synthetic rating reply");
+  const ratingRoute = `/chats/${ratingChat}`;
+  const { chat: ratedChat } = await ok(await call("owner", ratingRoute));
+  const responseId = ratedChat.messages.at(-1).id;
+  const old = await submitProtectedFeedbackReport(stateDir, {
+    profileId,
+    chatId: ratingChat,
+    responseId,
+    submissionId: randomUUID(),
+    memberLabel: "Synthetic member",
+    description: "Synthetic expired description",
+    now: Date.now() - 90 * 86400_000,
+    storageOverheadBytes: 4096,
+  });
+  assert.equal(old.kind, "created");
+  assert.equal((await call("admin", `/admin/reports/${old.report.id}`)).status, 404);
+  const feedbackRoute = `${ratingRoute}/responses/${responseId}/feedback`;
+  await ok(await call("owner", feedbackRoute, { method: "PUT", body: { rating: null } }));
+  const [, rating] = await Promise.all([
+    app.expireRetainedEvidence(Date.now()),
+    call("owner", feedbackRoute, { method: "PUT", body: { rating: "up" } }),
+  ]);
+  assert.deepEqual((await ok(rating)).feedback, { responseId, rating: "up", reportId: null });
+
   const expired = await expireProtectedReportEvidence(stateDir, Date.now() + 91 * 86400_000, 0);
   assert.ok(expired.some(({ removed }) => removed.id === `run:${settledRunId}`));
-  const afterCleanup = await detail(lost.report.id);
-  assert.deepEqual(afterCleanup.failure, settled.failure);
-  assert.equal(afterCleanup.traceId, settledRunId);
+  assert.ok(expired.some(({ removed }) => removed.id === `report:${lost.report.id}`));
+  assert.equal((await call("admin", `/admin/reports/${lost.report.id}`)).status, 404);
+  assert.equal((await call("admin", `/admin/reports/${first.report.id}`)).status, 404);
+  const removed = await ok(await post("recipient", randomUUID()), 201);
+  const retained = await ok(await post("owner", randomUUID()), 201);
+  const removedPath = `/admin/reports/${removed.report.id}`;
+  assert.equal((await call("admin", removedPath)).status, 200);
+  await removeMember("recipient");
+  assert.equal((await call("admin", removedPath)).status, 404);
+  assert.equal((await call("admin", `/admin/reports/${retained.report.id}`)).status, 200);
   await stop();
   using telemetry = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
     readOnly: true,
@@ -11094,7 +11129,7 @@ void test("report lists and descriptions hold the exact chat through HTTP cancel
     submissionId: randomUUID(),
     memberLabel: "Synthetic member",
     description: "Synthetic retained description",
-    now: Date.now() - 91 * 24 * 60 * 60_000,
+    now: Date.now(),
     storageOverheadBytes: 0,
   });
   assert.equal(report.kind, "created");

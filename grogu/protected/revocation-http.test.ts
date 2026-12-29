@@ -252,10 +252,8 @@ void test("personal connection status is member-scoped and fenced by removal", a
   assert.equal(ownerMe.capabilities.personalConnectionsStatusV2, true);
   assert.equal(ownerMe.user.setupRequired, false);
   assert.equal(ownerMe.capabilities.ownerUsageV2, true);
-  assert.equal(ownerMe.capabilities.reportRecordRetention, "no_expiry");
-  assert.equal(ownerMe.capabilities.reportEvidenceRetentionDays, 90);
   assert.match(ownerMe.disclosure, /Daily message counts.*do not expire/u);
-  assert.match(ownerMe.disclosure, /Report evidence expires after 90 days/u);
+  assert.match(ownerMe.disclosure, /Reports and their evidence expire 90 days after submission/u);
   assert.match(ownerMe.disclosure, /With your explicit Model accounts consent/u);
   const memberStatus = { profileId: memberProfile };
   const status = await capture(await call(member, statusPath, memberStatus));

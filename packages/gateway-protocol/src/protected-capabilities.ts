@@ -20,8 +20,6 @@ export const protectedMeCapabilities = node({
   telemetry: Type.Optional(Type.Boolean()),
   ownerUsageV2: Type.Optional(Type.Literal(true)),
   ownerAutomationInventory: Type.Optional(Type.Literal(true)),
-  reportRecordRetention: Type.Optional(Type.Literal("no_expiry")),
-  reportEvidenceRetentionDays: Type.Optional(Type.Integer({ minimum: 1 })),
   memory: Type.Optional(node({ review: Type.Boolean(), delete: Type.Optional(Type.Boolean()) })),
   sharing: Type.Optional(Type.Boolean()),
   sideChats: Type.Optional(Type.Boolean()),

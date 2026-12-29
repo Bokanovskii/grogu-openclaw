@@ -150,6 +150,7 @@ import type { ProtectedAutomationResultAdmission } from "../../src/state/protect
 import type { ProtectedDelegatedModelUsage } from "../../src/state/protected-delegated-model-usage.js";
 import { uuidPattern } from "../../src/state/protected-feedback-contract.js";
 import {
+  protectedFeedbackRetentionDays,
   protectedRatingStorageEntry,
   protectedReportRequestTarget,
 } from "../../src/state/protected-feedback.js";
@@ -1651,6 +1652,8 @@ export function createProtectedHttp(options: {
   const deniedProfiles = new Set<string>();
   const retiringProfiles = new Set<string>();
   const retiringAdmissions = new Set<string>();
+  // Report expiry can remove rating slots. Settle those receipts before reusing a slot.
+  const feedbackStorageWrites = createPermitPool(1);
   const creating = new Map<string, PromiseWithResolvers<void> & { requestId?: string }>();
   // Only one first-turn upload can hold parsed files while waiting for chat creation.
   const firstTurnUploads = createPermitPool(1);
@@ -13759,7 +13762,7 @@ export function createProtectedHttp(options: {
           "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can fetch public URLs. GitHub Copilot or a public search site receives the words used for web searches.";
         return json({
           user: accountUser(profile.displayName, await readAccountIcon()),
-          disclosure: `${disclosure} If you submit a feedback report, it includes the full saved chat up to that point, not later messages. The admin can also see evidence for the selected reply or records about a failed Send, if available. Reports exclude secrets and private model reasoning. File references do not provide downloads. The server encrypts report descriptions and chat references. Report evidence expires after 90 days. Chat deletion or member removal makes evidence unavailable sooner and removes ratings. The admin can still read the report description.`,
+          disclosure: `${disclosure} If you submit a feedback report, it includes the full saved chat up to that point, not later messages. The admin can also see evidence for the selected reply or records about a failed Send, if available. Reports exclude secrets and private model reasoning. File references do not provide downloads. The server encrypts report descriptions and chat references. Reports and their evidence expire ${protectedFeedbackRetentionDays} days after submission. Deleting a chat removes the chat copy and ratings at once, but the report description stays until the report expires. Removing a member deletes their reports and ratings.`,
           models: chatModels.map((model) => {
             const value = withThinking(model);
             return Object.assign({}, value, {
@@ -13786,8 +13789,6 @@ export function createProtectedHttp(options: {
             ...(ownerPushTest ? { ownerPushTest: true } : {}),
             feedback: true,
             telemetry: isOwner,
-            reportRecordRetention: "no_expiry",
-            reportEvidenceRetentionDays: 90,
             ...(isOwner ? { ownerUsageV2: true, ownerAutomationInventory: true } : {}),
             sharing: identity.kind !== "development",
             sideChats: true,
@@ -17002,7 +17003,14 @@ export function createProtectedHttp(options: {
           let reservation: ReturnType<StorageAdmission["reserveStoredData"]> | undefined;
           let hadRating = false;
           reportPhase = "write";
+          const releaseFeedback = await feedbackStorageWrites.acquire({ signal: request.signal });
+          if (!releaseFeedback) {
+            throw request.signal.reason;
+          }
+          using feedbackPermit = new DisposableStack();
+          feedbackPermit.defer(releaseFeedback);
           try {
+            assertReportCurrent();
             if (admitStorage && responseId && chatId) {
               const ratings = await listProtectedFeedback(options.stateDir, profile.id, chatId);
               assertReportCurrent();
@@ -17320,7 +17328,14 @@ export function createProtectedHttp(options: {
           let reservation: ReturnType<StorageAdmission["reserveStoredData"]> | undefined;
           let reservationSettled = false;
           let mayHaveCleared = false;
+          const releaseFeedback = await feedbackStorageWrites.acquire({ signal: request.signal });
+          if (!releaseFeedback) {
+            throw request.signal.reason;
+          }
+          using feedbackPermit = new DisposableStack();
+          feedbackPermit.defer(releaseFeedback);
           try {
+            assertFeedbackCurrent();
             const current = await listProtectedFeedback(options.stateDir, profile.id, id);
             await revalidate();
             const prior = current.find((entry) => entry.responseId === responseId);
@@ -18406,6 +18421,7 @@ export function createProtectedHttp(options: {
       const pruning = pruneTelemetry().catch((error: unknown) => {
         console.warn("[protected-telemetry] retention failed:", publicError(error).code);
       });
+      const releaseFeedback = await feedbackStorageWrites.acquire();
       try {
         const retired = await expireProtectedReportEvidence(
           options.stateDir,
@@ -18414,6 +18430,7 @@ export function createProtectedHttp(options: {
         );
         admitStorage?.retiredStoredData(retired);
       } finally {
+        releaseFeedback?.();
         await pruning;
       }
     },

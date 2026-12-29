@@ -6,7 +6,8 @@ import os
 import stat
 
 from member_worker_relay_protocol import (
-    CHUNK_BYTES, SCRATCH_BYTES, TEXT_BYTES, Refused, decode_chunk, handle, journal_offset,
+    CHUNK_BYTES, JOURNAL_RESTORE_CHUNK_BYTES, SCRATCH_BYTES, TEXT_BYTES, Refused, decode_chunk,
+    handle, journal_offset,
     relative_path, validate_journal_chunk,
 )
 
@@ -48,7 +49,8 @@ class NativeJournalTransfer:
         name = request["name"]
         if name not in self.names:
             raise Refused("invalid_path")
-        return name, journal_offset(request["offset"])
+        return name, journal_offset(request["offset"],
+                                    JOURNAL_RESTORE_CHUNK_BYTES if phase == "restore" else CHUNK_BYTES)
 
     def _file(self, name, flags):
         directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW

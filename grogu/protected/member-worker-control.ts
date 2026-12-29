@@ -10,6 +10,7 @@ import { hasErrnoCode } from "../../src/infra/errno.js";
 import {
   MEMBER_WORKER_FRAME_BYTES,
   MEMBER_WORKER_VERSION,
+  NATIVE_JOURNAL_RESTORE_FRAME_BYTES,
   NATIVE_TURN_FRAME_BYTES,
   MemberWorkerConnectionLost,
   MemberWorkerControlTimeout,
@@ -460,9 +461,11 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
         admitted();
         const body = Buffer.from(JSON.stringify(request), "utf8");
         const requestLimit =
-          request.op === "native.exchange" && request.frame?.type === "turn"
-            ? NATIVE_TURN_FRAME_BYTES
-            : MEMBER_WORKER_FRAME_BYTES;
+          request.op === "native.journal.restore"
+            ? NATIVE_JOURNAL_RESTORE_FRAME_BYTES
+            : request.op === "native.exchange" && request.frame?.type === "turn"
+              ? NATIVE_TURN_FRAME_BYTES
+              : MEMBER_WORKER_FRAME_BYTES;
         if (!body.length || body.length > requestLimit) {
           throw refuse("request-size", "The script request is too large.");
         }

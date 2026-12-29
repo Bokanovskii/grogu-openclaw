@@ -3,6 +3,7 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import {
   MEMBER_WORKER_CHUNK_BYTES,
+  NATIVE_JOURNAL_RESTORE_CHUNK_BYTES,
   MEMBER_WORKER_VERSION,
   memberWorkerJournalNameSchema,
   parseMemberWorkerJournalRead,
@@ -164,29 +165,42 @@ export function bindSdkJournalWorkerTransfer(options: {
       read: Parameters<typeof stageSdkJournalSnapshotFile>[1]["read"],
     ) {
       for (const file of files) {
-        await stageSdkJournalSnapshotFile(
-          file,
-          { assertCurrent, read },
-          async (data, offset, eof) => {
-            const request = {
-              ...envelope(),
-              op: "native.journal.restore",
-              name: file.name,
-              offset,
-              chunk: { data: Buffer.from(data).toString("base64"), totalBytes: file.bytes, eof },
-            } as const;
-            const response = await options.exchange(request, assertCurrent, signal);
-            assertCurrent();
-            parseMemberWorkerResponse(
-              request,
-              {
-                nextOffset: Type.Literal(offset + data.byteLength),
-                complete: Type.Literal(eof),
-              },
-              response,
-            );
-          },
-        );
+        const batch = Buffer.allocUnsafe(Math.min(file.bytes, NATIVE_JOURNAL_RESTORE_CHUNK_BYTES));
+        let sent = 0;
+        let buffered = 0;
+        const flush = async (eof: boolean) => {
+          assertCurrent();
+          const nextOffset = sent + buffered;
+          const request = {
+            ...envelope(),
+            op: "native.journal.restore",
+            name: file.name,
+            offset: sent,
+            chunk: {
+              data: batch.toString("base64", 0, buffered),
+              totalBytes: file.bytes,
+              eof,
+            },
+          } as const;
+          const response = await options.exchange(request, assertCurrent, signal);
+          assertCurrent();
+          parseMemberWorkerResponse(
+            request,
+            { nextOffset: Type.Literal(nextOffset), complete: Type.Literal(eof) },
+            response,
+          );
+          sent = nextOffset;
+          buffered = 0;
+        };
+        await stageSdkJournalSnapshotFile(file, { assertCurrent, read }, async (data, _, eof) => {
+          batch.set(data, buffered);
+          buffered += data.byteLength;
+          if (!eof && buffered === batch.byteLength) {
+            await flush(false);
+          }
+        });
+        // The guest can start the SDK after the final file arrives.
+        await flush(true);
       }
     },
     async read(name: JournalName, offset: number, limit: number) {

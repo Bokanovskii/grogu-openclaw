@@ -613,6 +613,24 @@ function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
   ) {
     return { errorClass: errorClass ?? "other", reason: "path_not_found" };
   }
+  if (!mcpPrefix && data.error?.code === "failure") {
+    if (
+      (name === "create" && diagnostic === "Parent directory does not exist") ||
+      (name === "edit" &&
+        diagnostic.startsWith("Unhandled error: Error: ENOENT: no such file or directory, open '"))
+    ) {
+      return { errorClass: errorClass ?? "other", reason: "path_not_found" };
+    }
+    if (
+      (name === "create" && diagnostic === "Path already exists") ||
+      (name === "edit" && diagnostic === "No match found") ||
+      (name === "bash" &&
+        diagnostic === "No command provided. Please supply a valid command to execute.") ||
+      (name === "web_fetch" && diagnostic === "Invalid URL")
+    ) {
+      return { errorClass: errorClass ?? "other", reason: "invalid_arguments" };
+    }
+  }
   if (
     searchTool &&
     data.error?.code === "failure" &&

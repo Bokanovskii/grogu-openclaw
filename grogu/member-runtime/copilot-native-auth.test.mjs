@@ -6070,6 +6070,27 @@ test("a scheduled run searches, fetches, updates a topic and saves its result", 
       { errorClass: "other", reason },
       "view",
     ]),
+    ...[
+      ["create", "Parent directory does not exist", "path_not_found"],
+      ["create", "Path already exists", "invalid_arguments"],
+      ["edit", "No match found", "invalid_arguments"],
+      [
+        "edit",
+        "Unhandled error: Error: ENOENT: no such file or directory, open '/synthetic-private/file'",
+        "path_not_found",
+      ],
+      [
+        "bash",
+        "No command provided. Please supply a valid command to execute.",
+        "invalid_arguments",
+      ],
+      ["web_fetch", "Invalid URL", "invalid_arguments"],
+    ].map(([name, message, reason], index) => [
+      `builtin-refused-${index}`,
+      { error: { code: "failure", message } },
+      { errorClass: "other", reason },
+      name,
+    ]),
     ...["grep", "rg"].map((name) => [
       `${name}-missing`,
       { error: { code: "failure", message: "Search paths do not exist: /synthetic-private/file" } },

@@ -3974,6 +3974,7 @@ export function createProtectedHttp(options: {
     feature: "automation" | "research";
     trigger: "manual" | "scheduled";
     queuedAtMs: number;
+    automationId?: string;
   };
   const recordAutomationTransition = (
     trace: AutomationRunTrace,
@@ -4011,7 +4012,11 @@ export function createProtectedHttp(options: {
           phase: null,
           reason,
           http_status: null,
-          facts: { outcome },
+          facts: {
+            outcome,
+            ...(outcome === "pending" &&
+              trace.automationId && { automation_id: trace.automationId }),
+          },
         },
       ],
     }));
@@ -9895,6 +9900,7 @@ export function createProtectedHttp(options: {
       feature: managed ? "research" : "automation",
       trigger,
       queuedAtMs: Date.now(),
+      automationId: scheduled.id,
     };
     const record = (
       outcome: AutomationTransition["facts"]["outcome"],
@@ -13896,7 +13902,9 @@ export function createProtectedHttp(options: {
             ...(ownerPushTest ? { ownerPushTest: true } : {}),
             feedback: true,
             telemetry: isOwner,
-            ...(isOwner ? { ownerUsageV2: true, ownerAutomationInventory: true } : {}),
+            ...(isOwner
+              ? { ownerUsageV2: true, ownerAutomationInventory: true, ownerAutomationUsage: true }
+              : {}),
             sharing: identity.kind !== "development",
             sideChats: true,
             firstTurn: true,

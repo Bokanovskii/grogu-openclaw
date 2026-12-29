@@ -19,6 +19,7 @@ export const protectedMeCapabilities = node({
   feedback: Type.Optional(Type.Boolean()),
   telemetry: Type.Optional(Type.Boolean()),
   ownerUsageV2: Type.Optional(Type.Literal(true)),
+  ownerAutomationUsage: Type.Optional(Type.Literal(true)),
   ownerAutomationInventory: Type.Optional(Type.Literal(true)),
   memory: Type.Optional(node({ review: Type.Boolean(), delete: Type.Optional(Type.Boolean()) })),
   sharing: Type.Optional(Type.Boolean()),

@@ -24,6 +24,7 @@ SERVICE = Path("/Users/groguProtected")
 WORKER = ROOT.with_name("ai.grogu.member-worker")
 NATIVE_LOCK = Path("/private/var/run/ai.grogu.protected.release")
 RECEIPT = "receipt.json"
+NATIVE_PREPARATION = "paired-preparation"
 INSTALLER = "member-worker-install.py"
 ARCHIVE = "backend.tgz"
 MEDIA = {"control.iso", "initrd", "kernel", "root.img", "seed.iso", "worker"}
@@ -266,8 +267,12 @@ def apply(root, resume=False):
             return
         require(phase == ("applying" if resume else "prepared"),
                 "Use resume only for an interrupted apply; otherwise use apply.")
+        staged = root / "staged"
         owned = native_owned(packet)
-        if not (resume and owned):
+        recover = resume and (owned or (
+            not os.path.lexists(NATIVE_LOCK) and os.path.lexists(staged / NATIVE_PREPARATION)
+        ))
+        if not recover or not owned:
             current = settled_commit()
             if resume and current == packet["commit"]:
                 worker = plistlib.loads(small(WORKER / "receipt.plist"))
@@ -276,21 +281,20 @@ def apply(root, resume=False):
                 clear(root)
                 print(f"Settled paired packet {packet['commit']}.")
                 return
-            if current != packet["previous"]:
+            if not recover and current != packet["previous"]:
                 if current is not None:
                     settle(root, packet)
                 raise ValueError("The reviewed predecessor is not ready or another release owns native custody.")
-        staged = root / "staged"
         try:
             transfer(staged, packet, staged=True)
-            require(owned or shutil.disk_usage(root).free >= HOST_FLOOR,
+            require(recover or shutil.disk_usage(root).free >= HOST_FLOOR,
                     "The host is below the release ingress free-space floor.")
         except (ValueError, OSError):
             if not resume:
                 clear(root)
             raise
         write_receipt(root, packet, "applying")
-        command = "recover-paired" if resume and owned else "release-paired"
+        command = "recover-paired" if recover else "release-paired"
         files = packet["files"]
         # Native recovery owns its deadlines. The inherited lease fences this slot if our caller exits.
         result = subprocess.run(

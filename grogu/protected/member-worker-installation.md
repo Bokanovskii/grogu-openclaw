@@ -1144,7 +1144,10 @@ packet and its receipt. The native installer checks the predecessor under
 the release lock. The controller removes its ingress after publication
 or a refusal that leaves a different commit ready. If native
 publication has not settled, use `resume` with the same controller. Do not
-replace the packet. The controller does not change installed entry modules,
+replace the packet. Resume uses the retained preparation record even if a
+reboot removed the release lock. If host preparation did not finish, the
+installer checks the predecessor and retries from the exact staged archive.
+The controller does not change installed entry modules,
 stage host-only or app releases, or stop a guest without native admission.
 The ingress cap is 16 GiB. Keep at least 32 GiB free after ingress and before
 apply. This check does not reserve space for native expansion or disk growth.

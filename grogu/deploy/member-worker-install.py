@@ -1,6 +1,7 @@
 """Fixed macOS member-worker custody. Native administrator approval is external."""
 
 import contextlib
+from contextvars import ContextVar
 import ctypes
 import errno
 import fcntl
@@ -39,6 +40,8 @@ PROTECTED_RUNTIME = "ai.grogu.protected.runtime"
 PROTECTED_CONTROL = "/Library/PrivilegedHelperTools/ai.grogu.protected-control"
 RELEASE_LOCK = "ai.grogu.protected.release"
 RELEASE_OWNER = "paired-controller"
+PAIRED_PREPARATION = "paired-preparation"
+paired_archive = ContextVar("paired_archive", default=None)
 RELEASE_GROUP = 1
 OWNER_XATTR = b"com.grogu.member-worker.vm-owner"
 CLEAN_STOP_XATTR = b"com.grogu.member-worker.clean-stop"
@@ -761,12 +764,18 @@ def disk_volume_uuid(fd):
     return volume
 
 
-def confirm_clean_shutdown(fd, boot):
+def confirm_clean_shutdown(fd, boot, *, allow_prior_boot=False):
     info = os.fstat(fd)
     sec, ns = divmod(info.st_mtime_ns, 10**9)
     fingerprint = f":{info.st_dev}:{info.st_ino}:{info.st_size}:{sec}:{ns}".encode("ascii")
+    receipt = disk_xattr(fd, CLEAN_STOP_XATTR)
+    if allow_prior_boot and receipt is not None:
+        recorded_boot, _, _ = receipt.partition(b":")
+        require(re.fullmatch(rb"[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}", recorded_boot),
+                "The retained clean guest shutdown receipt has an invalid boot identifier.")
+        boot = recorded_boot
     require(disk_xattr(fd, OWNER_XATTR) is None
-            and disk_xattr(fd, CLEAN_STOP_XATTR) == boot + fingerprint,
+            and receipt == boot + fingerprint,
             "No clean guest shutdown receipt for this disk and host boot. Retain maintenance. "
             "If the VM stopped uncleanly, boot the current worker for its root check and retry a clean stop.")
 
@@ -799,7 +808,7 @@ def check_stopped_filesystem(fd):
 
 
 @contextlib.contextmanager
-def stopped_release_disk():
+def stopped_release_disk(*, allow_prior_boot=False):
     require(not loaded(), "Stop the worker safely before switching generations.")
     with directory(BASE + "/state") as state:
         inspect(state, ROOT, 0o750, True)
@@ -809,23 +818,36 @@ def stopped_release_disk():
             verify_disk(fd, MEDIA_METADATA_HEADROOM)
             expected = disk_identity(os.fstat(fd))
             boot = current_host_boot()
-            confirm_clean_shutdown(fd, boot)
+            confirm_clean_shutdown(fd, boot, allow_prior_boot=allow_prior_boot)
             check_stopped_filesystem(fd)
             require(not loaded() and disk_identity(os.fstat(fd)) == expected
                     and disk_identity(os.stat("disk.img", dir_fd=state, follow_symlinks=False))
                     == expected, "The stopped worker or disk changed during the read-only check.")
-            confirm_clean_shutdown(fd, boot)
+            confirm_clean_shutdown(fd, boot, allow_prior_boot=allow_prior_boot)
             yield
         finally:
             os.close(fd)
 
 
 def protected_release_phase(*args, archive=None, timeout=180):
+    if archive is None:
+        archive = paired_archive.get()
     subprocess.run(["/usr/bin/sudo", "-n", "-u", PROTECTED_ACCOUNT, "/usr/bin/env", "-i",
                     "HOME=" + PROTECTED_HOME, "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
                     PROTECTED_HOME + "/runtime/node/bin/node", PROTECTED_HOME + "/entry/release.mjs",
                     *args], stdin=subprocess.DEVNULL if archive is None else archive,
                    timeout=timeout, check=True)
+
+
+@contextlib.contextmanager
+def paired_archive_lease(archive):
+    # Keep the archive flock in the entry child's stdin if this process dies mid-phase.
+    fcntl.flock(archive.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    token = paired_archive.set(archive)
+    try:
+        yield
+    finally:
+        paired_archive.reset(token)
 
 
 @contextlib.contextmanager
@@ -904,14 +926,14 @@ def prepared_pair():
     return read_prepared_pair()
 
 
-def activate_paired_release(*, input_path=None, expected_pair=None):
+def activate_paired_release(*, input_path=None, expected_pair=None, allow_prior_boot=False):
     def activate_host():
         if expected_pair is None:
             protected_release_phase("activate")
         else:
             protected_release_phase("activate-paired", *expected_pair)
 
-    with stopped_release_disk():
+    with stopped_release_disk(allow_prior_boot=allow_prior_boot):
         pair = prepared_pair()
         require(expected_pair is None or pair == expected_pair,
                 "The prepared host generation does not belong to this release.")
@@ -1106,7 +1128,7 @@ def activate_cold_paired_release():
             finish_cold_pair(base)
 
 
-def resume_paired_media(*, expected_pair=None, input_path=None):
+def resume_paired_media(*, expected_pair=None, input_path=None, allow_prior_boot=False):
     previous, pins, changed = media_replacement_contract()
     code = installer_source()
     pin = hashlib.sha256(code).hexdigest()
@@ -1129,7 +1151,7 @@ def resume_paired_media(*, expected_pair=None, input_path=None):
             require(service_disabled(PROTECTED_RUNTIME),
                     "The pending cold host switch lost its runtime inhibit.")
         else:
-            disk.enter_context(stopped_release_disk())
+            disk.enter_context(stopped_release_disk(allow_prior_boot=allow_prior_boot))
         host, archive, staged_installer = read_small(base, PAIRED_STAGE, 0o600).decode("ascii").split()
         require(re.fullmatch("[a-f0-9]{40}", host) and re.fullmatch("[a-f0-9]{64}", archive)
                 and staged_installer == pin and (not cold or (host, archive) == pair),
@@ -1747,7 +1769,7 @@ def lifecycle(action):
         raise Refused("Unknown fixed worker lifecycle operation.")
 
 
-def stop_for_release(*, on_timeout=None):
+def stop_for_release(*, on_timeout=None, allow_prior_boot=False):
     with directory("/Library/LaunchDaemons") as daemons:
         verify_stop_definition(read_small(daemons, LABEL + ".plist", 0o644))
     with directory(BASE + "/state") as state:
@@ -1773,7 +1795,7 @@ def stop_for_release(*, on_timeout=None):
                         requested = True
                     time.sleep(0.25)
                 else:
-                    confirm_clean_shutdown(fd, boot)
+                    confirm_clean_shutdown(fd, boot, allow_prior_boot=allow_prior_boot)
                     lifecycle("stop")
                     return
         finally:
@@ -1781,26 +1803,48 @@ def stop_for_release(*, on_timeout=None):
 
 
 @contextlib.contextmanager
-def paired_release_lock(owner, recover):
+def paired_release_lock(owner, recover, durable=False):
     with directory("/private/var") as var, release_run_directory(var) as run:
-        if not recover:
-            deadline = time.monotonic() + 60
-            while True:
+        deadline = time.monotonic() + 60
+        while True:
+            if recover:
                 try:
-                    os.mkdir(RELEASE_LOCK, 0o700, dir_fd=run)
+                    fd = os.open(RELEASE_LOCK, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                 dir_fd=run)
+                    break
+                except FileNotFoundError:
+                    require(durable, "No durable paired preparation permits rebuilding the release lock.")
+            # Publish the directory with its owner already present. An ownerless lock can
+            # belong to storage maintenance, which does not take this flock.
+            temporary = f".{RELEASE_LOCK}-{uuid.uuid4().hex}"
+            os.mkdir(temporary, 0o700, dir_fd=run)
+            fd = os.open(temporary, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=run)
+            published = False
+            try:
+                release_lock_info(fd, require_daemon=False)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.fchown(fd, ROOT, RELEASE_GROUP)
+                write_new(fd, RELEASE_OWNER, owner)
+                try:
+                    rename_entries(run, temporary, run, RELEASE_LOCK, RENAME_EXCL)
+                    published = True
                     break
                 except FileExistsError:
                     require(time.monotonic() < deadline,
                             "The native deployment lock is still held. Inspect its owner.")
-                    time.sleep(2)
-        fd = os.open(RELEASE_LOCK, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=run)
-        try:
-            info = release_lock_info(fd, require_daemon=recover)
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                if not published:
+                    discard(fd, RELEASE_OWNER)
+                    os.close(fd)
+                    os.rmdir(temporary, dir_fd=run)
             if not recover:
-                os.fchown(fd, ROOT, RELEASE_GROUP)
-                write_new(fd, RELEASE_OWNER, owner)
-            require(read_small(fd, RELEASE_OWNER, 0o600) == owner,
+                time.sleep(2)
+        try:
+            info = release_lock_info(fd, require_daemon=True)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            require(os.path.samestat(info, os.stat(RELEASE_LOCK, dir_fd=run, follow_symlinks=False))
+                    and RELEASE_OWNER in os.listdir(fd)
+                    and read_small(fd, RELEASE_OWNER, 0o600) == owner,
                     "The native deployment lock belongs to a different release.")
             hold = [recover]
             try:
@@ -1811,8 +1855,10 @@ def paired_release_lock(owner, recover):
                     require(os.path.samestat(info, current)
                             and read_small(fd, RELEASE_OWNER, 0o600) == owner,
                             "The release lock changed; its owner must settle it.")
+                    retired = f".{RELEASE_LOCK}-{uuid.uuid4().hex}"
+                    rename_entries(run, RELEASE_LOCK, run, retired, RENAME_EXCL)
                     discard(fd, RELEASE_OWNER)
-                    os.rmdir(RELEASE_LOCK, dir_fd=run)
+                    os.rmdir(retired, dir_fd=run)
                 else:
                     print("Paired deployment remains locked. Keep maintenance and inspect recovery.",
                           file=sys.stderr)
@@ -1842,84 +1888,145 @@ def preflight_paired_stage(hold, archive, archive_sha, installer_sha, pins, chan
             verify_native_worker(source, 0o600, input_path=source_path)
 
 
-def paired_release(host, archive_sha, installer_sha, expected_predecessor=None, *, recover=False):
+def paired_host_record(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as record:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_size <= 16 * 1024,
+                "Invalid retained host release record.")
+        data = record.read(16 * 1024 + 1)
+    require(len(data) <= 16 * 1024, "Invalid retained host release record.")
+    value = json.loads(data)
+    require(isinstance(value, dict), "Invalid retained host release record.")
+    return value
+
+
+def paired_release(host, archive_sha, installer_sha, expected_predecessor, *, recover=False):
     pair = host, archive_sha
     require(re.fullmatch(r"[a-f0-9]{40}", host) and
             all(re.fullmatch(r"[a-f0-9]{64}", pin) for pin in (archive_sha, installer_sha)),
             "Select the full reviewed source commit, archive SHA256 and installer SHA256.")
-    require(expected_predecessor is None or
-            re.fullmatch(r"[a-f0-9]{40}", expected_predecessor) and host != expected_predecessor,
+    require(re.fullmatch(r"[a-f0-9]{40}", expected_predecessor) and host != expected_predecessor,
             "Select a distinct full reviewed predecessor commit.")
     previous, pins, changed = media_replacement_contract()
     require(previous["worker"] == MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256,
             "No reviewed clean-shutdown predecessor is pinned for this transition.")
     hold = os.path.dirname(os.path.abspath(__file__))
     release_id = f"{host} {archive_sha} {installer_sha}\n".encode("ascii")
+    preparation_id = release_id + f"{expected_predecessor}\n".encode("ascii")
+    releases = PROTECTED_HOME + "/releases"
     with directory(hold) as stage:
         inspect(stage, ROOT, 0o700, True)
-        with paired_release_lock(release_id, recover) as retain, locked(), directory(BASE) as base:
-            if not recover and expected_predecessor is not None:
-                with open(PROTECTED_HOME + "/service/grogu-release.json", "rb") as installed:
-                    require(json.load(installed)["sourceCommit"] == expected_predecessor,
-                            "The reviewed host predecessor changed before native admission.")
-            with os.fdopen(open_file(stage, "backend.tgz", ROOT, 0o600), "rb") as archive:
+        with os.fdopen(open_file(stage, "backend.tgz", ROOT, 0o600), "rb") as archive, \
+                paired_archive_lease(archive):
+            durable = PAIRED_PREPARATION in os.listdir(stage)
+            if durable:
+                require(read_small(stage, PAIRED_PREPARATION, 0o600) == preparation_id,
+                        "The retained preparation belongs to a different paired release.")
+            with paired_release_lock(release_id, recover, durable) as retain, locked(), directory(BASE) as base:
                 preflight_paired_stage(hold, archive, archive_sha, installer_sha, pins, changed)
                 entries = set(os.listdir(base))
                 require(COLD_PAIR not in entries, "A cold release already owns the worker.")
-                if not recover:
+                generation = paired_host_record(releases + "/generation.json")
+                if generation is not None:
+                    require(recover and durable and
+                            (generation["sourceCommit"], generation["transportSha256"],
+                             generation["predecessor"]) == (*pair, expected_predecessor),
+                            "The prepared host generation does not belong to this paired release.")
+                temporary = ()
+                if os.path.isdir(releases):
+                    temporary = tuple(name for name in os.listdir(releases) if re.fullmatch(
+                        r"generation\.json\.[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", name))
+                if generation is not None and temporary:
+                    # A stop between link and unlink can leave a second name for the record.
+                    checked(["/usr/bin/sudo", "-n", "-u", PROTECTED_ACCOUNT, "/bin/rm", "-f",
+                             *(releases + "/" + name for name in temporary)], timeout=30)
+                installed = paired_host_record(PROTECTED_HOME + "/service/grogu-release.json")
+                installed_host = installed["sourceCommit"] if installed is not None else None
+                if generation is None and (not recover or installed_host != host):
+                    require(installed_host == expected_predecessor,
+                            "The reviewed host predecessor changed before native admission.")
                     require(not entries.intersection({PAIRED_STAGE, MEDIA_STAGE, MEDIA_START}),
                             "Another worker release needs recovery.")
                     admission(previous, disk_headroom=MEDIA_METADATA_HEADROOM)
                     protected_release_phase("entry-pin-check", "paired-release-v1")
+                    names = ("candidate", "candidate.tar", "preflight-home")
+                    if not durable:
+                        require(not temporary and not any(os.path.lexists(releases + "/" + name)
+                                                          for name in names),
+                                "An unrelated release has unfinished preparation.")
+                        write_new(stage, PAIRED_PREPARATION, preparation_id)
+                    else:
+                        require(recover, "Use recover-paired for a retained preparation.")
+                        checked(["/usr/bin/sudo", "-n", "-u", PROTECTED_ACCOUNT, "/bin/rm", "-rf",
+                                 *(releases + "/" + name for name in (*names, *temporary))],
+                                timeout=300)
                     retain[0] = True
                     try:
                         protected_release_phase("prepare-checked", "backend", *pair,
                                                 archive=archive, timeout=3600)
                     except subprocess.CalledProcessError as error:
-                        if error.returncode == 1:
+                        if error.returncode == 1 and not protected_entry_in_maintenance():
                             protected_release_phase("paired-preparation-clean")
+                            discard(stage, PAIRED_PREPARATION)
+                            os.fsync(stage)
                             retain[0] = False
                         raise
 
-            source_path = hold + "/payload"
-            runtime_loaded = protected_runtime_loaded()
-            resume_checked = False
-            if PAIRED_STAGE in entries:
-                resume_paired_media(expected_pair=pair, input_path=source_path)
-                resume_checked = True
-            else:
-                require(MEDIA_STAGE not in entries,
-                        "An unrecorded worker stage requires inspection before recovery.")
-                installed = plistlib.loads(read_small(base, "receipt.plist", 0o600))["pins"]
-                if installed == previous and MEDIA_START not in entries:
-                    admission(previous)
-                    require(read_prepared_pair() == pair,
-                            "The prepared host generation does not belong to this release.")
+                source_path = hold + "/payload"
+                runtime_loaded = protected_runtime_loaded()
+                resume_checked = False
+                if PAIRED_STAGE in entries:
                     if runtime_loaded:
-                        protected_release_phase("drain" if protected_entry_in_maintenance() else "begin")
+                        require(protected_entry_in_maintenance(),
+                                "The pending paired release requires entry maintenance.")
+                        protected_release_phase("drain")
                         checked([PROTECTED_CONTROL, "stop", "runtime"], timeout=180)
                         runtime_loaded = False
-                    require_paired_maintenance()
                     if loaded():
-                        stop_for_release()
-                    activate_paired_release(input_path=source_path, expected_pair=pair)
+                        stop_for_release(allow_prior_boot=recover and durable)
+                    resume_paired_media(expected_pair=pair, input_path=source_path,
+                                        allow_prior_boot=recover and durable)
+                    resume_checked = True
                 else:
-                    admission(pins)
+                    require(MEDIA_STAGE not in entries,
+                            "An unrecorded worker stage requires inspection before recovery.")
+                    installed = plistlib.loads(read_small(base, "receipt.plist", 0o600))["pins"]
+                    if installed == previous and MEDIA_START not in entries:
+                        admission(previous)
+                        require(read_prepared_pair() == pair,
+                                "The prepared host generation does not belong to this release.")
+                        if runtime_loaded:
+                            protected_release_phase("drain" if protected_entry_in_maintenance() else "begin")
+                            checked([PROTECTED_CONTROL, "stop", "runtime"], timeout=180)
+                            runtime_loaded = False
+                        require_paired_maintenance()
+                        if loaded():
+                            stop_for_release(allow_prior_boot=recover and durable)
+                        activate_paired_release(input_path=source_path, expected_pair=pair,
+                                                allow_prior_boot=recover and durable)
+                    else:
+                        admission(pins)
 
-            if not runtime_loaded and not resume_checked:
-                protected_release_phase("resume-check", *pair)
-            if runtime_loaded:
-                require(loaded(), "The promoted runtime has no candidate worker.")
-            if not loaded() or MEDIA_START in os.listdir(base):
-                lifecycle("start")
-            if not runtime_loaded:
-                checked([PROTECTED_CONTROL, "start", "runtime"], timeout=180)
-            protected_release_phase("resume-paired", *pair, timeout=1250)
-            retain[0] = False
+                if not runtime_loaded and not resume_checked:
+                    protected_release_phase("resume-check", *pair)
+                if runtime_loaded:
+                    require(loaded(), "The promoted runtime has no candidate worker.")
+                if not loaded() or MEDIA_START in os.listdir(base):
+                    lifecycle("start")
+                if not runtime_loaded:
+                    checked([PROTECTED_CONTROL, "start", "runtime"], timeout=180)
+                protected_release_phase("resume-paired", *pair, timeout=1250)
+                retain[0] = False
 
 
 def main(arguments):
-    if len(arguments) in (4, 5) and arguments[0] in ("release-paired", "recover-paired"):
+    if arguments and arguments[0] in ("release-paired", "recover-paired"):
+        require(len(arguments) == 5,
+                "Paired release commands require HOST ARCHIVE_SHA256 INSTALLER_SHA256 PREDECESSOR.")
         require(sys.platform == "darwin" and os.uname().machine == "arm64" and os.geteuid() == 0,
                 "This fixed owner requires a native administrator grant on arm64 macOS.")
         os.umask(0o077)

@@ -26,17 +26,35 @@ class FixedReleaseSlots(unittest.TestCase):
         self.packet = base / "packet"
         (self.packet / "payload").mkdir(parents=True)
         self.lock = base / "native-lock"
+        self.service = base / "service-home"
+        (self.service / "service").mkdir(parents=True)
+        (self.service / "releases").mkdir()
+        self.worker = base / "worker"
+        self.worker.mkdir()
         old_umask = os.umask(0o077)
         self.addCleanup(os.umask, old_umask)
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
         self.stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
         self.stack.enter_context(patch.object(release, "NATIVE_LOCK", self.lock))
+        self.stack.enter_context(patch.object(release, "SERVICE", self.service))
+        self.stack.enter_context(patch.object(release, "WORKER", self.worker))
         self.stack.enter_context(patch.object(release.shutil, "disk_usage",
                                              return_value=SimpleNamespace(free=100 * release.GIB)))
         self.live = "a" * 40
-        self.stack.enter_context(patch.object(release, "settled_commit", side_effect=lambda: self.live))
+        response = self.stack.enter_context(patch.object(release.urllib.request, "urlopen"))
+        running = response.return_value.__enter__.return_value
+        running.status = 200
+        running.read.return_value = b'{"status":"ready"}'
         self.native = self.stack.enter_context(patch.object(release.subprocess, "run"))
+
+    @property
+    def live(self):
+        return json.loads((self.service / "service/grogu-release.json").read_text())["sourceCommit"]
+
+    @live.setter
+    def live(self, commit):
+        (self.service / "service/grogu-release.json").write_text(json.dumps({"sourceCommit": commit}))
 
     def seal(self, previous, commit):
         pins = {}
@@ -128,6 +146,35 @@ class FixedReleaseSlots(unittest.TestCase):
         release.apply(self.root, resume=True)
         self.assertEqual(list(self.root.iterdir()), [])
         self.native.assert_called_once()
+
+    def test_resume_uses_the_durable_preparation_after_the_native_lock_disappears(self):
+        for marker in (self.service / "releases/candidate.tar", self.service / "releases/generation.json",
+                       self.worker / ".paired-host", self.worker / ".guest-media-start"):
+            with self.subTest(marker=marker.name):
+                commit = "b" * 40 if self.live != "b" * 40 else "c" * 40
+                sha = self.seal(self.live, commit)
+                release.prepare(self.root, self.packet, sha)
+
+                def interrupted(command, **_kwargs):
+                    (self.root / "staged" / release.NATIVE_PREPARATION).write_text(
+                        " ".join(command[6:9]) + "\n" + command[9] + "\n")
+                    marker.touch()
+                    return SimpleNamespace(returncode=-9)
+
+                self.native.side_effect = interrupted
+                with self.assertRaisesRegex(ValueError, "Retained exact slots"):
+                    release.apply(self.root)
+
+                def recover(command, **_kwargs):
+                    self.assertEqual(command[5:7], ["recover-paired", commit])
+                    self.assertTrue(marker.exists())
+                    marker.unlink()
+                    self.live = commit
+                    return SimpleNamespace(returncode=0)
+
+                self.native.side_effect = recover
+                release.apply(self.root, resume=True)
+                self.assertEqual(list(self.root.iterdir()), [])
 
     def test_preview_and_bad_archive_leave_no_staging(self):
         sha = self.seal(self.live, "b" * 40)

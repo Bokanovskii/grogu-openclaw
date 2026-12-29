@@ -23,6 +23,8 @@ let guestPort: UInt32 = 4051
 let frameLimit = 96 * 1024
 let nativeTurnFrameLimit = 512 * 1024
 let chunkLimit = 48 * 1024
+let journalRestoreChunkLimit = chunkLimit * 32
+let journalRestoreFrameLimit = journalRestoreChunkLimit * 4 / 3 + frameLimit
 let workspaceLimit = 256 * 1024 * 1024
 
 // Source-qualified candidate only, never a flag, caller digest, or worker self-hash.
@@ -466,13 +468,16 @@ struct ControlRequest {
   }
 
   init(_ bytes: Data) throws {
-    var object = try privateJSONObject(bytes, maximum: nativeTurnFrameLimit)
+    var object = try privateJSONObject(bytes, maximum: journalRestoreFrameLimit)
     guard object["version"] as? String == workerVersion,
       let op = object["op"] as? String
     else { throw WorkerError.refused("Invalid private worker request.") }
-    requestFrameLimit = op == "native.exchange"
-      && ((object["frame"] as? [String: Any])?["type"] as? String) == "turn"
-      ? nativeTurnFrameLimit : frameLimit
+    switch op {
+    case "native.journal.restore": requestFrameLimit = journalRestoreFrameLimit
+    case "native.exchange" where ((object["frame"] as? [String: Any])?["type"] as? String) == "turn":
+      requestFrameLimit = nativeTurnFrameLimit
+    default: requestFrameLimit = frameLimit
+    }
     try require(bytes.count <= requestFrameLimit, "Private request frame exceeds its limit.")
     var keys: Set<String> = ["version", "requestId", "op"]
     guard let requestId = object["requestId"] as? String, canonicalUUID(requestId) else {
@@ -542,8 +547,8 @@ struct ControlRequest {
         "A bound SDK journal job and lease are required.")
       try require(["events.jsonl", "workspace.yaml"].contains(object["name"] as? String ?? ""),
         "Invalid SDK journal file name.")
-      let offset = try journalOffset(object["offset"])
       if op == "native.journal.read" {
+        _ = try journalOffset(object["offset"])
         keys.insert("limit")
         _ = try boundedInteger(object["limit"], maximum: chunkLimit, minimum: 1)
       } else {
@@ -551,7 +556,9 @@ struct ControlRequest {
         guard let record = object["chunk"] as? [String: Any],
           Set(record.keys) == ["data", "eof", "totalBytes"]
         else { throw WorkerError.refused("Invalid SDK journal restore chunk.") }
-        _ = try journalChunkEnd(record, offset: offset, limit: chunkLimit)
+        let offset = try journalOffset(object["offset"], chunkBytes: journalRestoreChunkLimit)
+        _ = try journalChunkEnd(
+          record, offset: offset, limit: journalRestoreChunkLimit, restore: true)
       }
     case "workspace.edit":
       keys.formUnion(["path", "start", "end", "data"])
@@ -903,7 +910,8 @@ struct ControlRequest {
     self.object = object
     self.op = op
     self.requestId = requestId
-    if includeBootGeneration || expectedBootGeneration != nil {
+    // The guest admits the unchanged restore envelope after Swift checks its boot fence.
+    if includeBootGeneration || (expectedBootGeneration != nil && op != "native.journal.restore") {
       let guestBytes = try JSONSerialization.data(
         withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
       try require(guestBytes.count <= requestFrameLimit, "Private guest request frame exceeds its limit.")
@@ -1170,8 +1178,10 @@ struct ControlRequest {
         keys.formUnion(["nextOffset", "complete"])
         guard let record = object["chunk"] as? [String: Any]
         else { throw WorkerError.refused("Invalid SDK journal restore chunk.") }
-        let offset = try journalOffset(object["offset"])
-        let end = try journalChunkEnd(record, offset: offset, limit: chunkLimit)
+        let offset = try journalOffset(object["offset"], chunkBytes: journalRestoreChunkLimit)
+        let total = try boundedInteger(
+          record["totalBytes"], maximum: workspaceLimit, minimum: offset + 1)
+        let end = offset + min(journalRestoreChunkLimit, total - offset)
         let next = try boundedInteger(result["nextOffset"], maximum: workspaceLimit)
         let complete = try boolean(result["complete"])
         try require(next == end && complete == boolean(record["eof"]),
@@ -1422,22 +1432,42 @@ func boolean(_ value: Any?) throws -> Bool {
   return number.boolValue
 }
 
-private func journalOffset(_ value: Any?) throws -> Int {
+private func journalOffset(_ value: Any?, chunkBytes: Int = chunkLimit) throws -> Int {
   let offset = try boundedInteger(value, maximum: workspaceLimit - 1)
-  try require(offset % chunkLimit == 0, "Invalid SDK journal chunk offset.")
+  try require(offset % chunkBytes == 0, "Invalid SDK journal chunk offset.")
   return offset
 }
 
 private func journalChunkEnd(
-  _ object: [String: Any], offset: Int, limit: Int
+  _ object: [String: Any], offset: Int, limit: Int, restore: Bool = false
 ) throws -> Int {
+  let chunkBytes = restore ? journalRestoreChunkLimit : chunkLimit
   let total = try boundedInteger(object["totalBytes"], maximum: workspaceLimit, minimum: offset + 1)
-  let count = try chunk(object["data"]).count
-  let expected = min(chunkLimit, total - offset)
-  let end = offset + count
-  try require(expected <= limit && count == expected && boolean(object["eof"]) == (end == total),
+  let expected = min(chunkBytes, total - offset)
+  let end = offset + expected
+  try require(expected <= limit && boolean(object["eof"]) == (end == total),
     "Invalid SDK journal chunk extent.")
+  if restore {
+    try validateRestoreBase64(object["data"], count: expected)
+  } else {
+    try require(try chunk(object["data"]).count == expected, "Invalid SDK journal chunk extent.")
+  }
   return end
+}
+
+private func validateRestoreBase64(_ value: Any?, count: Int) throws {
+  guard let text = value as? String, text.utf8.count == 4 * ((count + 2) / 3),
+    Data(base64Encoded: text)?.count == count
+  else { throw WorkerError.refused("Invalid or excessive exact-byte chunk.") }
+  let padding = (3 - count % 3) % 3
+  if padding != 0 {
+    // A canonical final sextet has zero unused bits.
+    let last = text.utf8.dropLast(padding).last
+    let allowed = padding == 1 ? "AEIMQUYcgkosw048" : "AQgw"
+    try require(text.utf8.suffix(padding).allSatisfy { $0 == 61 }
+      && last.map { allowed.utf8.contains($0) } == true,
+      "Invalid or excessive exact-byte chunk.")
+  }
 }
 
 func nativeGithubCredential(_ value: Any?) -> Bool {
@@ -1460,9 +1490,9 @@ func nativeCallID(_ value: Any?) -> Bool {
   }
 }
 
-func chunk(_ value: Any?) throws -> Data {
-  guard let text = value as? String, text.utf8.count <= chunkLimit * 4 / 3,
-    let bytes = Data(base64Encoded: text), bytes.count <= chunkLimit,
+func chunk(_ value: Any?, maximum: Int = chunkLimit) throws -> Data {
+  guard let text = value as? String, text.utf8.count <= 4 * ((maximum + 2) / 3),
+    let bytes = Data(base64Encoded: text), bytes.count <= maximum,
     bytes.base64EncodedString() == text
   else { throw WorkerError.refused("Invalid or excessive exact-byte chunk.") }
   return bytes
@@ -1540,7 +1570,7 @@ final class FramedSocket {
     var header = [UInt8](repeating: 0, count: 4)
     try transfer(&header, writing: false, readingHeader: true)
     let size = header.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
-    guard size > 0 && size <= min(maximum, nativeTurnFrameLimit) else { throw InvalidFrame.size }
+    guard size > 0 && size <= min(maximum, journalRestoreFrameLimit) else { throw InvalidFrame.size }
     var bytes = [UInt8](repeating: 0, count: Int(size))
     try transfer(&bytes, writing: false)
     return Data(bytes)
@@ -1761,7 +1791,7 @@ final class WorkerControls {
           DispatchQueue.global().async {
             do {
               let request = try ControlRequest(
-                FramedSocket(fd, seconds: 5).readFrame(maximum: nativeTurnFrameLimit))
+                FramedSocket(fd, seconds: 5).readFrame(maximum: journalRestoreFrameLimit))
               DispatchQueue.main.async {
                 if self.stopped { self.complete(fd) } else { dispatch(request, fd) }
               }

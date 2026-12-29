@@ -114,8 +114,7 @@ class FramingTest(unittest.TestCase):
     def test_native_journal_transfers_only_the_bound_job_after_settlement(self):
         with tempfile.TemporaryDirectory() as temp, \
                 patch.object(files_module, "UID", os.getuid()), \
-                patch.object(files_module, "GID", os.getgid()), \
-                patch.object(threading.Thread, "start"):
+                patch.object(files_module, "GID", os.getgid()):
             mount = Path(temp)
             (mount / "stage").mkdir()
             relay = relay_module.Relay(SimpleNamespace(available=True, native_network=True))
@@ -126,18 +125,20 @@ class FramingTest(unittest.TestCase):
             start = request("native.start", **scope, journal={
                 "sessionId": WORKSPACE_ID, "leaseId": TRANSFER_ID, "restore": True,
             })
-            self.assertTrue(relay.dispatch(start)["accepted"])
+            with patch.object(threading.Thread, "start"):
+                self.assertTrue(relay.dispatch(start)["accepted"])
             job = workspace.job
             read = request("native.journal.read", **scope, leaseId=TRANSFER_ID, name="events.jsonl",
                            offset=0, limit=protocol.CHUNK_BYTES)
             manifest = request("native.journal.manifest", **scope, leaseId=TRANSFER_ID)
             self.assertEqual(relay.dispatch(read)["error"], "not-ready")
             self.assertFalse(job.journal_ready.is_set())
-            inputs = {"events.jsonl": b"a" * protocol.CHUNK_BYTES + b"end",
+            restore_bytes = protocol.JOURNAL_RESTORE_CHUNK_BYTES
+            inputs = {"events.jsonl": b"a" * restore_bytes + b"end",
                       "workspace.yaml": b"fixture: true\n"}
             for name, data in inputs.items():
-                for offset in range(0, len(data), protocol.CHUNK_BYTES):
-                    chunk = data[offset:offset + protocol.CHUNK_BYTES]
+                for offset in range(0, len(data), restore_bytes):
+                    chunk = data[offset:offset + restore_bytes]
                     end = offset + len(chunk)
                     restore = request("native.journal.restore", **scope, leaseId=TRANSFER_ID,
                                       name=name, offset=offset, chunk={
@@ -146,7 +147,25 @@ class FramingTest(unittest.TestCase):
                                       })
                     self.assertEqual(relay.dispatch({**restore, "leaseId": WORKSPACE_ID})["error"],
                                      "not-ready")
-                    self.assertEqual(relay.dispatch(restore)["nextOffset"], end)
+                    self.assertFalse(job.journal_ready.is_set())
+                    if not offset and len(chunk) == restore_bytes:
+                        restore["expectedBootGeneration"] = TRANSFER_ID
+                        malformed = {**restore["chunk"], "data": "*" + restore["chunk"]["data"][1:]}
+                        self.assertEqual(relay.dispatch({**restore, "chunk": malformed})["error"],
+                                         "invalid-request")
+                        self.assertEqual(job.journal.restored, {})
+                        payload = json.dumps(restore).encode()
+                        self.assertGreater(len(payload), protocol.NATIVE_TURN_FRAME_BYTES)
+                        host, guest = socket.socketpair()
+                        with host, guest, ThreadPoolExecutor(max_workers=1) as runner, \
+                                patch.object(protocol, "decode_chunk", wraps=protocol.decode_chunk) as decode:
+                            sent = runner.submit(host.sendall, struct.pack("!I", len(payload)) + payload)
+                            restore = protocol.receive(guest, member_request=True)
+                            sent.result()
+                            self.assertEqual(relay.dispatch(restore)["nextOffset"], end)
+                            decode.assert_called_once()
+                    else:
+                        self.assertEqual(relay.dispatch(restore)["nextOffset"], end)
             self.assertTrue(job.journal_ready.is_set())
             job.journal.begin()
             self.assertEqual(relay.dispatch(manifest)["error"], "not-ready")
@@ -177,7 +196,7 @@ class FramingTest(unittest.TestCase):
                 for name, data in inputs.items()
             ])
             self.assertEqual(relay.dispatch({**read, "jobId": TRANSFER_ID})["error"], "not-found")
-            final = relay.dispatch({**read, "offset": protocol.CHUNK_BYTES})
+            final = relay.dispatch({**read, "offset": restore_bytes})
             self.assertEqual(base64.b64decode(final["data"]), b"new")
             self.assertTrue(final["eof"])
             state = job.journal.root / "session-state"
@@ -294,6 +313,7 @@ class FramingTest(unittest.TestCase):
             {**read, "limit": protocol.CHUNK_BYTES + 1},
             {**read, "leaseId": "stale"},
             {**restore, "path": "events.jsonl"},
+            {**restore, "offset": protocol.CHUNK_BYTES},
             {**restore, "chunk": {**restore["chunk"], "eof": False}},
             {**restore, "chunk": {**restore["chunk"], "data": "YWJj\n"}},
         ):
@@ -302,27 +322,26 @@ class FramingTest(unittest.TestCase):
                     protocol.validate_request(invalid)
 
     def test_journal_chunk_matches_exact_file_extent_and_terminal_bit(self):
-        offset = protocol.CHUNK_BYTES
-        full = base64.b64encode(bytes(protocol.CHUNK_BYTES)).decode("ascii")
+        offset = protocol.JOURNAL_RESTORE_CHUNK_BYTES
+        full = base64.b64encode(bytes(offset)).decode("ascii")
         self.assertEqual(
             protocol.validate_journal_chunk(
-                {"data": full, "totalBytes": 2 * offset + 3, "eof": False}, offset, offset,
+                {"data": full, "totalBytes": 2 * offset + 3, "eof": False}, offset,
             ),
-            bytes(protocol.CHUNK_BYTES),
+            bytes(offset),
         )
         final = {"data": "YWJj", "totalBytes": offset + 3, "eof": True}
-        self.assertEqual(protocol.validate_journal_chunk(final, offset, 3), b"abc")
-        for chunk, limit in (
-            ({**final, "eof": 1}, 3),
-            ({**final, "data": ""}, 3),
-            ({**final, "data": "YWI="}, 3),
-            ({**final, "totalBytes": offset}, 3),
-            ({**final, "totalBytes": protocol.SCRATCH_BYTES + 1}, 3),
-            ({**final, "data": full + "AAAA"}, 3),
-            (final, 2),
+        self.assertEqual(protocol.validate_journal_chunk(final, offset), b"abc")
+        for chunk in (
+            {**final, "eof": 1},
+            {**final, "data": ""},
+            {**final, "data": "YWI="},
+            {**final, "totalBytes": offset},
+            {**final, "totalBytes": protocol.SCRATCH_BYTES + 1},
+            {**final, "data": full + "AAAA"},
         ):
             with self.assertRaises(protocol.Refused):
-                protocol.validate_journal_chunk(chunk, offset, limit)
+                protocol.validate_journal_chunk(chunk, offset)
 
     def test_connection_waits_for_previous_handler_to_return_its_slot(self):
         relay = MagicMock()

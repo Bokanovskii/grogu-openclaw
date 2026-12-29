@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
+import {
+  MEMBER_WORKER_CHUNK_BYTES,
+  NATIVE_JOURNAL_RESTORE_CHUNK_BYTES,
+} from "./member-worker-contract.js";
 import {
   assertSdkJournalPublication,
   bindSdkJournalWorkerTransfer,
@@ -40,7 +43,7 @@ test("publication cannot reuse a lease after a boot, workspace, job, or generati
 });
 
 test("worker journal restore advances only after the exact chunk acknowledgement", async () => {
-  const payload = Buffer.alloc(MEMBER_WORKER_CHUNK_BYTES + 1, 0x61);
+  const payload = Buffer.alloc(NATIVE_JOURNAL_RESTORE_CHUNK_BYTES + 1, 0x61);
   const file = {
     name: "events.jsonl" as const,
     bytes: payload.length,
@@ -75,15 +78,23 @@ test("worker journal restore advances only after the exact chunk acknowledgement
       },
     });
   };
-  const read = async (_name: string, offset: number, limit: number) => ({
-    data: payload.subarray(offset, offset + limit),
-    totalBytes: payload.length,
-    eof: offset + limit === payload.length,
-  });
+  const read = async (_name: string, offset: number, limit: number) => {
+    assert.ok(limit <= MEMBER_WORKER_CHUNK_BYTES);
+    return {
+      data: payload.subarray(offset, offset + limit),
+      totalBytes: payload.length,
+      eof: offset + limit === payload.length,
+    };
+  };
   await assert.rejects(attempt(true).restore([file], read), /invalid operation result/u);
   assert.deepEqual(received, [0]);
   await attempt(false).restore([file], read);
-  assert.deepEqual(received, [0, 0, MEMBER_WORKER_CHUNK_BYTES]);
+  assert.deepEqual(received, [0, 0, NATIVE_JOURNAL_RESTORE_CHUNK_BYTES]);
+  await assert.rejects(
+    attempt(false).restore([{ ...file, sha256: "b".repeat(64) }], read),
+    /checksum/u,
+  );
+  assert.deepEqual(received, [0, 0, NATIVE_JOURNAL_RESTORE_CHUNK_BYTES, 0]);
 });
 
 test("admits only the settled journal files for its lease and session", () => {

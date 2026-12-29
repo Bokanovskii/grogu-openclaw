@@ -29,12 +29,16 @@ Member code cannot create AF_VSOCK sockets or access engine sockets.
 The operator harness uses `Service(relay)` with one request and one response per connection.
 Production uses `Service(None, bootstrap=adapter)` and requires a boot proof before any private request.
 A four-byte big-endian length precedes UTF-8 JSON.
-Each frame is at most 96 KiB except a host-to-worker `native.exchange` request
-carrying a `turn`, which may use up to 512 KiB. This room keeps the assembled
-automation prompt and tool catalog together, including JSON escaping by the
-guest relay (up to six bytes per UTF-16 code unit). All replies, other
-operations, and member message input limits are unchanged. Each receive has a
-five-second total deadline.
+Each frame is at most 96 KiB with two exceptions for host-to-worker requests.
+A `native.exchange` that carries a `turn` has a 512 KiB limit. This room keeps
+the automation prompt and tool catalog together after JSON escaping.
+`native.journal.restore` sends up to 1.5 MiB of decoded data per request.
+Swift verifies the boot generation before it forwards the original frame.
+The guest checks the envelope, then decodes the data once at the journal writer.
+The host combines encrypted storage reads into one frame and waits for one
+exact acknowledgment. It checks the file hash before it sends its last frame.
+The host and guest use the same restore size. Journal export, other operations,
+and replies keep their existing limits. Each receive has a five-second deadline.
 The SDK checks escaped JSON size before sending `automation_state` writes.
 If a write cannot fit the reply frame, the tool asks the run to condense the
 text without saving a partial value.

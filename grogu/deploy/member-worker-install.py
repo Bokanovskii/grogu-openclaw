@@ -58,21 +58,21 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
+    "control.iso": "58a33f34c0bc732261641078f07cfeaa18afe9209abbfcc5073773966d86868f",
+    "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
+    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
+    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
+    "seed.iso": "ae4df4bce333086e33b74b645e0f09ef4fa865aa50c38a033376499f23b3e2b4",
+    "worker": "b7ace4196f120089c6dc3e38e00bc4561c963c8f275bcf12fc564194c8eb2f00",
+}
+# The guest media and native worker activate with the protected host.
+MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
+MEDIA_REPLACEMENT_FROM_PINS = {
     "control.iso": "32d649e172e571a874f7822c787289f426acf7651edad00f958f50333239616d",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
     "seed.iso": "9b7111732f695ca768d9c480caf5f6fdffc7bc5d6ccff58f888eb4d61760a190",
-    "worker": "5fe1dd4211d3cebbc5f2e4e44c09a5a633e4081cc4e64567cdd3d51af4ef06b0",
-}
-# The guest media and native worker activate with the protected host.
-MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
-MEDIA_REPLACEMENT_FROM_PINS = {
-    "control.iso": "619bf63cf7839b86fa433ffacb2237ece68e94723f9fab92a072847cfc9e1469",
-    "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
-    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
-    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
-    "seed.iso": "4ced7edbf3b06d42143452597b6f89bcdb3d704d08e059dfd8ea9912f576473d",
     "worker": "5fe1dd4211d3cebbc5f2e4e44c09a5a633e4081cc4e64567cdd3d51af4ef06b0",
 }
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"

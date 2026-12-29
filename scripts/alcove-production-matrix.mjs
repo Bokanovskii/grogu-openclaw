@@ -3,12 +3,13 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { alcoveProofFetch } from "./lib/alcove-proof-transport.mjs";
 
 const origin = "https://chat.bokanovski.com";
+const customCleanupReserveMs = 120_000;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 const toolCases = [
   [
@@ -97,12 +98,15 @@ async function main() {
       "owner-test": { type: "boolean" },
       "owner-tools": { type: "boolean" },
       tools: { type: "boolean" },
+      questions: { type: "string" },
+      "question-id": { type: "string", multiple: true },
+      grader: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) {
     console.log(
-      "Usage: node scripts/alcove-production-matrix.mjs --host SHA --until UTC --witness NEW_PRIVATE_JSON [--owner-test [--owner-tools]] [--catalog-only | --model PROVIDER/ID] [--tools]",
+      "Usage: node scripts/alcove-production-matrix.mjs --host SHA --until UTC --witness NEW_PRIVATE_JSON [--owner-test [--owner-tools]] [--catalog-only | --model PROVIDER/ID] [--tools]\nFor custom synthetic cases use --owner-test --model PROVIDER/ID --questions FILE --grader MODULE [--question-id ID ...].",
     );
     return;
   }
@@ -114,6 +118,52 @@ async function main() {
     !values["owner-tools"] || (values["owner-test"] && !values["catalog-only"]),
     "Run owner tool fixtures with --owner-test and without --catalog-only.",
   );
+  const custom = values.questions || values.grader || values["question-id"];
+  requireFact(
+    !custom ||
+      (values.questions &&
+        values.grader &&
+        values["owner-test"] &&
+        values.model &&
+        !values["catalog-only"] &&
+        !values["owner-tools"] &&
+        !values.tools),
+    "Custom synthetic questions require a grader, an explicit model, and the isolated owner test.",
+  );
+  const questions = custom ? JSON.parse(readFileSync(values.questions, "utf8")) : [];
+  requireFact(
+    Array.isArray(questions) &&
+      questions.length <= 12 &&
+      (!custom || questions.length > 0) &&
+      questions.every(
+        (row) =>
+          /^[a-z0-9][a-z0-9-]{0,62}$/u.test(row?.id ?? "") &&
+          typeof row.prompt === "string" &&
+          row.prompt.trim() &&
+          row.prompt.length <= 4000,
+      ) &&
+      new Set(questions.map(({ id }) => id)).size === questions.length,
+    "Supply 1–12 synthetic questions with unique IDs and nonempty prompts.",
+  );
+  const grader = custom ? resolve(values.grader) : undefined;
+  if (grader) {
+    try {
+      execFileSync(process.execPath, ["--check", grader], {
+        stdio: ["ignore", "ignore", "ignore"],
+        timeout: 5_000,
+      });
+    } catch {
+      throw new MatrixError("The grader must be a readable Node.js script.");
+    }
+  }
+  const selectedIds = new Set(values["question-id"]);
+  const selectedQuestions = selectedIds.size
+    ? questions.filter(({ id }) => selectedIds.has(id))
+    : questions;
+  requireFact(
+    !selectedIds.size || selectedQuestions.length === selectedIds.size,
+    "A selected question ID is not in the file.",
+  );
   const deadline = Date.parse(values.until ?? "");
   requireFact(
     values.host &&
@@ -124,16 +174,28 @@ async function main() {
     "Supply the qualified host SHA, a live window up to 15 minutes, and a new private witness path.",
   );
   function verifyHost() {
-    const manifest = execFileSync(
-      "ssh",
-      [
-        "-o",
-        "BatchMode=yes",
-        "grogubot",
-        "cd /tmp && sudo -n -H -u groguProtected cat /Users/groguProtected/service/grogu-release.json",
-      ],
-      { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] },
-    );
+    const releaseGuard = custom
+      ? "if test -e /var/run/ai.grogu.protected.release; then exit 75; fi; "
+      : "";
+    let manifest;
+    try {
+      manifest = execFileSync(
+        "ssh",
+        [
+          "-o",
+          "BatchMode=yes",
+          "grogubot",
+          `${releaseGuard}cd /tmp && sudo -n -H -u groguProtected cat /Users/groguProtected/service/grogu-release.json`,
+        ],
+        { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] },
+      );
+    } catch (error) {
+      throw new MatrixError(
+        error.status === 75
+          ? "The release lock is held."
+          : "The installed revision could not be read.",
+      );
+    }
     requireFact(
       JSON.parse(manifest).sourceCommit === values.host,
       "Live host does not match the qualified revision.",
@@ -171,12 +233,14 @@ async function main() {
   save();
   async function request(path, method, body, version, cutoff = deadline) {
     const remaining = Math.min(deadline, cutoff) - Date.now();
-    requireFact(remaining > 1000, "The Release window ended; reconcile the private witness.");
+    const isTurn = method === "POST" && path.endsWith("/turns");
+    const available = remaining - (custom && isTurn ? customCleanupReserveMs : 0);
+    requireFact(available > 1000, "The Release window ended; reconcile the private witness.");
     return alcoveProofFetch(`${origin}/api/protected/v1/${path}`, {
       method: method ?? "GET",
       redirect: "manual",
       signal: AbortSignal.timeout(
-        Math.min(method === "POST" && path.endsWith("/turns") ? 90_000 : 15_000, remaining - 500),
+        custom && isTurn ? available - 500 : Math.min(isTurn ? 90_000 : 15_000, available - 500),
       ),
       headers: {
         ...headers,
@@ -273,6 +337,9 @@ async function main() {
   );
   async function turn(chatId, model, prompt, record) {
     requireFact(deadline - Date.now() > 240_000, "Insufficient window for a turn and cleanup.");
+    if (custom) {
+      verifyHost();
+    }
     const started = performance.now();
     record.requestId = randomUUID();
     save();
@@ -305,6 +372,9 @@ async function main() {
     record.streamEvents = {};
     let carry = "";
     let answer = "";
+    let lastTextMs;
+    let streamedModel;
+    let streamedFallback = false;
     for await (const text of response.body.pipeThrough(new TextDecoderStream())) {
       carry += text;
       requireFact(carry.length <= 1024 * 1024, "Turn stream exceeded the frame limit.");
@@ -323,7 +393,8 @@ async function main() {
           record.runId = event.runId;
           save();
         } else if (event.type === "delta" && typeof event.text === "string" && event.text) {
-          record.firstTokenMs ??= Math.round(performance.now() - started);
+          lastTextMs = Math.round(performance.now() - started);
+          record.firstTokenMs ??= lastTextMs;
           answer += event.text;
           requireFact(answer.length <= 1024 * 1024, "Reply exceeded the matrix limit.");
         } else if (event.type === "activity") {
@@ -333,6 +404,11 @@ async function main() {
           }
         } else if (event.type === "done" || event.type === "error") {
           record.terminal = event.type;
+          if (event.type === "done") {
+            record.finalAnswerMs = lastTextMs;
+            streamedModel = event.answeringModel;
+            streamedFallback = Boolean(event.modelFallback || event.fallbackReason);
+          }
           record.streamDiagnostic = diagnosticFacts(event.diagnostics);
           if (event.type === "error" && /^[a-z0-9_]{1,64}$/u.test(event.code ?? "")) {
             record.errorCode = event.code;
@@ -353,9 +429,17 @@ async function main() {
       .slice(0, 128)
       .map(activityFacts)
       .filter(Boolean);
-    const actual = saved?.answeringModel;
-    record.actualModel = actual ? `${actual.provider}/${actual.id}` : null;
-    record.modelFallback = Boolean(saved?.modelFallback);
+    const actual = saved?.answeringModel ?? streamedModel;
+    const attempts = record.streamDiagnostic?.attempts;
+    const onlyAttempt = attempts?.length === 1 ? attempts[0] : undefined;
+    record.actualModel = actual
+      ? `${actual.provider}/${actual.id}`
+      : onlyAttempt && !onlyAttempt.issue
+        ? `${onlyAttempt.provider}/${onlyAttempt.model}`
+        : null;
+    record.modelFallback = Boolean(
+      saved?.modelFallback || saved?.fallbackReason || streamedFallback,
+    );
     save();
     requireFact(
       record.runId && record.terminal === "done" && saved?.status === "complete" && answer.trim(),
@@ -365,7 +449,11 @@ async function main() {
       record.actualModel === `${model.provider}/${model.id}` && !record.modelFallback,
       "The saved answering model did not match the requested model.",
     );
-    return { answer, saved: saved.text };
+    return {
+      answer,
+      saved: saved.text,
+      ...(custom && { activities: saved.activity ?? [], sources: saved.sources ?? [] }),
+    };
   }
   async function fixture(name, model, exercise) {
     requireFact(
@@ -399,8 +487,20 @@ async function main() {
       record.status = "passed";
     } catch (error) {
       record.status = "failed";
-      record.reason =
-        error instanceof MatrixError ? error.message : "Unexpected matrix or transport error.";
+      const step = record.turns.at(-1);
+      if (
+        custom &&
+        step?.requestId &&
+        !step.terminal &&
+        Date.now() >= deadline - customCleanupReserveMs - 1_000
+      ) {
+        step.windowEndedBeforeAnswer = true;
+      }
+      record.reason = step?.windowEndedBeforeAnswer
+        ? "The approved test window reached its cleanup reserve before a final answer."
+        : error instanceof MatrixError
+          ? error.message
+          : "Unexpected matrix or transport error.";
     } finally {
       save();
       requireFact(
@@ -513,7 +613,28 @@ async function main() {
       requireFact(record.deleted, "Fixture did not settle at HTTP 404; stop the matrix.");
     }
   }
-  for (const model of selected) {
+  if (custom) {
+    for (const question of selectedQuestions) {
+      await fixture(question.id, selected[0], async (send, record) => {
+        const reply = await send(question.prompt);
+        try {
+          record.grade = JSON.parse(
+            execFileSync(process.execPath, [grader], {
+              input: JSON.stringify({ question, reply }),
+              encoding: "utf8",
+              stdio: ["pipe", "pipe", "ignore"],
+              timeout: 5_000,
+              killSignal: "SIGKILL",
+              maxBuffer: 1024 * 1024,
+            }),
+          );
+        } catch {
+          throw new MatrixError("The grader did not return valid JSON within five seconds.");
+        }
+      });
+    }
+  }
+  for (const model of custom ? [] : selected) {
     await fixture("new-and-resumed", model, async (send) => {
       const nonce = `QA-${randomUUID()}`;
       const first = await send(

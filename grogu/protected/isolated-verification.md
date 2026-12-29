@@ -42,6 +42,25 @@ cutoff, the runner admits no new work except cleanup of owned fixtures.
 Add cases in `scripts/fixtures/alcove-eval/` or load them with `--cases`.
 Use `setup`, `steps`, and `expect`; `{"$ref":"savedName.field"}` reads a saved result.
 
+For custom synthetic questions on an approved installed release, use
+`scripts/alcove-production-matrix.mjs` with `--owner-test`, `--model`,
+`--questions`, and `--grader`. The question file is a JSON array with up to 12
+objects. Each object has a unique `id` and a `prompt`. The trusted local grader
+reads a `{ question, reply }` JSON object from standard input. The reply
+contains the streamed and saved answer, saved tool activity, and sources.
+Print one JSON grade to standard output within five seconds. The grader must
+not send this evidence elsewhere. To run a subset, repeat `--question-id`.
+
+Use only public or synthetic inputs. Pin the accepted host revision and use
+the approved time window. Coordinate with the release owner before each
+batch. Use at most two concurrent invocations. The lock check can detect a
+release but cannot reserve the host. The runner opens one disposable chat per
+question. A custom answer can run until the approved window reaches its
+two-minute cleanup reserve. The witness records the elapsed time from Send to
+the last reply text after the turn completes. The runner saves the grade or
+grading error before it deletes the chat and confirms HTTP 404. Review the
+grade separately from run and cleanup status.
+
 ### Isolated verification
 
 For an isolated guest qualification, require at least 50% free host memory

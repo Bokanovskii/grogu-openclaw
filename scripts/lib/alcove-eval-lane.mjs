@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
+import { verifyAlcoveProofRelease } from "./alcove-proof-release.mjs";
 import { alcoveProofFetch, readAlcoveOwnerProofHeaders } from "./alcove-proof-transport.mjs";
 
 const origin = "https://chat.bokanovski.com";
@@ -70,12 +71,12 @@ export async function openLiveLane(config) {
     "An authorized live window of at most 30 minutes is required.",
   );
   const identity = { kind: "live", hostCommit: config.commit };
-  const verify = () => {
-    const observed = ssh(
-      "test ! -e /var/run/ai.grogu.protected.release && /usr/bin/plutil -extract commit raw /Users/groguProtected/service/dist/build-info.json",
-    );
-    assert.equal(observed, config.commit, "The installed revision changed.");
-  };
+  const verify = () =>
+    verifyAlcoveProofRelease(config.commit, {
+      user: "root",
+      readRevision:
+        "/usr/bin/plutil -extract commit raw /Users/groguProtected/service/dist/build-info.json",
+    });
   const base = `${origin}${prefix}`;
   const headers = readAlcoveOwnerProofHeaders(origin);
   const readMetrics = (requestId) => {
@@ -85,11 +86,16 @@ export async function openLiveLane(config) {
     return rows ? JSON.parse(rows) : [];
   };
   await verify();
+  assert(Date.now() < cutoff, "The authorized live window ended.");
 
-  async function request(route, { method = "GET", body, version, allowMissing, cleanup } = {}) {
+  async function request(
+    route,
+    { method = "GET", body, version, allowMissing, cleanup, admit } = {},
+  ) {
     if (method !== "GET") {
       await verify();
       assert(cleanup || Date.now() < cutoff, "The authorized live window ended.");
+      admit?.();
     }
     const time = AbortSignal.timeout(
       allowMissing || method === "GET" || method === "DELETE" ? 15_000 : 300_000,
@@ -194,12 +200,15 @@ export async function openLiveLane(config) {
       }
       let activeChatId = chatId;
       let activeRunId;
-      try {
+      const admitTurn = () =>
         assert(Date.now() + 360_000 < cutoff, "Not enough time remains to settle a chat turn.");
+      try {
+        admitTurn();
         await onSend();
         const response = await request(route, {
           method: "POST",
           body: { ...selection, text, setup, requestId },
+          admit: admitTurn,
         });
         return await readEvalTurn(response, async (id, runId) => {
           assert(!activeChatId || id === activeChatId, "The stream changed chats.");

@@ -335,6 +335,7 @@ export function createEvalOperations({ lane, model, record, caseId }) {
         const { runId } = await json(`${path}/run`, {
           ...post({}),
           version: before.version,
+          admit: lane.admitAutomationRun,
         });
         await record({ event: "owned", kind: "run", id: id(runId), automationId });
         let run;

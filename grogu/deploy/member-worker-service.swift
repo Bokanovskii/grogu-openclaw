@@ -558,7 +558,7 @@ struct ControlRequest {
         else { throw WorkerError.refused("Invalid SDK journal restore chunk.") }
         let offset = try journalOffset(object["offset"], chunkBytes: journalRestoreChunkLimit)
         _ = try journalChunkEnd(
-          record, offset: offset, limit: journalRestoreChunkLimit, chunkBytes: journalRestoreChunkLimit)
+          record, offset: offset, limit: journalRestoreChunkLimit, restore: true)
       }
     case "workspace.edit":
       keys.formUnion(["path", "start", "end", "data"])
@@ -910,7 +910,8 @@ struct ControlRequest {
     self.object = object
     self.op = op
     self.requestId = requestId
-    if includeBootGeneration || expectedBootGeneration != nil {
+    // The guest admits the unchanged restore envelope after Swift checks its boot fence.
+    if includeBootGeneration || (expectedBootGeneration != nil && op != "native.journal.restore") {
       let guestBytes = try JSONSerialization.data(
         withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
       try require(guestBytes.count <= requestFrameLimit, "Private guest request frame exceeds its limit.")
@@ -1438,15 +1439,35 @@ private func journalOffset(_ value: Any?, chunkBytes: Int = chunkLimit) throws -
 }
 
 private func journalChunkEnd(
-  _ object: [String: Any], offset: Int, limit: Int, chunkBytes: Int = chunkLimit
+  _ object: [String: Any], offset: Int, limit: Int, restore: Bool = false
 ) throws -> Int {
+  let chunkBytes = restore ? journalRestoreChunkLimit : chunkLimit
   let total = try boundedInteger(object["totalBytes"], maximum: workspaceLimit, minimum: offset + 1)
-  let count = try chunk(object["data"], maximum: chunkBytes).count
   let expected = min(chunkBytes, total - offset)
-  let end = offset + count
-  try require(expected <= limit && count == expected && boolean(object["eof"]) == (end == total),
+  let end = offset + expected
+  try require(expected <= limit && boolean(object["eof"]) == (end == total),
     "Invalid SDK journal chunk extent.")
+  if restore {
+    try validateRestoreBase64(object["data"], count: expected)
+  } else {
+    try require(try chunk(object["data"]).count == expected, "Invalid SDK journal chunk extent.")
+  }
   return end
+}
+
+private func validateRestoreBase64(_ value: Any?, count: Int) throws {
+  guard let text = value as? String, text.utf8.count == 4 * ((count + 2) / 3),
+    Data(base64Encoded: text)?.count == count
+  else { throw WorkerError.refused("Invalid or excessive exact-byte chunk.") }
+  let padding = (3 - count % 3) % 3
+  if padding != 0 {
+    // A canonical final sextet has zero unused bits.
+    let last = text.utf8.dropLast(padding).last
+    let allowed = padding == 1 ? "AEIMQUYcgkosw048" : "AQgw"
+    try require(text.utf8.suffix(padding).allSatisfy { $0 == 61 }
+      && last.map { allowed.utf8.contains($0) } == true,
+      "Invalid or excessive exact-byte chunk.")
+  }
 }
 
 func nativeGithubCredential(_ value: Any?) -> Bool {

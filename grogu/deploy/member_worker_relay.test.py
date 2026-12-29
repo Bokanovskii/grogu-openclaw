@@ -149,14 +149,23 @@ class FramingTest(unittest.TestCase):
                                      "not-ready")
                     self.assertFalse(job.journal_ready.is_set())
                     if not offset and len(chunk) == restore_bytes:
+                        restore["expectedBootGeneration"] = TRANSFER_ID
+                        malformed = {**restore["chunk"], "data": "*" + restore["chunk"]["data"][1:]}
+                        self.assertEqual(relay.dispatch({**restore, "chunk": malformed})["error"],
+                                         "invalid-request")
+                        self.assertEqual(job.journal.restored, {})
                         payload = json.dumps(restore).encode()
                         self.assertGreater(len(payload), protocol.NATIVE_TURN_FRAME_BYTES)
                         host, guest = socket.socketpair()
-                        with host, guest, ThreadPoolExecutor(max_workers=1) as runner:
+                        with host, guest, ThreadPoolExecutor(max_workers=1) as runner, \
+                                patch.object(protocol, "decode_chunk", wraps=protocol.decode_chunk) as decode:
                             sent = runner.submit(host.sendall, struct.pack("!I", len(payload)) + payload)
                             restore = protocol.receive(guest, member_request=True)
                             sent.result()
-                    self.assertEqual(relay.dispatch(restore)["nextOffset"], end)
+                            self.assertEqual(relay.dispatch(restore)["nextOffset"], end)
+                            decode.assert_called_once()
+                    else:
+                        self.assertEqual(relay.dispatch(restore)["nextOffset"], end)
             self.assertTrue(job.journal_ready.is_set())
             job.journal.begin()
             self.assertEqual(relay.dispatch(manifest)["error"], "not-ready")

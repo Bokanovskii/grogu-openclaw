@@ -121,6 +121,7 @@ import {
   managedResearchId,
   managedResearchRequestId,
 } from "./managed-research.js";
+import { runProtectedArtifacts } from "./member-artifacts.js";
 import { openProtectedMemberFilesRoot } from "./member-files.js";
 import { MemberWorkerFailure } from "./member-worker-contract.js";
 import { NativeJournalOpenFailure } from "./member-worker-native-session.js";
@@ -160,6 +161,167 @@ import type { ProtectedTurn } from "./turns.js";
 import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
 
 const test = shardTests(nodeTest, parseTestShard(process.env.GROGU_TEST_SHARD));
+
+void test("file links grant only the selected file and follow its lifetime", async (t) => {
+  const { app, call, ok, id, removeMember, stateDir } = await createSharingFixture(t);
+  const { chat } = await ok(
+    await call("owner", "/chats", { method: "POST", body: { title: "Private file source" } }),
+  );
+  const files = `/chats/${chat.id}/files`;
+  const save = async (filename: string) =>
+    (
+      await ok(
+        await call("owner", files, {
+          method: "POST",
+          body: { action: "create", filename, encoding: "utf8", content: "0123456789" },
+        }),
+      )
+    ).artifact as { id: string; version: string };
+  const file = await save("clip.mp4");
+  const other = await save("private.txt");
+  const route = `/artifacts/${file.id}`;
+  const share = `${route}/share`;
+  const page = `/files/${file.id}`;
+  const open = (pathname = page, method = "GET", headers: Record<string, string> = {}) =>
+    app.fetch(
+      new Request(`https://alcove.example${pathname}`, {
+        method,
+        headers: {
+          "x-test-subject": subjects.recipient,
+          origin: "https://access.example",
+          "sec-fetch-site": "cross-site",
+          ...headers,
+        },
+      }),
+    );
+  const unknown = await open(`/files/artifact-${randomUUID()}`);
+  const missing = await unknown.text();
+  assert.equal(unknown.status, 404);
+  assert.equal(await (await open()).text(), missing);
+  assert.deepEqual(await ok(await call("owner", share)), { shared: false, path: page });
+  assert.equal((await ok(await call("owner", "/me"))).capabilities.artifactSharing, true);
+
+  for (const method of ["PUT", "PUT", "GET"]) {
+    assert.deepEqual(await ok(await call("owner", share, { method })), {
+      shared: true,
+      path: page,
+    });
+    assert.equal((await call("recipient", share, { method })).status, 404);
+  }
+  assert.equal((await call("recipient", share, { method: "DELETE" })).status, 404);
+  const pendingId = `artifact-${randomUUID()}`;
+  const ownerId = id("owner");
+  await runProtectedArtifacts(
+    stateDir,
+    "protectedArtifacts.commit",
+    {
+      profileId: ownerId,
+      id: pendingId,
+      expectedGeneration: null,
+      generation: randomUUID(),
+      current: null,
+      pending: { kind: "create" },
+    },
+    () => {},
+  );
+  assert.equal(await (await open()).text(), "0123456789");
+  const head = await open(page, "HEAD");
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("content-length"), "10");
+  assert.equal(head.body, null);
+  const range = await open(page, "GET", { range: "bytes=2-5" });
+  assert.equal(range.status, 206);
+  assert.equal(range.headers.get("content-range"), "bytes 2-5/10");
+  assert.equal(await range.text(), "2345");
+  const ownerRows = await runProtectedArtifacts(
+    stateDir,
+    "protectedArtifacts.listExisting",
+    ownerId,
+    () => {},
+  );
+  assert.equal(ownerRows.find((row) => row.id === pendingId)?.pending?.kind, "create");
+  assert.equal(await (await open(`/files/${other.id}`)).text(), missing);
+  assert.equal(await (await open(`/files/${chat.id}/`)).text(), missing);
+  assert.doesNotMatch(await (await open("/files/")).text(), /Private file source|clip\.mp4/u);
+  assert.equal((await call("recipient", `/shared/chats/${id("owner")}/${chat.id}`)).status, 404);
+  assert.equal((await call("recipient", route)).status, 404);
+  assert.equal((await call("recipient", `${route}/download`)).status, 404);
+  const signedOut = await app.fetch(new Request(`https://alcove.example${page}`));
+  assert.equal(signedOut.status, 401);
+  assert.equal(signedOut.headers.get("location"), null);
+  await signedOut.body?.cancel();
+
+  for (const method of ["DELETE", "DELETE"]) {
+    assert.deepEqual(await ok(await call("owner", share, { method })), {
+      shared: false,
+      path: page,
+    });
+    assert.equal(await (await open()).text(), missing);
+  }
+  assert.equal((await open(page, "HEAD")).status, 404);
+  assert.equal((await open(page, "GET", { range: "bytes=2-5" })).status, 404);
+  await ok(await call("owner", share, { method: "PUT" }));
+  const renamed = (
+    await ok(
+      await call("owner", files, {
+        method: "POST",
+        body: { action: "rename", id: file.id, expectedVersion: file.version, filename: "new.mp4" },
+      }),
+    )
+  ).artifact;
+  const updated = (
+    await ok(
+      await call("owner", files, {
+        method: "POST",
+        body: {
+          action: "update",
+          id: file.id,
+          expectedVersion: renamed.version,
+          encoding: "utf8",
+          content: "replacement",
+        },
+      }),
+    )
+  ).artifact;
+  const renamedPage = await open();
+  assert.equal(renamedPage.headers.get("content-disposition"), "inline; filename*=UTF-8''new.mp4");
+  assert.equal(await renamedPage.text(), "replacement");
+  const { chat: destination } = await ok(
+    await call("owner", "/chats", { method: "POST", body: { title: "Destination" } }),
+  );
+  const { artifact: attached } = await ok(
+    await call("owner", `/chats/${destination.id}/files`, {
+      method: "POST",
+      body: { action: "attach", id: file.id, expectedVersion: updated.version },
+    }),
+  );
+  await ok(
+    await call("owner", files, {
+      method: "POST",
+      body: { action: "detach", id: file.id, expectedVersion: attached.version },
+    }),
+  );
+  assert.equal(await (await open()).text(), "replacement");
+  const { chat: current } = await ok(await call("owner", `/chats/${destination.id}`));
+  await ok(
+    await call("owner", `/chats/${destination.id}`, {
+      method: "DELETE",
+      headers: { "if-match": current.version },
+    }),
+  );
+  assert.equal(await (await open()).text(), "replacement");
+  const { artifact: retained } = await ok(await call("owner", route));
+  await ok(
+    await call("owner", route, { method: "DELETE", headers: { "if-match": retained.version } }),
+  );
+  assert.equal((await call("owner", share, { method: "PUT" })).status, 404);
+  assert.equal(await (await open()).text(), missing);
+  const otherPage = `/files/${other.id}`;
+  await ok(await call("owner", `/artifacts/${other.id}/share`, { method: "PUT" }));
+  assert.equal(await (await open(otherPage)).text(), "0123456789");
+  await removeMember("owner");
+  assert.equal(await (await open(otherPage)).text(), missing);
+});
 
 void test("saved file pages follow current chat access and open safe native ranges", async (t) => {
   const { app, call, ok, errorCode, chats, id, stateDir } = await createSharingFixture(t);
@@ -297,6 +459,10 @@ void test("saved file pages follow current chat access and open safe native rang
   const sharePath = `/chats/${chat.id}/share`;
   const { share } = await ok(await call("owner", sharePath, { method: "POST" }));
   await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
+  assert.equal(
+    (await call("recipient", `/artifacts/${html.id}/share`, { method: "PUT" })).status,
+    404,
+  );
   const { chat: stale } = await ok(
     await call("owner", "/chats", { method: "POST", body: { title: "Stale files" } }),
   );

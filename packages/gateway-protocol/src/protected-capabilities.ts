@@ -30,6 +30,7 @@ export const protectedMeCapabilities = node({
   files: Type.Optional(Type.Boolean()),
   filesOrigin: Type.Optional(Type.String()),
   artifactRetention: Type.Optional(Type.Boolean()),
+  artifactSharing: Type.Optional(Type.Literal(true)),
   personalConnectionsStatus: Type.Optional(Type.Literal(true)),
   personalConnectionsStatusV2: Type.Optional(Type.Literal(true)),
   personalConnectionsSettings: Type.Optional(ProtectedPersonalConnectionsSettingsSchema),

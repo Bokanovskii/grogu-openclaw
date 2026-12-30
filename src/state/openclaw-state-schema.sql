@@ -3103,6 +3103,17 @@ CREATE TABLE IF NOT EXISTS protected_artifacts (
 CREATE INDEX IF NOT EXISTS idx_protected_artifacts_profile
   ON protected_artifacts(profile_id, id);
 
+CREATE TABLE IF NOT EXISTS protected_artifact_shares (
+  artifact_id TEXT PRIMARY KEY,
+  owner_profile_id TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  FOREIGN KEY (owner_profile_id, artifact_id)
+    REFERENCES protected_artifacts(profile_id, id) ON DELETE CASCADE
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_protected_artifact_shares_owner
+  ON protected_artifact_shares(owner_profile_id);
+
 CREATE TABLE IF NOT EXISTS protected_artifact_migrations (
   profile_id TEXT PRIMARY KEY REFERENCES user_profiles(id)
 ) STRICT;

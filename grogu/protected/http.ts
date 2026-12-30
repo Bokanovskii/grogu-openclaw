@@ -478,7 +478,11 @@ import {
   managedAutomationObjective,
   managedResearchMemberPatchKeys,
 } from "./managed-research.js";
-import { createProtectedMemberArtifacts, runProtectedArtifacts } from "./member-artifacts.js";
+import {
+  createProtectedMemberArtifacts,
+  runProtectedArtifacts,
+  type ProtectedArtifactShareAccess,
+} from "./member-artifacts.js";
 import {
   bindProtectedMemberFiles,
   createProtectedMemberWorkspaceFiles,
@@ -13651,18 +13655,25 @@ export function createProtectedHttp(options: {
         sharedCheck?: () => Promise<void>,
         sharedChatId?: string,
         inline = false,
+        fileShare?: ProtectedArtifactShareAccess,
       ) => {
         const check = sharedCheck ?? revalidate;
         const scope = (owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) =>
           artifactScope(owned, sharedChatId, owner, sharedCheck);
-        const record = await files(
-          (owned) => memberArtifacts.resolve(scope(owned), artifactId),
-          owner.assertCurrent,
-          request.signal,
-          owner.profileId,
-        );
+        // A file link reads committed bytes without running the owner's library recovery.
+        const record =
+          fileShare?.record ??
+          (await files(
+            (owned) => memberArtifacts.resolve(scope(owned), artifactId),
+            owner.assertCurrent,
+            request.signal,
+            owner.profileId,
+          ));
         if (record.artifact.kind !== "file") {
           return notFound();
+        }
+        if (inline) {
+          await check();
         }
         const file = record.artifact;
         const expectedVersion = request.headers.get("if-match");
@@ -13682,15 +13693,17 @@ export function createProtectedHttp(options: {
         const source: UnderlyingSource<Uint8Array> = {
           async pull(controller) {
             try {
+              const range = { offset, length: Math.min(262144, end - offset) };
               const result = await files(
                 (owned) =>
-                  memberArtifacts.execute(scope(owned), {
-                    action: "read",
-                    id: file.id,
-                    expectedVersion: file.version,
-                    offset,
-                    length: Math.min(262144, end - offset),
-                  }),
+                  fileShare
+                    ? memberArtifacts.readStoredFile(scope(owned), record, range)
+                    : memberArtifacts.execute(scope(owned), {
+                        action: "read",
+                        id: file.id,
+                        expectedVersion: file.version,
+                        ...range,
+                      }),
                 owner.assertCurrent,
                 request.signal,
                 owner.profileId,
@@ -13711,7 +13724,6 @@ export function createProtectedHttp(options: {
           },
         };
         if (inline) {
-          await check();
           return filePageDownload(request, file, (start, length) => {
             offset = start;
             end = start + length;
@@ -13947,6 +13959,7 @@ export function createProtectedHttp(options: {
             ...(usesNativeChatWarm && { chatWarm: true as const }),
             files: true,
             artifactRetention: true,
+            ...(identity.kind !== "development" && { artifactSharing: true as const }),
             ...(readPersonalConnectionsStatus || hasObservedForegroundStatus || gmailStatus
               ? { personalConnectionsStatusV2: true }
               : {}),
@@ -16558,6 +16571,36 @@ export function createProtectedHttp(options: {
         requireProfile();
         return await artifactPage(await visibleChats());
       }
+      const fileShareId = /^\/artifacts\/([^/]+)\/share$/u.exec(pathname)?.[1];
+      if (fileShareId && (method === "GET" || method === "PUT" || method === "DELETE")) {
+        requireProfile();
+        if (
+          identity.kind === "development" ||
+          !Value.Check(ProtectedArtifactIdSchema, fileShareId)
+        ) {
+          return notFound();
+        }
+        await revalidate();
+        const input = { profileId: profile.id, id: fileShareId };
+        const shared =
+          method === "GET"
+            ? await runProtectedArtifacts(
+                options.stateDir,
+                "protectedArtifacts.share",
+                input,
+                assertCurrent,
+              )
+            : await runProtectedArtifacts(
+                options.stateDir,
+                "protectedArtifacts.setShare",
+                { ...input, shared: method === "PUT" },
+                assertCurrent,
+              );
+        if (shared === undefined) {
+          return notFound();
+        }
+        return json({ shared, path: `/files/${fileShareId}` });
+      }
       const independentArtifact =
         /^\/artifacts\/(artifact-[a-f0-9-]+)(?:\/(download|widget))?$/u.exec(pathname);
       if (independentArtifact && !independentArtifact[2] && method === "DELETE") {
@@ -16714,6 +16757,49 @@ export function createProtectedHttp(options: {
       if (filePage) {
         const artifactId = path.slice("/files/".length);
         if (Value.Check(ProtectedArtifactIdSchema, artifactId)) {
+          if (identity.kind !== "development") {
+            const readFileShare = () =>
+              runProtectedArtifacts(
+                options.stateDir,
+                "protectedArtifacts.shareAccess",
+                { profileId: profile.id, id: artifactId },
+                assertCurrent,
+              );
+            const share = await readFileShare();
+            if (share && share.ownerProfileId !== profile.id) {
+              const check = async () => {
+                await revalidate();
+                const current = await readFileShare();
+                if (
+                  current?.ownerProfileId !== share.ownerProfileId ||
+                  current.generation !== share.generation
+                ) {
+                  notFound();
+                }
+                if (current.record.artifact.version !== share.record.artifact.version) {
+                  throw new ProtectedError(
+                    412,
+                    "version_mismatch",
+                    "The file changed. Read it before downloading.",
+                  );
+                }
+              };
+              try {
+                return await artifactDownload(
+                  artifactId,
+                  ownerAuthority(share.ownerProfileId),
+                  check,
+                  undefined,
+                  true,
+                  share,
+                );
+              } catch (error) {
+                if (!(error instanceof ProtectedError) || error.status !== 404) {
+                  throw error;
+                }
+              }
+            }
+          }
           try {
             return await artifactDownload(artifactId, authority, undefined, undefined, true);
           } catch (error) {

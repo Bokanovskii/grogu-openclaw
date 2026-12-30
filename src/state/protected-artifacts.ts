@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { ProtectedMemberArtifactSchema } from "../../packages/gateway-protocol/src/protected-files.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
+import { requestSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import {
   openSqliteStorageText,
   protectedStorageValueContext,
@@ -14,6 +16,7 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
+import { isActiveMember } from "./protected-sharing.js";
 
 const location = Type.String({
   pattern:
@@ -60,6 +63,7 @@ export type ProtectedArtifactRow = {
 };
 type ArtifactDatabase = {
   protected_artifact_migrations: { profile_id: string };
+  protected_artifact_shares: { artifact_id: string; owner_profile_id: string; generation: string };
   protected_artifacts: {
     profile_id: string;
     id: string;
@@ -80,6 +84,12 @@ const ensureMigration = createOpenClawStateSchemaEnsurer({
   indexes: ["idx_protected_artifact_migrations_profile"],
   endMarker: "  ON protected_artifact_migrations(profile_id);\n",
   operationLabel: "protected.artifacts.migration-schema",
+});
+const ensureShares = createOpenClawStateSchemaEnsurer({
+  table: "protected_artifact_shares",
+  indexes: ["idx_protected_artifact_shares_owner"],
+  endMarker: "  ON protected_artifact_shares(owner_profile_id);\n",
+  operationLabel: "protected.artifacts.shares.schema",
 });
 const context = (profileId: string, id: string, column: string) =>
   protectedStorageValueContext("protected_artifacts", column, [profileId, id]);
@@ -145,6 +155,142 @@ function readArtifactRows(database: OpenClawStateDatabase, profileId: string) {
       .where("profile_id", "=", profileId)
       .orderBy("id"),
   ).rows.map((row) => decode(database.db, row));
+}
+
+type ArtifactShareTarget = { profileId: string; id: string };
+
+function hasArtifactShares(db: DatabaseSync) {
+  const schema = getAdmittedSqliteSchemaFacts(db);
+  if (!schema) {
+    throw new Error("File sharing requires an admitted database.");
+  }
+  return schema.tables.has("protected_artifact_shares");
+}
+
+function isOwnedFile(db: DatabaseSync, { profileId, id }: ArtifactShareTarget) {
+  const schema = getAdmittedSqliteSchemaFacts(db);
+  if (!schema) {
+    throw new Error("File sharing requires an admitted database.");
+  }
+  if (!schema.tables.has("protected_artifacts") || !isActiveMember(db, profileId)) {
+    return false;
+  }
+  const row = executeSqliteQuerySync(
+    db,
+    queries(db)
+      .selectFrom("protected_artifacts")
+      .selectAll()
+      .where("profile_id", "=", profileId)
+      .where("id", "=", id),
+  ).rows[0];
+  return row !== undefined && decode(db, row).current?.artifact.kind === "file";
+}
+
+const hasOwnedArtifactShare = (db: DatabaseSync, { profileId, id }: ArtifactShareTarget) =>
+  executeSqliteQuerySync(
+    db,
+    queries(db)
+      .selectFrom("protected_artifact_shares")
+      .select("artifact_id")
+      .where("owner_profile_id", "=", profileId)
+      .where("artifact_id", "=", id),
+  ).rows.length > 0;
+
+export function readProtectedArtifactShare(
+  { db }: OpenClawStateDatabase,
+  input: ArtifactShareTarget,
+): boolean | undefined {
+  if (!isOwnedFile(db, input)) {
+    return undefined;
+  }
+  return hasArtifactShares(db) && hasOwnedArtifactShare(db, input);
+}
+
+export function setProtectedArtifactShare(
+  database: OpenClawStateDatabase,
+  input: ArtifactShareTarget & { shared: boolean },
+): boolean | undefined {
+  const admit = (stage: "transaction" | "commit") =>
+    requestSqliteWorkerOperationAdmission({ stage, facts: input });
+  if (!isOwnedFile(database.db, input)) {
+    return undefined;
+  }
+  if (!hasArtifactShares(database.db)) {
+    if (!input.shared) {
+      return false;
+    }
+    ensureShares({ database, path: database.path });
+  }
+  admit("transaction");
+  return runOpenClawStateWriteTransaction(
+    ({ db }) => {
+      if (!isOwnedFile(db, input)) {
+        return undefined;
+      }
+      if (hasOwnedArtifactShare(db, input) === input.shared) {
+        return input.shared;
+      }
+      if (input.shared) {
+        executeSqliteQuerySync(
+          db,
+          queries(db).insertInto("protected_artifact_shares").values({
+            artifact_id: input.id,
+            owner_profile_id: input.profileId,
+            generation: randomUUID(),
+          }),
+        );
+      } else {
+        removeProtectedArtifactShares(db, input.profileId, input.id);
+      }
+      admit("commit");
+      return input.shared;
+    },
+    { path: database.path },
+    { operationLabel: "protected.artifacts.share.set" },
+  );
+}
+
+export function readProtectedArtifactShareAccess(
+  { db }: OpenClawStateDatabase,
+  input: ArtifactShareTarget,
+) {
+  if (!hasArtifactShares(db)) {
+    return undefined;
+  }
+  const share = executeSqliteQuerySync(
+    db,
+    queries(db)
+      .selectFrom("protected_artifact_shares as share")
+      .innerJoin("protected_artifacts as file", (join) =>
+        join
+          .onRef("file.profile_id", "=", "share.owner_profile_id")
+          .onRef("file.id", "=", "share.artifact_id"),
+      )
+      .selectAll("file")
+      .select("share.generation as shareGeneration")
+      .where("share.artifact_id", "=", input.id)
+      .where("file.current_json", "is not", null),
+  ).rows[0];
+  if (!share || !isActiveMember(db, share.profile_id) || !isActiveMember(db, input.profileId)) {
+    return undefined;
+  }
+  const record = decode(db, share).current;
+  return record?.artifact.kind === "file"
+    ? { ownerProfileId: share.profile_id, generation: share.shareGeneration, record }
+    : undefined;
+}
+
+export function removeProtectedArtifactShares(db: DatabaseSync, profileId: string, id?: string) {
+  if (!hasArtifactShares(db)) {
+    return;
+  }
+  let remove = queries(db)
+    .deleteFrom("protected_artifact_shares")
+    .where("owner_profile_id", "=", profileId);
+  if (id !== undefined) {
+    remove = remove.where("artifact_id", "=", id);
+  }
+  executeSqliteQuerySync(db, remove);
 }
 export function readProtectedArtifactUsage(database: OpenClawStateDatabase) {
   ensure({ database, path: database.path });

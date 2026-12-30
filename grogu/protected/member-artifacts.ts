@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type {
   ProtectedFileAction,
   ProtectedFileReadResponse,
@@ -14,6 +15,7 @@ import {
 } from "../../src/infra/authorized-user-files.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
+import { createSqliteWorkerOperationAdmission } from "../../src/infra/sqlite-worker-operation-admission.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import type {
   ProtectedArtifactPending,
@@ -61,6 +63,9 @@ type ArtifactWriteReceipt = {
   settle(): void;
   rollback(): void;
 };
+export type ProtectedArtifactShareAccess = NonNullable<
+  ProtectedArtifactWorkerOperations["protectedArtifacts.shareAccess"]["output"]
+>;
 export async function runProtectedArtifacts<Key extends keyof ProtectedArtifactWorkerOperations>(
   stateDir: string,
   type: Key,
@@ -71,7 +76,29 @@ export async function runProtectedArtifacts<Key extends keyof ProtectedArtifactW
   const result = await runOpenClawStateWorkerOperation(
     context,
     (worker) => worker.execute({ type, input }),
-    { assertCurrent },
+    {
+      assertCurrent,
+      ...(type === "protectedArtifacts.setShare"
+        ? {
+            createAdmission: () => ({
+              nativeLocations: [context.admission.databasePath],
+              admission: createSqliteWorkerOperationAdmission((request, grant) => {
+                if (
+                  (request.stage !== "transaction" && request.stage !== "commit") ||
+                  !isDeepStrictEqual(request.facts, input)
+                ) {
+                  throw new Error("File sharing write admission is invalid.");
+                }
+                context.admission.assertCurrent();
+                assertCurrent();
+                if (!grant()) {
+                  throw new Error("File sharing write admission expired.");
+                }
+              }),
+            }),
+          }
+        : {}),
+    },
   );
   assertCurrent();
   return result;
@@ -746,6 +773,13 @@ export function createProtectedMemberArtifacts(options: {
     input: Extract<ProtectedFileAction, { action: "read" }>,
   ): Promise<ProtectedFileReadResponse> {
     const { record } = await target(scope, input.id, input.expectedVersion);
+    return await readStoredFile(scope, record, input);
+  }
+  async function readStoredFile(
+    scope: Pick<Scope, "files" | "revalidate">,
+    record: ProtectedArtifactRecord,
+    range: { offset?: number; length?: number },
+  ): Promise<ProtectedFileReadResponse> {
     const file = record.artifact;
     if (file.kind !== "file") {
       throw new ProtectedError(
@@ -754,8 +788,8 @@ export function createProtectedMemberArtifacts(options: {
         "Use the widget viewer to read this document.",
       );
     }
-    const offset = input.offset ?? 0;
-    const length = Math.min(input.length ?? 65536, Math.max(0, file.size - offset));
+    const offset = range.offset ?? 0;
+    const length = Math.min(range.length ?? 65536, Math.max(0, file.size - offset));
     if (offset > file.size) {
       throw new ProtectedError(416, "invalid_range", "The byte offset is beyond the file.");
     }
@@ -1071,6 +1105,7 @@ export function createProtectedMemberArtifacts(options: {
         await migrate(scope);
         return (await target(scope, id)).record;
       }),
+    readStoredFile,
     async preview(scope: Scope, chats: readonly { id: string; version: string }[]) {
       return exclusive(scope, async () => {
         await migrate(scope);

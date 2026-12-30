@@ -121,7 +121,7 @@ void test("member artifact lifecycle keeps exact bytes, stable identities, and i
     t.after(() => freshFiles.dispose());
     return { ...scope, profileId: freshProfile.id, files: freshFiles };
   };
-  await t.test("file updates refuse rename and attachment fields before writing", async () => {
+  await t.test("file updates accept unchanged fields and refuse metadata changes", async () => {
     const source = await freshScope();
     let factory: OpenClawPluginToolFactory<2> | undefined;
     filesPlugin.register(
@@ -155,11 +155,139 @@ void test("member artifact lifecycle keeps exact bytes, stable identities, and i
     const original = await owner.execute(source, { action: "read", id, expectedVersion: version });
     assert.ok("content" in original);
     assert.equal(Buffer.from(original.content, "base64").toString(), "original");
-    await tool.execute("valid-update", update);
+    await tool.execute("valid-update", { ...update, filename: "report.txt", attachToChat: true });
     const updated = await owner.execute(source, { action: "read", id });
     assert.ok("content" in updated);
     assert.equal(Buffer.from(updated.content, "base64").toString(), "updated");
   });
+
+  await t.test(
+    "workspace publication replaces one saved file without resending bytes",
+    async () => {
+      const source = await freshScope();
+      const filename = "page.html";
+      const workspacePath = "edited.html";
+      const initial = Buffer.from(
+        "<html><body>The first section gives a short overview of the invented page.</body></html>",
+      );
+      const revised = Buffer.from(
+        "<html><body>The first section is unchanged.<section>Here is a new section for the invented page.</section></body></html>",
+      );
+      let loads = 0;
+      const load = (bytes: Buffer) => async () => {
+        loads += 1;
+        return { bytes, release() {} };
+      };
+      const original = await owner.publishWorkspace(
+        source,
+        { path: workspacePath, filename },
+        load(initial),
+      );
+      const { id, version } = original.artifact;
+      const opened = await owner.readWorkspace(source, id);
+      assert.deepEqual(opened, {
+        file: { id, name: filename, version, size: initial.length },
+        bytes: initial,
+      });
+      await assert.rejects(
+        owner.publishWorkspace(source, { path: workspacePath, filename }, load(revised)),
+        (error: Error) =>
+          error.message.includes(`id "${id}"`) &&
+          error.message.includes(`expectedVersion "${version}"`) &&
+          error.message.includes("another name"),
+      );
+      assert.equal(loads, 1, "The duplicate refusal must not load the workspace file.");
+      assert.deepEqual(await owner.execute(source, { action: "list" }), {
+        artifacts: [original.artifact],
+      });
+      const update = { path: workspacePath, filename, id, expectedVersion: version };
+      const updated = await owner.publishWorkspace(source, update, load(revised));
+      assert.equal(updated.artifact.id, id);
+      assert.deepEqual(updated.artifact.chatIds, [chatId]);
+      assert.notEqual(updated.artifact.version, version);
+      assert.deepEqual((await owner.readWorkspace(source, id)).bytes, revised);
+      await assert.rejects(
+        owner.publishWorkspace(source, update, load(initial)),
+        /artifact changed/u,
+      );
+      await assert.rejects(
+        owner.publishWorkspace(
+          await freshScope(),
+          { ...update, expectedVersion: updated.artifact.version },
+          load(initial),
+        ),
+        /Artifact not found/u,
+      );
+      const viewer = { ...source, shared: { chatId, async holdSource() {} } };
+      await assert.rejects(
+        owner.publishWorkspace(
+          viewer,
+          { ...update, expectedVersion: updated.artifact.version },
+          load(initial),
+        ),
+        /read-only/u,
+      );
+      assert.equal(loads, 2, "A rejected replacement must not load the workspace file.");
+      assert.deepEqual(await owner.execute(source, { action: "list" }), {
+        artifacts: [updated.artifact],
+      });
+    },
+  );
+
+  await t.test(
+    "workspace transfer leaves other chats unblocked and checks the version again",
+    async () => {
+      const original = await create("original");
+      assert.equal(original.artifact.kind, "file");
+      const { id, version, name: filename } = original.artifact;
+      const transferStarted = Promise.withResolvers<void>();
+      const finishTransfer = Promise.withResolvers<void>();
+      let chatLocked = false;
+      const publish = owner.publishWorkspace(
+        scope,
+        { path: "edited.txt", filename, id, expectedVersion: version },
+        async () => {
+          transferStarted.resolve();
+          await finishTransfer.promise;
+          return { bytes: Buffer.from("stale edit"), release() {} };
+        },
+        async (use) => {
+          assert.equal(chatLocked, false);
+          chatLocked = true;
+          try {
+            return await use();
+          } finally {
+            chatLocked = false;
+          }
+        },
+      );
+      const conflict = assert.rejects(publish, /artifact changed/u);
+      try {
+        await transferStarted.promise;
+        assert.equal(chatLocked, false);
+        await owner.execute(
+          { ...scope, chatId: secondId },
+          {
+            action: "create",
+            filename: "other.txt",
+            encoding: "utf8",
+            content: "other chat",
+          },
+        );
+        await owner.execute(scope, {
+          action: "update",
+          id,
+          expectedVersion: version,
+          encoding: "utf8",
+          content: "newer edit",
+        });
+      } finally {
+        finishTransfer.resolve();
+      }
+      await conflict;
+      assert.equal((await read(id)).toString(), "newer edit");
+    },
+  );
 
   await t.test("forward recovery keeps edits made to a parked legacy artifact", async () => {
     const source = await freshScope();

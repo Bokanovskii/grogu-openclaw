@@ -47,6 +47,7 @@ export const NATIVE_JOURNAL_RESTORE_CHUNK_BYTES = MEMBER_WORKER_CHUNK_BYTES * 32
 export const MEMBER_WORKER_HISTORY_RECORD_BYTES = 8 * 1024 * 1024;
 export const MEMBER_WORKER_PUBLICATION_BYTES = 8 * 1024 * 1024;
 export const NATIVE_WORKSPACE_PUBLICATION_TOOL = "publish_workspace_file";
+export const NATIVE_WORKSPACE_OPEN_TOOL = "open_workspace_file";
 export const MEMBER_WORKER_TEXT_BYTES = 65536;
 export const MEMBER_WORKER_TOOL_RESULT_BYTES = 24 * 1024;
 export const MEMBER_WORKER_FRAME_BYTES = 96 * 1024;
@@ -254,6 +255,15 @@ export type NativeSessionFrame =
   | { type: "withdrawSteer"; turnId: string; steeringId: string }
   | { type: "stopSteeringTurn"; turnId: string }
   | { type: "workspaceFileRead"; turnId: string; callId: string; offset: number }
+  | {
+      type: "workspaceFileWrite";
+      turnId: string;
+      callId: string;
+      path: string;
+      offset: number;
+      totalBytes: number;
+      data: string;
+    }
   | ({
       type: "seatsResponse";
       turnId: string;
@@ -616,6 +626,7 @@ const nativeEvent = Type.Union([
       streamReasoning: Type.Optional(Type.Literal(true)),
       contextTiers: Type.Optional(Type.Literal(true)),
       workspacePublication: Type.Optional(Type.Literal(true)),
+      workspaceFileOpen: Type.Optional(Type.Literal(true)),
       steering: Type.Optional(Type.Literal(true)),
       launchTiming: Type.Optional(
         Type.Object(
@@ -826,6 +837,15 @@ const nativeEvent = Type.Union([
       callId: nativeId,
       name: nativeId,
       arguments: Type.Unknown(),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("workspaceFileWritten"),
+      turnId: nativeId,
+      callId: nativeId,
+      written: Type.Boolean(),
     },
     { additionalProperties: false },
   ),

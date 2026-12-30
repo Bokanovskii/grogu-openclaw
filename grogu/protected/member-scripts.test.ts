@@ -10,6 +10,7 @@ import {
   MemberWorkerConnectionLost,
   MEMBER_WORKER_VERSION,
   MemberWorkerFailure,
+  NATIVE_WORKSPACE_OPEN_TOOL,
   NATIVE_WORKSPACE_PUBLICATION_TOOL,
   nativeWorkerFailureCodes,
   type MemberWorkerControl,
@@ -25,6 +26,7 @@ import {
   type NativeSession,
 } from "./member-worker-native-session.js";
 import { turnErrorIssue } from "./turn-diagnostics.js";
+import { ProtectedTurnSteering } from "./turn-steering.js";
 
 function fixture(
   reply?: (
@@ -4934,6 +4936,7 @@ test("native workspace publication binds exact binary chunks to the active tool 
     }
     return undefined;
   });
+
   t.after(() => broker.shutdown());
   const session = await broker.openNativeCopilot(scope, {
     type: "open",
@@ -4971,6 +4974,315 @@ test("native workspace publication binds exact binary chunks to the active tool 
   assert.deepEqual(received, ["Preparing deliverable."]);
   assert.deepEqual(chunks, [0, MEMBER_WORKER_CHUNK_BYTES]);
   assert.ok(!calls.some(({ op }) => op === "workspace.read"));
+});
+
+test("native Stop drains an outstanding workspace chunk and the next open works", async (t) => {
+  const { scope } = invocation();
+  const steering = new ProtectedTurnSteering();
+  const steered = Promise.withResolvers<void>();
+  const reading = Promise.withResolvers<void>();
+  const aborted = Promise.withResolvers<void>();
+  assert.ok(
+    steering.add({
+      id: randomUUID(),
+      text: "Synthetic follow-up.",
+      requestedAt: 0,
+      assertCurrent() {},
+    }),
+  );
+  let turnNumber = 0;
+  let stoppedTurn: string | undefined;
+  let sentStop = false;
+  let lateChunk = false;
+  const { broker } = fixture(async (request) => {
+    if (request.op === "readiness.native") {
+      return { ready: true };
+    }
+    if (request.op === "native.start") {
+      return { accepted: true };
+    }
+    if (request.op !== "native.exchange") {
+      return;
+    }
+    const { frame } = request;
+    switch (frame?.type) {
+      case "open":
+        return {
+          admitted: true,
+          frame: {
+            type: "ready",
+            steering: true,
+            workspacePublication: true,
+            workspaceFileOpen: true,
+          },
+        };
+      case "turn": {
+        turnNumber += 1;
+        const name =
+          turnNumber === 1 ? NATIVE_WORKSPACE_PUBLICATION_TOOL : NATIVE_WORKSPACE_OPEN_TOOL;
+        return {
+          admitted: true,
+          frame: { type: "tool", turnId: frame.turnId, callId: name, name, arguments: {} },
+        };
+      }
+      case "steer":
+        steered.resolve();
+        return { admitted: true, frame: null };
+      case "stopSteeringTurn":
+        stoppedTurn = frame.turnId;
+        return { admitted: true, frame: null };
+      case "workspaceFileRead":
+        if (frame.offset === 0) {
+          return {
+            admitted: true,
+            frame: {
+              type: "workspaceFileChunk",
+              turnId: frame.turnId,
+              callId: frame.callId,
+              offset: 0,
+              totalBytes: MEMBER_WORKER_CHUNK_BYTES + 1,
+              data: Buffer.alloc(MEMBER_WORKER_CHUNK_BYTES).toString("base64"),
+            },
+          };
+        }
+        assert.equal(frame.offset, MEMBER_WORKER_CHUNK_BYTES);
+        reading.resolve();
+        return { admitted: true, frame: null };
+      case "workspaceFileWrite":
+        return {
+          admitted: true,
+          frame: {
+            type: "workspaceFileWritten",
+            turnId: frame.turnId,
+            callId: frame.callId,
+            written: true,
+          },
+        };
+      case "toolResult":
+        assert.equal(turnNumber, 2);
+        return {
+          admitted: true,
+          frame: { type: "complete", turnId: frame.turnId, text: "Opened." },
+        };
+      default:
+        if (stoppedTurn && !sentStop) {
+          sentStop = true;
+          return {
+            admitted: true,
+            frame: { type: "steeringStop", turnId: stoppedTurn, accepted: true },
+          };
+        }
+        if (stoppedTurn && !lateChunk) {
+          await aborted.promise;
+          lateChunk = true;
+          return {
+            admitted: true,
+            frame: {
+              type: "workspaceFileChunk",
+              turnId: stoppedTurn,
+              callId: NATIVE_WORKSPACE_PUBLICATION_TOOL,
+              offset: MEMBER_WORKER_CHUNK_BYTES,
+              totalBytes: MEMBER_WORKER_CHUNK_BYTES + 1,
+              data: "AA==",
+            },
+          };
+        }
+        if (stoppedTurn) {
+          const turnId = stoppedTurn;
+          stoppedTurn = undefined;
+          return {
+            admitted: true,
+            frame: { type: "complete", turnId, text: "Stopped.", stopped: true },
+          };
+        }
+        return { admitted: true, frame: null };
+    }
+  });
+  t.after(() => broker.shutdown());
+  const session = await broker.openNativeCopilot(scope, {
+    type: "open",
+    sessionId: "workspace-stop",
+    model: "fixture",
+    github: null,
+    sparky: null,
+  });
+  const stop = Promise.all([steered.promise, reading.promise]).then(() => steering.stop(() => {}));
+  assert.deepEqual(
+    await session.send({
+      turn: {
+        model: "fixture",
+        prompt: "Publish the page.",
+        tools: [
+          { name: NATIVE_WORKSPACE_PUBLICATION_TOOL, description: "Publish", parameters: {} },
+        ],
+      },
+      authority: scope,
+      steering,
+      onEvent: () => assert.fail("Unexpected event."),
+      async onTool(_event, toolSignal, _custody, read) {
+        assert.ok(read);
+        toolSignal.addEventListener("abort", () => aborted.resolve(), { once: true });
+        const first = await read(0);
+        await read(first.bytes.length);
+        assert.fail("Stop must not complete the publication.");
+      },
+    }),
+    { type: "complete", text: "Stopped." },
+  );
+  assert.equal(await stop, true);
+  assert.equal(lateChunk, true);
+  assert.deepEqual(
+    await session.send({
+      turn: {
+        model: "fixture",
+        prompt: "Open the saved page.",
+        tools: [{ name: NATIVE_WORKSPACE_OPEN_TOOL, description: "Open", parameters: {} }],
+      },
+      authority: scope,
+      onEvent: () => assert.fail("Unexpected event."),
+      async onTool(_event, _signal, _custody, _read, write) {
+        assert.ok(write);
+        await write(`saved-${randomUUID()}-page.html`, Buffer.from("saved page"));
+        return { type: "reply", text: "Opened." };
+      },
+    }),
+    { type: "complete", text: "Opened." },
+  );
+});
+
+test("native workspace open routes its write receipt during a steering withdrawal", async (t) => {
+  const { scope } = invocation();
+  const path = `saved-${randomUUID()}-page.html`;
+  const bytes = Buffer.alloc(MEMBER_WORKER_CHUNK_BYTES + 2, 0x89);
+  bytes.set([0, 255], bytes.length - 2);
+  const chunks: Buffer[] = [];
+  let written = false;
+  const steering = new ProtectedTurnSteering();
+  const steeringId = randomUUID();
+  const steerSent = Promise.withResolvers<void>();
+  const finalChunk = Promise.withResolvers<void>();
+  const releaseWrite = Promise.withResolvers<void>();
+  let withdrawalTurn: string | undefined;
+  let withdrawalAcknowledged = false;
+  assert.ok(
+    steering.add({
+      id: steeringId,
+      text: "Synthetic follow-up.",
+      requestedAt: 0,
+      assertCurrent() {},
+    }),
+  );
+  const { broker } = fixture(async (request) => {
+    if (request.op === "readiness.native") {
+      return { ready: true };
+    }
+    if (request.op === "native.start") {
+      return { accepted: true };
+    }
+    if (request.op !== "native.exchange") {
+      return undefined;
+    }
+    const { frame } = request;
+    switch (frame?.type) {
+      case "open":
+        return {
+          admitted: true,
+          frame: { type: "ready", workspaceFileOpen: true, steering: true },
+        };
+      case "steer":
+        steerSent.resolve();
+        return { admitted: true, frame: null };
+      case "withdrawSteer":
+        withdrawalTurn = frame.turnId;
+        return { admitted: true, frame: null };
+      case "turn":
+        assert.ok(frame.tools.some(({ name }) => name === NATIVE_WORKSPACE_OPEN_TOOL));
+        return {
+          admitted: true,
+          frame: {
+            type: "tool",
+            turnId: frame.turnId,
+            callId: "open-file",
+            name: NATIVE_WORKSPACE_OPEN_TOOL,
+            arguments: {},
+          },
+        };
+      case "workspaceFileWrite": {
+        assert.equal(frame.callId, "open-file");
+        assert.equal(frame.path, path);
+        assert.equal(frame.totalBytes, bytes.length);
+        assert.equal(frame.offset, chunks.length * MEMBER_WORKER_CHUNK_BYTES);
+        chunks.push(Buffer.from(frame.data, "base64"));
+        if (frame.offset === 0) {
+          return { admitted: true, frame: null };
+        }
+        finalChunk.resolve();
+        await releaseWrite.promise;
+        return { admitted: true, frame: null };
+      }
+      case "toolResult":
+        assert.equal(written, true);
+        assert.equal(frame.text, path);
+        return {
+          admitted: true,
+          frame: { type: "complete", turnId: frame.turnId, text: "Opened." },
+        };
+      default:
+        if (withdrawalTurn && !written) {
+          written = true;
+          return {
+            admitted: true,
+            frame: {
+              type: "workspaceFileWritten",
+              turnId: withdrawalTurn,
+              callId: "open-file",
+              written,
+            },
+          };
+        }
+        if (withdrawalTurn && !withdrawalAcknowledged) {
+          withdrawalAcknowledged = true;
+          releaseWrite.resolve();
+          return {
+            admitted: true,
+            frame: { type: "steeringWithdrawn", turnId: withdrawalTurn, steeringId, removed: true },
+          };
+        }
+        return { admitted: true, frame: null };
+    }
+  });
+  t.after(() => broker.shutdown());
+  const session = await broker.openNativeCopilot(scope, {
+    type: "open",
+    sessionId: "workspace-open-file",
+    model: "fixture",
+    github: null,
+    sparky: null,
+  });
+  assert.deepEqual(
+    await session.send({
+      turn: {
+        model: "fixture",
+        prompt: "Open the saved page.",
+        tools: [{ name: NATIVE_WORKSPACE_OPEN_TOOL, description: "Open", parameters: {} }],
+      },
+      authority: scope,
+      steering,
+      onEvent: () => assert.fail("Unexpected event."),
+      async onTool(_event, _signal, _custody, read, write) {
+        assert.equal(read, undefined);
+        assert.ok(write);
+        const withdrawal = Promise.all([steerSent.promise, finalChunk.promise]).then(() =>
+          steering.withdraw(steeringId, () => {}),
+        );
+        await write(path, bytes);
+        assert.equal(await withdrawal, true);
+        return { type: "reply", text: path };
+      },
+    }),
+    { type: "complete", text: "Opened." },
+  );
+  assert.deepEqual(Buffer.concat(chunks), bytes);
 });
 
 test("native Seats discovery preserves model fallback and requires turn admission", async (t) => {

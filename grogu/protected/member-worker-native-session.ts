@@ -15,6 +15,7 @@ import {
   decodeMemberWorkerChunk,
   MEMBER_WORKER_CHUNK_BYTES,
   MEMBER_WORKER_HISTORY_RECORD_BYTES,
+  MEMBER_WORKER_PUBLICATION_BYTES,
   MEMBER_WORKER_TOOL_RESULT_BYTES,
   MEMBER_WORKER_VERSION,
   MemberWorkerConnectionLost,
@@ -27,6 +28,7 @@ import {
   MemberWorkerNativeFrameFailure,
   MemberWorkerRetirementError,
   NATIVE_WORKSPACE_PUBLICATION_TOOL,
+  NATIVE_WORKSPACE_OPEN_TOOL,
   guestNativeClaimRefusalSchema,
   memberWorkerJournalStorageFull,
   nativeWorkerStartFailure,
@@ -253,6 +255,7 @@ type TurnInput = {
     signal: AbortSignal,
     custody: Readonly<{ jobId: string; workspaceId: string }>,
     readWorkspaceFile?: WorkspaceFileRead,
+    writeWorkspaceFile?: (path: string, bytes: Buffer) => Promise<void>,
   ): Promise<{ type: "reply"; text: string } | { type: "retire" }>;
 };
 type TurnResult =
@@ -421,6 +424,7 @@ export async function openMemberWorkerNativeSession(options: {
   let streamReasoningAvailable = false;
   let contextTiersAvailable = false;
   let workspacePublicationAvailable = false;
+  let workspaceFileOpenAvailable = false;
   let steeringAvailable = false;
   let canPark: boolean;
   let exchangePhase: Parameters<NativeExchangeFailureObserver>[0] | undefined;
@@ -979,6 +983,7 @@ export async function openMemberWorkerNativeSession(options: {
     streamReasoningAvailable = event.streamReasoning === true;
     contextTiersAvailable = options.relayContextTiers === true && event.contextTiers === true;
     workspacePublicationAvailable = event.workspacePublication === true;
+    workspaceFileOpenAvailable = event.workspaceFileOpen === true;
     steeringAvailable = event.steering === true;
     if (event.launchTiming) {
       options.noteSetup?.("nativeWorkerPrepareMs", event.launchTiming.prepareMs);
@@ -1409,7 +1414,9 @@ export async function openMemberWorkerNativeSession(options: {
           ? { turnId, note: input.onSparkyGuestClose }
           : undefined;
       const definitions = input.turn.tools.filter(
-        ({ name }) => workspacePublicationAvailable || name !== NATIVE_WORKSPACE_PUBLICATION_TOOL,
+        ({ name }) =>
+          (workspacePublicationAvailable || name !== NATIVE_WORKSPACE_PUBLICATION_TOOL) &&
+          (workspaceFileOpenAvailable || name !== NATIVE_WORKSPACE_OPEN_TOOL),
       );
       const tools = new Set(definitions.map(({ name }) => name));
       const handled = new Set<string>();
@@ -1425,61 +1432,164 @@ export async function openMemberWorkerNativeSession(options: {
           { eventType: event.type, completeGuard },
           publicIssue,
         );
-      const readWorkspaceFile =
-        (callId: string): WorkspaceFileRead =>
-        async (offset) => {
-          let request: NativeSessionFrame | null = {
-            type: "workspaceFileRead",
-            turnId,
-            callId,
-            offset,
-          };
+      type WorkspaceReceipt = Extract<
+        NativeSessionEvent,
+        { type: "workspaceFileChunk" | "workspaceFileWritten" }
+      >;
+      let workspaceReceipt: { callId: string; frame?: WorkspaceReceipt } | undefined;
+      function routeToolFrame(frame: NativeSessionEvent) {
+        switch (frame.type) {
+          case "workspaceFileChunk":
+          case "workspaceFileWritten":
+            if (
+              !workspaceReceipt ||
+              workspaceReceipt.callId !== frame.callId ||
+              workspaceReceipt.frame
+            ) {
+              throw rejectEvent(frame);
+            }
+            workspaceReceipt.frame = frame;
+            break;
+          case "steeringWithdrawn":
+            withdrawals.get(frame.steeringId)?.resolve(frame.removed);
+            break;
+          case "steeringStop":
+            receiveStop(frame.accepted);
+            break;
+          default:
+            if (
+              workspaceReceipt &&
+              ((!stoppingSteeringTurn &&
+                (frame.type === "complete" || frame.type === "requestFailed")) ||
+                deferred.length >= 64)
+            ) {
+              throw rejectEvent(frame);
+            }
+            deferred.push(frame);
+        }
+      }
+      async function exchangeWorkspaceFile(
+        request: Extract<NativeSessionFrame, { type: "workspaceFileRead" | "workspaceFileWrite" }>,
+        authority: Authority,
+        toolSignal: AbortSignal,
+        waitForReceipt: boolean,
+      ) {
+        toolSignal.throwIfAborted();
+        // Once sent, the guest owes this exchange a receipt even if Stop cancels the tool.
+        const receiptSignal =
+          authority === current ? signal : AbortSignal.any([signal, authority.signal]);
+        let pending: NativeSessionFrame | null = request;
+        const receipt: NonNullable<typeof workspaceReceipt> = { callId: request.callId };
+        if (waitForReceipt) {
+          workspaceReceipt = receipt;
+        }
+        try {
           for (;;) {
-            const pending = request;
+            const send = pending;
             const { admitted: accepted, frame } = await waitOutNotReady(
-              () => exchange(pending, current, signal, turnId),
-              signal,
+              () => exchange(send, authority, receiptSignal, turnId),
+              receiptSignal,
             );
             if (!accepted) {
               throw unexpected();
             }
-            request = null;
-            if (frame?.type === "workspaceFileChunk") {
-              if (frame.callId !== callId || frame.offset !== offset) {
-                throw rejectEvent(frame);
-              }
-              if ("refusal" in frame) {
-                throw new ProtectedError(
-                  422,
-                  "workspace_file_unreadable",
-                  `${frame.reason ? `${frame.reason}: ` : ""}Use an unchanged regular file of at most 8 MiB at a relative path within this workspace. Links are not accepted.`,
-                );
-              }
-              const { totalBytes } = frame;
-              let bytes: ReturnType<typeof decodeMemberWorkerChunk>;
-              try {
-                bytes = decodeMemberWorkerChunk(frame.data, MEMBER_WORKER_CHUNK_BYTES);
-              } catch (error) {
-                throw rejectEvent(frame, undefined, publicError(error));
-              }
-              if (bytes.length !== Math.min(MEMBER_WORKER_CHUNK_BYTES, totalBytes - offset)) {
-                throw rejectEvent(frame);
-              }
-              return { bytes, totalBytes };
+            pending = null;
+            if (frame) {
+              routeToolFrame(frame);
+            }
+            if (receipt.frame || !waitForReceipt) {
+              toolSignal.throwIfAborted();
+              return receipt.frame ?? null;
             }
             if (!frame) {
-              await pause(25, undefined, { signal });
-            } else if (
-              frame.type === "complete" ||
-              frame.type === "requestFailed" ||
-              deferred.length >= 64
-            ) {
-              throw rejectEvent(frame);
-            } else {
-              deferred.push(frame);
+              await pause(25, undefined, { signal: receiptSignal });
+              if (receipt.frame) {
+                toolSignal.throwIfAborted();
+                return receipt.frame;
+              }
             }
           }
-        };
+        } finally {
+          workspaceReceipt = undefined;
+        }
+      }
+      async function readWorkspaceFile(
+        callId: string,
+        offset: number,
+        authority: Authority,
+        toolSignal: AbortSignal,
+      ) {
+        const frame = await exchangeWorkspaceFile(
+          { type: "workspaceFileRead", turnId, callId, offset },
+          authority,
+          toolSignal,
+          true,
+        );
+        if (!frame) {
+          throw unexpected();
+        }
+        if (frame.type !== "workspaceFileChunk" || frame.offset !== offset) {
+          throw rejectEvent(frame);
+        }
+        if ("refusal" in frame) {
+          throw new ProtectedError(
+            422,
+            "workspace_file_unreadable",
+            `${frame.reason ? `${frame.reason}: ` : ""}Use an unchanged regular file of at most 8 MiB at a relative path within this workspace. Links are not accepted.`,
+          );
+        }
+        let bytes: Buffer;
+        try {
+          bytes = decodeMemberWorkerChunk(frame.data, MEMBER_WORKER_CHUNK_BYTES);
+        } catch (error) {
+          throw rejectEvent(frame, undefined, publicError(error));
+        }
+        if (bytes.length !== Math.min(MEMBER_WORKER_CHUNK_BYTES, frame.totalBytes - offset)) {
+          throw rejectEvent(frame);
+        }
+        return { bytes, totalBytes: frame.totalBytes };
+      }
+      async function writeWorkspaceFile(
+        callId: string,
+        path: string,
+        bytes: Buffer,
+        authority: Authority,
+        toolSignal: AbortSignal,
+      ) {
+        if (bytes.length > MEMBER_WORKER_PUBLICATION_BYTES) {
+          throw unexpected();
+        }
+        let offset = 0;
+        do {
+          const end = Math.min(offset + MEMBER_WORKER_CHUNK_BYTES, bytes.length);
+          const last = end === bytes.length;
+          const frame = await exchangeWorkspaceFile(
+            {
+              type: "workspaceFileWrite",
+              turnId,
+              callId,
+              path,
+              offset,
+              totalBytes: bytes.length,
+              data: bytes.subarray(offset, end).toString("base64"),
+            },
+            authority,
+            toolSignal,
+            last,
+          );
+          if (last && frame?.type !== "workspaceFileWritten") {
+            throw frame ? rejectEvent(frame) : unexpected();
+          }
+          if (frame?.type === "workspaceFileWritten" && !frame.written) {
+            throw new ProtectedError(
+              422,
+              "workspace_file_unavailable",
+              "The saved file could not be copied into the workspace.",
+            );
+          }
+          offset = end;
+        } while (offset < bytes.length);
+      }
       const sparkyRequests = new Set<string>();
       const seatsRequests = new Set<string>();
       type SeatsRequest = Extract<NativeSessionEvent, { type: "seatsRequest" }>;
@@ -2204,11 +2314,15 @@ export async function openMemberWorkerNativeSession(options: {
                     toolSignal,
                     Object.freeze({ jobId, workspaceId }),
                     event.name === NATIVE_WORKSPACE_PUBLICATION_TOOL
-                      ? readWorkspaceFile(event.callId)
+                      ? (offset) => readWorkspaceFile(event.callId, offset, attempt, toolSignal)
+                      : undefined,
+                    event.name === NATIVE_WORKSPACE_OPEN_TOOL
+                      ? (path, bytes) =>
+                          writeWorkspaceFile(event.callId, path, bytes, attempt, toolSignal)
                       : undefined,
                   );
                   if (unbindSteering) {
-                    // This is still the sole guest output reader. Keep unrelated frames in order.
+                    // File transfers can also read frames. Both paths use the same receipt routing.
                     let settled = false;
                     const finished = work.then(
                       () => true,
@@ -2225,12 +2339,8 @@ export async function openMemberWorkerNativeSession(options: {
                           continue;
                         }
                         const { frame } = await exchange(null, attempt, attemptSignal, turnId);
-                        if (frame?.type === "steeringWithdrawn") {
-                          withdrawals.get(frame.steeringId)?.resolve(frame.removed);
-                        } else if (frame?.type === "steeringStop") {
-                          receiveStop(frame.accepted);
-                        } else if (frame) {
-                          deferred.push(frame);
+                        if (frame) {
+                          routeToolFrame(frame);
                         }
                         settled = await Promise.race([
                           finished,
@@ -2284,6 +2394,7 @@ export async function openMemberWorkerNativeSession(options: {
             case "githubSearchStartupTimeout":
             case "prepareFailed":
             case "workspaceFileChunk":
+            case "workspaceFileWritten":
               throw rejectEvent(event);
           }
         }

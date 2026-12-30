@@ -1362,7 +1362,8 @@ test("native Copilot attaches the generated image once and does not publish a pr
   assert.equal(publication.type, "tool");
   assert.equal(publication.name, "publish_workspace_file");
   assert.equal(publication.arguments.attachToChat, true);
-  assert.equal(publication.arguments.filename, "generated-image.png");
+  assert.match(publication.arguments.filename, /^generated-image-[a-f0-9]{8}\.png$/u);
+  assert.notEqual(publication.arguments.filename, publication.arguments.path);
   assert.deepEqual(
     await readFile(join(directory, publication.arguments.path)),
     Buffer.from(data, "base64"),
@@ -4609,6 +4610,80 @@ test("native automation forwards per-call SDK timings without replayed or privat
       failureKind: "unreported",
     },
   ]);
+  send({ type: "close" });
+  await worker;
+});
+
+test("native workspace open stages binary bytes without including them in the tool result", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-file-open-"));
+  const previousDirectory = process.cwd();
+  process.chdir(directory);
+  t.after(async () => {
+    process.chdir(previousDirectory);
+    await rm(directory, { recursive: true, force: true });
+  });
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  let openFile;
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools: async (definitions) => {
+      openFile = definitions.find(({ name }) => name === "open_workspace_file").handler;
+    },
+    on: () => () => {},
+    sendAndWait: async () => {
+      const result = await openFile(
+        {},
+        {
+          toolCallId: "open-file",
+          signal: new AbortController().signal,
+        },
+      );
+      return { data: { content: result.textResultForLlm } };
+    },
+  }));
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  const model = "claude-haiku-5.5";
+  send({
+    type: "open",
+    sessionId: randomUUID(),
+    model,
+    github: { kind: "member-oauth", token: "gho_syntheticfixture" },
+    sparky: null,
+  });
+  assert.equal((await receive()).type, "ready");
+  const turnId = randomUUID();
+  send({
+    type: "turn",
+    turnId,
+    model,
+    prompt: "Open the saved file.",
+    tools: [{ name: "open_workspace_file", description: "Open", parameters: {} }],
+  });
+  const { callId, type } = await receive();
+  assert.equal(type, "tool");
+  const path = `saved-${randomUUID()}-fixture.bin`;
+  const expected = Buffer.alloc(48 * 1024 + 2, 0x89);
+  expected.set([0, 255], expected.length - 2);
+  for (const offset of [0, 48 * 1024]) {
+    send({
+      type: "workspaceFileWrite",
+      turnId,
+      callId,
+      path,
+      offset,
+      totalBytes: expected.length,
+      data: expected.subarray(offset, offset + 48 * 1024).toString("base64"),
+    });
+  }
+  assert.deepEqual(await receive(), {
+    type: "workspaceFileWritten",
+    turnId,
+    callId,
+    written: true,
+  });
+  assert.deepEqual(await readFile(join(directory, path)), expected);
+  send({ type: "toolResult", turnId, callId, text: path });
+  assert.equal((await receive()).text, path);
   send({ type: "close" });
   await worker;
 });

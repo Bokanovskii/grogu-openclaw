@@ -30,15 +30,25 @@ bundled plugin skill defines as the final output of the requested task.
 Internal work stays internal.
 Recurring reports create separate final files instead of replacing earlier reports.
 
-With a compatible native SDK worker, `publish_workspace_file` saves a requested
-file directly from that turn's workspace and attaches it by default. Pass a
-relative path and a safe filename. Publication accepts an unchanged regular
-file up to 8 MiB, not links. The bytes do not pass through the model; the same
-file owner stores the result. Other file operations still use `file`.
+With a compatible native SDK worker, `open_workspace_file` copies a saved file
+into the current workspace. It returns the relative path, ID, name, and version,
+not the bytes. Edit the workspace copy. Then call `publish_workspace_file` with
+its path, filename, ID, and `expectedVersion`. The update keeps the file's ID,
+links, sharing, and chat attachments. The chat receives the new file version.
+If the version is stale, the update fails before any write.
+
+To create a separate file, omit the ID and version. The tool attaches new files
+by default. If this chat already has a file with that name, the tool returns
+the current ID and version without reading the workspace file. Use those values
+to update it, or use another name for a separate file. Workspace transfers
+accept files up to 8 MiB. Publication accepts unchanged regular files, not links.
+The bytes do not pass through the model. The transfer does not lock other chats.
+After the transfer, the publisher checks the name and version again before it saves.
 
 Native Copilot chats can generate images if their Copilot account has access
 to the SDK's image model. The worker attaches each complete generated image
-through the same file publisher. The chat keeps the file when you reopen it.
+through the same file publisher. The chat card and download use a short name,
+such as `generated-image-18fe0ac4.png`. The chat keeps the file when you reopen it.
 Sparky and other bring-your-own-key chats do not offer native image generation.
 
 Creation accepts a filename that starts with a letter or digit and contains only
@@ -46,8 +56,10 @@ ASCII letters, digits, dots, dashes, and underscores, plus content encoded as
 `utf8` or canonical `base64`. The `file` tool also accepts `utf-8` and `UTF-8`
 for text; the HTTP action schema is unchanged.
 `attachToChat` defaults to true on creation. Update replaces all bytes without
-changing the name or chat references. Use rename, attach, or detach for those
-changes. Mutations of an existing artifact require its opaque ID and
+changing the name or chat references. The tools accept the current `filename`
+and `attachToChat: true` if the file is already attached here. Use rename,
+attach, or detach for real changes. Viewers cannot replace shared files.
+Changes to an existing artifact require its ID and
 `expectedVersion`. A stale version
 fails without changes. Attach and detach affect only the bound current chat.
 Read returns exact base64 bytes, the file version, and an explicit continuation.

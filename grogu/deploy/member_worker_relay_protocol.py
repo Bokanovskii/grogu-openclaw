@@ -248,6 +248,7 @@ def validate_request(value):
                 "withdrawSteer": {"turnId", "steeringId"},
                 "stopSteeringTurn": {"turnId"},
                 "workspaceFileRead": {"turnId", "callId", "offset"},
+                "workspaceFileWrite": {"turnId", "callId", "path", "offset", "totalBytes", "data"},
                 "historyImport": {"turnId", "text", "message"},
                 "historyImportChunk": {"turnId", "data", "last"},
                 "historyCompact": {"turnId"},
@@ -375,7 +376,7 @@ def validate_request(value):
                 raise Refused("invalid-request")
             if frame["type"] in ("turn", "toolResult", "imageChunk", "sparkyResponse", "seatsResponse", "park",
                                  "historyImport", "historyImportChunk", "historyCompact",
-                                 "historyTruncate", "historyFork", "workspaceFileRead",
+                                 "historyTruncate", "historyFork", "workspaceFileRead", "workspaceFileWrite",
                                  "firstMessageCommitted", "continueSettledTurn"):
                 handle(frame["turnId"])
             if frame["type"] == "firstMessageCommitted":
@@ -394,6 +395,16 @@ def validate_request(value):
                 if not isinstance(frame["callId"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", frame["callId"]):
                     raise Refused("invalid-request")
                 integer(frame["offset"], 0, 8 * 1024 * 1024 - 1)
+            if frame["type"] == "workspaceFileWrite":
+                total = integer(frame["totalBytes"], 0, 8 * 1024 * 1024)
+                offset = integer(frame["offset"], 0, total)
+                if (not isinstance(frame["callId"], str)
+                        or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", frame["callId"])
+                        or not isinstance(frame["path"], str)
+                        or not re.fullmatch(r"saved-[a-f0-9-]{36}-[A-Za-z0-9][A-Za-z0-9._-]{0,127}", frame["path"])
+                        or len(decode_chunk(frame["data"])) != min(CHUNK_BYTES, total - offset)
+                        or (offset == total and total != 0)):
+                    raise Refused("invalid-request")
             if frame["type"] == "historyTruncate" or (frame["type"] == "historyFork" and "eventId" in frame):
                 handle(frame["eventId"])
             if frame["type"] == "historyImportChunk" and (

@@ -6724,6 +6724,20 @@ export function createProtectedHttp(options: {
                           () => memberArtifacts.execute(artifactContext, fileAction),
                           chatWrite,
                         ),
+                      publishWorkspace: (publication, load) =>
+                        memberArtifacts.publishWorkspace(
+                          artifactContext,
+                          publication,
+                          load,
+                          (use) => chats.withFileAction(runAuthority, id, use, chatWrite),
+                        ),
+                      readWorkspace: (fileId) =>
+                        chats.withFileAction(
+                          runAuthority,
+                          id,
+                          () => memberArtifacts.readWorkspace(artifactContext, fileId),
+                          chatWrite,
+                        ),
                     },
                     file: async (file) => {
                       requestedFiles.set(file.id, {

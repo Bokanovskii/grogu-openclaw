@@ -236,7 +236,11 @@ async function publishGeneratedImage(directory, result, image, publish, signal) 
     }
     signal.throwIfAborted();
     const { textResultForLlm } = await publish(
-      { path, filename: `generated-image.${extension}`, attachToChat: true },
+      {
+        path,
+        filename: `generated-image-${toolCallId.slice(0, 8)}.${extension}`,
+        attachToChat: true,
+      },
       { toolCallId, signal },
     );
     if (!textResultForLlm.startsWith("{")) {
@@ -1416,6 +1420,7 @@ export async function runNativeCopilotSocket(
   let seatsEndpoint;
   let turn;
   let publication;
+  let workspaceImport;
   const closePublication = async () => {
     const activePublication = publication;
     publication = undefined;
@@ -1672,7 +1677,10 @@ export async function runNativeCopilotSocket(
           streamReasoning: true,
           contextTiers: true,
           steering: true,
-          ...(process.platform === "linux" && { workspacePublication: true }),
+          ...(process.platform === "linux" && {
+            workspacePublication: true,
+            workspaceFileOpen: true,
+          }),
           ...(openTiming && {
             openTiming: {
               ...openTiming,
@@ -1954,6 +1962,93 @@ export async function runNativeCopilotSocket(
         writeFrame(socket, { type: "historyTruncated", turnId: frame.turnId, eventsRemoved });
         continue;
       }
+      if (frame.type === "workspaceFileWrite") {
+        const call = turn?.id === frame.turnId ? turn.calls.get(frame.callId) : undefined;
+        const abandoned = abandonedToolCalls.get(frame.callId) === frame.turnId;
+        if (
+          (!abandoned && (call?.name !== "open_workspace_file" || !turn?.acceptingTools)) ||
+          typeof frame.path !== "string" ||
+          !/^saved-[a-f0-9-]{36}-[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(frame.path) ||
+          !Number.isSafeInteger(frame.totalBytes) ||
+          frame.totalBytes < 0 ||
+          frame.totalBytes > maxWorkspaceFileBytes ||
+          !Number.isSafeInteger(frame.offset) ||
+          frame.offset < 0 ||
+          (frame.offset >= frame.totalBytes && (frame.offset !== 0 || frame.totalBytes !== 0)) ||
+          typeof frame.data !== "string"
+        ) {
+          throw new Error("Unbound native workspace import.");
+        }
+        const bytes = Buffer.from(frame.data, "base64");
+        if (
+          bytes.length !== Math.min(maxImageChunkBytes, frame.totalBytes - frame.offset) ||
+          bytes.toString("base64") !== frame.data
+        ) {
+          throw new Error("Invalid native workspace import bytes.");
+        }
+        const last = frame.offset + bytes.length === frame.totalBytes;
+        if (abandoned) {
+          if (workspaceImport?.callId === frame.callId) {
+            workspaceImport = undefined;
+          }
+          if (last) {
+            writeFrame(socket, {
+              type: "workspaceFileWritten",
+              turnId: frame.turnId,
+              callId: frame.callId,
+              written: false,
+            });
+          }
+          continue;
+        }
+        if (
+          frame.offset !== (workspaceImport?.offset ?? 0) ||
+          (workspaceImport &&
+            (workspaceImport.callId !== frame.callId ||
+              workspaceImport.path !== frame.path ||
+              workspaceImport.bytes.length !== frame.totalBytes))
+        ) {
+          throw new Error("Unexpected native workspace import offset.");
+        }
+        workspaceImport ??= {
+          callId: frame.callId,
+          path: frame.path,
+          offset: 0,
+          bytes: Buffer.alloc(frame.totalBytes),
+        };
+        bytes.copy(workspaceImport.bytes, frame.offset);
+        workspaceImport.offset += bytes.length;
+        if (last) {
+          const contents = workspaceImport.bytes;
+          workspaceImport = undefined;
+          const destination = join(directory, frame.path);
+          let created = false;
+          let written = false;
+          try {
+            call.signal.throwIfAborted();
+            const file = await open(destination, "wx", 0o600);
+            created = true;
+            try {
+              await file.writeFile(contents);
+            } finally {
+              await file.close();
+            }
+            call.signal.throwIfAborted();
+            written = true;
+          } catch {
+            if (created) {
+              await unlink(destination);
+            }
+          }
+          writeFrame(socket, {
+            type: "workspaceFileWritten",
+            turnId: frame.turnId,
+            callId: frame.callId,
+            written,
+          });
+        }
+        continue;
+      }
       if (
         frame.type === "workspaceFileRead" &&
         abandonedToolCalls.get(frame.callId) === frame.turnId &&
@@ -2016,6 +2111,9 @@ export async function runNativeCopilotSocket(
         !(turn?.id === frame.turnId && turn.calls.has(frame.callId))
       ) {
         abandonedToolCalls.delete(frame.callId);
+        if (workspaceImport?.callId === frame.callId) {
+          workspaceImport = undefined;
+        }
         if (publication?.callId === frame.callId) {
           await closePublication();
         }
@@ -2028,6 +2126,9 @@ export async function runNativeCopilotSocket(
         }
         if (publication?.callId === frame.callId) {
           await closePublication();
+        }
+        if (workspaceImport?.callId === frame.callId) {
+          workspaceImport = undefined;
         }
         releaseToolSlot(turn, frame.callId);
         call.resolve({ resultType: "success", textResultForLlm: frame.text });
@@ -2708,6 +2809,8 @@ export async function runNativeCopilotSocket(
           async (text) => {
             await steeringCommands;
             settleToolSlots(accepted);
+            workspaceImport = undefined;
+            await closePublication();
             // Drain accepted requests, but don't admit fresh background work after the answer.
             await sparky?.waitForEnd(accepted.id, { settle: true });
             await seatsEndpoint?.waitForEnd(accepted.id);
@@ -2746,6 +2849,8 @@ export async function runNativeCopilotSocket(
           },
           async (error) => {
             settleToolSlots(accepted);
+            workspaceImport = undefined;
+            await closePublication();
             // A failed SDK request can still have a bound provider response to drain.
             await sparky?.waitForEnd(accepted.id);
             if (lifetime.signal.aborted) {

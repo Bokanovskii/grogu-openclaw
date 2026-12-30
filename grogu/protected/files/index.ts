@@ -1,8 +1,4 @@
 import {
-  ProtectedFileActionSchema,
-  isProtectedFileAction,
-} from "@openclaw/gateway-protocol/protected";
-import {
   definePluginEntry,
   type OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/plugin-entry";
@@ -40,7 +36,7 @@ function prepareFileAction(input: unknown): unknown {
 function invalidFileAction(input: unknown): Error {
   const action =
     typeof input === "object" && input !== null && "action" in input ? input.action : undefined;
-  const branch = ProtectedFileActionSchema.anyOf.find(
+  const branch = alcoveFileDefinition.parameters.anyOf.find(
     (schema) => schema.properties.action.const === action,
   );
   if (!branch) {
@@ -74,7 +70,9 @@ function invalidFileAction(input: unknown): Error {
   );
 }
 
-function bindingsFor(context: OpenClawPluginToolContext<2>): AlcoveFileBindings | undefined {
+function bindingsFor(
+  context: OpenClawPluginToolContext<2>,
+): Pick<AlcoveFileBindings, "execute"> | undefined {
   const value = context.toolRuntimeBindings?.[ALCOVE_FILES_PLUGIN_ID];
   if (typeof value !== "object" || value === null || !("execute" in value)) {
     return undefined;
@@ -104,7 +102,7 @@ export default definePluginEntry({
             async execute(_toolCallId: string, raw: unknown) {
               context.assertInvocationCurrent();
               const input = prepareFileAction(raw);
-              if (!isProtectedFileAction(input)) {
+              if (!Value.Check(alcoveFileDefinition.parameters, input)) {
                 throw invalidFileAction(input);
               }
               const unreadable = unreadableHtmlFileMessage(input);

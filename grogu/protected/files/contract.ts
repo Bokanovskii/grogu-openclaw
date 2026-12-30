@@ -1,13 +1,17 @@
 import {
   ProtectedFileActionSchema,
-  type ProtectedFileAction,
+  type ProtectedFileMutationResponse,
+  type ProtectedFileReference,
 } from "@openclaw/gateway-protocol/protected";
+import { Type, type Static } from "typebox";
 
 export const ALCOVE_FILES_PLUGIN_ID = "alcove-files";
 export const ALCOVE_FILE_TOOL_NAME = "file";
 const alcoveFileFailureCodes = [
   "invalid_file_action",
   "file_html_unreadable",
+  "workspace_file_exists",
+  "workspace_file_unavailable",
   "artifact_migration_failed",
   "artifact_content_inconsistent",
   "artifact_write_unconfirmed",
@@ -29,6 +33,27 @@ export function alcoveFileFailureCode(code: unknown) {
   return alcoveFileFailureCodes.find((known) => known === code);
 }
 
+export function fileToolRefusal(error: unknown): string | undefined {
+  if (!(error instanceof Error) || !("code" in error)) {
+    return undefined;
+  }
+  switch (error.code) {
+    case "invalid_file_action":
+    case "file_html_unreadable":
+    case "workspace_file_exists":
+    case "workspace_file_unavailable":
+    case "workspace_file_unreadable":
+    case "artifact_read_only":
+    case "version_mismatch":
+    case "widget_immutable":
+      return error.message;
+    case "not_found":
+      return "Saved file not found. List the files you can access.";
+    default:
+      return undefined;
+  }
+}
+
 export function fileUpdateArgumentRepair(input: unknown): string | undefined {
   if (
     typeof input !== "object" ||
@@ -48,13 +73,50 @@ export function fileUpdateArgumentRepair(input: unknown): string | undefined {
   return steps.length ? steps.join(" ") : undefined;
 }
 
+const [list, read, create, update, ...other] = ProtectedFileActionSchema.anyOf;
 export const alcoveFileDefinition = {
   name: ALCOVE_FILE_TOOL_NAME,
   description:
-    "List or read saved files. Save only requested deliverables, not scratch work. Create with filename and content; attachToChat defaults to true. Change or delete existing files only when asked. Update replaces content on the same file: pass id, expectedVersion, and content, not filename or attachToChat. Use rename, attach, or detach for those changes. Use the exact ID and version for changes. Use utf8 for text or base64 for bytes. For HTML, use one responsive page with inline CSS and no scripts. Name attached files in your reply.",
-  parameters: ProtectedFileActionSchema,
+    "List, read, rename, attach, detach, or delete saved files. For direct content writes, pass utf8 or base64; update needs id and expectedVersion. For HTML, use one responsive page with inline CSS and no scripts. Name attached files in your reply.",
+  parameters: Type.Union([
+    list,
+    read,
+    create,
+    Type.Object(
+      {
+        ...update.properties,
+        filename: Type.Optional(create.properties.filename),
+        attachToChat: Type.Optional(Type.Boolean()),
+      },
+      { additionalProperties: false },
+    ),
+    ...other,
+  ]),
 };
 
+export type AlcoveFileAction = Static<typeof alcoveFileDefinition.parameters>;
+
+export const workspaceFilePublicationSchema = Type.Object(
+  {
+    path: Type.String({ minLength: 1, maxLength: 1024 }),
+    filename: create.properties.filename,
+    attachToChat: create.properties.attachToChat,
+    id: Type.Optional(update.properties.id),
+    expectedVersion: Type.Optional(update.properties.expectedVersion),
+  },
+  { additionalProperties: false },
+);
+export const workspaceFileOpenSchema = Type.Object(
+  { id: update.properties.id },
+  { additionalProperties: false },
+);
+export type WorkspaceFilePublication = Static<typeof workspaceFilePublicationSchema>;
+
 export type AlcoveFileBindings = {
-  execute: (input: ProtectedFileAction) => Promise<unknown>;
+  execute: (input: AlcoveFileAction) => Promise<unknown>;
+  publishWorkspace: (
+    input: WorkspaceFilePublication,
+    load: () => Promise<{ bytes: Buffer; release(): void }>,
+  ) => Promise<ProtectedFileMutationResponse>;
+  readWorkspace: (id: string) => Promise<{ file: ProtectedFileReference; bytes: Buffer }>;
 };

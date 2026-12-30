@@ -362,7 +362,7 @@ import {
   defaultChatModelFallback,
   isChatModelFallbackSettings,
 } from "./chat-model-fallback.js";
-import { pageChatMessages, parseChatPageQuery, type ChatPageRequest } from "./chat-pages.js";
+import { parseChatPageQuery, type ChatPageRequest } from "./chat-pages.js";
 import { prewarmProtectedChatProjection } from "./chat-session-store.js";
 import {
   chatTitleFromFirstInput,
@@ -607,6 +607,7 @@ import {
   automationLifecycleReason,
   protectedTelemetryRetentionMs,
   telemetryTurnErrorCode,
+  type JournalPageFallbackReason,
   type ModelAttemptEvent,
   type TelemetryWrite,
   type TurnDiagnosticFacts,
@@ -1153,6 +1154,7 @@ export function createProtectedHttp(options: {
       );
     },
     noteDamagedJournal: (chatId) => recordDamagedJournal(chatId),
+    noteJournalPageFallback: (reason) => recordJournalPageFallback(reason),
   });
   const storageMeasurement = protectedStorageMeasurement({ ...options, chats });
   const assertStorageHostCurrent = options.assertStorageHostCurrent;
@@ -4073,6 +4075,42 @@ export function createProtectedHttp(options: {
         },
       ],
     }));
+  }
+  function recordJournalPageFallback(reason: JournalPageFallbackReason) {
+    const traceId = randomUUID();
+    const at = Date.now();
+    void track(
+      writeTraceTelemetry(() => ({
+        traces: [
+          {
+            trace_id: traceId,
+            request_id: null,
+            feature: "journal.page",
+            trigger: null,
+            started_at_ms: at,
+            ended_at_ms: at,
+            outcome: "complete",
+          },
+        ],
+        spans: [],
+        events: [
+          {
+            event_id: randomUUID(),
+            trace_id: traceId,
+            span_id: null,
+            at_ms: at,
+            recorded_at_ms: at,
+            source: "host",
+            type: "journal.page_fallback",
+            schema_version: 1,
+            phase: null,
+            reason,
+            http_status: null,
+            facts: {},
+          },
+        ],
+      })),
+    );
   }
   type AutomationTransition = Extract<
     TelemetryWrite["events"][number],
@@ -13956,10 +13994,11 @@ export function createProtectedHttp(options: {
       ) => {
         const artifactReadScope = (owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) =>
           artifactScope(owned, id, owner, sharedCheck);
-        const { chat, usage, entry } = await chats.readWithPosts(
-          { ...owner, revalidate: sharedCheck ?? revalidate },
-          id,
-        );
+        const readAuthority = { ...owner, revalidate: sharedCheck ?? revalidate };
+        const result = pageRequest
+          ? await chats.readPageWithPosts(readAuthority, id, pageRequest)
+          : { ...(await chats.readWithPosts(readAuthority, id)), page: undefined };
+        const { chat, usage, entry, page } = result;
         if (chat.automationRun) {
           for (const message of chat.messages) {
             message.text = withoutAutomationNoticeMarkers(message.text);
@@ -13971,14 +14010,6 @@ export function createProtectedHttp(options: {
             delete message.answeringModel;
             delete message.requestedModel;
           }
-        }
-        // Side chats count from their fork and drafts place cards by position, so both stay whole.
-        const paged =
-          pageRequest && !chat.side && !chat.authoring
-            ? pageChatMessages(chat.messages, pageRequest)
-            : undefined;
-        if (paged) {
-          chat.messages = paged.messages;
         }
         for (const message of chat.messages) {
           if (message.activity) {
@@ -14080,7 +14111,7 @@ export function createProtectedHttp(options: {
             owner.profileId,
           );
         }
-        return { chat, usage, entry, page: paged?.page };
+        return { chat, usage, entry, page };
       };
       const artifactDownload = async (
         artifactId: string,
@@ -17908,6 +17939,7 @@ export function createProtectedHttp(options: {
         assertRunChatWritable(chatEntry);
       }
       if (!rest && method === "GET") {
+        const pageRequest = parseChatPageQuery(new URL(request.url).searchParams);
         if (chatEntry.archivedAt !== undefined) {
           options.turns.retireNativeChatWarm?.(profile.id, id);
         }
@@ -17916,7 +17948,8 @@ export function createProtectedHttp(options: {
           !chatEntry.protectedAutomationRunId &&
           !chatEntry.protectedAuthoringKind &&
           (!runs.has(id) || runs.get(id)?.terminal) &&
-          !mutations.has(id)
+          !mutations.has(id) &&
+          (!pageRequest || chatEntry.protectedSideParentId)
         ) {
           primeChatDefault(id);
           primeChatDefault(id, chatEntry.protectedSdkJournal?.generation ?? null);
@@ -17924,7 +17957,6 @@ export function createProtectedHttp(options: {
         if (tracksProtectedChatAdmission(chatEntry, profile.id)) {
           await holdOrdinaryOwnerRead(id);
         }
-        const pageRequest = parseChatPageQuery(new URL(request.url).searchParams);
         const { chat, usage, entry, page } = await readChat(id, authority, pageRequest);
         const latest = entry.protectedLatestTurn;
         const missingTools =

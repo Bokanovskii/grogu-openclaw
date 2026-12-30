@@ -69,6 +69,7 @@ import type {
   ProtectedChatWriteAdmission,
 } from "./chat-disclosures.js";
 import { chatSdkJournalDirectory, removeChatFilesDirectory } from "./chat-files.js";
+import { pageChatMessages, type ChatPageRequest } from "./chat-pages.js";
 import { createProtectedChatSearch } from "./chat-search.js";
 import {
   protectedChatSessionStore,
@@ -76,6 +77,11 @@ import {
 } from "./chat-session-store.js";
 import { ProtectedError, ProtectedJournalDamagedError, publicError } from "./errors.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
+import {
+  buildSdkJournalPageIndex,
+  currentSdkJournalPageIndex,
+  projectSdkJournalExchange,
+} from "./sdk-journal-page-index.js";
 import {
   createSdkJournalProjectionCache,
   isHiddenSdkJournalOperation,
@@ -94,6 +100,7 @@ import {
 } from "./sdk-journal-snapshot.js";
 import {
   openCommittedSdkJournal,
+  openCommittedSdkJournalWindows,
   publishSdkJournalSnapshot,
   readCommittedSdkJournalImage,
   readCommittedSdkJournalRecords,
@@ -103,7 +110,7 @@ import {
   type VerifySdkJournal,
 } from "./sdk-journal-storage.js";
 import { composeSideReturnText } from "./side-return.js";
-import type { JournalSaveFacts } from "./telemetry-contract.js";
+import type { JournalPageFallbackReason, JournalSaveFacts } from "./telemetry-contract.js";
 import { readVerifiedTranscriptPrefix, type TranscriptPrefix } from "./transcript-prefix.js";
 import { JournalProjectionMismatch, journalHistoryMismatch } from "./turn-diagnostics.js";
 
@@ -480,6 +487,7 @@ export function createProtectedChats(options: {
   onTitleChanged?: (authority: ProtectedChatAuthority, id: string, title: string) => Promise<void>;
   onChatChanged?: (profileId: string) => void;
   noteDamagedJournal?: (chatId: string) => Promise<void>;
+  noteJournalPageFallback?: (reason: JournalPageFallbackReason) => void;
   maxFileBytes: number | null;
   chatDisclosures?: Pick<
     ReturnType<typeof createProtectedChatDisclosures>,
@@ -837,6 +845,11 @@ export function createProtectedChats(options: {
           },
           files,
           ...(previous && { committed: previous }),
+          ...(!input.firstEntry &&
+            !entry.protectedSideParentId &&
+            !entry.protectedAuthoringKind && {
+              indexPages: true,
+            }),
           noteTransfer(transfer) {
             console.info("[protected-journal-transfer]", JSON.stringify(transfer));
           },
@@ -1240,10 +1253,35 @@ export function createProtectedChats(options: {
       type: "message",
       message: { role, content: text, status },
     }));
-  const mergeChatPosts = (messages: ProtectedMessage[], posts: ProtectedMessage[]) =>
+  const mergeChatPosts = <T extends Pick<ProtectedMessage, "createdAt">>(
+    messages: T[],
+    posts: T[],
+  ) =>
     [...messages, ...posts].toSorted(
       (left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0),
     );
+  const readChatPosts = async (
+    authority: ProtectedChatAuthority & { revalidate?: () => Promise<void> },
+    chat: ProtectedChatSummary,
+  ) => {
+    if (chat.automationRun || chat.authoring) {
+      return [];
+    }
+    const posts = await listProtectedMainPostHistory(
+      options.stateDir,
+      {
+        ...authority,
+        revalidate: authority.revalidate ?? (async () => authority.assertCurrent()),
+      },
+      chat.id,
+    );
+    return posts.map(({ message, postedAt }) => {
+      if (!chat.main) {
+        delete message.automationAlert;
+      }
+      return Object.assign(message, { createdAt: postedAt });
+    });
+  };
   const readWithPosts = async (
     authority: ProtectedChatAuthority & { revalidate?: () => Promise<void> },
     id: string,
@@ -1252,25 +1290,168 @@ export function createProtectedChats(options: {
     const result = await readWithUsage(authority, id, admitted);
     const { chat } = result;
     const messages = chat.messages;
-    let postMessages: ProtectedMessage[] = [];
+    const postMessages = await readChatPosts(authority, chat);
     if (!chat.automationRun && !chat.authoring) {
-      const posts = await listProtectedMainPostHistory(
-        options.stateDir,
-        {
-          ...authority,
-          revalidate: authority.revalidate ?? (async () => authority.assertCurrent()),
-        },
-        id,
-      );
-      postMessages = posts.map(({ message, postedAt }) => {
-        if (!chat.main) {
-          delete message.automationAlert;
-        }
-        return Object.assign(message, { createdAt: postedAt });
-      });
       chat.messages = mergeChatPosts(messages, postMessages);
     }
     return { ...result, messages, postMessages };
+  };
+  const readPageWithPosts = async (
+    authority: ProtectedChatAuthority & { revalidate(): Promise<void> },
+    id: string,
+    request: ChatPageRequest,
+  ) => {
+    const entry = await readEntry(authority, id);
+    const chat = summary(entry);
+    if (chat.side || chat.authoring) {
+      options.noteJournalPageFallback?.("whole_chat_contract");
+      return { ...(await readWithPosts(authority, id, entry)), page: undefined };
+    }
+    const journal = entry.protectedSdkJournal;
+    const fullPage = async () => {
+      const result = await readWithPosts(authority, id, entry);
+      const { page, messages } = pageChatMessages(result.chat.messages, request);
+      return { ...result, chat: { ...result.chat, messages }, page };
+    };
+    if (!journal?.chunks) {
+      if (journal) {
+        options.noteJournalPageFallback?.("legacy_storage");
+      }
+      return await fullPage();
+    }
+    if (journal.lifecycleRevision !== entry.lifecycleRevision) {
+      throw new Error("The stored SDK journal does not match this chat lifecycle.");
+    }
+    const files = await createAuthorizedUserFiles({
+      usersRoot: options.usersRoot,
+      encryption: options.encryption,
+      profileId: authority.profileId,
+      assertCurrent: authority.assertCurrent,
+      maxBytes: options.maxFileBytes,
+    });
+    const assertGeneration = async () => {
+      const current = await readEntry(authority, id);
+      if (
+        current.protectedSdkJournal?.generation !== journal.generation ||
+        current.lifecycleRevision !== journal.lifecycleRevision
+      ) {
+        throw new SessionWorkStartChangedError("The SDK journal changed during paging.");
+      }
+    };
+    try {
+      const source = openCommittedSdkJournalWindows({ chatId: id, journal, files });
+      let index = currentSdkJournalPageIndex(journal);
+      if (!index) {
+        const rebuilt = await buildSdkJournalPageIndex({
+          chatId: id,
+          journal,
+          source,
+        });
+        if (!rebuilt) {
+          options.noteJournalPageFallback?.("unsupported_history");
+          return await fullPage();
+        }
+        await authority.revalidate();
+        try {
+          await patchSessionEntryCore(
+            scope(authority, id),
+            (candidate) => {
+              const current = check(authority, id, candidate).protectedSdkJournal;
+              return current?.generation === journal.generation &&
+                current.lifecycleRevision === journal.lifecycleRevision &&
+                !currentSdkJournalPageIndex(current)
+                ? { protectedSdkJournal: { ...current, pageIndex: rebuilt } }
+                : null;
+            },
+            {
+              preserveActivity: true,
+              skipMaintenance: true,
+              workerGuard: { assertCurrent: authority.assertCurrent },
+            },
+          );
+        } catch (error) {
+          if (publicError(error).code !== "storage_full") {
+            throw error;
+          }
+          await authority.revalidate();
+          await assertGeneration();
+          options.noteJournalPageFallback?.("index_storage_full");
+          return await fullPage();
+        }
+        index = rebuilt;
+      }
+      if (index.unsupported) {
+        options.noteJournalPageFallback?.("unsupported_history");
+        return await fullPage();
+      }
+      const savedIndex = index;
+      return await source.withReadScope(async () => {
+        type Anchor = Pick<ProtectedMessage, "role" | "id" | "createdAt"> &
+          ({ exchange: number; row: number } | { post: ProtectedMessage });
+        const anchors: Anchor[] = savedIndex.exchanges.flatMap(
+          ({ anchors: exchangeRows }, exchange) =>
+            exchangeRows.map(({ id: messageId, role, createdAt }, row) => ({
+              id: messageId,
+              role,
+              createdAt,
+              exchange,
+              row,
+            })),
+        );
+        const ordered = chat.automationRun
+          ? anchors
+          : mergeChatPosts<Anchor>(
+              anchors,
+              (await readChatPosts(authority, chat)).map((post) => ({
+                id: post.id,
+                role: post.role,
+                createdAt: post.createdAt,
+                post,
+              })),
+            );
+        const { page, messages } = pageChatMessages(ordered, request);
+        const rows = new Map<number, ProtectedMessage[]>();
+        for (const anchor of messages) {
+          if ("exchange" in anchor && !rows.has(anchor.exchange)) {
+            const projected = await projectSdkJournalExchange({
+              chatId: id,
+              exchange: savedIndex.exchanges[anchor.exchange]!,
+              photos: savedIndex.photos,
+              journal,
+              source,
+            });
+            rows.set(anchor.exchange, projected.messages);
+          }
+        }
+        await assertGeneration();
+        return {
+          chat: {
+            ...chat,
+            messages: messages.map((anchor) => {
+              if ("post" in anchor) {
+                return anchor.post;
+              }
+              const row = rows.get(anchor.exchange)?.[anchor.row];
+              if (!row) {
+                throw new Error("The saved SDK journal page is missing a row.");
+              }
+              return row;
+            }),
+          },
+          page,
+          usage: sdkJournalReplyUsage(journal),
+          entry,
+        };
+      });
+    } catch (error) {
+      if (error instanceof ProtectedJournalDamagedError) {
+        await assertGeneration();
+        await options.noteDamagedJournal?.(id);
+      }
+      throw error;
+    } finally {
+      files.dispose();
+    }
   };
   const forkSdkJournal = async (input: {
     authority: ProtectedChatAuthority & { revalidate(): Promise<void>; signal: AbortSignal };
@@ -2223,6 +2404,7 @@ export function createProtectedChats(options: {
                     .mainPostSequence
                 : expected.mainPostSequence;
               return {
+                ...(appended && { indexAppend: true as const }),
                 visibleRequestIds:
                   appended && before && previous?.visibleRequestIds
                     ? [...previous.visibleRequestIds, ...requestIds(projected.messages)]
@@ -2969,6 +3151,7 @@ export function createProtectedChats(options: {
       return undefined;
     },
     readWithPosts,
+    readPageWithPosts,
     async readReportChatSource(
       authority: ProtectedChatAuthority & { revalidate?: () => Promise<void> },
       id: string,

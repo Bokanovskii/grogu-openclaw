@@ -105,5 +105,21 @@ requested Main alert.
 Without query keys, the full chat returns without
 `page`. Side chats and automation drafts always return whole because their
 clients count message positions. An unknown query key, both anchors, or an
-invalid limit returns 400 `invalid_request`. The server still reads the whole
-transcript. Paging reduces only the response size and client work.
+invalid limit returns 400 `invalid_request`. Alcove uses a saved index to find
+the journal ranges for a page. The index holds message IDs and byte ranges,
+not message text. It belongs to one saved journal version. Alcove rebuilds
+a missing or outdated index from the journal. If the history does not support
+indexed reads, Alcove reads the full journal and records a fallback reason.
+If storage is full and Alcove cannot save the rebuilt index, the chat can
+still open through the full read.
+An indexed page does not start a model worker.
+
+When reply verification confirms a new exchange, Alcove can extend the
+current index. An edit or another rewrite cannot reuse the old byte ranges.
+The chat list reads saved summaries, not journal records.
+
+The index skips the middle of photo records. Alcove still reads and checks
+each encrypted chunk that overlaps a range. Large tool records in a selected
+exchange also count toward the page read. A page is not a fixed byte budget.
+Image downloads use a separate endpoint. Its first read can load the full
+journal to resolve the image if the full projection is not in memory.

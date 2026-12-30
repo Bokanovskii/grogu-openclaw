@@ -40,23 +40,34 @@ import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import type { SdkJournalGeneration } from "./sdk-journal-snapshot.js";
 import { openCommittedSdkJournal, publishSdkJournalSnapshot } from "./sdk-journal-storage.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
-import type { JournalSaveFacts } from "./telemetry-contract.js";
+import { prepareProtectedSharedState } from "./state-worker-context.js";
+import { useTestStorageKey } from "./storage-key.test-support.js";
+import type { JournalPageFallbackReason, JournalSaveFacts } from "./telemetry-contract.js";
 import { digestTranscriptRecords } from "./transcript-prefix.js";
 import { journalPublishFailure } from "./turn-diagnostics.js";
 
-async function createChats(t: TestContext, maxChatsPerUser = 3) {
+async function createChats(
+  t: TestContext,
+  maxChatsPerUser = 3,
+  noteJournalPageFallback?: (reason: JournalPageFallbackReason) => void,
+) {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-chat-"));
   const usersDir = path.join(stateDir, "users");
   await mkdir(usersDir);
-  const previousStateDir = process.env.OPENCLAW_STATE_DIR;
-  process.env.OPENCLAW_STATE_DIR = stateDir;
-  t.after(() => {
-    if (previousStateDir === undefined) {
-      delete process.env.OPENCLAW_STATE_DIR;
-    } else {
-      process.env.OPENCLAW_STATE_DIR = previousStateDir;
-    }
-  });
+  if (noteJournalPageFallback) {
+    await useTestStorageKey(t, stateDir);
+    await prepareProtectedSharedState(stateDir, () => {});
+  } else {
+    const previousStateDir = process.env.OPENCLAW_STATE_DIR;
+    process.env.OPENCLAW_STATE_DIR = stateDir;
+    t.after(() => {
+      if (previousStateDir === undefined) {
+        delete process.env.OPENCLAW_STATE_DIR;
+      } else {
+        process.env.OPENCLAW_STATE_DIR = previousStateDir;
+      }
+    });
+  }
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const options = {
     stateDir,
@@ -65,6 +76,7 @@ async function createChats(t: TestContext, maxChatsPerUser = 3) {
     usersRoot: await root(usersDir),
     maxFileBytes: 64_000,
     chatDisclosures: createProtectedChatDisclosures(),
+    noteJournalPageFallback,
   };
   return Object.assign(createProtectedChats(options), {
     disclosures: options.chatDisclosures,
@@ -610,7 +622,8 @@ test("a first SDK message creates the recoverable chat before its reply is publi
 });
 
 test("publishes an SDK journal only under the current chat and worker lease", async (t) => {
-  const chats = await createChats(t);
+  const fallbacks: JournalPageFallbackReason[] = [];
+  const chats = await createChats(t, 3, (reason) => fallbacks.push(reason));
   const authority = { profileId: randomUUID(), assertCurrent() {} };
   const chat = await chats.create(authority);
   const entry = await chats.readEntry(authority, chat.id);
@@ -803,6 +816,53 @@ test("publishes an SDK journal only under the current chat and worker lease", as
     },
   ]);
   const revalidate = async () => {};
+  const restarted = chats.reopen();
+  let failIndexWrite = false;
+  let writeFailed = false;
+  const pageWithFullStorage = await restarted.readPageWithPosts(
+    {
+      ...authority,
+      assertCurrent() {
+        if (failIndexWrite) {
+          failIndexWrite = false;
+          writeFailed = true;
+          throw Object.assign(new Error("Synthetic full disk"), { code: "SQLITE_FULL" });
+        }
+        authority.assertCurrent();
+      },
+      async revalidate() {
+        if (!writeFailed) {
+          failIndexWrite = true;
+        }
+      },
+    },
+    chat.id,
+    { limit: 1 },
+  );
+  assert.ok(writeFailed);
+  assert.deepEqual(fallbacks, ["index_storage_full"]);
+  assert.deepEqual(pageWithFullStorage.chat.messages, projected?.messages);
+  assert.equal(
+    (await restarted.readEntry(authority, chat.id)).protectedSdkJournal?.pageIndex,
+    undefined,
+  );
+  const firstPage = await restarted.readPageWithPosts({ ...authority, revalidate }, chat.id, {
+    limit: 1,
+  });
+  assert.deepEqual(firstPage.chat.messages, projected?.messages);
+  assert.deepEqual(firstPage.page, { start: 0, total: 1 });
+  const indexed = (await restarted.readEntry(authority, chat.id)).protectedSdkJournal?.pageIndex;
+  assert.equal(indexed?.generation, journal.generation);
+  assert.equal(indexed?.photos.length, 1);
+  assert.deepEqual(
+    (
+      await chats.reopen().readPageWithPosts({ ...authority, revalidate }, chat.id, {
+        limit: 1,
+        before: eventId,
+      })
+    ).chat.messages,
+    [],
+  );
   const imageChunks: string[] = [];
   const imageFiles = {
     ...files,

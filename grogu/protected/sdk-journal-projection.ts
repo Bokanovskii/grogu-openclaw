@@ -319,6 +319,8 @@ export async function projectSdkJournal(
     finalAnswerOnly?: true;
     finalAnswerOnlyRequestId?: string;
     preservedAnswerEventId?: string;
+    indexedPhotos?: Iterable<readonly [string, SdkJournalImageRecord]>;
+    notePhoto?: (assetId: string, record: SdkJournalImageRecord) => void;
   },
 ): Promise<SdkJournalProjection> {
   const { observeReplyRequestId, finalAnswerOnly } = options ?? {};
@@ -355,7 +357,7 @@ export async function projectSdkJournal(
   const reasoning = new Map<string, string[]>();
   const seen = new Set<string>();
   const imageReferences = new Map<string, SdkJournalImageReference>();
-  const imageRecords = new Map<string, SdkJournalImageRecord>();
+  const imageRecords = new Map<string, SdkJournalImageRecord>(options?.indexedPhotos);
   let currentUserId: string | undefined;
   let originalRequestId: string | undefined;
   let steeringOriginId: string | undefined;
@@ -531,6 +533,10 @@ export async function projectSdkJournal(
             derived: { sourceSha256, sha256, mimeType, size: byteLength },
           });
         }
+      }
+      const record = imageRecords.get(assetId);
+      if (record) {
+        options?.notePhoto?.(assetId, record);
       }
     }
     // Subagent tools have rows too, so this runs before the root-only filter.

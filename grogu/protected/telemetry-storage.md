@@ -337,6 +337,12 @@ These events contain no member or chat IDs and do not count as Health runs.
 uses that worker. System telemetry shows the phase, the fixed failure code,
 and the warm origin when known. The event has no member, chat, or request ID.
 It does not store error messages, frame payloads, or journal contents.
+`journal.page_fallback` counts chat page requests that use the full journal.
+It records a fixed reason for side chats and drafts (`whole_chat_contract`),
+older storage (`legacy_storage`), events that the index cannot replay
+(`unsupported_history`), or a full disk that prevents saving a rebuilt index
+(`index_storage_full`). It records no chat ID or message content.
+
 `journal.integrity_failed` records a saved journal that failed verification.
 It records the chat ID and the fixed `journal_damaged` code. It does not store
 history or count as a Health run.

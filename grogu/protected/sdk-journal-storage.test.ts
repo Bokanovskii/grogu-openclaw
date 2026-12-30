@@ -17,8 +17,10 @@ import {
   openOpenClawAgentDatabase,
 } from "../../src/state/openclaw-agent-db.js";
 import { chatSdkJournalDirectory, removeChatFilesDirectory } from "./chat-files.js";
+import { pageChatMessages } from "./chat-pages.js";
 import { publicError } from "./errors.js";
 import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
+import { buildSdkJournalPageIndex, projectSdkJournalExchange } from "./sdk-journal-page-index.js";
 import {
   projectSdkJournal,
   projectSdkJournalReplyAppend,
@@ -27,13 +29,306 @@ import {
 import { stageSdkJournalSnapshotFile, type StoredSdkJournal } from "./sdk-journal-snapshot.js";
 import {
   openCommittedSdkJournal,
+  openCommittedSdkJournalWindows,
   publishSdkJournalSnapshot,
+  readCommittedSdkJournalRecords,
   recoverSdkJournalFiles,
   SDK_JOURNAL_STORED_CHUNK_BYTES,
   sdkJournalStoredChunkBytes,
 } from "./sdk-journal-storage.js";
 
 const assertCurrent = () => {};
+
+test("indexed exchange pages match the full journal projection", async () => {
+  const { files } = memoryFiles();
+  const chatId = randomUUID();
+  const sdkSessionId = randomUUID();
+  const photo = "sha256:" + "a".repeat(64);
+  const event = (type: string, data: object, id = randomUUID()) => ({ type, id, data });
+  const replyIds: string[] = [];
+  const records: object[] = [
+    event("hook.start", { detail: "x".repeat(SDK_JOURNAL_STORED_CHUNK_BYTES) }),
+    event("session.binary_asset", { type: "image", assetId: photo, data: "Zg==" }),
+  ];
+  const identities: NonNullable<StoredSdkJournal["importedIdentities"]>[number][] = [];
+  let lateReplyOrigin: string | undefined;
+  for (let index = 0; index < 60; index++) {
+    const userId = randomUUID();
+    const requestId = randomUUID();
+    const turnId = randomUUID();
+    const id = randomUUID();
+    records.push(
+      event("user.message", {
+        content: `Question ${index}`,
+        messageId: userId,
+        clientTurnId: requestId,
+        ...(index % 7 === 0 && {
+          attachments: [{ type: "blob", assetId: photo, mimeType: "image/png", byteLength: 1 }],
+        }),
+      }),
+      event("assistant.turn_start", { turnId }),
+    );
+    if (index === 44) {
+      records.push(
+        event("assistant.message", {
+          turnId,
+          originatingMessageId: userId,
+          content: "An earlier segment",
+        }),
+      );
+      records.push(
+        event("user.message", {
+          delivery: "steering",
+          content: "Add a detail",
+          clientTurnId: randomUUID(),
+        }),
+      );
+    }
+    if (index === 45) {
+      identities.push([
+        id,
+        {
+          id,
+          role: "assistant",
+          native: true,
+          continuationOfRequestId: requestId,
+        },
+      ]);
+    }
+    if (index === 46) {
+      records.push(event("session.compaction_complete", { summary: "Earlier context" }));
+    }
+    if (index === 47) {
+      lateReplyOrigin = userId;
+      records.push(
+        event("session.error", { originatingMessageId: userId, errorType: "transient" }),
+        event("assistant.turn_start", { turnId }),
+      );
+    }
+    if (index === 48) {
+      records.push(
+        event("session.error", {
+          originatingMessageId: lateReplyOrigin,
+          errorType: "transient",
+        }),
+      );
+    }
+    if (index === 49) {
+      identities.push([
+        id,
+        {
+          id,
+          role: "assistant",
+          native: true,
+          automationProposals: [
+            {
+              id: "review-card",
+              kind: "create",
+              draft: {
+                name: "Synthetic reminder",
+                instructions: "Watch for changes.",
+                whenToNotify: "Only on a change.",
+                agentId: "grogu",
+                model: { provider: "sparky", id: "synthetic" },
+                schedule: { kind: "every", everyMs: 3600000 },
+              },
+            },
+          ],
+        },
+      ]);
+    }
+    records.push(
+      event(
+        "assistant.message",
+        {
+          turnId,
+          ...(index !== 45 && { originatingMessageId: userId }),
+          content: `Answer ${index}`,
+        },
+        id,
+      ),
+      event("assistant.turn_end", { turnId }),
+    );
+    replyIds.push(id);
+  }
+  const publish = async (history: object[], previous?: StoredSdkJournal) => {
+    const leaseId = randomUUID();
+    const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+    const data = {
+      "events.jsonl": Buffer.from(history.map((item) => JSON.stringify(item)).join("\n") + "\n"),
+      "workspace.yaml": Buffer.from("fixture: true\n"),
+    };
+    const old = previous?.files.find(({ name }) => name === "events.jsonl");
+    const manifestFiles = [];
+    for (const [name, content] of Object.entries(data)) {
+      manifestFiles.push({
+        name,
+        bytes: content.length,
+        sha256: digest(content),
+        ...(old &&
+          name === "events.jsonl" && {
+            prefix: {
+              bytes: old.bytes,
+              sha256: old.sha256,
+              tailSha256: digest(content.subarray(old.bytes)),
+              recordBoundary: true,
+            },
+          }),
+      });
+    }
+    return publishSdkJournalSnapshot({
+      files,
+      lease: {
+        leaseId,
+        chatId,
+        profileId: "fixture",
+        lifecycleRevision: randomUUID(),
+        bootGeneration: randomUUID(),
+        workspaceId: randomUUID(),
+        jobId: randomUUID(),
+        expected: previous ?? null,
+      },
+      manifest: {
+        leaseId,
+        sdkSessionId,
+        files: manifestFiles,
+      },
+      committed: previous,
+      source: {
+        assertCurrent,
+        async read(name, offset, limit) {
+          const bytes = data[name];
+          const chunk = bytes.subarray(offset, offset + limit);
+          return {
+            data: chunk,
+            totalBytes: bytes.length,
+            eof: offset + chunk.length === bytes.length,
+          };
+        },
+      },
+      importedIdentities: identities,
+      verify: previous
+        ? async (_records, readAppend) => {
+            assert.ok(readAppend);
+            for await (const record of readAppend()) {
+              assert.ok(record.range);
+            }
+            return { append: [], indexAppend: true };
+          }
+        : undefined,
+      maxFileBytes: null,
+      indexPages: true,
+      async commit(_journal, ack) {
+        ack();
+      },
+      retainForRecovery(_, error) {
+        throw error;
+      },
+    });
+  };
+  for (const history of [records, records.slice(0, -3)]) {
+    const journal = await publish(history);
+    const source = openCommittedSdkJournalWindows({ chatId, journal, files });
+    const index = journal.pageIndex;
+    assert.ok(index && !index.unsupported);
+    const rebuilt = await buildSdkJournalPageIndex({ chatId, journal, source });
+    assert.deepEqual(rebuilt, index);
+    const { messages } = await projectSdkJournal(
+      chatId,
+      readCommittedSdkJournalRecords({ chatId, journal, files }),
+      new Map(identities),
+    );
+    const indexed = index.exchanges.flatMap(({ anchors }, exchange) =>
+      anchors.map(({ id, role }, row) => ({ id, role, exchange, row })),
+    );
+    for (const limit of [1, 20, 100]) {
+      for (const query of [{ limit }, { limit, before: replyIds[51]! }, { limit, from: "gone" }]) {
+        const expected = pageChatMessages(messages, query);
+        const page = pageChatMessages(indexed, query);
+        const rows = new Map<number, Awaited<ReturnType<typeof projectSdkJournalExchange>>>();
+        for (const exchange of new Set(page.messages.map((anchor) => anchor.exchange))) {
+          rows.set(
+            exchange,
+            await projectSdkJournalExchange({
+              chatId,
+              journal,
+              source,
+              photos: index.photos,
+              exchange: index.exchanges[exchange]!,
+            }),
+          );
+        }
+        assert.deepEqual(page.page, expected.page);
+        assert.deepEqual(
+          page.messages.map(({ exchange, row }) => rows.get(exchange)?.messages[row]),
+          expected.messages,
+        );
+      }
+    }
+  }
+  const original = await publish(records);
+  const paths: string[] = [];
+  const read = files.read;
+  files.read = async (name) => {
+    paths.push(name);
+    return read(name);
+  };
+  const newPhoto = "sha256:" + "b".repeat(64);
+  const appended = await publish(
+    [
+      ...records,
+      event("session.binary_asset", { type: "image", assetId: newPhoto, data: "Zw==" }),
+      event("user.message", {
+        content: "Another question",
+        clientTurnId: randomUUID(),
+        attachments: [photo, newPhoto].map((assetId) => ({
+          type: "blob",
+          assetId,
+          mimeType: "image/png",
+          byteLength: 1,
+        })),
+      }),
+    ],
+    original,
+  );
+  assert.ok(!paths.some((name) => name.endsWith("/events.jsonl/0")));
+  const appendedIndex = appended.pageIndex;
+  assert.ok(appendedIndex && !appendedIndex.unsupported);
+  assert.deepEqual(appendedIndex.exchanges.slice(0, -1), original.pageIndex?.exchanges);
+  assert.deepEqual(
+    appendedIndex.photos.map(({ assetId }) => assetId),
+    [photo, newPhoto],
+  );
+  const lastExchange = appendedIndex.exchanges.at(-1);
+  assert.ok(lastExchange);
+  const appendedPage = await projectSdkJournalExchange({
+    chatId,
+    journal: appended,
+    source: openCommittedSdkJournalWindows({ chatId, journal: appended, files }),
+    photos: appendedIndex.photos,
+    exchange: lastExchange,
+  });
+  const fullAppended = await projectSdkJournal(
+    chatId,
+    readCommittedSdkJournalRecords({ chatId, journal: appended, files }),
+    new Map(identities),
+  );
+  assert.equal(appendedPage.messages[0]?.attachments?.length, 2);
+  assert.deepEqual(appendedPage.messages, fullAppended.messages.slice(-1));
+  const imported = randomUUID();
+  identities.push([imported, { id: imported, role: "assistant" }]);
+  const journal = await publish([
+    ...records,
+    event("assistant.message", { content: "Imported" }, imported),
+  ]);
+  assert.equal(journal.pageIndex?.unsupported, true);
+  const { messages } = await projectSdkJournal(
+    chatId,
+    readCommittedSdkJournalRecords({ chatId, journal, files }),
+    new Map(identities),
+  );
+  assert.equal(messages.at(-1)?.id, imported);
+});
 
 test("the protected agent writer syncs a pointer commit before reporting success", async () => {
   const stateDir = await mkdtemp(path.join(tmpdir(), "alcove-journal-writer-"));

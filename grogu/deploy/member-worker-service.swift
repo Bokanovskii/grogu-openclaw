@@ -23,8 +23,8 @@ let guestPort: UInt32 = 4051
 let frameLimit = 96 * 1024
 let nativeTurnFrameLimit = 512 * 1024
 let chunkLimit = 48 * 1024
-let journalRestoreChunkLimit = chunkLimit * 32
-let journalRestoreFrameLimit = journalRestoreChunkLimit * 4 / 3 + frameLimit
+let journalRestoreChunkLimit = chunkLimit * 170
+let journalRestoreFrameLimit = journalRestoreChunkLimit + frameLimit + 2
 let workspaceLimit = 256 * 1024 * 1024
 let maxNativeJournalBytes = 8 * 1024 * 1024 * 1024
 
@@ -477,9 +477,21 @@ struct ControlRequest {
   }
 
   init(_ bytes: Data) throws {
-    var object = try privateJSONObject(bytes, maximum: journalRestoreFrameLimit)
+    let rawLength: Int?
+    let header: Data
+    if bytes.first == 0 {
+      guard let end = bytes.dropFirst().prefix(frameLimit + 1).firstIndex(of: 0)
+      else { throw WorkerError.refused("Invalid private restore header.") }
+      header = bytes[bytes.startIndex + 1..<end]
+      rawLength = bytes.endIndex - end - 1
+    } else {
+      header = bytes
+      rawLength = nil
+    }
+    var object = try privateJSONObject(header, maximum: nativeTurnFrameLimit)
     guard object["version"] as? String == workerVersion,
-      let op = object["op"] as? String
+      let op = object["op"] as? String,
+      (op == "native.journal.restore") == (rawLength != nil)
     else { throw WorkerError.refused("Invalid private worker request.") }
     switch op {
     case "native.journal.restore": requestFrameLimit = journalRestoreFrameLimit
@@ -576,12 +588,12 @@ struct ControlRequest {
         _ = try boundedInteger(object["limit"], maximum: chunkLimit, minimum: 1)
       } else {
         keys.insert("chunk")
-        guard let record = object["chunk"] as? [String: Any],
-          Set(record.keys) == ["data", "eof", "totalBytes"]
+        guard let record = object["chunk"] as? [String: Any], let rawLength,
+          Set(record.keys) == ["eof", "totalBytes"]
         else { throw WorkerError.refused("Invalid SDK journal restore chunk.") }
         let offset = try journalOffset(object["offset"], chunkBytes: journalRestoreChunkLimit)
         _ = try journalChunkEnd(
-          record, offset: offset, limit: journalRestoreChunkLimit, restore: true)
+          record, offset: offset, limit: journalRestoreChunkLimit, rawLength: rawLength)
       }
     case "workspace.edit":
       keys.formUnion(["path", "start", "end", "data"])
@@ -1547,35 +1559,16 @@ private func journalOffset(_ value: Any?, chunkBytes: Int = chunkLimit) throws -
 }
 
 private func journalChunkEnd(
-  _ object: [String: Any], offset: Int, limit: Int, restore: Bool = false
+  _ object: [String: Any], offset: Int, limit: Int, rawLength: Int? = nil
 ) throws -> Int {
-  let chunkBytes = restore ? journalRestoreChunkLimit : chunkLimit
+  let chunkBytes = rawLength == nil ? chunkLimit : journalRestoreChunkLimit
   let total = try boundedInteger(object["totalBytes"], maximum: maxNativeJournalBytes, minimum: offset + 1)
   let expected = min(chunkBytes, total - offset)
   let end = offset + expected
   try require(expected <= limit && boolean(object["eof"]) == (end == total),
     "Invalid SDK journal chunk extent.")
-  if restore {
-    try validateRestoreBase64(object["data"], count: expected)
-  } else {
-    try require(try chunk(object["data"]).count == expected, "Invalid SDK journal chunk extent.")
-  }
+  try require((rawLength ?? chunk(object["data"]).count) == expected, "Invalid SDK journal chunk extent.")
   return end
-}
-
-private func validateRestoreBase64(_ value: Any?, count: Int) throws {
-  guard let text = value as? String, text.utf8.count == 4 * ((count + 2) / 3),
-    Data(base64Encoded: text)?.count == count
-  else { throw WorkerError.refused("Invalid or excessive exact-byte chunk.") }
-  let padding = (3 - count % 3) % 3
-  if padding != 0 {
-    // A canonical final sextet has zero unused bits.
-    let last = text.utf8.dropLast(padding).last
-    let allowed = padding == 1 ? "AEIMQUYcgkosw048" : "AQgw"
-    try require(text.utf8.suffix(padding).allSatisfy { $0 == 61 }
-      && last.map { allowed.utf8.contains($0) } == true,
-      "Invalid or excessive exact-byte chunk.")
-  }
 }
 
 func nativeGithubCredential(_ value: Any?) -> Bool {

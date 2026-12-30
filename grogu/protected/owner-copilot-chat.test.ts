@@ -777,7 +777,7 @@ async function prepareNativeTurns(
             assert.equal(request.leaseId, job.journal.leaseId);
             const prior = job.files[request.name];
             assert.equal(request.offset, prior.length);
-            const bytes = Buffer.concat([prior, Buffer.from(request.chunk.data, "base64")]);
+            const bytes = Buffer.concat([prior, request.chunk.data]);
             job.files[request.name] = bytes;
             return { ...base, nextOffset: bytes.length, complete: request.chunk.eof };
           }

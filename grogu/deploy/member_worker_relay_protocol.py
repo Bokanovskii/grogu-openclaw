@@ -28,8 +28,8 @@ PORT = 4051
 FRAME_BYTES = 96 * 1024
 NATIVE_TURN_FRAME_BYTES = 512 * 1024
 CHUNK_BYTES = 48 * 1024
-JOURNAL_RESTORE_CHUNK_BYTES = CHUNK_BYTES * 32
-JOURNAL_RESTORE_FRAME_BYTES = JOURNAL_RESTORE_CHUNK_BYTES * 4 // 3 + FRAME_BYTES
+JOURNAL_RESTORE_CHUNK_BYTES = CHUNK_BYTES * 170
+JOURNAL_RESTORE_FRAME_BYTES = JOURNAL_RESTORE_CHUNK_BYTES + FRAME_BYTES + 2
 FRAME_SECONDS = 5
 COPILOT_EVENT_LIMIT = 32
 COPILOT_TEXT_BYTES = 512
@@ -105,14 +105,14 @@ def integer(value, low, high):
     return value
 
 
-def decode_chunk(value, chunk_bytes=CHUNK_BYTES):
-    if not isinstance(value, str) or len(value) > 4 * ((chunk_bytes + 2) // 3):
+def decode_chunk(value):
+    if not isinstance(value, str) or len(value) > 4 * ((CHUNK_BYTES + 2) // 3):
         raise Refused("invalid_bytes")
     try:
         decoded = base64.b64decode(value, validate=True)
     except (ValueError, binascii.Error):
         raise Refused("invalid_bytes") from None
-    if len(decoded) > chunk_bytes or base64.b64encode(decoded).decode("ascii") != value:
+    if len(decoded) > CHUNK_BYTES or base64.b64encode(decoded).decode("ascii") != value:
         raise Refused("invalid_bytes")
     return decoded
 
@@ -123,7 +123,7 @@ def journal_offset(value, chunk_bytes=CHUNK_BYTES):
     return value
 
 
-def journal_chunk_extent(value, offset):
+def validate_journal_chunk(value, offset):
     journal_offset(offset, JOURNAL_RESTORE_CHUNK_BYTES)
     if (not isinstance(value, dict) or set(value) != {"data", "totalBytes", "eof"}
             or type(value["eof"]) is not bool):
@@ -133,17 +133,9 @@ def journal_chunk_extent(value, offset):
     if value["eof"] != (offset + expected == total):
         raise Refused("invalid_range")
     data = value["data"]
-    if not isinstance(data, str) or len(data) != 4 * ((expected + 2) // 3):
+    if not isinstance(data, (bytes, memoryview)) or len(data) != expected:
         raise Refused("invalid_bytes")
-    return expected
-
-
-def validate_journal_chunk(value, offset):
-    expected = journal_chunk_extent(value, offset)
-    decoded = decode_chunk(value["data"], JOURNAL_RESTORE_CHUNK_BYTES)
-    if len(decoded) != expected:
-        raise Refused("invalid_bytes")
-    return decoded
+    return data
 
 
 def validate_request(value):
@@ -216,7 +208,7 @@ def validate_request(value):
         if value["name"] not in ("events.jsonl", "workspace.yaml"):
             raise Refused("invalid_path")
         if op == "native.journal.restore":
-            journal_chunk_extent(value["chunk"], value["offset"])
+            validate_journal_chunk(value["chunk"], value["offset"])
         else:
             journal_offset(value["offset"])
     if op == "workspace.write":
@@ -664,11 +656,24 @@ def receive(connection, *, deadline=None, limit=FRAME_BYTES, validator=validate_
     payload = receive_exact(connection, size, deadline)
     if observed_payload is not None:
         observed_payload()
+    raw = None
+    if member_request and payload[0] == 0:
+        end = payload.find(b"\0", 1, FRAME_BYTES + 2)
+        if end == -1:
+            raise Refused("invalid_frame")
+        raw = memoryview(payload)[end + 1:]
+        payload = payload[1:end]
     try:
         value = json.loads(payload.decode("utf-8"), object_pairs_hook=unique_object,
                            parse_constant=invalid_constant)
     except (UnicodeError, ValueError, RecursionError):
         raise Refused("invalid_json") from None
+    if raw is not None:
+        if (not isinstance(value, dict) or value.get("op") != "native.journal.restore"
+                or not isinstance(value.get("chunk"), dict)
+                or set(value["chunk"]) != {"totalBytes", "eof"}):
+            raise Refused("invalid_fields")
+        value["chunk"]["data"] = raw
     validated = validator(value)
     if member_request and size > limit:
         op = validated["op"]

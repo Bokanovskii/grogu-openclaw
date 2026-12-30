@@ -474,6 +474,7 @@ export async function createSharingFixture(
   deferredMember?: Member,
   options: {
     origin?: string;
+    filesOrigin?: string;
     accessIssuer?: string;
     stateDir?: string;
     maxChatsPerUser?: number;
@@ -516,6 +517,7 @@ export async function createSharingFixture(
   let canonicalResearchRun: ProtectedTurns["run"] | undefined;
   const httpOptions: Parameters<typeof createProtectedHttp>[0] = {
     origin,
+    filesOrigin: options.filesOrigin,
     accessIssuer: issuer,
     directory: {
       issuer,

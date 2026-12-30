@@ -162,6 +162,64 @@ import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
 
 const test = shardTests(nodeTest, parseTestShard(process.env.GROGU_TEST_SHARD));
 
+void test("text file navigation renders a readable page without changing downloads", async (t) => {
+  const { app, call, ok } = await createSharingFixture(t);
+  const { chat } = await ok(
+    await call("owner", "/chats", { method: "POST", body: { title: "Reader source" } }),
+  );
+  const script = '<script>alert("file")</script>';
+  const content = `## Section\n\n${script}`;
+  const share = async (filename: string, value: string) => {
+    const { artifact } = await ok(
+      await call("owner", `/chats/${chat.id}/files`, {
+        method: "POST",
+        body: { action: "create", filename, encoding: "utf8", content: value },
+      }),
+    );
+    return (await ok(await call("owner", `/artifacts/${artifact.id}/share`, { method: "PUT" })))
+      .path;
+  };
+  const markdown = await share("notes.md", content);
+  const plain = await share("notes.txt", script);
+  const navigation = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+  const open = (pathname: string, headers: Record<string, string>, method = "GET") =>
+    app.fetch(
+      new Request(`https://alcove.example${pathname}`, {
+        method,
+        headers: { "x-test-subject": subjects.recipient, ...headers },
+      }),
+    );
+  const preview = await open(markdown, navigation);
+  assert.equal(preview.status, 200);
+  assert.equal(preview.headers.get("content-type"), "text/html; charset=utf-8");
+  assert.equal(preview.headers.get("cache-control"), "private, no-store");
+  assert.match(preview.headers.get("content-security-policy") ?? "", /default-src 'none'/u);
+  const html = await preview.text();
+  assert.match(html, /width=device-width/u);
+  assert.match(html, /<title>notes\.md<\/title>/u);
+  assert.match(html, /<h2>Section<\/h2>/u);
+  assert.match(html, /<a href="\?download=1">Download<\/a>/u);
+  const textPage = await open(plain, navigation);
+  assert.equal(textPage.headers.get("content-type"), "text/html; charset=utf-8");
+  for (const body of [html, await textPage.text()]) {
+    assert.match(body, /&lt;script&gt;.*&lt;\/script&gt;/u);
+    assert.doesNotMatch(body, /<script/u);
+  }
+  const raw = await open(markdown, { "sec-fetch-mode": "cors", accept: "text/html" });
+  assert.equal(raw.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(await raw.text(), content);
+  const download = await open(`${markdown}?download=1`, navigation);
+  assert.match(download.headers.get("content-disposition") ?? "", /^attachment;/u);
+  assert.equal(await download.text(), content);
+  const head = await open(markdown, navigation, "HEAD");
+  assert.equal(head.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(head.body, null);
+  const partial = await open(markdown, { ...navigation, range: "bytes=0-9" });
+  assert.equal(partial.status, 206);
+  assert.equal(partial.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(await partial.text(), content.slice(0, 10));
+});
+
 void test("public share cards reveal no item data and leave browser opens unthrottled", async (t) => {
   const { app, call, ok } = await createSharingFixture(t, undefined, undefined, {
     filesOrigin: "https://files.example",

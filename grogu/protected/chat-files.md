@@ -162,8 +162,12 @@ File pages accept `GET` and `HEAD` after checking identity and file access.
 They do not require a particular Origin or browser navigation header. File
 page errors show a short message instead of JSON.
 
-The browser opens files inline where it supports the format. Byte ranges support
-media seeking. Listings prohibit scripts and forms without sandboxing downloads.
+The browser opens files inline where it supports the format. When you visit a
+text file, the file page wraps the text to fit the screen. It renders Markdown
+files up to 256 KiB without scripts or remote images. Use Download to save the
+original file. Direct fetches, `HEAD`, and byte range requests still use the
+original bytes and type. Byte ranges support media seeking. Listings prohibit
+scripts and forms without sandboxing downloads.
 HTML, SVG, XML, and unknown file types use a sandbox that gives them no access to
 Alcove's origin or storage. Pages can load remote resources and open links.
 The API rejects requests from the sandbox's opaque origin, so these pages do not

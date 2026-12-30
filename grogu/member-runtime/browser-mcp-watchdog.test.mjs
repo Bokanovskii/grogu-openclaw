@@ -69,7 +69,10 @@ test("a hung page step is closed and fails with a specific reason", (t) => {
       },
     },
   ]);
-  assert.match(toClient[0].result.content[0].text, /stopped responding for 18 s/u);
+  assert.match(
+    toClient[0].result.content[0].text,
+    /stopped responding for 18 s.*Navigate to the page again to continue/u,
+  );
   watchdog.close();
 });
 
@@ -123,7 +126,10 @@ test("a hung navigation closes the page and gives the next navigation a clean st
     content: [{ type: "text", text: "### Error\nTarget page, context or browser has been closed" }],
   });
   reply(probe.id, probeResult(false));
-  assert.match(toClient[0].result.content[0].text, /The page stopped responding/u);
+  assert.match(
+    toClient[0].result.content[0].text,
+    /stopped responding for 21 s while it was opening.*The site did not answer\. Use another source instead of opening it again\./u,
+  );
 
   call(2, "browser_navigate");
   const recovered = { content: [{ type: "text", text: "### Page\n- Page Title: Recovery" }] };
@@ -227,11 +233,19 @@ test("a server that stops answering is retired and its stuck calls fail", (t) =>
       id: 4,
       result: {
         isError: true,
-        content: [{ type: "text", text: restartedServerText(pageProbeAfterMs + serverAnswerMs) }],
+        content: [
+          {
+            type: "text",
+            text: restartedServerText(pageProbeAfterMs + serverAnswerMs, "browser_navigate"),
+          },
+        ],
       },
     },
   ]);
-  assert.match(toClient[0].result.content[0].text, /browser stopped responding for 35 s/u);
+  assert.match(
+    toClient[0].result.content[0].text,
+    /browser stopped responding for 35 s while opening the page.*Use another source instead of opening it again\./u,
+  );
   watchdog.close();
 });
 

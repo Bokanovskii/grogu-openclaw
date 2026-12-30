@@ -175,7 +175,9 @@ After a page step has run for 15 s, the watchdog checks whether the page still
 answers a trivial script. It allows 3 s for the answer, or 6 s during navigation
 so short synchronous scripts can finish. It closes a page that does not answer,
 so the stuck step fails with "The page stopped responding" and the next
-navigation works. A slow page that still answers keeps running without a
+navigation works. If the watchdog stops a navigation, it directs the model to
+another source. If a later action hangs, it still suggests reopening the page.
+A slow page that still answers keeps running without a
 watchdog time limit. Playwright's 60 s navigation limit covers the wait for
 `DOMContentLoaded`, not collecting the result. If that wait times out, the
 result directs the model to take one snapshot instead of navigating to the

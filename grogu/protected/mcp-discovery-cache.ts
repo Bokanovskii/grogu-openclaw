@@ -305,9 +305,9 @@ export function createMcpDiscoveryCache() {
           };
           let id: string | null = null;
           try {
-            const opening = await send(initialize.request, headers);
-            id = opening.headers.get("mcp-session-id");
-            const result = await readResult(opening, "protocolVersion", authorization);
+            const refreshed = await send(initialize.request, headers);
+            id = refreshed.headers.get("mcp-session-id");
+            const result = await readResult(refreshed, "protocolVersion", authorization);
             if (!result || typeof result.protocolVersion !== "string") {
               discardPrevious();
               return;

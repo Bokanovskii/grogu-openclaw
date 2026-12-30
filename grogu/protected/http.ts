@@ -122,6 +122,7 @@ import { buildSandboxHostDocument } from "../../src/agents/sandbox-host.js";
 import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-write-budget.js";
 import { CONVERSATION_TITLE_MAX_CHARS } from "../../src/auto-reply/reply/conversation-title.js";
 import { readCanvasDocumentHtmlSource } from "../../src/canvas/documents.js";
+import { SessionWorkStartChangedError } from "../../src/config/sessions/work-start-error.js";
 import { matchesHttpIfNoneMatch } from "../../src/gateway/http-conditional.js";
 import { isAbortError, racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import {
@@ -17831,19 +17832,27 @@ export function createProtectedHttp(options: {
             "Enter a chat title of at most 160 characters.",
           );
         }
-        if (runs.has(id) || mutations.has(id)) {
-          throw new ProtectedError(409, "busy", "Stop the current work before renaming.");
-        }
-        mutations.add(id);
-        try {
-          await revalidate();
-          await chats.rename(authority, id, version, data.title.trim());
-          const { chat } = await readChat(id);
-          await revalidate();
-          return json({ chat });
-        } finally {
-          mutations.delete(id);
-        }
+        await revalidate();
+        await chats.rename(authority, id, version, data.title.trim());
+        const { chat } = await readChat(id).catch(async (error: unknown) => {
+          if (
+            !(error instanceof SessionWorkStartChangedError) &&
+            !(error instanceof FsSafeError && error.code === "not-found")
+          ) {
+            throw error;
+          }
+          const current = await chats.readEntry(authority, id);
+          if (
+            current.lifecycleRevision !== chatEntry.lifecycleRevision ||
+            current.protectedSdkJournal?.generation === chatEntry.protectedSdkJournal?.generation
+          ) {
+            throw error;
+          }
+          // A reply replaced the journal during the response read. Do not repeat the title write.
+          return await readChat(id);
+        });
+        await revalidate();
+        return json({ chat });
       }
       if (rest === "agent" && method === "PATCH") {
         const data = await body(request);

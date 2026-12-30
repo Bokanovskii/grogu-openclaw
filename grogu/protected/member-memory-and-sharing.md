@@ -75,9 +75,10 @@ not delete a chat. The accepted design is recorded in
 Send the current chat `version` in `If-Match` and a JSON body with `title`.
 The title must be a nonblank string of at most 160 UTF-16 code units before
 trimming. The server saves the trimmed title in the canonical session display
-name and returns `{ chat }` with its new version. Messages and the selected
-agent remain unchanged. A later chat read, list, export, or storage view uses
-the saved title.
+name and returns `{ chat }` with its new version. Treat the version as an opaque
+string. A rename can finish during a reply and does not change chat activity,
+messages, or the selected agent. Chat reads, lists, exports, and storage views
+use the saved title.
 
 An unnamed ordinary chat takes its title from the first accepted message. The
 server removes Markdown, joins lines, and uses up to 48 characters. It cuts
@@ -85,12 +86,11 @@ at a word boundary when possible. A message without text keeps `New chat`.
 Naming does not call a model or change the chat ID. Manual titles and existing
 conversations keep their names. Side chats and automation chats are unchanged.
 
-The route returns 428 without `If-Match`, 422 with code `invalid_title` for
-an invalid title, 412 with code `version_conflict` for a stale version, and
-409 with code `busy` while the chat runs or another mutation holds it.
-Another member's chat returns 404. Clients without rename support remain
-unchanged; the existing create, agent-selection, and delete contracts do not
-change.
+The route returns 428 without `If-Match` and 422 `invalid_title` for an invalid
+title. The version stays numeric. A saved reply does not invalidate an older
+version of the same chat for renaming. If the owner renames the chat from two
+devices, the last saved title wins. A lifecycle change, such as deletion, can
+block a rename with 409 `busy`. A missing chat or another member's chat returns 404.
 
 ### Chat sharing
 

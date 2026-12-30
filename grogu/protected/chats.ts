@@ -49,6 +49,7 @@ import {
   type AuthorizedUserFiles,
 } from "../../src/infra/authorized-user-files.js";
 import {
+  isSessionLifecycleMutationActive,
   runExclusiveSessionLifecycle,
   runExclusiveSessionLifecycleMutation,
 } from "../../src/sessions/session-lifecycle-admission.js";
@@ -868,14 +869,7 @@ export function createProtectedChats(options: {
     id: string,
     version: string,
     patch: Partial<
-      Pick<
-        SessionEntry,
-        | "displayName"
-        | "protectedTitlePending"
-        | "protectedAgentId"
-        | "protectedAutomationId"
-        | "pluginExtensions"
-      >
+      Pick<SessionEntry, "protectedAgentId" | "protectedAutomationId" | "pluginExtensions">
     >,
     conflict: ProtectedError,
   ): Promise<ProtectedChatSummary> => {
@@ -3247,13 +3241,47 @@ export function createProtectedChats(options: {
       version: string,
       title: string,
     ): Promise<ProtectedChatSummary> {
-      return await updateMetadata(
-        authority,
-        id,
-        version,
-        { displayName: title, protectedTitlePending: false },
-        new ProtectedError(412, "version_conflict", "This chat changed. Reload before renaming."),
+      const current = await readEntry(authority, id);
+      const target = scope(authority, id);
+      const identities = [id, target.sessionKey];
+      if (isSessionLifecycleMutationActive(storePath, identities)) {
+        throw new ProtectedError(409, "busy", "Wait for the chat change before renaming.");
+      }
+      const updatedAt = Number(version);
+      const entry = await withTrackedChatWrite(authority, current, () =>
+        runExclusiveSessionLifecycle({
+          scope: storePath,
+          identities,
+          run: () =>
+            patchSessionEntryCore(
+              target,
+              (candidate) => {
+                const latest = check(authority, id, candidate);
+                // A reply can advance the version without replacing the chat.
+                if (
+                  latest.lifecycleRevision !== current.lifecycleRevision ||
+                  !Number.isSafeInteger(updatedAt) ||
+                  updatedAt < (latest.createdAt ?? 0) ||
+                  updatedAt > latest.updatedAt ||
+                  String(updatedAt) !== version
+                ) {
+                  throw new ProtectedError(
+                    412,
+                    "version_conflict",
+                    "Reload the chat before renaming. The chat version does not match.",
+                  );
+                }
+                return { displayName: title, protectedTitlePending: false };
+              },
+              {
+                workerGuard: { assertCurrent: authority.assertCurrent },
+                requireWriteSuccess: true,
+                preserveActivity: true,
+              },
+            ),
+        }),
       );
+      return summary(check(authority, id, entry ?? undefined));
     },
     async nameFromFirstInput(authority: ProtectedChatAuthority, entry: SessionEntry, text: string) {
       if (!entry.protectedTitlePending || entry.displayName !== "New chat") {

@@ -38,11 +38,14 @@ function splitAssistantBoundary(previous, next, pending = false) {
     : { separator: "\n\n", text: next, continuation: false };
 }
 
-export function joinCopilotAssistantText(previous, next) {
+export function joinCopilotAssistantText(previous, next, replaceUnlessContinued = false) {
   if (!previous) {
     return next;
   }
   const boundary = splitAssistantBoundary(previous.trimEnd(), next);
+  if (replaceUnlessContinued && !boundary.continuation) {
+    return next;
+  }
   return `${boundary.continuation ? previous.trimEnd() : previous}${boundary.separator}${boundary.text}`;
 }
 
@@ -61,9 +64,10 @@ export function isCopilotReplyToolStart(event, replyTurnId) {
   );
 }
 
-export function createCopilotAssistantStream() {
+export function createCopilotAssistantStream(previous = "") {
   let messageId;
-  let lastText = "";
+  let lastText = previous.trimEnd().slice(-maxOverlap - 1);
+  let seeded = Boolean(lastText);
   let trailing = "";
   let prefix = "";
   let joining = false;
@@ -92,12 +96,13 @@ export function createCopilotAssistantStream() {
         return "";
       }
       let output = "";
-      if (messageId && id && id !== messageId) {
+      if (seeded || (messageId && id && id !== messageId)) {
         if (joining) {
           output = flushBoundary();
         }
         joining = true;
       }
+      seeded = false;
       messageId = id ?? messageId;
       if (!joining) {
         return output + append(delta);

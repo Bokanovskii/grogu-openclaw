@@ -6924,6 +6924,7 @@ export function createProtectedHttp(options: {
                     delta: async (value) => {
                       send({ type: "delta", text: value });
                     },
+                    answerReady: () => send({ type: "answer-ready" }),
                     resetAnswer: () => send({ type: "answer-reset" }),
                     reasoning: async (value) => {
                       if (value) {
@@ -7049,6 +7050,7 @@ export function createProtectedHttp(options: {
             send({
               type: "done",
               chatVersion,
+              replyMessageId: responseId,
               ...(run.steering && { takenSteeringIds: [...takenSteeringIds] }),
               ...(committedReply.stopped && { stopped: true }),
               ...(userCreatedAt !== undefined && { userCreatedAt }),

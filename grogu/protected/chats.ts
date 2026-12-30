@@ -863,6 +863,7 @@ export function createProtectedChats(options: {
         profileId: authority.profileId,
         chatId: id,
         lifecycleRevision: journal.lifecycleRevision,
+        ...(entry.protectedAutomationRunId && { finalAnswerOnly: true }),
       },
       journal.generation,
       assertCurrent,
@@ -1924,6 +1925,7 @@ export function createProtectedChats(options: {
             userText: string;
             steering?: ReadonlyMap<string, string>;
             stopped?: true;
+            preservedAnswerEventId?: string;
             replyToPostId?: string;
             answer: string;
             continuation?: {
@@ -2000,6 +2002,10 @@ export function createProtectedChats(options: {
               const continuationId = expected.continuation?.replyEventId;
               const projectionOptions = {
                 observeReplyRequestId: expected.noteReplyRepeat ? expected.requestId : undefined,
+                ...(entry.protectedAutomationRunId && { finalAnswerOnly: true as const }),
+                preservedAnswerEventId: expected.stopped
+                  ? undefined
+                  : expected.preservedAnswerEventId,
               };
               const projectionStarted = performance.now();
               const appended =
@@ -2067,6 +2073,9 @@ export function createProtectedChats(options: {
               }
               if (!expected.stopped && assistant.text !== expected.answer) {
                 throw new JournalProjectionMismatch("terminal_text");
+              }
+              if (expected.preservedAnswerEventId && projected.preservedReplyId !== assistant.id) {
+                throw new JournalProjectionMismatch("reply");
               }
               const admittedUsers = new Set([user.id]);
               for (const message of tail) {
@@ -2209,6 +2218,9 @@ export function createProtectedChats(options: {
                       native: true,
                       ...(continuationId === nativeReply && {
                         continuationOfRequestId: expected.requestId,
+                      }),
+                      ...(expected.preservedAnswerEventId && {
+                        preservedAnswerEventId: expected.preservedAnswerEventId,
                       }),
                       runId: expected.runId,
                       ...(receivedPostSequence !== undefined && {

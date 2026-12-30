@@ -33,6 +33,27 @@ restart. Updates drain or interrupt them before the new listener starts.
 Saved terminal model failures appear in the chat as a failed assistant message
 with fixed, classified guidance. Provider error text is never returned.
 
+`answer-ready` means that the model finished writing an answer, but the run can
+still have work to finish. The client keeps the answer visible and shows
+“Finishing work…” until the next output or `done`. Text from a later model turn
+adds to the answer. Only that turn's tool narration moves into the work section.
+The journal applies the same rule when the client loads an old chat.
+If background work fails after a finished answer, Alcove can save that answer
+and report the failure in Activity. The worker identifies the exact answer
+before the host verifies and saves it. Member Stop and account access failures
+do not use that path. A partial reply or a response cut off inside a tool call
+does not qualify as finished. Automation results keep all parts of the final
+answer and omit separate answers from earlier model turns.
+
+`done.replyMessageId` is the saved assistant message ID, even when several SDK
+messages make up the reply. On `done`, the client uses this ID for the displayed
+reply and marks that row saved. Rating and Reply use that ID. Copy uses the
+combined answer text. When `done.takenSteeringIds` is nonempty, the stream can
+contain several reply segments. The ID names only the final saved assistant row.
+The client reads the chat to replace the combined live text with the saved rows
+before enabling saved actions. The client also reads the chat if an older host
+omits the ID.
+
 Clients can read a long chat in pages:
 
 - `?limit=N` returns the newest messages. N is 1 to 1,000.

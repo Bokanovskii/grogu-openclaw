@@ -87,6 +87,8 @@ export type ProtectedSdkJournalMessage = Omit<ProtectedMessage, "text"> & {
   /** The SDK continues this already committed first user message without appending another. */
   nativeFirstMessage?: true;
   continuationOfRequestId?: string;
+  /** Finished SDK message retained after the worker stopped failed background work. */
+  preservedAnswerEventId?: string;
   loadedPlugins?: readonly { plugin: string; skill: string }[];
   firstMessageCheckpointErrorId?: string;
   mainPostSequence?: number;

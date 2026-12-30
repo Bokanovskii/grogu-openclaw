@@ -214,8 +214,12 @@ test("joins only a whole-word overlap at an SDK message boundary", async () => {
 });
 
 test("the journal places answers after steering without losing earlier answers or work", async () => {
-  for (const workOnly of [true, false]) {
-    const journal = await project([
+  for (const { workOnly, delivery, additions } of [
+    { workOnly: true, delivery: "steering", additions: ["close", "location"] },
+    { workOnly: false, delivery: "steering", additions: ["close", "location"] },
+    { workOnly: false, delivery: "queued", additions: ["location"] },
+  ]) {
+    const records = [
       {
         type: "user.message",
         id: "original",
@@ -247,10 +251,10 @@ test("the journal places answers after steering without losing earlier answers o
           ]
         : []),
       { type: "assistant.turn_end", id: "end", data: { turnId: "one" } },
-      ...["close", "location"].map((id) => ({
+      ...additions.map((id) => ({
         type: "user.message",
         id,
-        data: { content: id, clientTurnId: `request-${id}`, delivery: "steering" },
+        data: { content: id, clientTurnId: `request-${id}`, delivery },
       })),
       { type: "assistant.turn_start", id: "next", data: { turnId: "two" } },
       ...(!workOnly
@@ -277,12 +281,13 @@ test("the journal places answers after steering without losing earlier answers o
         },
       },
       { type: "assistant.turn_end", id: "done", data: { turnId: "two" } },
-    ]);
+    ];
+    const journal = await project(records);
     assert.deepEqual(
       journal.messages.map(({ id }) => id),
       workOnly
-        ? ["original", "close", "location", "before"]
-        : ["original", "before", "close", "location", "answer"],
+        ? ["original", ...additions, "before"]
+        : ["original", "before", ...additions, "answer"],
     );
     const answer = journal.messages.at(-1)!;
     assert.equal(journal.lastMessageId, answer.id);
@@ -294,11 +299,43 @@ test("the journal places answers after steering without losing earlier answers o
     } else {
       assert.equal(journal.messages[1]?.text, "The library opens at nine.");
       assert.equal(journal.messages[1]?.status, "complete");
+      assert.equal(journal.messages[1]?.reasoning, undefined);
+      const wake = { type: "assistant.turn_start", id: "wake", data: { turnId: "three" } };
+      const abort = { type: "abort", id: "stop", data: { reason: "remote_command" } };
+      const memberStop = await project([...records, wake, abort]);
+      assert.equal(memberStop.messages.at(-1)?.status, "interrupted");
+      const leftovers = [
+        ...records,
+        wake,
+        {
+          type: "session.error",
+          id: "helper-unavailable",
+          data: { originatingMessageId: "original", errorType: "query", statusCode: 503 },
+        },
+        abort,
+      ].map((event) => ({ event }));
+      const committed = await projectSdkJournal(chatId, leftovers, undefined, undefined, {
+        preservedAnswerEventId: "answer",
+      });
+      assert.equal(committed.preservedReplyId, answer.id);
+      assert.deepEqual(committed.messages, journal.messages);
+      const reopened = await projectSdkJournal(
+        chatId,
+        leftovers,
+        new Map([
+          [
+            "answer",
+            { id: answer.id, role: "assistant", native: true, preservedAnswerEventId: "answer" },
+          ],
+        ]),
+      );
+      assert.deepEqual(reopened.messages, journal.messages);
     }
   }
 });
 
 test("reopened replies keep notes with their tools and only the final answer in chat", async () => {
+  const answerText = "The library opens at nine.\n\n```options\nCheck Saturday\nCheck Sunday\n```";
   const steps = ["Looking up the hours.", "Checking the exceptions."].flatMap((content, index) => {
     const turnId = `call-${index}`;
     const toolCallId = `tool-${index}`;
@@ -349,7 +386,7 @@ test("reopened replies keep notes with their tools and only the final answer in 
     {
       type: "assistant.message",
       id: "answer",
-      data: { turnId: "final", originatingMessageId: "u", content: "The library opens at nine." },
+      data: { turnId: "final", originatingMessageId: "u", content: answerText },
     },
     { type: "assistant.turn_end", id: "final-end", data: { turnId: "final" } },
     {
@@ -363,7 +400,65 @@ test("reopened replies keep notes with their tools and only the final answer in 
       agentId: "child",
       data: { turnId: "final", toolCallId: "another-tool" },
     },
+    { type: "assistant.turn_start", id: "wake", data: { turnId: "background" } },
+    {
+      type: "assistant.message",
+      id: "check",
+      data: {
+        turnId: "background",
+        originatingMessageId: "u",
+        content: "Checking the helper.",
+        toolRequests: [{ toolCallId: "helper-status" }],
+      },
+    },
+    {
+      type: "tool.execution_start",
+      id: "helper-start",
+      data: { turnId: "background", toolCallId: "helper-status" },
+    },
+    {
+      type: "assistant.message",
+      id: "follow-up",
+      data: { turnId: "background", originatingMessageId: "u", content: "The helper stopped." },
+    },
+    { type: "assistant.turn_end", id: "wake-end", data: { turnId: "background" } },
   ];
+  for (const withTools of [true, false]) {
+    const automation = await projectSdkJournal(
+      chatId,
+      events
+        .filter(({ id }) => withTools || !["check", "helper-start"].includes(id))
+        .map((event) => ({
+          event:
+            event.id === "follow-up"
+              ? { ...event, data: { ...event.data, content: "NO_REPLY" } }
+              : event,
+        })),
+      undefined,
+      undefined,
+      { finalAnswerOnly: true },
+    );
+    assert.equal(automation.messages.at(-1)?.text, "NO_REPLY");
+  }
+
+  const timeoutEvents = [
+    ...events.slice(
+      0,
+      events.findIndex(({ id }) => id === "check"),
+    ),
+    {
+      type: "session.error",
+      id: "helper-timeout",
+      data: { originatingMessageId: "u", errorType: "timeout" },
+    },
+    { type: "abort", id: "helper-aborted", data: {} },
+  ].map((event) => ({ event }));
+  const timedOut = await projectSdkJournal(chatId, timeoutEvents, undefined, undefined, {
+    preservedAnswerEventId: "answer",
+  });
+  assert.equal(timedOut.messages.at(-1)?.text, answerText);
+  assert.equal(timedOut.messages.at(-1)?.status, "complete");
+
   const cache = createSdkJournalProjectionCache();
   const scope = { profileId: "member", chatId, lifecycleRevision: "revision" };
   const read = (records = events, generation = "generation") =>
@@ -397,19 +492,24 @@ test("reopened replies keep notes with their tools and only the final answer in 
   const result = await read();
   assert.equal(result.messages.length, 2);
   assert.equal(result.messages[1]?.status, "complete");
-  assert.equal(result.messages[1]?.text, "The library opens at nine.");
+  assert.equal(result.messages[1]?.text, `${answerText}\n\nThe helper stopped.`);
   assert.equal(result.replyEventByMessageId.get(result.messages[1]!.id), "note-0");
 
   const first = "Rebuilt reasoning.\n\nLooking up the hours.\n\n";
   const work = `${first}\n\nChecking the exceptions.\n\n`;
-  assert.equal(result.messages[1]?.reasoning, work);
+  assert.equal(result.messages[1]?.reasoning, `${work}\n\nChecking the helper.\n\n`);
   assert.deepEqual(result.messages[1]?.activityOrder, [
     { activityId: "parallel-tool", reasoningOffset: first.length },
     { activityId: "tool-0", reasoningOffset: first.length },
     { activityId: "tool-1", reasoningOffset: work.length },
   ]);
 
-  const blankEvents = structuredClone(events);
+  const blankEvents = structuredClone(
+    events.slice(
+      0,
+      events.findIndex(({ id }) => id === "wake"),
+    ),
+  );
   const answer = blankEvents.find(({ id }) => id === "answer");
   assert.ok(answer && "content" in answer.data);
   answer.data.content = "";
@@ -417,6 +517,62 @@ test("reopened replies keep notes with their tools and only the final answer in 
   assert.equal(blank.messages[1]?.text, "");
   assert.notEqual(blank.messages[1]?.status, "complete");
   assert.equal(blank.messages[1]?.reasoning, work);
+});
+
+test("automation results keep split messages and explicit continuations in the final answer", async () => {
+  const records = [
+    {
+      type: "user.message",
+      id: "request",
+      data: { clientTurnId: "run", content: "Check service status." },
+    },
+    ...[
+      ["Still checking."],
+      ["The service is ready.", "The next check is at"],
+      ["... noon."],
+    ].flatMap((parts, index) => {
+      const turnId = `model-${index}`;
+      return [
+        { type: "assistant.turn_start", id: `${turnId}-start`, data: { turnId } },
+        parts.map((content, part) => ({
+          type: "assistant.message",
+          id: `${turnId}-${part}`,
+          data: { turnId, originatingMessageId: "request", content },
+        })),
+        { type: "assistant.turn_end", id: `${turnId}-end`, data: { turnId } },
+      ].flat();
+    }),
+  ];
+  for (const recovery of [false, true]) {
+    const report = await projectSdkJournal(
+      chatId,
+      records.map((event) => ({
+        event:
+          recovery && event.type === "assistant.message"
+            ? { ...event, data: { ...event.data, originatingMessageId: undefined } }
+            : event,
+      })),
+      recovery
+        ? new Map([
+            [
+              "model-0-0",
+              {
+                id: "model-0-0",
+                role: "assistant",
+                native: true,
+                continuationOfRequestId: "run",
+              },
+            ],
+          ])
+        : undefined,
+      undefined,
+      { finalAnswerOnly: true },
+    );
+    assert.equal(
+      report.messages.at(-1)?.text,
+      "The service is ready.\n\nThe next check is at noon.",
+    );
+  }
 });
 
 test("counts repeated words before joining final SDK messages and after save for the exact reply", async () => {
@@ -622,6 +778,40 @@ test("a model continuation binds only its approved SDK answer to the original re
     new Map([["answer", { ...identity, continuationOfRequestId: "older-request" }]]),
   );
   assert.deepEqual(wrongRequest.messages, pending.messages);
+
+  const wake = [
+    { type: "assistant.turn_start", id: "wake", data: { turnId: "1" } },
+    {
+      type: "assistant.message",
+      id: "note",
+      data: {
+        turnId: "1",
+        content: "Checking the helper.",
+        toolRequests: [{ toolCallId: "status" }],
+      },
+    },
+    {
+      type: "assistant.message",
+      id: "follow-up",
+      data: { turnId: "1", content: "The helper stopped." },
+    },
+    { type: "assistant.turn_end", id: "wake-done", data: { turnId: "1" } },
+    { type: "session.resume", id: "resume", data: {} },
+    { type: "assistant.turn_start", id: "later", data: { turnId: "2" } },
+    {
+      type: "assistant.message",
+      id: "other",
+      data: { turnId: "2", content: "Unrelated unbound text." },
+    },
+  ].map((event) => ({ event }));
+  const recovered = await projectSdkJournal(
+    chatId,
+    [...records, ...wake],
+    new Map([["answer", identity]]),
+  );
+  assert.equal(recovered.messages[1]?.id, "answer");
+  assert.equal(recovered.messages[1]?.text, "Found it.\n\nLuna answer\n\nThe helper stopped.");
+  assert.match(recovered.messages[1]?.reasoning ?? "", /Checking the helper\./u);
 });
 
 test("recovery after promoted steering still binds to the original request", async () => {

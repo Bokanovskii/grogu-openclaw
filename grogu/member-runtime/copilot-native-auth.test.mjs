@@ -2028,11 +2028,14 @@ test("a journal worker restores imported Main history and truncates only the sel
       .join("") + "data: [DONE]\n\n";
   send({ ...frame, phase: "data", data: Buffer.from(stream).toString("base64") });
   send({ ...frame, phase: "end" });
+  let answerReady = false;
   for (;;) {
     const event = await receive();
     assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
+    answerReady ||= event.type === "answerReady";
     if (event.type === "complete") {
       assert.equal(event.text, reply);
+      assert.ok(answerReady, "The real SDK turn ends before terminal completion.");
       break;
     }
   }
@@ -4679,15 +4682,15 @@ test("native Copilot drops late host results for tool calls the SDK released", a
 test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   t.mock.method(CopilotClient.prototype, "start", async () => {});
-  const started = [Promise.withResolvers(), Promise.withResolvers()];
-  const finish = [Promise.withResolvers(), Promise.withResolvers()];
+  const started = Array.from({ length: 6 }, () => Promise.withResolvers());
+  const finish = Array.from({ length: 6 }, () => Promise.withResolvers());
   const catalog = Promise.withResolvers();
   const attributionRequested = Promise.withResolvers();
   const attribution = Promise.withResolvers();
   let calls = 0;
   const session = new CopilotSession("fixture", {
     async sendRequest(method) {
-      if (method === "session.mcp.startServer") {
+      if (method === "session.mcp.startServer" || method === "session.abort") {
         return;
       }
       if (method === "session.tools.getCurrentMetadata") {
@@ -4767,17 +4770,40 @@ test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
   const answer = await receive();
   assert.equal(answer.type, "delta");
   assert.equal(answer.text, "Final answer.");
-  // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject the terminal SDK event.
-  session._dispatchEvent({ type: "assistant.message", data: { content: "Final answer." } });
+  // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject a transport event into the real SDK session.
+  const emit = session._dispatchEvent.bind(session);
+  emit({ type: "assistant.message", data: { turnId: "0", content: "Final answer." } });
+  emit({ type: "assistant.turn_end", data: { turnId: "0" } });
+  assert.equal((await receive()).type, "answerReady");
+  emit({ type: "assistant.turn_start", data: { turnId: "1" } });
+  emit({
+    type: "assistant.message_delta",
+    data: { messageId: "helper-note", turnId: "1", deltaContent: "Checking the helper." },
+  });
+  assert.equal((await receive()).text, "\n\nChecking the helper.");
+  await toolActivity("helper-status", true, "Checking the helper.");
+  await toolActivity("helper-status", false);
+  emit({
+    type: "assistant.message_delta",
+    data: { messageId: "follow-up", turnId: "1", deltaContent: "The helper stopped." },
+  });
+  assert.equal((await receive()).text, "\n\nThe helper stopped.");
+  const followUp = {
+    type: "assistant.message",
+    data: { turnId: "1", content: "The helper stopped." },
+  };
+  emit(followUp);
+  emit({ type: "assistant.turn_end", data: { turnId: "1" } });
+  assert.equal((await receive()).type, "answerReady");
   finish[0].resolve({
-    response: { type: "assistant.message", data: { content: "Final answer." } },
+    response: followUp,
   });
   await attributionRequested.promise;
   const { sdkToolExposure, ...completion } = withoutSdkTurnOrder(await receive());
   assert.deepEqual(completion, {
     type: "complete",
     turnId: "progressing",
-    text: "Final answer.",
+    text: "Final answer.\n\nThe helper stopped.",
   });
   const [dispatch, firstResponse] = sdkToolExposure;
   assert.deepEqual(dispatch, { phase: "dispatch", tools: null });
@@ -4797,10 +4823,148 @@ test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
   const settled = withoutSdkTurnOrder(await receive());
   assert.equal(settled.type, "complete");
   assert.equal(settled.text, reply);
-  assert.equal(calls, 2);
+
+  send({ type: "turn", turnId: "helper-timeout", model, prompt: "Answer.", tools: [] });
+  await started[2].promise;
+  emit({ type: "assistant.turn_start", data: { turnId: "timeout-answer" } });
+  emit({
+    type: "assistant.message",
+    id: "finished-answer-event",
+    data: { turnId: "timeout-answer", content: "Ready." },
+  });
+  emit({ type: "assistant.turn_end", data: { turnId: "timeout-answer" } });
+  assert.equal((await receive()).text, "Ready.");
+  assert.equal((await receive()).type, "answerReady");
+  emit({ type: "assistant.turn_start", data: { turnId: "timeout-helper" } });
+  finish[2].reject(new Error("Timeout after 100ms waiting for session.idle"));
+  assert.deepEqual(await receive(), {
+    type: "answerWorkFailed",
+    turnId: "helper-timeout",
+    reason: "timeout",
+    answerEventId: "finished-answer-event",
+  });
+  assert.equal(withoutSdkTurnOrder(await receive()).text, "Ready.");
+
+  for (const [index, withTools] of [
+    [3, true],
+    [4, false],
+  ]) {
+    send({
+      type: "turn",
+      turnId: `silent-automation-${index}`,
+      model,
+      prompt: "Check for changes.",
+      finalAnswerOnly: true,
+      tools: [],
+    });
+    await started[index].promise;
+    emit({ type: "assistant.turn_start", data: { turnId: "automation-status" } });
+    emit({
+      type: "assistant.message",
+      data: { turnId: "automation-status", content: "Still checking." },
+    });
+    emit({ type: "assistant.turn_end", data: { turnId: "automation-status" } });
+    emit({ type: "assistant.turn_start", data: { turnId: "automation-result" } });
+    if (withTools) {
+      await toolActivity("check-changes", true, "Still checking.");
+      await toolActivity("check-changes", false);
+    }
+    const silent = {
+      type: "assistant.message",
+      data: { turnId: "automation-result", content: "NO_REPLY" },
+    };
+    emit(silent);
+    emit({ type: "assistant.turn_end", data: { turnId: "automation-result" } });
+    finish[index].resolve({ response: silent });
+    assert.equal(withoutSdkTurnOrder(await receive()).text, "NO_REPLY");
+  }
+  send({
+    type: "turn",
+    turnId: "multipart-automation",
+    model,
+    prompt: "Check service status.",
+    finalAnswerOnly: true,
+    tools: [],
+  });
+  await started[5].promise;
+  for (const [index, parts] of [
+    ["Still checking."],
+    ["The service is ready.", "The next check is at"],
+    ["... noon."],
+  ].entries()) {
+    const turnId = `report-${index}`;
+    emit({ type: "assistant.turn_start", data: { turnId } });
+    for (const content of parts) {
+      emit({ type: "assistant.message", data: { turnId, content } });
+    }
+    emit({ type: "assistant.turn_end", data: { turnId } });
+  }
+  finish[5].resolve({
+    response: { type: "assistant.message", data: { turnId: "report-2", content: "... noon." } },
+  });
+  assert.equal(
+    withoutSdkTurnOrder(await receive()).text,
+    "The service is ready.\n\nThe next check is at noon.",
+  );
+  assert.equal(calls, 6);
   send({ type: "close" });
   await worker;
   assert.equal(stop.mock.callCount(), 1);
+});
+
+test("a provider failure after steering retains only the steered terminal answer", async (t) => {
+  const { runCopilotTurn } = await import("./copilot-turn.mjs");
+  const session = new CopilotSession("steered-fixture", {});
+  const started = Promise.withResolvers();
+  const bound = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  t.mock.method(CopilotClient.prototype, "createSession", async () => session);
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  t.mock.method(session, "disconnect", async () => {});
+  t.mock.method(session, "send", async () => "queued");
+  const abort = t.mock.method(session, "abort", async () => {});
+  t.mock.method(session, "sendAndWait", () => {
+    started.resolve();
+    return finish.promise;
+  });
+  const failures = [];
+  const result = runCopilotTurn({
+    directory: tmpdir(),
+    model: "fixture",
+    baseUrl: "http://127.0.0.1",
+    prompt: "First request.",
+    native: true,
+    signal: new AbortController().signal,
+    bindSteering(dispatch) {
+      bound.resolve(dispatch);
+      return () => {};
+    },
+    onAnswerWorkFailed(reason, answerEventId) {
+      failures.push({ reason, answerEventId });
+    },
+  });
+  await Promise.race([started.promise, result]);
+  // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject events into the pinned SDK session.
+  const emit = session._dispatchEvent.bind(session);
+  const answer = (turnId, content) => {
+    emit({ type: "assistant.turn_start", data: { turnId } });
+    emit({ type: "assistant.message", id: `${turnId}-message`, data: { turnId, content } });
+    emit({ type: "assistant.turn_end", data: { turnId } });
+  };
+  answer("initial", "The first answer.");
+  const steer = await bound.promise;
+  await steer({ type: "steer", steeringId: "addition", prompt: "Add details." });
+  emit({ type: "user.message", data: { clientTurnId: "addition", delivery: "queued" } });
+  answer("steered", "The second answer.");
+  emit({ type: "assistant.turn_start", data: { turnId: "wake" } });
+  finish.reject(
+    Object.assign(new Error("Provider unavailable"), {
+      data: { errorType: "query", turnId: "wake", statusCode: 503 },
+    }),
+  );
+  assert.equal(await result, "The second answer.");
+  assert.deepEqual(failures, [{ reason: "overloaded", answerEventId: "steered-message" }]);
+  assert.equal(abort.mock.callCount(), 1);
 });
 
 test("a Sparky GitHub identity failure reports no readiness or private error details", async (t) => {

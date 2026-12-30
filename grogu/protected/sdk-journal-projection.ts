@@ -44,6 +44,7 @@ export type SdkJournalProjection = {
   replyRepeatEvidence?: Pick<ReplyRepeatEvidence, "sdkFinal" | "saved">;
   replyUserByMessageId: ReadonlyMap<string, string>;
   replyEventByMessageId: ReadonlyMap<string, string>;
+  preservedReplyId?: string;
 };
 
 export type SdkJournalImportedMessage = ProtectedSdkJournalMessage;
@@ -211,6 +212,7 @@ function publicImportedMessage(
     native: _native,
     nativeFirstMessage: _nativeFirstMessage,
     continuationOfRequestId: _continuationOfRequestId,
+    preservedAnswerEventId: _preservedAnswerEventId,
     loadedPlugins: _loadedPlugins,
     firstMessageCheckpointErrorId: _firstMessageCheckpointErrorId,
     mainPostSequence: _mainPostSequence,
@@ -239,6 +241,7 @@ type ProjectionScope = {
   profileId: string;
   chatId: string;
   lifecycleRevision: string;
+  finalAnswerOnly?: true;
 };
 
 export function createSdkJournalProjectionCache() {
@@ -260,10 +263,13 @@ export function createSdkJournalProjectionCache() {
         scope.chatId,
         scope.lifecycleRevision,
         generation,
+        scope.finalAnswerOnly,
       ]);
       let entry = cache.get(key);
       if (!entry) {
-        const projection = await projectSdkJournal(scope.chatId, events(), imported);
+        const projection = await projectSdkJournal(scope.chatId, events(), imported, undefined, {
+          finalAnswerOnly: scope.finalAnswerOnly,
+        });
         assertCurrent();
         entry = {
           projection,
@@ -307,9 +313,22 @@ export async function projectSdkJournal(
   events: AsyncIterable<SdkJournalRecord> | Iterable<SdkJournalRecord>,
   imported?: ReadonlyMap<string, SdkJournalImportedMessage>,
   checkpoint?: { firstMessageId: string },
-  options?: { observeReplyRequestId?: string },
+  options?: {
+    observeReplyRequestId?: string;
+    finalAnswerOnly?: true;
+    preservedAnswerEventId?: string;
+  },
 ): Promise<SdkJournalProjection> {
-  const { observeReplyRequestId } = options ?? {};
+  const { observeReplyRequestId, finalAnswerOnly } = options ?? {};
+  const preservedEvents = new Set<string>();
+  if (options?.preservedAnswerEventId) {
+    preservedEvents.add(options.preservedAnswerEventId);
+  }
+  for (const identity of imported?.values() ?? []) {
+    if (identity.preservedAnswerEventId) {
+      preservedEvents.add(identity.preservedAnswerEventId);
+    }
+  }
   const messages: ProtectedMessage[] = [];
   const append = (message: ProtectedMessage, timestamp: unknown) => {
     const time = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN;
@@ -330,6 +349,7 @@ export async function projectSdkJournal(
   let originalRequestId: string | undefined;
   let steeringOriginId: string | undefined;
   let steeringBoundaryId: string | undefined;
+  let continuationUserId: string | undefined;
   let nativeFirstMessage = false;
   let checkpointMessageId = checkpoint?.firstMessageId;
   let firstMessageCheckpointErrorId: string | undefined;
@@ -345,9 +365,24 @@ export async function projectSdkJournal(
   let observedUserId: string | undefined;
   const repeats = observeReplyRequestId ? collectSdkReplyRepeats() : undefined;
   let activeTurn:
-    | { userId: string; turnId: string; unbound?: { apiCallId: string; text: string } }
+    | {
+        userId: string;
+        turnId: string;
+        workStart: number;
+        toolStart: number;
+        unbound?: { apiCallId: string; text: string };
+      }
     | undefined;
   const replyTurns = new Map<string, string>();
+  const provisionalText = new Map<
+    string,
+    { before: string; text: string; eventId: string; turnEnded?: true }
+  >();
+  const preservedByUser = new Map<string, string>();
+  const retainsFinishedAnswer = (userId: string) =>
+    preservedByUser.has(userId) &&
+    !provisionalText.has(userId) &&
+    replyByUserId.get(userId)?.status === "complete";
   const workByUserId = new Map<string, { text: string; positions: Map<string, number> }>();
   const toolCalls = new Map<string, Map<string, { input: unknown; result?: unknown }>>();
   const workFor = (userId: string) => {
@@ -378,13 +413,31 @@ export async function projectSdkJournal(
       }
     }
   };
-  const moveReplyText = (userId: string) => {
+  const moveReplyText = (userId: string, superseded = false) => {
     const reply = replyByUserId.get(userId);
-    if (reply?.text.trim()) {
+    const pending = provisionalText.get(userId);
+    const text = superseded ? reply?.text : pending?.text;
+    provisionalText.delete(userId);
+    if (reply && text?.trim()) {
       const work = workFor(userId);
-      work.text += copilotWorkNote(reply.text, work.text.length > 0);
-      reply.text = "";
-      if (reply.status === "complete") {
+      if (superseded && activeTurn?.userId === userId) {
+        // A recovery can start tools before it identifies the reply it supersedes.
+        const { workStart, toolStart } = activeTurn;
+        const note = copilotWorkNote(text, workStart > 0);
+        const after = work.text.slice(workStart);
+        const insert = after && !workStart ? `${note}\n` : note;
+        work.text = work.text.slice(0, workStart) + insert + after;
+        let index = 0;
+        for (const [activityId, offset] of work.positions) {
+          if (index++ >= toolStart) {
+            work.positions.set(activityId, offset + insert.length);
+          }
+        }
+      } else {
+        work.text += copilotWorkNote(text, work.text.length > 0);
+      }
+      reply.text = superseded ? "" : (pending?.before ?? "");
+      if (!reply.text && reply.status === "complete") {
         delete reply.status;
       }
     }
@@ -519,10 +572,14 @@ export async function projectSdkJournal(
       (event.type === "session.resume" && !resumesFirstMessage) ||
       event.type === "session.shutdown"
     ) {
+      if (finalAnswerOnly && currentUserId) {
+        provisionalText.delete(currentUserId);
+      }
       currentUserId = undefined;
       originalRequestId = undefined;
       steeringOriginId = undefined;
       steeringBoundaryId = undefined;
+      continuationUserId = undefined;
       nativeFirstMessage = false;
       activeTurn = undefined;
     }
@@ -685,9 +742,19 @@ export async function projectSdkJournal(
       }
     } else if (event.type === "assistant.turn_start" && typeof data.turnId === "string") {
       checkpointMessageId = undefined;
-      activeTurn = currentUserId ? { userId: currentUserId, turnId: data.turnId } : undefined;
+      const work = currentUserId ? workByUserId.get(currentUserId) : undefined;
+      activeTurn = currentUserId
+        ? {
+            userId: currentUserId,
+            turnId: data.turnId,
+            workStart: work?.text.length ?? 0,
+            toolStart: work?.positions.size ?? 0,
+          }
+        : undefined;
     } else if (event.type === "abort" && activeTurn) {
-      markOutcome(activeTurn.userId, event.id, "interrupted", event.timestamp);
+      if (!retainsFinishedAnswer(activeTurn.userId)) {
+        markOutcome(activeTurn.userId, event.id, "interrupted", event.timestamp);
+      }
       activeTurn = undefined;
     } else if (
       currentUserId &&
@@ -727,12 +794,16 @@ export async function projectSdkJournal(
         activeTurn !== undefined &&
         activeTurn.userId === currentUserId &&
         activeTurn.turnId === turnId;
+      if (approvedContinuation && data.content.trim()) {
+        continuationUserId = currentUserId;
+      }
       let userId =
         typeof data.originatingMessageId === "string"
           ? data.originatingMessageId === steeringOriginId
             ? currentUserId
             : data.originatingMessageId
-          : (nativeFirstMessage || approvedContinuation) &&
+          : (nativeFirstMessage || continuationUserId === currentUserId) &&
+              currentUserId !== undefined &&
               activeTurn &&
               activeTurn.turnId === turnId
             ? activeTurn.userId
@@ -781,19 +852,29 @@ export async function projectSdkJournal(
       // A host-approved continuation owns the answer, not the work leading up to it.
       const superseded = approvedContinuation && prior ? messages.indexOf(prior) : -1;
       if (superseded !== -1 && data.content.trim()) {
-        moveReplyText(userId);
+        moveReplyText(userId, true);
       }
       flushReasoning(userId, turnId);
       if (turnId && (declaredTools || data.content.trim())) {
         replyTurns.set(userId, turnId);
       }
       if (data.content.trim()) {
+        const pending = provisionalText.get(userId);
+        provisionalText.set(userId, {
+          before: pending?.before ?? prior?.text ?? "",
+          text: joinCopilotAssistantText(pending?.text, data.content),
+          eventId: event.id,
+        });
         if (userId === observedUserId) {
           repeats?.append(data.content);
         }
         if (prior && superseded === -1) {
           recordTail(prior.id);
-          prior.text = joinCopilotAssistantText(prior.text, data.content);
+          prior.text = joinCopilotAssistantText(
+            prior.text,
+            data.content,
+            finalAnswerOnly && pending?.turnEnded,
+          );
         } else {
           if (superseded !== -1) {
             messages.splice(superseded, 1);
@@ -825,9 +906,28 @@ export async function projectSdkJournal(
       // This ends one model iteration, not the request; failures and aborts emit it too.
       reasoning.delete(data.turnId);
       if (data.turnId === activeTurn?.turnId) {
+        const pending = provisionalText.get(activeTurn.userId);
+        const answerEventId = pending?.eventId;
+        if (!finalAnswerOnly) {
+          provisionalText.delete(activeTurn.userId);
+        }
         const reply = replyByUserId.get(activeTurn.userId);
         if (reply?.text && !reply.status) {
           reply.status = "complete";
+        }
+        if (finalAnswerOnly && pending && reply?.status === "complete") {
+          pending.turnEnded = true;
+        }
+        if (answerEventId) {
+          if (
+            !finalAnswerOnly &&
+            preservedEvents.has(answerEventId) &&
+            reply?.status === "complete"
+          ) {
+            preservedByUser.set(activeTurn.userId, answerEventId);
+          } else {
+            preservedByUser.delete(activeTurn.userId);
+          }
         }
         activeTurn = undefined;
       }
@@ -852,7 +952,13 @@ export async function projectSdkJournal(
           continue;
         }
       }
-      markOutcome(data.originatingMessageId, event.id, "failed", event.timestamp);
+      const userId =
+        data.originatingMessageId === steeringOriginId && currentUserId
+          ? currentUserId
+          : data.originatingMessageId;
+      if (!retainsFinishedAnswer(userId)) {
+        markOutcome(data.originatingMessageId, event.id, "failed", event.timestamp);
+      }
     }
   }
   for (const [userId, reply] of replyByUserId) {
@@ -936,6 +1042,13 @@ export async function projectSdkJournal(
     }
   }
   const observedReply = observedUserId ? replyByUserId.get(observedUserId) : undefined;
+  const preservedUserId = options?.preservedAnswerEventId
+    ? [...preservedByUser].find(([, eventId]) => eventId === options.preservedAnswerEventId)?.[0]
+    : undefined;
+  const preservedReplyId =
+    preservedUserId && retainsFinishedAnswer(preservedUserId)
+      ? replyByUserId.get(preservedUserId)?.id
+      : undefined;
   for (const id of imported?.keys() ?? []) {
     seen.add(id);
   }
@@ -950,6 +1063,7 @@ export async function projectSdkJournal(
     trailingProposalCount,
     replyUserByMessageId,
     replyEventByMessageId,
+    ...(preservedReplyId && { preservedReplyId }),
     ...(observedReply && repeats && { replyRepeatEvidence: repeats.finish(observedReply.text) }),
   };
 }

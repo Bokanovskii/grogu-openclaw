@@ -1108,14 +1108,24 @@ export async function runNativeProtectedTurn(options: {
   let attemptId = randomUUID();
   let attemptKind: Parameters<NonNullable<ProtectedTurn["modelAttempt"]>>[0]["kind"] = "primary";
   let emittedAnswer = false;
+  let earlierAnswers = "";
   let streamedAnswer = "";
+  let answerBoundary = 0;
   let hasWorkText = false;
-  const moveNarration = async (text: string) => {
-    if (emittedAnswer) {
+  const liveAnswer = (segment: string) =>
+    earlierAnswers && segment ? `${earlierAnswers}\n\n${segment}` : earlierAnswers || segment;
+  const moveNarration = async (text: string, keep = 0) => {
+    const retained = streamedAnswer.slice(0, keep);
+    const visible = liveAnswer(retained);
+    if (emittedAnswer && streamedAnswer !== retained) {
       turn.resetAnswer?.();
+      if (visible) {
+        await turn.delta(visible);
+      }
     }
-    emittedAnswer = false;
-    streamedAnswer = "";
+    emittedAnswer = Boolean(visible);
+    streamedAnswer = retained;
+    answerBoundary = retained.length;
     if (text.trim()) {
       await turn.reasoning(copilotWorkNote(text, hasWorkText));
       hasWorkText = true;
@@ -2093,10 +2103,37 @@ export async function runNativeProtectedTurn(options: {
         turn.markTiming("firstProviderOutputMs", attemptNumber);
       }
       emittedAnswer = true;
+      const delta = earlierAnswers && !streamedAnswer ? `\n\n${event.text}` : event.text;
       streamedAnswer += event.text;
-      await turn.delta(event.text);
+      await turn.delta(delta);
+    } else if (event.type === "answerReady") {
+      answerBoundary = streamedAnswer.length;
+      turn.answerReady?.();
+    } else if (event.type === "answerWorkFailed") {
+      const activity: ProtectedActivity = {
+        id: randomUUID(),
+        kind: "tool",
+        status: "failed",
+        label:
+          event.reason === "stream_disconnected"
+            ? "Connection lost while finishing background work"
+            : event.reason === "timeout" || event.reason === "stall"
+              ? "Background work timed out after the answer"
+              : "Background work failed after the answer",
+      };
+      console.warn(
+        "[protected-answer-work]",
+        JSON.stringify({ runId: turn.runId, reason: event.reason }),
+      );
+      await turn.activity(activity);
+      journalActivity.set(activity.id, activity);
+    } else if (event.type === "steeringTaken") {
+      await moveNarration("", answerBoundary);
+      earlierAnswers = liveAnswer(streamedAnswer);
+      streamedAnswer = "";
+      answerBoundary = 0;
     } else if (event.type === "narration") {
-      await moveNarration(event.text ?? streamedAnswer);
+      await moveNarration(event.text ?? streamedAnswer.slice(answerBoundary), answerBoundary);
     } else if (event.type === "compaction") {
       compaction(event.status, !turn.automationTrigger || (!emittedAnswer && !reasoning.length));
     } else if (event.type === "reasoning") {
@@ -2324,6 +2361,7 @@ export async function runNativeProtectedTurn(options: {
       ...(streamReasoning && { streamReasoning: true }),
       ...((turn.modelCallTiming || turn.modelRequestObservation) && { recordModelCalls: true }),
       ...(sparky && turn.automationTrigger === "scheduled" && { compactAutomation: true }),
+      ...(turn.automationTrigger && { finalAnswerOnly: true }),
       ...(contextTier && { contextTier }),
       ...(seatsAero && { seatsAero: true }),
       ...(turn.loadedPlugins?.length && { loadedPlugins: turn.loadedPlugins }),
@@ -2395,6 +2433,7 @@ export async function runNativeProtectedTurn(options: {
     }
     let lastSeatsDiscovery: SeatsAeroDiscovery | undefined;
     let searchFailure: "github_search_startup_timeout" | "github_search_startup_failed" | undefined;
+    let preservedAnswerEventId: string | undefined;
     const input: Send = {
       steering: turn.steering,
       onSdkCompaction: turn.sdkCompactionTelemetry,
@@ -2489,6 +2528,8 @@ export async function runNativeProtectedTurn(options: {
       async onEvent(event) {
         if (event.type === "sdkTiming") {
           turn.markStep("nativeSdkTimingReceived");
+        } else if (event.type === "answerWorkFailed") {
+          preservedAnswerEventId = event.answerEventId;
         }
         await onEvent(event, selected);
       },
@@ -2874,6 +2915,7 @@ export async function runNativeProtectedTurn(options: {
         userText: turn.input.text,
         steering: turn.steering?.expected(),
         stopped,
+        preservedAnswerEventId,
         replyToPostId: turn.replyToPostId,
         answer,
         continuation,
@@ -3282,7 +3324,7 @@ export async function runNativeProtectedTurn(options: {
     if (!reasoning.length) {
       turn.markTiming("firstProviderOutputMs");
     }
-    await turn.delta(reply.text);
+    await turn.delta(liveAnswer(reply.text));
   }
   turn.usage(metered ? computeUsageTokenTotals(usage).totalTokens : null);
   turn.answeringModel?.(

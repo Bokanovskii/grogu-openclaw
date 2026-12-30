@@ -214,6 +214,7 @@ export const ProtectedTurnEventSchema = Type.Union([
     chatId: Type.Optional(id),
   }),
   node({ type: Type.Literal("delta"), text: Type.String() }),
+  node({ type: Type.Literal("answer-ready") }),
   node({ type: Type.Literal("answer-reset") }),
   node({ type: Type.Literal("reasoning"), text: Type.String() }),
   node({ type: Type.Literal("activity"), ...ProtectedActivitySchema.properties }),
@@ -231,6 +232,7 @@ export const ProtectedTurnEventSchema = Type.Union([
   node({
     type: Type.Literal("done"),
     chatVersion: Type.String(),
+    replyMessageId: Type.Optional(id),
     takenSteeringIds: Type.Optional(Type.Array(Type.String(), { maxItems: 16 })),
     stopped: Type.Optional(Type.Literal(true)),
     // Saved times of this turn's user message and reply, matching createdAt on a later chat read.

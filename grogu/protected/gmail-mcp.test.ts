@@ -294,6 +294,8 @@ test("records why a successful Gmail HTTP response failed without retaining its 
     ["empty-body", () => new Response("", json)],
     ["not-json", () => new Response(syntheticBody, json)],
     ["not-json", () => new Response(syntheticBody, { headers: { "content-type": "text/html" } })],
+    ["invalid-reply", ({ id }: Rpc) => Response.json({ jsonrpc: "2.0", id, text: syntheticBody })],
+    ["invalid-reply", ({ id }: Rpc) => rpcResponse(id + 1, { text: syntheticBody })],
     ["schema-mismatch", ({ id }: Rpc) => rpcResponse(id, { text: syntheticBody })],
     [
       "provider-error",
@@ -314,7 +316,7 @@ test("records why a successful Gmail HTTP response failed without retaining its 
       () => Response.json({ jsonrpc: "2.0", error: { code: -32603, message: syntheticBody } }),
     ],
     [
-      "unexpected-shape",
+      "body-read-failed",
       () =>
         new Response(
           new ReadableStream({

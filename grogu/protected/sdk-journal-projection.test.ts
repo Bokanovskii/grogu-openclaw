@@ -213,6 +213,91 @@ test("joins only a whole-word overlap at an SDK message boundary", async () => {
   }
 });
 
+test("the journal places answers after steering without losing earlier answers or work", async () => {
+  for (const workOnly of [true, false]) {
+    const journal = await project([
+      {
+        type: "user.message",
+        id: "original",
+        data: { content: "Check the library.", clientTurnId: "request" },
+      },
+      { type: "assistant.turn_start", id: "start", data: { turnId: "one" } },
+      {
+        type: "assistant.message",
+        id: "before",
+        data: {
+          turnId: "one",
+          originatingMessageId: "original",
+          content: workOnly ? "I will look it up." : "The library opens at nine.",
+          ...(workOnly && { toolRequests: [{ toolCallId: "lookup" }] }),
+        },
+      },
+      ...(workOnly
+        ? [
+            {
+              type: "tool.execution_start",
+              id: "tool-start",
+              data: { turnId: "one", toolCallId: "lookup" },
+            },
+            {
+              type: "tool.execution_complete",
+              id: "tool-end",
+              data: { turnId: "one", toolCallId: "lookup", success: true },
+            },
+          ]
+        : []),
+      { type: "assistant.turn_end", id: "end", data: { turnId: "one" } },
+      ...["close", "location"].map((id) => ({
+        type: "user.message",
+        id,
+        data: { content: id, clientTurnId: `request-${id}`, delivery: "steering" },
+      })),
+      { type: "assistant.turn_start", id: "next", data: { turnId: "two" } },
+      ...(!workOnly
+        ? [
+            {
+              type: "tool.execution_start",
+              id: "after-steering-tool-start",
+              data: { turnId: "two", toolCallId: "find-location" },
+            },
+            {
+              type: "tool.execution_complete",
+              id: "after-steering-tool-end",
+              data: { turnId: "two", toolCallId: "find-location", success: true },
+            },
+          ]
+        : []),
+      {
+        type: "assistant.message",
+        id: "answer",
+        data: {
+          turnId: "two",
+          originatingMessageId: "original",
+          content: "It closes at six on Main Street.",
+        },
+      },
+      { type: "assistant.turn_end", id: "done", data: { turnId: "two" } },
+    ]);
+    assert.deepEqual(
+      journal.messages.map(({ id }) => id),
+      workOnly
+        ? ["original", "close", "location", "before"]
+        : ["original", "before", "close", "location", "answer"],
+    );
+    const answer = journal.messages.at(-1)!;
+    assert.equal(journal.lastMessageId, answer.id);
+    assert.equal(answer.text, "It closes at six on Main Street.");
+    assert.equal(answer.status, "complete");
+    assert.equal(journal.replyUserByMessageId.get(answer.id), workOnly ? "original" : "location");
+    if (workOnly) {
+      assert.match(answer.reasoning ?? "", /I will look it up\./);
+    } else {
+      assert.equal(journal.messages[1]?.text, "The library opens at nine.");
+      assert.equal(journal.messages[1]?.status, "complete");
+    }
+  }
+});
+
 test("reopened replies keep notes with their tools and only the final answer in chat", async () => {
   const steps = ["Looking up the hours.", "Checking the exceptions."].flatMap((content, index) => {
     const turnId = `call-${index}`;

@@ -3514,6 +3514,7 @@ async function assertQuotedSteeringSettlement(t: TestContext, stopped?: true) {
         },
         async stop() {
           resume.resolve();
+          return true;
         },
       });
       started.resolve();

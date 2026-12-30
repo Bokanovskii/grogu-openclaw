@@ -247,7 +247,7 @@ test(
         await stopRequestEntered.promise;
         assert.equal(await takenBeforeStop.promise, "taken-before-stop");
         await steer({ type: "steer", steeringId: "pending-at-stop", prompt: "Pending." });
-        await steer({ type: "stopSteeringTurn" });
+        assert.equal(await steer({ type: "stopSteeringTurn" }), true);
         await stopping;
         assert.ok(stopped);
         assert.equal(requests.length, 6);
@@ -266,7 +266,9 @@ test(
       releaseFinalRequest.resolve();
       await client.stop();
       server.closeAllConnections();
-      await new Promise((resolve) => server.close(resolve));
+      await new Promise((resolve) => {
+        server.close(resolve);
+      });
       await rm(root, { recursive: true, force: true, maxRetries: 3 });
     }
   },

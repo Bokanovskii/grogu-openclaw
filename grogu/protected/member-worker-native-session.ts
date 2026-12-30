@@ -1282,15 +1282,25 @@ export async function openMemberWorkerNativeSession(options: {
       replyComplete = false;
       completedTurnId = undefined;
       const turnId = randomUUID();
+      let continuing: SettledContinuation | undefined;
       let stoppingSteeringTurn = false;
       const steeringToolStop = input.steering && new AbortController();
       const withdrawals = new Map<string, PromiseWithResolvers<boolean>>();
-      let withdrawalReady = Promise.withResolvers<void>();
+      let steeringReceiptReady = Promise.withResolvers<void>();
+      let stopReceipt: PromiseWithResolvers<boolean> | undefined;
       let steeringClosed = false;
       let unbindSteering: (() => void) | undefined;
+      const receiveStop = (accepted: boolean) => {
+        if (accepted && stopReceipt) {
+          stoppingSteeringTurn = true;
+          steeringToolStop?.abort();
+        }
+        stopReceipt?.resolve(accepted);
+      };
       const finishSteering = () => {
         steeringClosed = true;
         unbindSteering?.();
+        stopReceipt?.resolve(false);
         for (const withdrawal of withdrawals.values()) {
           withdrawal.resolve(false);
         }
@@ -1302,18 +1312,23 @@ export async function openMemberWorkerNativeSession(options: {
           { type: "steer" | "withdrawSteer" | "stopSteeringTurn" }
         >,
         assertCurrent: () => void,
-        onDispatch?: () => void,
+        controlSignal = signal,
       ) => {
+        const continuation = continuing;
+        const attempt = continuation?.authority ?? current;
+        const attemptSignal = continuation
+          ? AbortSignal.any([controlSignal, attempt.signal])
+          : controlSignal;
         const received = await exchange(
           frame,
-          current,
-          signal,
+          attempt,
+          attemptSignal,
           turnId,
-          onDispatch,
+          undefined,
           undefined,
           () => {
             assertCurrent();
-            if (steeringClosed) {
+            if (steeringClosed || continuing !== continuation) {
               throw new ProtectedError(
                 409,
                 "steering_unavailable",
@@ -1437,7 +1452,6 @@ export async function openMemberWorkerNativeSession(options: {
       let replaySafe = true;
       let timingReceived = false;
       let continuationOffered = false;
-      let continuing: SettledContinuation | undefined;
       let firstMessagePending = input.commitFirstMessage !== undefined;
       const canReplaySparkyRequest = () =>
         !firstMessagePending && replaySafe && sparkyRequests.size === 1;
@@ -1687,17 +1701,30 @@ export async function openMemberWorkerNativeSession(options: {
                       { type: "withdrawSteer", turnId, steeringId },
                       assertCurrent,
                     );
-                    withdrawalReady.resolve();
+                    steeringReceiptReady.resolve();
                     return await result.promise;
                   } finally {
                     withdrawals.delete(steeringId);
                   }
                 },
                 async stop(assertCurrent) {
-                  await controlSteering({ type: "stopSteeringTurn", turnId }, assertCurrent, () => {
-                    stoppingSteeringTurn = true;
-                  });
-                  steeringToolStop?.abort();
+                  const receipt = Promise.withResolvers<boolean>();
+                  stopReceipt = receipt;
+                  const deadline = AbortSignal.timeout(1_000);
+                  const expired = () => receipt.resolve(false);
+                  deadline.addEventListener("abort", expired, { once: true });
+                  try {
+                    await controlSteering(
+                      { type: "stopSteeringTurn", turnId },
+                      assertCurrent,
+                      AbortSignal.any([signal, deadline]),
+                    );
+                    steeringReceiptReady.resolve();
+                    return await receipt.promise;
+                  } finally {
+                    stopReceipt = undefined;
+                    deadline.removeEventListener("abort", expired);
+                  }
                 },
               });
             }
@@ -1762,7 +1789,10 @@ export async function openMemberWorkerNativeSession(options: {
               if (seatsPending.length) {
                 throw rejectEvent(event, "seats-request-pending");
               }
-              if (Boolean(event.continuationReplyEventId) !== Boolean(continuing)) {
+              if (
+                (event.continuationReplyEventId && !continuing) ||
+                (!event.stopped && continuing && !event.continuationReplyEventId)
+              ) {
                 throw rejectEvent(event, "continuation-binding-mismatch");
               }
               try {
@@ -1811,6 +1841,9 @@ export async function openMemberWorkerNativeSession(options: {
               break;
             case "steeringWithdrawn":
               withdrawals.get(event.steeringId)?.resolve(event.removed);
+              break;
+            case "steeringStop":
+              receiveStop(event.accepted);
               break;
             case "continuationReady":
               if (
@@ -2112,31 +2145,31 @@ export async function openMemberWorkerNativeSession(options: {
                     // This is still the sole guest output reader. Keep unrelated frames in order.
                     let settled = false;
                     const finished = work.then(
-                      () => {
-                        settled = true;
-                      },
-                      () => {
-                        settled = true;
-                      },
+                      () => true,
+                      () => true,
                     );
                     try {
                       while (!settled) {
-                        if (withdrawals.size === 0) {
-                          await Promise.race([finished, withdrawalReady.promise]);
-                          withdrawalReady = Promise.withResolvers<void>();
+                        if (withdrawals.size === 0 && !stopReceipt) {
+                          settled = await Promise.race([
+                            finished,
+                            steeringReceiptReady.promise.then(() => false),
+                          ]);
+                          steeringReceiptReady = Promise.withResolvers<void>();
                           continue;
                         }
                         const { frame } = await exchange(null, attempt, attemptSignal, turnId);
                         if (frame?.type === "steeringWithdrawn") {
                           withdrawals.get(frame.steeringId)?.resolve(frame.removed);
+                        } else if (frame?.type === "steeringStop") {
+                          receiveStop(frame.accepted);
                         } else if (frame) {
                           deferred.push(frame);
-                        } else {
-                          await Promise.race([
-                            finished,
-                            pause(25, undefined, { signal: attemptSignal }),
-                          ]);
                         }
+                        settled = await Promise.race([
+                          finished,
+                          frame ? false : pause(25, false, { signal: attemptSignal }),
+                        ]);
                       }
                     } catch (error) {
                       steeringToolStop?.abort();

@@ -22,6 +22,7 @@ Resubmit only the same draft with the same UUID.
 The guest sends additions to the active Copilot SDK session in order. The SDK leaves running tools alone.
 If an addition misses the final model request, the SDK starts a follow-up in the same Alcove run.
 The host waits for that work before publishing the SDK journal.
+Saved additions appear before the answer that uses them. Any earlier completed answer stays in place.
 Unchanged history stays in the journal. Alcove does not rebuild the next model prompt from the rendered chat.
 The SDK can carry attachments, but this route does not accept uploads or bind files mid-run.
 The app must send a message with attachments as the next turn.
@@ -30,6 +31,8 @@ Update the app and backend together. Keep each queued draft, including its UUID,
 When `done` includes `takenSteeringIds`, discard only those UUIDs and additions that the app withdrew.
 On a successful reply, send the remaining additions in order as normal turns with their original UUIDs as `requestId`.
 On `done.stopped: true`, return remaining additions to the draft instead.
+Stop saves the partial reply when the guest confirms Stop and the journal contains a delivered addition.
+If the guest does not confirm Stop, or the member presses Stop again, the host cancels the run normally.
 On error, disconnect, or reload, read the chat before restoring text. A saved user message with the same `requestId` settles that addition.
 If the run is still active, keep waiting. If the run ended without a confirmed successful result, restore unmatched additions as unsent.
 Do not resend unmatched additions automatically after an uncertain result. The SDK can take a message before the guest loses its unsaved journal.

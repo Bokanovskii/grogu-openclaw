@@ -9,7 +9,7 @@ type SteeringMessage = {
 type SteeringLane = {
   send(message: SteeringMessage): Promise<void>;
   withdraw(id: string, assertCurrent: () => void): Promise<boolean>;
-  stop(assertCurrent: () => void): Promise<void>;
+  stop(assertCurrent: () => void): Promise<boolean>;
 };
 
 type SteeringEntry = SteeringMessage & {
@@ -24,7 +24,6 @@ export class ProtectedTurnSteering {
   #sending = Promise.resolve();
   #closed = false;
   #stopping = false;
-  #stop?: Promise<boolean>;
 
   add(message: SteeringMessage): boolean {
     if (this.#closed || this.#stopping) {
@@ -80,36 +79,32 @@ export class ProtectedTurnSteering {
   }
 
   async stop(assertCurrent: () => void): Promise<boolean> {
-    if (this.#stop) {
-      return this.#stop;
-    }
     const lane = this.#lane;
-    if (!lane || ![...this.#messages.values()].some((entry) => entry.lane && !entry.withdrawn)) {
+    if (
+      this.#stopping ||
+      !lane ||
+      ![...this.#messages.values()].some((entry) => entry.lane && !entry.withdrawn)
+    ) {
       return false;
     }
-    if (!this.#stopping) {
-      this.#stopping = true;
-      this.#stop = (async () => {
-        await this.#sending;
-        assertCurrent();
-        if (this.#lane !== lane) {
-          return false;
-        }
-        await lane.stop(assertCurrent);
-        return true;
-      })();
-      try {
-        const stopped = await this.#stop;
-        this.#stopping = stopped;
-        return stopped;
-      } catch (error) {
-        this.#stopping = false;
-        throw error;
-      } finally {
-        this.#stop = undefined;
+    assertCurrent();
+    this.#stopping = true;
+    await this.#sending;
+    try {
+      assertCurrent();
+      if (this.#lane !== lane) {
+        return false;
       }
+      return await lane.stop(assertCurrent);
+    } catch (error) {
+      this.#stopping = false;
+      assertCurrent();
+      this.#stopping = true;
+      console.warn("[protected-reply-steer] Worker Stop was not confirmed.", {
+        kind: error instanceof Error ? error.name : "unknown",
+      });
+      return false;
     }
-    return true;
   }
 
   async withdraw(id: string, assertCurrent: () => void): Promise<boolean> {

@@ -329,6 +329,7 @@ export async function projectSdkJournal(
   let currentUserId: string | undefined;
   let currentUserRequestId: string | undefined;
   let steeringOriginId: string | undefined;
+  let steeringBoundaryId: string | undefined;
   let nativeFirstMessage = false;
   let checkpointMessageId = checkpoint?.firstMessageId;
   let firstMessageCheckpointErrorId: string | undefined;
@@ -388,6 +389,23 @@ export async function projectSdkJournal(
       }
     }
   };
+  const openSteeredSegment = () => {
+    if (!currentUserId || !steeringBoundaryId) {
+      return;
+    }
+    const reply = replyByUserId.get(currentUserId);
+    if (!reply?.text.trim()) {
+      return;
+    }
+    reply.status ??= "complete";
+    steeringOriginId ??= currentUserId;
+    currentUserId = steeringBoundaryId;
+    if (activeTurn) {
+      activeTurn.userId = currentUserId;
+    }
+    steeringBoundaryId = undefined;
+    return currentUserId;
+  };
   const markOutcome = (
     userId: string,
     id: string,
@@ -395,7 +413,7 @@ export async function projectSdkJournal(
     timestamp: unknown,
   ) => {
     const reply = replyByUserId.get(userId);
-    if (reply && (status !== "interrupted" || reply === messages.at(-1))) {
+    if (reply) {
       if (reply.status !== "failed") {
         reply.status = status;
       }
@@ -448,6 +466,14 @@ export async function projectSdkJournal(
     }
     // Subagent tools have rows too, so this runs before the root-only filter.
     if (isRecord(event) && event.checkpoint !== true && isRecord(event.data) && currentUserId) {
+      if (
+        isCopilotReplyToolStart(
+          { ...event, data: event.data },
+          activeTurn?.turnId ?? replyTurns.get(currentUserId),
+        )
+      ) {
+        openSteeredSegment();
+      }
       const callId = projectToolCallId(event.data.toolCallId);
       const calls = toolCalls.get(currentUserId) ?? new Map();
       if (callId && event.type === "tool.execution_start" && !calls.has(callId)) {
@@ -496,6 +522,7 @@ export async function projectSdkJournal(
       currentUserId = undefined;
       currentUserRequestId = undefined;
       steeringOriginId = undefined;
+      steeringBoundaryId = undefined;
       nativeFirstMessage = false;
       activeTurn = undefined;
     }
@@ -551,6 +578,7 @@ export async function projectSdkJournal(
       if (queuedReply) {
         // The SDK promotes late steering to a queued turn but keeps the original reply origin.
         steeringOriginId ??= currentUserId;
+        steeringBoundaryId = undefined;
         currentUserId = id;
         currentUserRequestId = data.clientTurnId;
         nativeFirstMessage = false;
@@ -561,6 +589,8 @@ export async function projectSdkJournal(
         currentUserRequestId = data.clientTurnId;
         nativeFirstMessage = legacy?.native === true && legacy.nativeFirstMessage === true;
         reasoning.clear();
+      } else {
+        steeringBoundaryId = id;
       }
       const entries = Array.isArray(data.attachments) ? data.attachments : [];
       const shape: SdkJournalProjection["firstMessageAttachments"] =
@@ -698,7 +728,7 @@ export async function projectSdkJournal(
         activeTurn !== undefined &&
         activeTurn.userId === currentUserId &&
         activeTurn.turnId === turnId;
-      const userId =
+      let userId =
         typeof data.originatingMessageId === "string"
           ? data.originatingMessageId === steeringOriginId
             ? currentUserId
@@ -710,6 +740,25 @@ export async function projectSdkJournal(
             : undefined;
       const requests = Array.isArray(data.toolRequests) ? data.toolRequests : [];
       const declaredTools = requests.length > 0;
+      if (
+        userId &&
+        userId === currentUserId &&
+        steeringBoundaryId &&
+        (declaredTools || data.content.trim())
+      ) {
+        const segment = openSteeredSegment();
+        if (segment) {
+          userId = segment;
+        } else if (data.content.trim() && !declaredTools) {
+          // A work-only slot keeps its identity and activity, but its eventual answer follows steering.
+          const previousReply = replyByUserId.get(userId);
+          if (previousReply) {
+            messages.splice(messages.indexOf(previousReply), 1);
+            messages.push(previousReply);
+          }
+          steeringBoundaryId = undefined;
+        }
+      }
       if (!userId || !userEventByMessageId.has(userId)) {
         if (activeTurn && activeTurn.turnId === turnId && data.originatingMessageId === undefined) {
           const apiCallId = typeof data.apiCallId === "string" ? data.apiCallId : undefined;

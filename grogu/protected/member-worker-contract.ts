@@ -795,6 +795,10 @@ const nativeEvent = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object(
+    { type: Type.Literal("steeringStop"), turnId: nativeId, accepted: Type.Boolean() },
+    { additionalProperties: false },
+  ),
+  Type.Object(
     { type: Type.Literal("sdkTiming"), turnId: nativeId, report: nativeSdkTiming },
     { additionalProperties: false },
   ),

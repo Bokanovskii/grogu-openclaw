@@ -2038,7 +2038,9 @@ export function createProtectedChats(options: {
               const prior = appended ? [] : (before?.messages ?? []);
               const start = prior.length - (hasAdmittedFirstMessage ? 1 : 0);
               const [user, ...tail] = projected.messages.slice(start);
-              const assistant = tail.at(-1);
+              const assistant = expected.stopped
+                ? tail.findLast((message) => message.role === "assistant")
+                : tail.at(-1);
               const takenSteeringIds = new Set<string>();
               const nativeUser = user && projected.userEventByMessageId.get(user.id);
               const nativeReply = assistant && projected.replyEventByMessageId.get(assistant.id);
@@ -2067,7 +2069,10 @@ export function createProtectedChats(options: {
                 throw new JournalProjectionMismatch("terminal_text");
               }
               const admittedUsers = new Set([user.id]);
-              for (const message of tail.slice(0, -1)) {
+              for (const message of tail) {
+                if (message === assistant) {
+                  continue;
+                }
                 if (message.role === "user") {
                   const id = message.requestId;
                   if (
@@ -2096,7 +2101,8 @@ export function createProtectedChats(options: {
                 !nativeReply ||
                 (continuationId && nativeReply !== continuationId) ||
                 (takenSteeringIds.size
-                  ? projected.lastMessageId !== assistant.id ||
+                  ? projected.lastMessageId !==
+                      (expected.stopped ? tail.at(-1)?.id : assistant.id) ||
                     !admittedUsers.has(projected.replyUserByMessageId.get(assistant.id) ?? "")
                   : !sdkJournalTailBoundary(projected, user.id, assistant.id))
               ) {

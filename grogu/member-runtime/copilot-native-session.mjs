@@ -2126,7 +2126,6 @@ export async function runNativeCopilotSocket(
       const waitingSteering = new Map();
       let steer;
       let steeringClosed = false;
-      let queuedStop;
       let steeringStopped = false;
       let steeringCommands;
       const emitWithdrawal = (steeringId, removed) =>
@@ -2136,19 +2135,19 @@ export async function runNativeCopilotSocket(
           steeringId,
           removed,
         });
+      const emitStop = (accepted) =>
+        writeFrame(socket, { type: "steeringStop", turnId: frame.turnId, accepted });
       const controlSteering = async (command) => {
         if (!steer) {
           if (command.type === "steer") {
             if (!steeringClosed && waitingSteering.size < 16) {
               waitingSteering.set(command.steeringId, command);
             }
+          } else if (command.type === "withdrawSteer") {
+            emitWithdrawal(command.steeringId, waitingSteering.delete(command.steeringId));
           } else {
-            if (command.type === "withdrawSteer") {
-              emitWithdrawal(command.steeringId, waitingSteering.delete(command.steeringId));
-            } else if (!steeringClosed) {
-              waitingSteering.clear();
-              queuedStop = command;
-            }
+            waitingSteering.clear();
+            emitStop(false);
           }
           return;
         }
@@ -2157,12 +2156,16 @@ export async function runNativeCopilotSocket(
           if (steer !== dispatch) {
             if (command.type === "withdrawSteer") {
               emitWithdrawal(command.steeringId, false);
+            } else if (command.type === "stopSteeringTurn") {
+              emitStop(false);
             }
             return;
           }
-          const removed = await dispatch(command);
+          const confirmed = await dispatch(command);
           if (command.type === "withdrawSteer") {
-            emitWithdrawal(command.steeringId, removed);
+            emitWithdrawal(command.steeringId, confirmed);
+          } else if (command.type === "stopSteeringTurn") {
+            emitStop(confirmed);
           }
         });
         if (steeringCommands) {
@@ -2406,15 +2409,12 @@ export async function runNativeCopilotSocket(
             signal: lifetime.signal,
             ...(retainedState?.journal && {
               bindSteering(dispatch) {
+                steeringClosed = false;
                 steer = dispatch;
                 for (const command of waitingSteering.values()) {
                   void controlSteering(command).catch(() => socket.destroy());
                 }
                 waitingSteering.clear();
-                if (queuedStop) {
-                  void controlSteering(queuedStop).catch(() => socket.destroy());
-                  queuedStop = undefined;
-                }
                 return () => {
                   steeringClosed = true;
                   steer = undefined;

@@ -629,19 +629,23 @@ async function sendTurn(
                 }
               }
               stop();
-              return false;
+              return true;
             }
             if (command.type === "steer") {
-              const { steeringId, prompt, displayPrompt } = command;
+              const {
+                steeringId,
+                prompt: steerPrompt,
+                displayPrompt: steerDisplayPrompt,
+              } = command;
               if (!steering.has(steeringId) && !taken.has(steeringId)) {
                 steeringIdle ??= Promise.withResolvers();
                 steeringRevision += 1;
-                const pending = { prompt, messageId: undefined };
+                const pending = { prompt: steerPrompt, messageId: undefined };
                 steering.set(steeringId, pending);
                 pending.messageId = await session.send({
                   mode: "immediate",
-                  prompt,
-                  displayPrompt,
+                  prompt: steerPrompt,
+                  displayPrompt: steerDisplayPrompt,
                   clientTurnId: steeringId,
                 });
               }
@@ -658,9 +662,11 @@ async function sendTurn(
             return result.removed;
           });
         } else if (event.type === "user.message" && steering.has(event.data.clientTurnId)) {
-          if (finalReplyText) {
-            moveNarration();
-          }
+          finalReplyText = undefined;
+          finalReplyEvent = undefined;
+          lastReplyText = undefined;
+          streamedReplyText = "";
+          assistantStream = createCopilotAssistantStream();
           taken.add(event.data.clientTurnId);
           onSteeringTaken?.(event.data.clientTurnId);
         } else if (event.type === "session.idle") {
@@ -918,6 +924,13 @@ async function sendTurn(
   }
   signal.throwIfAborted();
   if (stoppedByMember) {
+    if (
+      finishWithCurrentHistory &&
+      finalReplyEvent &&
+      finalReplyEvent.data.originatingMessageId === undefined
+    ) {
+      onContinuationReply?.(finalReplyEvent.id);
+    }
     onSteeringStopped?.();
     return finalReplyText ?? "";
   }
@@ -2458,6 +2471,9 @@ export async function createNativeCopilotSession({
                 onReasoning: streamReasoning ? turn.onReasoning : undefined,
                 onUsage: turn.onUsage,
                 onModelCall: turn.onModelCall,
+                bindSteering: turn.bindSteering,
+                onSteeringTaken: turn.onSteeringTaken,
+                onSteeringStopped: turn.onSteeringStopped,
               });
               completed = true;
               return reply;

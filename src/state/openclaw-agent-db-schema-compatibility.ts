@@ -16,6 +16,7 @@ import {
   SESSION_INPUT_COMPLETIONS_TABLE,
 } from "./openclaw-agent-pending-inputs-schema.js";
 import { SESSION_PROGRESS_CARDS_TABLE } from "./openclaw-agent-progress-card-schema.js";
+import { SDK_JOURNAL_PAGE_INDEX_TABLE } from "./openclaw-agent-sdk-journal-page-schema.js";
 import { SESSION_TRANSCRIPT_ARCHIVES_TABLE } from "./openclaw-agent-session-transcript-archive-schema.js";
 import {
   STANDING_INTENTS_FTS_SHADOW_TABLES,
@@ -38,6 +39,7 @@ export const AGENT_SCHEMA_COMPATIBILITY = {
     SESSION_INPUT_COMPLETIONS_TABLE,
     SESSION_PARTICIPANTS_TABLE,
     SESSION_PROGRESS_CARDS_TABLE,
+    SDK_JOURNAL_PAGE_INDEX_TABLE,
     SESSION_TRANSCRIPT_ARCHIVES_TABLE,
     STANDING_INTENTS_TABLE,
     STANDING_INTENTS_FTS_TABLE,

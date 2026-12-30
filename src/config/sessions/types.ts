@@ -573,7 +573,7 @@ type SessionEntryCore = SessionRestartRecoveryState &
       importedIdentities?: readonly (readonly [string, ProtectedSdkJournalMessage])[];
       /** Complete request IDs for messages visible in this generation. Absent for older journals. */
       visibleRequestIds?: readonly string[];
-    };
+    } & import("./protected-sdk-journal-page-index.types.js").SdkJournalPageIndexFields;
     /** Protected side chat: the owner's main chat it was forked from; one level only. */
     protectedSideParentId?: string;
     /**

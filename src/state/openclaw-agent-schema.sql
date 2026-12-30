@@ -48,6 +48,14 @@ CREATE TABLE IF NOT EXISTS session_nodes (
   last_activity_at INTEGER
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS grogu_sdk_journal_page_indexes (
+  session_key TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  encrypted_index_json TEXT NOT NULL,
+  PRIMARY KEY (session_key, generation),
+  FOREIGN KEY (session_key) REFERENCES session_nodes(session_key) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS session_entry_snapshots (
   session_key TEXT NOT NULL,
   field TEXT NOT NULL CHECK (field IN ('sessionDiffBaseline', 'skillsSnapshot', 'systemPromptReport')),

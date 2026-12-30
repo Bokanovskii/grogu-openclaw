@@ -23,6 +23,7 @@ import {
   type OpenClawAgentDatabaseOptions,
 } from "../../state/openclaw-agent-db.js";
 import { SessionMetadataUnavailableError } from "../../state/session-metadata-unavailable-error.js";
+import { readSdkJournalPageIndexInDatabase } from "./protected-sdk-journal-page-index.sqlite.js";
 import type { ExactSessionEntry, SessionAccessScope } from "./session-accessor.sqlite-contract.js";
 import { readExactSessionEntryCandidatesInDatabase } from "./session-accessor.sqlite-entry-cache.js";
 import {
@@ -79,6 +80,7 @@ export function resolveSessionEntry(
     allowCanonicalMove?: boolean;
     databaseAgentId?: string;
     projection?: SessionEntryReadScope["projection"];
+    includeSdkJournalPageIndex?: true;
     continuation?: CanonicalSessionReaderContinuation;
     onReadSource?: (source: CapturedSessionEntryReadSource) => void;
     onReadError?: (error: unknown, database: OpenClawAgentDatabase["db"]) => never;
@@ -152,8 +154,21 @@ export function resolveSessionEntry(
       // Throw through the snapshot owner so its rollback still precedes an ordinary read result.
       options.onReadError!(failure.error, database.db);
     }
+    const entry = selected?.entry;
+    const journal = entry?.protectedSdkJournal;
+    const pageIndex =
+      options.includeSdkJournalPageIndex && selected && journal
+        ? readSdkJournalPageIndexInDatabase(
+            database.db,
+            selected.row.session_key,
+            journal.generation,
+          )
+        : undefined;
     return {
-      existing: selected?.entry ?? undefined,
+      existing:
+        entry && journal && pageIndex
+          ? { ...entry, protectedSdkJournal: { ...journal, pageIndex } }
+          : (entry ?? undefined),
       legacyKeys: [],
       normalizedKey: selected?.row.session_key ?? resolved.sessionKey,
     };
@@ -209,6 +224,7 @@ export function loadSessionEntryReadOnlyResultInScope(
         readOnly: true,
         databaseAgentId: scope.databaseAgentId,
         projection: scope.projection,
+        includeSdkJournalPageIndex: scope.includeSdkJournalPageIndex,
         continuation,
         onReadSource,
         onReadError(error, database) {

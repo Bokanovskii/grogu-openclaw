@@ -9,6 +9,7 @@ import { chatSdkJournalDirectory, removeChatSdkJournalGeneration } from "./chat-
 import { validProtectedChatId } from "./chat-session-store.js";
 import { ProtectedJournalDamagedError } from "./errors.js";
 import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
+import { buildSdkJournalPageIndex, currentSdkJournalPageIndex } from "./sdk-journal-page-index.js";
 import {
   parseSdkJournalSnapshot,
   SdkJournalChecksumMismatch,
@@ -68,9 +69,16 @@ export type VerifySdkJournal = (
   | {
       append: NonNullable<StoredSdkJournal["importedIdentities"]>;
       visibleRequestIds?: readonly string[];
+      indexAppend?: true;
     }
   | { identities: StoredSdkJournal["importedIdentities"]; visibleRequestIds: readonly string[] }
 >;
+
+function savedJournalIdentities(identities: NonNullable<StoredSdkJournal["importedIdentities"]>) {
+  // Project the same metadata shape that readers get from the saved entry.
+  // oxlint-disable-next-line unicorn/prefer-structured-clone -- Match the entry's JSON encoding.
+  return JSON.parse(JSON.stringify(identities)) as typeof identities; // SAFETY: The typed entry metadata is JSON-compatible; the round trip drops optional undefined fields.
+}
 
 function journalDirectory(chatId: string, generation: string) {
   if (!validProtectedChatId(chatId) || !validProtectedChatId(generation)) {
@@ -264,6 +272,8 @@ export async function publishSdkJournalSnapshot(options: {
   /** The per-file limit enforced by files.create, when the deployment sets one. */
   maxFileBytes: number | null;
   verify?: VerifySdkJournal;
+  indexPages?: true;
+  onProjection?: Parameters<typeof buildSdkJournalPageIndex>[0]["onProjection"];
   commit: (next: StoredSdkJournal, acknowledge: () => void) => Promise<void>;
   retainForRecovery(generation: SdkJournalRetirement, error: unknown): void;
 }): Promise<StoredSdkJournal> {
@@ -536,6 +546,7 @@ export async function publishSdkJournalSnapshot(options: {
     }
     options.noteTransfer?.(transfer);
 
+    let indexAppend = false;
     if (options.verify) {
       source.assertCurrent();
       const read = openCommittedSdkJournal({ chatId: lease.chatId, journal: next, files });
@@ -566,16 +577,38 @@ export async function publishSdkJournalSnapshot(options: {
         },
       );
       const withRequestIds = verified && "visibleRequestIds" in verified ? verified : undefined;
+      indexAppend = Boolean(verified && "indexAppend" in verified && verified.indexAppend);
       const identityChange = verified && "identities" in verified ? verified.identities : verified;
-      const identities =
-        identityChange && "append" in identityChange
-          ? [...(prior?.importedIdentities ?? []), ...identityChange.append]
-          : identityChange;
+      const identities = identityChange
+        ? "append" in identityChange
+          ? [...(prior?.importedIdentities ?? []), ...savedJournalIdentities(identityChange.append)]
+          : savedJournalIdentities(identityChange)
+        : undefined;
       next = {
         ...next,
         ...(identities && { importedIdentities: identities }),
         ...(withRequestIds && { visibleRequestIds: withRequestIds.visibleRequestIds }),
       };
+    }
+    if (options.indexPages) {
+      // The pointer owner retains prior identities unless publication supplies replacements.
+      if (prior?.importedIdentities) {
+        next.importedIdentities ??= prior.importedIdentities;
+      }
+      const candidate =
+        indexAppend && eventAppend && prior ? currentSdkJournalPageIndex(prior) : undefined;
+      if (candidate?.unsupported) {
+        next.pageIndex = { ...candidate, generation: next.generation };
+      } else if (!indexAppend || candidate) {
+        next.pageIndex = await buildSdkJournalPageIndex({
+          chatId: lease.chatId,
+          journal: next,
+          source: openCommittedSdkJournalWindows({ chatId: lease.chatId, journal: next, files }),
+          previous: candidate,
+          appendOffset: eventAppend?.offset,
+          onProjection: options.onProjection,
+        });
+      }
     }
     source.assertCurrent();
     committing = true;
@@ -704,19 +737,22 @@ async function* readSdkJournalRecords(
   read: SnapshotSource["read"],
   append?: { offset: number; sha256: string },
   checks?: JournalChecks,
+  window?: { start: number; end: number },
 ): AsyncGenerator<SdkJournalRecord> {
   const file = journal.files.find(({ name }) => name === "events.jsonl");
   if (!file) {
     throw new Error("The committed SDK journal has no events file.");
   }
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  const hash = append || !journal.chunks ? createHash("sha256") : undefined;
+  const hash = !window && (append || !journal.chunks) ? createHash("sha256") : undefined;
   let pending = "";
-  let recordOffset = append?.offset ?? 0;
-  for (
-    let offset = recordOffset - (recordOffset % MEMBER_WORKER_CHUNK_BYTES);
-    offset < file.bytes;
-  ) {
+  const start = window?.start ?? append?.offset ?? 0;
+  const end = window?.end ?? file.bytes;
+  if (start === end && window) {
+    return;
+  }
+  let recordOffset = start;
+  for (let offset = recordOffset - (recordOffset % MEMBER_WORKER_CHUNK_BYTES); offset < end;) {
     const limit = Math.min(MEMBER_WORKER_CHUNK_BYTES, file.bytes - offset);
     const readStart = checks && performance.now();
     const chunk = await read(file.name, offset, limit);
@@ -730,14 +766,14 @@ async function* readSdkJournalRecords(
     ) {
       throw new Error("The SDK journal changed during record verification.");
     }
-    const data = chunk.data.subarray(Math.max(0, (append?.offset ?? 0) - offset));
+    const data = chunk.data.subarray(Math.max(0, start - offset), end - offset);
     const hashStart = checks && performance.now();
     hash?.update(data);
     if (checks && hashStart !== undefined) {
       checks.sealMs += performance.now() - hashStart;
     }
     offset += chunk.data.byteLength;
-    const lines = (pending + decoder.decode(data, { stream: !chunk.eof })).split("\n");
+    const lines = (pending + decoder.decode(data, { stream: offset < end })).split("\n");
     pending = lines.pop() ?? "";
     for (const line of lines) {
       const bytes = Buffer.byteLength(line);
@@ -745,6 +781,7 @@ async function* readSdkJournalRecords(
         const event: unknown = JSON.parse(line);
         yield { event, range: { offset: recordOffset, bytes } };
       }
+
       recordOffset += bytes + 1;
     }
   }
@@ -763,6 +800,31 @@ async function* readSdkJournalRecords(
     }
     throw new Error("The committed SDK journal events failed checksum verification.");
   }
+}
+
+export function openCommittedSdkJournalWindows(options: {
+  chatId: string;
+  journal: StoredSdkJournal;
+  files: Pick<AuthorizedUserFiles, "assertCurrent" | "read">;
+}) {
+  const read = openCommittedSdkJournal(options);
+  const bytes = options.journal.files.find(({ name }) => name === "events.jsonl")?.bytes ?? 0;
+  return {
+    withReadScope: read.withReadScope,
+    records(start: number, end: number) {
+      if (
+        !read.authenticatedChunks ||
+        !Number.isSafeInteger(start) ||
+        !Number.isSafeInteger(end) ||
+        start < 0 ||
+        start > end ||
+        end > bytes
+      ) {
+        throw new Error("Invalid SDK journal page range.");
+      }
+      return readSdkJournalRecords(options.journal, read, undefined, undefined, { start, end });
+    },
+  };
 }
 
 export async function readCommittedSdkJournalImage(

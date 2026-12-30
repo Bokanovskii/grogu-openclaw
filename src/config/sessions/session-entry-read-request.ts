@@ -56,6 +56,27 @@ export function captureSessionEntryReadScope(input: SessionEntryReadScope) {
   return { scope, env, agentId };
 }
 
+/** Send only serializable facts to the current database's exact-entry reader. */
+export function sessionEntryReadTransport(
+  scope: SessionEntryReadScope,
+  logicalAgentId: string,
+  database: { agentId: string; path: string; env: NodeJS.ProcessEnv },
+) {
+  return {
+    agentId: logicalAgentId,
+    databaseAgentId: database.agentId,
+    storePath: database.path,
+    env: database.env,
+    sessionKey: scope.sessionKey,
+    clone: scope.clone,
+    defaultAgentId: scope.defaultAgentId,
+    hydrateSkillPromptRefs: scope.hydrateSkillPromptRefs,
+    readConsistency: scope.readConsistency,
+    projection: scope.projection,
+    includeSdkJournalPageIndex: scope.includeSdkJournalPageIndex,
+  };
+}
+
 export function isNativeSessionEntryRead(
   scope: SessionEntryReadScope,
   agentId: string | undefined,

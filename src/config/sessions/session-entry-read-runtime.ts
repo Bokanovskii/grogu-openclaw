@@ -33,6 +33,7 @@ import {
   captureSessionEntryReadScope,
   isNativeSessionEntryRead,
   captureSessionEntryWorkerRequest,
+  sessionEntryReadTransport,
 } from "./session-entry-read-request.js";
 import type {
   SessionEntryWorkerRead,
@@ -144,19 +145,7 @@ export async function withSessionEntryReadOnlyInWorker<T>(
   return withSessionStoreReaderInWorker(
     { ...scope, agentId, storePath },
     async ({ reader, database, continuation, logicalAgentId, ...owner }) => {
-      // Keep live caller signals and callbacks out of request sizing and worker transport.
-      const readScope = {
-        agentId: logicalAgentId,
-        databaseAgentId: database.agentId,
-        storePath: database.path,
-        env: database.env,
-        sessionKey: scope.sessionKey,
-        clone: scope.clone,
-        defaultAgentId: scope.defaultAgentId,
-        hydrateSkillPromptRefs: scope.hydrateSkillPromptRefs,
-        readConsistency: scope.readConsistency,
-        projection: scope.projection,
-      };
+      const readScope = sessionEntryReadTransport(scope, logicalAgentId, database);
       const read = await reader.readEntryResult({ scope: readScope, continuation });
       owner.assertCurrent();
       const value = await consumeRead(read, {

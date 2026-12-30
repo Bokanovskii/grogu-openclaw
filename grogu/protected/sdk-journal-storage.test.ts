@@ -17,23 +17,440 @@ import {
   openOpenClawAgentDatabase,
 } from "../../src/state/openclaw-agent-db.js";
 import { chatSdkJournalDirectory, removeChatFilesDirectory } from "./chat-files.js";
+import { pageChatMessages } from "./chat-pages.js";
 import { publicError } from "./errors.js";
 import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
+import { buildSdkJournalPageIndex, projectSdkJournalExchange } from "./sdk-journal-page-index.js";
 import {
+  extendSdkJournalProjection,
   projectSdkJournal,
   projectSdkJournalReplyAppend,
   type SdkJournalImportedMessage,
+  type SdkJournalProjection,
 } from "./sdk-journal-projection.js";
 import { stageSdkJournalSnapshotFile, type StoredSdkJournal } from "./sdk-journal-snapshot.js";
 import {
   openCommittedSdkJournal,
+  openCommittedSdkJournalWindows,
   publishSdkJournalSnapshot,
+  readCommittedSdkJournalRecords,
   recoverSdkJournalFiles,
   SDK_JOURNAL_STORED_CHUNK_BYTES,
   sdkJournalStoredChunkBytes,
 } from "./sdk-journal-storage.js";
 
 const assertCurrent = () => {};
+
+test("indexed exchange pages match the full journal projection", async (t) => {
+  const { files } = memoryFiles();
+  const chatId = randomUUID();
+  const sdkSessionId = randomUUID();
+  const photo = "sha256:" + "a".repeat(64);
+  const event = (type: string, data: object, id = randomUUID()) => ({ type, id, data });
+  const replyIds: string[] = [];
+  const records: object[] = [
+    event("hook.start", { detail: "x".repeat(SDK_JOURNAL_STORED_CHUNK_BYTES) }),
+  ];
+  const identities: NonNullable<StoredSdkJournal["importedIdentities"]>[number][] = [];
+  let lateReplyOrigin: string | undefined;
+  for (let index = 0; index < 60; index++) {
+    const userId = randomUUID();
+    const requestId = randomUUID();
+    const turnId = randomUUID();
+    const id = randomUUID();
+    records.push(
+      event("user.message", {
+        content: `Question ${index}`,
+        messageId: userId,
+        clientTurnId: requestId,
+        ...(index % 7 === 0 && {
+          attachments: [{ type: "blob", assetId: photo, mimeType: "image/png", byteLength: 1 }],
+        }),
+      }),
+      event("assistant.turn_start", { turnId }),
+    );
+    if (index === 0) {
+      records.push(event("session.binary_asset", { type: "image", assetId: photo, data: "Zg==" }));
+    }
+    if (index === 0 || index === 44) {
+      records.push(
+        event("assistant.message", {
+          turnId,
+          originatingMessageId: userId,
+          content: "An earlier segment",
+        }),
+      );
+      records.push(
+        event("user.message", {
+          delivery: "steering",
+          content: "Add a detail",
+          clientTurnId: randomUUID(),
+        }),
+      );
+    }
+    if (index === 45) {
+      identities.push([
+        id,
+        {
+          id,
+          role: "assistant",
+          native: true,
+          continuationOfRequestId: requestId,
+        },
+      ]);
+    }
+    if (index === 46) {
+      records.push(event("session.compaction_complete", { summary: "Earlier context" }));
+    }
+    if (index === 47) {
+      lateReplyOrigin = userId;
+      records.push(
+        event("session.error", { originatingMessageId: userId, errorType: "transient" }),
+        event("assistant.turn_start", { turnId }),
+      );
+    }
+    if (index === 48) {
+      records.push(
+        event("session.error", {
+          originatingMessageId: lateReplyOrigin,
+          errorType: "transient",
+        }),
+      );
+    }
+    if (index === 49) {
+      identities.push([
+        id,
+        {
+          id,
+          role: "assistant",
+          native: true,
+          automationProposals: [
+            {
+              id: "review-card",
+              kind: "create",
+              draft: {
+                name: "Synthetic reminder",
+                instructions: "Watch for changes.",
+                whenToNotify: "Only on a change.",
+                agentId: "grogu",
+                model: { provider: "sparky", id: "synthetic" },
+                schedule: { kind: "every", everyMs: 3600000 },
+              },
+            },
+          ],
+        },
+      ]);
+    }
+    records.push(
+      event(
+        "assistant.message",
+        {
+          turnId,
+          ...(index !== 45 && { originatingMessageId: userId }),
+          content: `Answer ${index}`,
+        },
+        id,
+      ),
+      event("assistant.turn_end", { turnId }),
+    );
+    if (index === 50 || index === 51) {
+      records.push(event("assistant.turn_start", { turnId }), event("abort", {}));
+      if (index === 51) {
+        identities.push([id, { id, role: "assistant", native: true, preservedAnswerEventId: id }]);
+      }
+    }
+    replyIds.push(id);
+  }
+  const publish = async (
+    history: object[],
+    previous?: StoredSdkJournal,
+    onProjection?: Parameters<typeof buildSdkJournalPageIndex>[0]["onProjection"],
+  ) => {
+    const leaseId = randomUUID();
+    const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+    const data = {
+      "events.jsonl": Buffer.from(history.map((item) => JSON.stringify(item)).join("\n") + "\n"),
+      "workspace.yaml": Buffer.from("fixture: true\n"),
+    };
+    const old = previous?.files.find(({ name }) => name === "events.jsonl");
+    const manifestFiles = [];
+    for (const [name, content] of Object.entries(data)) {
+      manifestFiles.push({
+        name,
+        bytes: content.length,
+        sha256: digest(content),
+        ...(old &&
+          name === "events.jsonl" && {
+            prefix: {
+              bytes: old.bytes,
+              sha256: old.sha256,
+              tailSha256: digest(content.subarray(old.bytes)),
+              recordBoundary: true,
+            },
+          }),
+      });
+    }
+    return publishSdkJournalSnapshot({
+      files,
+      lease: {
+        leaseId,
+        chatId,
+        profileId: "fixture",
+        lifecycleRevision: randomUUID(),
+        bootGeneration: randomUUID(),
+        workspaceId: randomUUID(),
+        jobId: randomUUID(),
+        expected: previous ?? null,
+      },
+      manifest: {
+        leaseId,
+        sdkSessionId,
+        files: manifestFiles,
+      },
+      committed: previous,
+      source: {
+        assertCurrent,
+        async read(name, offset, limit) {
+          const bytes = data[name];
+          const chunk = bytes.subarray(offset, offset + limit);
+          return {
+            data: chunk,
+            totalBytes: bytes.length,
+            eof: offset + chunk.length === bytes.length,
+          };
+        },
+      },
+      importedIdentities: identities,
+      verify: previous
+        ? async (_records, readAppend) => {
+            assert.ok(readAppend);
+            for await (const record of readAppend()) {
+              assert.ok(record.range);
+            }
+            return { append: [], indexAppend: true };
+          }
+        : undefined,
+      maxFileBytes: null,
+      indexPages: true,
+      onProjection,
+      async commit(_journal, ack) {
+        ack();
+      },
+      retainForRecovery(_, error) {
+        throw error;
+      },
+    });
+  };
+  for (const history of [records, records.slice(0, -3)]) {
+    const journal = await publish(history);
+    const source = openCommittedSdkJournalWindows({ chatId, journal, files });
+    const index = journal.pageIndex;
+    assert.ok(index && !index.unsupported);
+    const rebuilt = await buildSdkJournalPageIndex({ chatId, journal, source });
+    assert.deepEqual(rebuilt, index);
+    const { messages } = await projectSdkJournal(
+      chatId,
+      readCommittedSdkJournalRecords({ chatId, journal, files }),
+      new Map(identities),
+    );
+    assert.equal(messages.find(({ id }) => id === replyIds[50])?.status, "interrupted");
+    assert.equal(messages.find(({ id }) => id === replyIds[51])?.status, "complete");
+    const indexed = index.exchanges.flatMap(({ anchors }, exchange) =>
+      anchors.map(({ id, role }, row) => ({ id, role, exchange, row })),
+    );
+    for (const limit of [1, 20, 100]) {
+      for (const query of [{ limit }, { limit, before: replyIds[51]! }, { limit, from: "gone" }]) {
+        const expected = pageChatMessages(messages, query);
+        const page = pageChatMessages(indexed, query);
+        const rows = new Map<number, Awaited<ReturnType<typeof projectSdkJournalExchange>>>();
+        for (const exchange of new Set(page.messages.map((anchor) => anchor.exchange))) {
+          rows.set(
+            exchange,
+            await projectSdkJournalExchange({
+              chatId,
+              identities: new Map(journal.importedIdentities),
+              source,
+              photos: index.photos,
+              exchange: index.exchanges[exchange]!,
+            }),
+          );
+        }
+        assert.deepEqual(page.page, expected.page);
+        assert.deepEqual(
+          page.messages.map(({ exchange, row }) => rows.get(exchange)?.messages[row]),
+          expected.messages,
+        );
+      }
+    }
+  }
+  const original = await publish(records);
+  const paths: string[] = [];
+  const read = files.read;
+  files.read = async (name) => {
+    paths.push(name);
+    return read(name);
+  };
+  const newPhoto = "sha256:" + "b".repeat(64);
+  const appended = await publish(
+    [
+      ...records,
+      event("session.binary_asset", { type: "image", assetId: newPhoto, data: "Zw==" }),
+      event("user.message", {
+        content: "Another question",
+        clientTurnId: randomUUID(),
+        attachments: [photo, newPhoto].map((assetId) => ({
+          type: "blob",
+          assetId,
+          mimeType: "image/png",
+          byteLength: 1,
+        })),
+      }),
+    ],
+    original,
+  );
+  assert.ok(!paths.some((name) => name.endsWith("/events.jsonl/0")));
+  const appendedIndex = appended.pageIndex;
+  assert.ok(appendedIndex && !appendedIndex.unsupported);
+  assert.deepEqual(appendedIndex.exchanges.slice(0, -1), original.pageIndex?.exchanges);
+  assert.deepEqual(
+    appendedIndex.photos.map(({ assetId }) => assetId),
+    [photo, newPhoto],
+  );
+  const lastExchange = appendedIndex.exchanges.at(-1);
+  assert.ok(lastExchange);
+  const appendedPage = await projectSdkJournalExchange({
+    chatId,
+    identities: new Map(appended.importedIdentities),
+    source: openCommittedSdkJournalWindows({ chatId, journal: appended, files }),
+    photos: appendedIndex.photos,
+    exchange: lastExchange,
+  });
+  const fullAppended = await projectSdkJournal(
+    chatId,
+    readCommittedSdkJournalRecords({ chatId, journal: appended, files }),
+    new Map(identities),
+  );
+  assert.equal(appendedPage.messages[0]?.attachments?.length, 2);
+  assert.deepEqual(appendedPage.messages, fullAppended.messages.slice(-1));
+  const imported = randomUUID();
+  identities.push([imported, { id: imported, role: "assistant" }]);
+  const journal = await publish([
+    ...records,
+    event("assistant.message", { content: "Imported" }, imported),
+  ]);
+  const importedIndex = journal.pageIndex;
+  assert.ok(importedIndex && !importedIndex.unsupported);
+  const { messages } = await projectSdkJournal(
+    chatId,
+    readCommittedSdkJournalRecords({ chatId, journal, files }),
+    new Map(identities),
+  );
+  assert.equal(messages.at(-1)?.id, imported);
+  const indexedTail = await projectSdkJournalExchange({
+    chatId,
+    identities: new Map(identities),
+    source: openCommittedSdkJournalWindows({ chatId, journal, files }),
+    photos: importedIndex.photos,
+    exchange: importedIndex.exchanges.at(-1)!,
+  });
+  assert.equal(indexedTail.messages.at(-1)?.id, imported);
+
+  const turns = (requestId: string, contents: string[], stopped = false) => {
+    const userId = randomUUID();
+    return [
+      event("user.message", { clientTurnId: requestId, content: "Check the service" }, userId),
+      ...contents.flatMap((content, index) => {
+        const turnId = randomUUID();
+        return [
+          event("assistant.turn_start", { turnId }),
+          event("assistant.message", { turnId, originatingMessageId: userId, content }),
+          ...(stopped && index === contents.length - 1 ? [event("abort", {})] : []),
+          event("assistant.turn_end", { turnId }),
+        ];
+      }),
+    ];
+  };
+  const readFull = (snapshot: StoredSdkJournal) =>
+    projectSdkJournal(
+      chatId,
+      readCommittedSdkJournalRecords({ chatId, journal: snapshot, files }),
+      new Map(snapshot.importedIdentities),
+    );
+  const checkAppend = async (
+    prefix: StoredSdkJournal,
+    history: object[],
+    verify: (projection: SdkJournalProjection) => void,
+  ) => {
+    const previous = await readFull(prefix);
+    let extended: SdkJournalProjection | undefined;
+    const snapshot = await publish(history, prefix, (delta, append) => {
+      assert.equal(append, true);
+      extended = extendSdkJournalProjection(previous, delta);
+    });
+    const full = await readFull(snapshot);
+    verify(full);
+    assert.deepEqual(extended, full);
+    const { pageIndex } = snapshot;
+    assert.ok(pageIndex && !pageIndex.unsupported);
+    const newest = pageIndex.exchanges.at(-1)!;
+    const previousPage = pageIndex.exchanges.at(-2)!;
+    const source = openCommittedSdkJournalWindows({ chatId, journal: snapshot, files });
+    const indexed = [];
+    for (const exchange of [previousPage, newest]) {
+      const projected = await projectSdkJournalExchange({
+        chatId,
+        identities: new Map(snapshot.importedIdentities),
+        source,
+        photos: pageIndex.photos,
+        exchange,
+      });
+      indexed.push(...projected.messages);
+    }
+    for (const query of [{ limit: 1 }, { limit: 1, before: newest.anchors[0]!.id }]) {
+      assert.deepEqual(
+        pageChatMessages(indexed, query).messages,
+        pageChatMessages(full.messages, query).messages,
+      );
+    }
+  };
+  await t.test("a partial stopped answer survives indexing and the next Send", async () => {
+    const stopped = turns("stopped", ["Partial answer before Stop"], true);
+    stopped.push(
+      event("assistant.message", {
+        messageId: randomUUID(),
+        content: "Last words saved after Stop",
+      }),
+    );
+    const prefix = await publish(stopped);
+    await checkAppend(prefix, [...stopped, ...turns("next", ["New answer"])], (full) => {
+      assert.equal(
+        full.messages[1]?.text,
+        "Partial answer before Stop\n\nLast words saved after Stop",
+      );
+      assert.equal(full.messages[1]?.status, "interrupted");
+      assert.equal(full.messages.at(-1)?.text, "New answer");
+    });
+  });
+  await t.test("an automation page and append keep only the final model iteration", async () => {
+    const before = turns("regular", ["Previous answer"]);
+    const prefix = await publish(before);
+    const automation = turns("automation", ["Still checking.", "The service is ready."]);
+    const reply = automation.find(({ type }) => type === "assistant.message")!;
+    identities.push([
+      reply.id,
+      {
+        id: reply.id,
+        role: "assistant",
+        native: true,
+        finalAnswerOnlyRequestId: "automation",
+      },
+    ]);
+    await checkAppend(prefix, [...before, ...automation], (full) => {
+      assert.equal(full.messages.at(-1)?.text, "The service is ready.");
+      assert.equal(full.messages.at(-1)?.status, "complete");
+    });
+  });
+});
 
 test("the protected agent writer syncs a pointer commit before reporting success", async () => {
   const stateDir = await mkdtemp(path.join(tmpdir(), "alcove-journal-writer-"));

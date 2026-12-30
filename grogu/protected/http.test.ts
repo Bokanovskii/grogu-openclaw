@@ -2516,49 +2516,87 @@ void test("chat reads return one page only when the query asks for it", async (t
   const origin = "https://family.example";
   const expiresAt = Date.now() + 120_000;
   const usersRoot = await root(stateDir);
-  const app = createProtectedHttp({
-    origin,
-    accessIssuer: "https://identity.example",
-    stateDir,
-    usersRoot,
-    directory: { issuer: "https://identity.example", allowedSubjects: ["alice"] },
-    verifyIdentity: async () => ({
-      issuer: "https://identity.example",
-      subject: "alice",
-      kind: "human",
-      sessionId: createHash("sha256").update("alice").digest("hex"),
-      expiresAt,
-      assertCurrent() {},
-      async revalidate() {},
-    }),
-    maxChatsPerUser: 3,
-    maxFileBytes: 60_000,
-    storageLimits: { globalBytes: 4_000_000, userBytes: 2_000_000, freeFloorBytes: 1 },
-    turns: {
-      models: [{ provider: "anthropic", id: "synthetic", label: "Synthetic only" }],
-      mainJournalWorker: syntheticHistoryWorker,
-      run: (turn) => publishSyntheticReply(turn, `Answer to ${turn.input.text}`),
+  let warmRead = Promise.withResolvers<void>();
+  let releaseWarmRead = Promise.withResolvers<void>();
+  const rootPrototype: Pick<typeof usersRoot, "readBytes"> = Object.getPrototypeOf(usersRoot);
+  const { readBytes } = rootPrototype;
+  let measuredRoot: string | undefined;
+  let journalReads = 0;
+  let readsAtSend: number | undefined;
+  t.mock.method(
+    rootPrototype,
+    "readBytes",
+    async function (this: typeof usersRoot, ...args: Parameters<typeof readBytes>) {
+      if (
+        this.rootReal === measuredRoot &&
+        args[0].endsWith("/events.jsonl/0") &&
+        ++journalReads === 2
+      ) {
+        warmRead.resolve();
+        await releaseWarmRead.promise;
+      }
+      return await readBytes.apply(this, args);
     },
+  );
+  const startApp = () =>
+    createProtectedHttp({
+      origin,
+      accessIssuer: "https://identity.example",
+      stateDir,
+      usersRoot,
+      directory: { issuer: "https://identity.example", allowedSubjects: ["alice"] },
+      verifyIdentity: async (request) => ({
+        issuer: "https://identity.example",
+        subject: "alice",
+        kind: "human",
+        sessionId: createHash("sha256")
+          .update(request.headers.get("cookie") ?? "")
+          .digest("hex"),
+        expiresAt,
+        assertCurrent() {},
+        async revalidate() {},
+      }),
+      maxChatsPerUser: 3,
+      maxFileBytes: 60_000,
+      storageLimits: { globalBytes: 4_000_000, userBytes: 2_000_000, freeFloorBytes: 1 },
+      turns: {
+        models: [{ provider: "anthropic", id: "synthetic", label: "Synthetic only" }],
+        mainJournalWorker: syntheticHistoryWorker,
+        run: (turn) => {
+          if (measuredRoot) {
+            readsAtSend = journalReads;
+          }
+          return publishSyntheticReply(turn, `Answer to ${turn.input.text}`);
+        },
+      },
+    });
+  let app = startApp();
+  t.after(async () => {
+    releaseWarmRead.resolve();
+    await app.shutdown();
   });
-  t.after(() => app.shutdown());
-  const call = (route: string, init?: RequestInit) => {
+  const call = (route: string, init?: RequestInit, login = "alice") => {
     const headers = new Headers(init?.headers);
     headers.set("origin", origin);
-    headers.set("cookie", "alice");
+    headers.set("cookie", login);
     headers.set("content-type", "application/json");
     return app.fetch(new Request(`${origin}/api/protected/v1${route}`, { ...init, headers }));
   };
   const profileId = (await (await call("/me")).json()).user.id;
-  const seed = async (chatId: string, question: string) => {
-    const response = await call(`/chats/${chatId}/turns`, {
-      method: "POST",
-      headers: { "x-grogu-profile": profileId },
-      body: JSON.stringify({
-        provider: "anthropic",
-        text: question,
-        credential: { accessToken: "synthetic-only" },
-      }),
-    });
+  const seed = async (chatId: string, question: string, login?: string) => {
+    const response = await call(
+      `/chats/${chatId}/turns`,
+      {
+        method: "POST",
+        headers: { "x-grogu-profile": profileId },
+        body: JSON.stringify({
+          provider: "anthropic",
+          text: question,
+          credential: { accessToken: "synthetic-only" },
+        }),
+      },
+      login,
+    );
     assert.equal(response.status, 200, await response.clone().text());
     assert.match(await response.text(), /"type":"done"/);
   };
@@ -2573,19 +2611,29 @@ void test("chat reads return one page only when the query asks for it", async (t
     await seed(parent.id, question);
   }
 
-  const full = await read(parent.id);
-  assert.equal(full.body.chat.messages.length, 6);
-  assert.equal("page" in full.body, false);
-
+  await app.shutdown();
+  app = startApp();
+  measuredRoot = path.join(usersRoot.rootReal, authorizedUserFilesDirectory(profileId));
   const newest = await read(parent.id, "?limit=1");
+  assert.equal(newest.status, 200);
+  // The first read serves the indexed page. The second starts warming the full history.
+  await warmRead.promise;
+  const sending = seed(parent.id, "Fourth");
+  releaseWarmRead.resolve();
+  await sending;
+  measuredRoot = undefined;
+  assert.equal(readsAtSend, 2);
+
+  const full = await read(parent.id);
+  assert.equal(full.body.chat.messages.length, 8);
+  assert.equal("page" in full.body, false);
   assert.ok(Value.Check(ProtectedChatResponseSchema, newest.body));
-  assert.deepEqual(newest.body.chat.messages, full.body.chat.messages.slice(4));
+  assert.deepEqual(newest.body.chat.messages, full.body.chat.messages.slice(4, 6));
   assert.deepEqual(newest.body.page, { start: 4, total: 6 });
   const anchor = encodeURIComponent(newest.body.chat.messages[0]!.id);
   const older = await read(parent.id, `?limit=2&before=${anchor}`);
   assert.deepEqual(older.body.chat.messages, full.body.chat.messages.slice(2, 4));
-  assert.deepEqual(older.body.page, { start: 2, total: 6 });
-  await seed(parent.id, "Fourth");
+  assert.deepEqual(older.body.page, { start: 2, total: 8 });
   const window = await read(parent.id, `?limit=1&from=${anchor}`);
   assert.deepEqual(window.body.chat.messages.slice(0, 2), newest.body.chat.messages);
   assert.deepEqual(window.body.page, { start: 4, total: 8 });
@@ -2613,6 +2661,19 @@ void test("chat reads return one page only when the query asks for it", async (t
   const sideRead = await read(sideId, "?limit=1");
   assert.equal(sideRead.body.chat.messages.length, 4);
   assert.equal("page" in sideRead.body, false);
+
+  await app.shutdown();
+  app = startApp();
+  warmRead = Promise.withResolvers<void>();
+  releaseWarmRead = Promise.withResolvers<void>();
+  journalReads = 0;
+  measuredRoot = path.join(usersRoot.rootReal, authorizedUserFilesDirectory(profileId));
+  assert.equal((await read(parent.id, "?limit=1")).status, 200);
+  await warmRead.promise;
+  assert.equal((await call("/logout", { method: "POST" })).status, 204);
+  releaseWarmRead.resolve();
+  await seed(parent.id, "Fifth", "alice-other");
+  assert.equal(readsAtSend, 3, "a new login cannot reuse the history load canceled by logout");
 });
 
 void test("a new turn hides the previous issue before it publishes a successful terminal event", async (t) => {

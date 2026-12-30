@@ -9,6 +9,11 @@ import { getChildLogger } from "../../logging/logger.js";
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { ConversationRouteContext } from "./conversation-route-context.js";
+import {
+  removeSdkJournalPageIndexesInDatabase,
+  sealSdkJournalPageIndex,
+  writeSdkJournalPageIndexInDatabase,
+} from "./protected-sdk-journal-page-index.sqlite.js";
 import { retainLegacyAcpMigrationSourcesForEntry } from "./session-accessor.sqlite-acp-provenance.js";
 import {
   linkSessionConversation,
@@ -538,6 +543,28 @@ export function writeSessionEntry(
   if (previousEntry && previousEntry.sessionId !== normalizedEntry.sessionId) {
     delete normalizedEntry.visibility;
   }
+  const priorJournal = canonicalPreviousEntry?.protectedSdkJournal;
+  const journal = normalizedEntry.protectedSdkJournal;
+  const journalChanged =
+    priorJournal?.generation !== journal?.generation ||
+    priorJournal?.lifecycleRevision !== journal?.lifecycleRevision;
+  let sealedPageIndex: string | undefined;
+  if (journal) {
+    const { pageIndex, pageIndexBytes: _pageIndexBytes, ...pointer } = journal;
+    if (pageIndex && pageIndex.generation !== journal.generation) {
+      throw new Error("The SDK journal page index does not match its generation.");
+    }
+    sealedPageIndex = pageIndex && sealSdkJournalPageIndex(database.db, sessionKey, pageIndex);
+    const pageIndexBytes = sealedPageIndex
+      ? Buffer.byteLength(sealedPageIndex)
+      : journalChanged
+        ? undefined
+        : priorJournal?.pageIndexBytes;
+    normalizedEntry = {
+      ...normalizedEntry,
+      protectedSdkJournal: { ...pointer, ...(pageIndexBytes !== undefined && { pageIndexBytes }) },
+    };
+  }
   const canonicalEntry = stripRuntimeOnlySessionSkillsFields(
     projectCanonicalSessionEntryShape({ ...normalizedEntry }),
   );
@@ -617,6 +644,17 @@ export function writeSessionEntry(
   const queries = getSessionEntryWriteQueries(database.db);
   const writeGeneration = trackSessionEntryCacheWrite(database, () => {
     queries.node(storedSessionNode);
+    if (priorJournal && journalChanged) {
+      removeSdkJournalPageIndexesInDatabase(database.db, sessionKey);
+    }
+    if (sealedPageIndex && journal) {
+      writeSdkJournalPageIndexInDatabase(
+        database.db,
+        sessionKey,
+        journal.generation,
+        sealedPageIndex,
+      );
+    }
     if (protectedEntryStorage) {
       writeProtectedSessionEntryJson(database.db, sessionKey, JSON.stringify(canonicalEntry));
       writeSessionEntrySnapshots(database, sessionKey, []);

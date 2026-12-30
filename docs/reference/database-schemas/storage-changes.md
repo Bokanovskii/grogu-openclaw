@@ -2489,6 +2489,18 @@ pinned or authorizer-controlled reads do not reuse those facts. Closing the nati
 connection retires its cache. Confirmation capability remains available to bound
 consults after call closure, independently of the open-state check.
 
+## Alcove chat page indexes
+
+The agent database stores the derived index in `grogu_sdk_journal_page_indexes`.
+Each row belongs to one session key and journal generation. Alcove encrypts the
+index and commits it with the journal pointer. Ordinary entry reads do not load
+it. Member storage includes the size of the encrypted index.
+
+A journal change removes the previous index. Session deletion also deletes its
+index. The journal remains the source of truth. If an index is absent or outdated,
+Alcove rebuilds it from the journal. The additive table does not require a version
+bump or migration of older chats.
+
 ## Review checkpoint for material changes
 
 An explicit maintainer repair-and-land request covers internal scheduling,

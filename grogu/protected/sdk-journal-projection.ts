@@ -246,11 +246,49 @@ type ProjectionScope = {
 };
 
 export function createSdkJournalProjectionCache() {
-  const cache = new LruCache<{ projection: SdkJournalProjection; bytes: number }>(32, {
-    maxBytes: 16 * 1024 * 1024,
+  type Entry = { projection: SdkJournalProjection; bytes: number };
+  const maxBytes = 16 * 1024 * 1024;
+  const cache = new LruCache<Entry>(32, {
+    maxBytes,
     sizeOf: (entry) => entry.bytes,
   });
+  const oversized = new LruCache<true>(32);
+  const fills = new Map<string, Promise<Entry>>();
+  const keyFor = (scope: ProjectionScope, generation: string) =>
+    JSON.stringify([
+      scope.profileId,
+      scope.chatId,
+      scope.lifecycleRevision,
+      generation,
+      scope.finalAnswerOnly,
+    ]);
+  const entryFor = (projection: SdkJournalProjection) => ({
+    projection,
+    bytes: Buffer.byteLength(
+      JSON.stringify({
+        messages: projection.messages,
+        anchors: [...projection.userEventByMessageId],
+        images: [...projection.images],
+      }),
+    ),
+  });
+  const remember = (key: string, entry: Entry) => {
+    if (entry.bytes > maxBytes) {
+      cache.delete(key);
+      oversized.set(key, true);
+    } else {
+      oversized.delete(key);
+      cache.set(key, entry);
+    }
+  };
   return {
+    needsWarmup(scope: ProjectionScope, generation: string) {
+      const key = keyFor(scope, generation);
+      return !cache.get(key) && !oversized.get(key) && !fills.has(key);
+    },
+    set(scope: ProjectionScope, generation: string, projection: SdkJournalProjection) {
+      remember(keyFor(scope, generation), entryFor(projection));
+    },
     async read(
       scope: ProjectionScope,
       generation: string,
@@ -259,31 +297,49 @@ export function createSdkJournalProjectionCache() {
       imported?: ReadonlyMap<string, SdkJournalImportedMessage>,
     ): Promise<SdkJournalProjection> {
       assertCurrent();
-      const key = JSON.stringify([
-        scope.profileId,
-        scope.chatId,
-        scope.lifecycleRevision,
-        generation,
-        scope.finalAnswerOnly,
-      ]);
+      const key = keyFor(scope, generation);
       let entry = cache.get(key);
-      if (!entry) {
-        const projection = await projectSdkJournal(scope.chatId, events(), imported, undefined, {
-          finalAnswerOnly: scope.finalAnswerOnly,
-        });
-        assertCurrent();
-        entry = {
-          projection,
-          bytes: Buffer.byteLength(
-            JSON.stringify({
-              messages: projection.messages,
-              anchors: [...projection.userEventByMessageId],
-              images: [...projection.images],
-            }),
-          ),
-        };
-        cache.set(key, entry);
+      while (!entry) {
+        const filling = fills.get(key);
+        if (filling) {
+          try {
+            entry = await filling;
+          } catch {
+            // A different caller's file scope can close. This caller can use its own scope.
+            assertCurrent();
+            entry = cache.get(key);
+          }
+          continue;
+        }
+        const fill: Promise<Entry> = Promise.resolve()
+          .then(async () => {
+            assertCurrent();
+            const projection = await projectSdkJournal(
+              scope.chatId,
+              events(),
+              imported,
+              undefined,
+              {
+                finalAnswerOnly: scope.finalAnswerOnly,
+              },
+            );
+            assertCurrent();
+            const result = entryFor(projection);
+            if (fills.get(key) === fill) {
+              remember(key, result);
+            }
+            return result;
+          })
+          .finally(() => {
+            if (fills.get(key) === fill) {
+              fills.delete(key);
+            }
+          });
+        fills.set(key, fill);
+        entry = await fill;
       }
+
+      assertCurrent();
       const copy = structuredClone(entry.projection);
       entry.projection.messages.forEach((message, index) => {
         message.activity?.forEach((activity, activityIndex) => {
@@ -299,12 +355,40 @@ export function createSdkJournalProjectionCache() {
       const parts =
         scope.chatId === undefined ? [scope.profileId] : [scope.profileId, scope.chatId];
       const prefix = `${JSON.stringify(parts).slice(0, -1)},`;
-      for (const key of cache.keys()) {
-        if (key.startsWith(prefix)) {
-          cache.delete(key);
+      for (const entries of [cache, oversized, fills]) {
+        for (const key of entries.keys()) {
+          if (key.startsWith(prefix)) {
+            entries.delete(key);
+          }
         }
       }
     },
+  };
+}
+
+export function extendSdkJournalProjection(
+  before: SdkJournalProjection,
+  appended: SdkJournalProjection,
+): SdkJournalProjection {
+  return {
+    ...before,
+    messages: [...before.messages, ...appended.messages],
+    userEventByMessageId: new Map([
+      ...before.userEventByMessageId,
+      ...appended.userEventByMessageId,
+    ]),
+    reservedEventIds: new Set([...before.reservedEventIds, ...appended.reservedEventIds]),
+    images: new Map([...before.images, ...appended.images]),
+    lastMessageId: appended.lastMessageId,
+    trailingProposalCount: appended.trailingProposalCount,
+    replyUserByMessageId: new Map([
+      ...before.replyUserByMessageId,
+      ...appended.replyUserByMessageId,
+    ]),
+    replyEventByMessageId: new Map([
+      ...before.replyEventByMessageId,
+      ...appended.replyEventByMessageId,
+    ]),
   };
 }
 
@@ -319,6 +403,9 @@ export async function projectSdkJournal(
     finalAnswerOnly?: true;
     finalAnswerOnlyRequestId?: string;
     preservedAnswerEventId?: string;
+    indexedPhotos?: Iterable<readonly [string, SdkJournalImageRecord]>;
+    notePhoto?: (assetId: string, record: SdkJournalImageRecord) => void;
+    notePhotoReference?: (filename: string, reference: SdkJournalImageReference) => void;
   },
 ): Promise<SdkJournalProjection> {
   const { observeReplyRequestId, finalAnswerOnly } = options ?? {};
@@ -355,7 +442,7 @@ export async function projectSdkJournal(
   const reasoning = new Map<string, string[]>();
   const seen = new Set<string>();
   const imageReferences = new Map<string, SdkJournalImageReference>();
-  const imageRecords = new Map<string, SdkJournalImageRecord>();
+  const imageRecords = new Map<string, SdkJournalImageRecord>(options?.indexedPhotos);
   let currentUserId: string | undefined;
   let originalRequestId: string | undefined;
   let steeringOriginId: string | undefined;
@@ -531,6 +618,10 @@ export async function projectSdkJournal(
             derived: { sourceSha256, sha256, mimeType, size: byteLength },
           });
         }
+      }
+      const record = imageRecords.get(assetId);
+      if (record) {
+        options?.notePhoto?.(assetId, record);
       }
     }
     // Subagent tools have rows too, so this runs before the root-only filter.
@@ -742,6 +833,7 @@ export async function projectSdkJournal(
             size: attachment.byteLength,
           };
           imageReferences.set(filename, { metadata, assetId: attachment.assetId });
+          options?.notePhotoReference?.(filename, { metadata, assetId: attachment.assetId });
           return [metadata];
         });
       if (shape) {

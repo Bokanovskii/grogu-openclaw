@@ -362,7 +362,7 @@ import {
   defaultChatModelFallback,
   isChatModelFallbackSettings,
 } from "./chat-model-fallback.js";
-import { pageChatMessages, parseChatPageQuery, type ChatPageRequest } from "./chat-pages.js";
+import { parseChatPageQuery, type ChatPageRequest } from "./chat-pages.js";
 import { prewarmProtectedChatProjection } from "./chat-session-store.js";
 import {
   chatTitleFromFirstInput,
@@ -607,6 +607,7 @@ import {
   automationLifecycleReason,
   protectedTelemetryRetentionMs,
   telemetryTurnErrorCode,
+  type JournalPageFallbackReason,
   type ModelAttemptEvent,
   type TelemetryWrite,
   type TurnDiagnosticFacts,
@@ -1153,6 +1154,7 @@ export function createProtectedHttp(options: {
       );
     },
     noteDamagedJournal: (chatId) => recordDamagedJournal(chatId),
+    noteJournalPageFallback: (reason) => recordJournalPageFallback(reason),
   });
   const storageMeasurement = protectedStorageMeasurement({ ...options, chats });
   const assertStorageHostCurrent = options.assertStorageHostCurrent;
@@ -2244,6 +2246,11 @@ export function createProtectedHttp(options: {
     "release",
     "Stopped by an Alcove update before the automation could finish.",
   );
+  const journalWarmReads = new Set<{
+    profileId: string;
+    sessionHash: string;
+    controller: AbortController;
+  }>();
   const abortMemberWork = (
     matches: (work: { profileId: string; sessionHash?: string }) => boolean,
   ) => {
@@ -2266,6 +2273,11 @@ export function createProtectedHttp(options: {
     for (const reader of joinedRunReaders) {
       if (matches(reader)) {
         reader.revoke();
+      }
+    }
+    for (const read of journalWarmReads) {
+      if (matches(read)) {
+        read.controller.abort(accessLost);
       }
     }
     for (const work of runs.values()) {
@@ -4073,6 +4085,42 @@ export function createProtectedHttp(options: {
         },
       ],
     }));
+  }
+  function recordJournalPageFallback(reason: JournalPageFallbackReason) {
+    const traceId = randomUUID();
+    const at = Date.now();
+    void track(
+      writeTraceTelemetry(() => ({
+        traces: [
+          {
+            trace_id: traceId,
+            request_id: null,
+            feature: "journal.page",
+            trigger: null,
+            started_at_ms: at,
+            ended_at_ms: at,
+            outcome: "complete",
+          },
+        ],
+        spans: [],
+        events: [
+          {
+            event_id: randomUUID(),
+            trace_id: traceId,
+            span_id: null,
+            at_ms: at,
+            recorded_at_ms: at,
+            source: "host",
+            type: "journal.page_fallback",
+            schema_version: 1,
+            phase: null,
+            reason,
+            http_status: null,
+            facts: {},
+          },
+        ],
+      })),
+    );
   }
   type AutomationTransition = Extract<
     TelemetryWrite["events"][number],
@@ -13956,10 +14004,11 @@ export function createProtectedHttp(options: {
       ) => {
         const artifactReadScope = (owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) =>
           artifactScope(owned, id, owner, sharedCheck);
-        const { chat, usage, entry } = await chats.readWithPosts(
-          { ...owner, revalidate: sharedCheck ?? revalidate },
-          id,
-        );
+        const readAuthority = { ...owner, revalidate: sharedCheck ?? revalidate };
+        const result = pageRequest
+          ? await chats.readPageWithPosts(readAuthority, id, pageRequest)
+          : { ...(await chats.readWithPosts(readAuthority, id)), page: undefined };
+        const { chat, usage, entry, page } = result;
         if (chat.automationRun) {
           for (const message of chat.messages) {
             message.text = withoutAutomationNoticeMarkers(message.text);
@@ -13971,14 +14020,6 @@ export function createProtectedHttp(options: {
             delete message.answeringModel;
             delete message.requestedModel;
           }
-        }
-        // Side chats count from their fork and drafts place cards by position, so both stay whole.
-        const paged =
-          pageRequest && !chat.side && !chat.authoring
-            ? pageChatMessages(chat.messages, pageRequest)
-            : undefined;
-        if (paged) {
-          chat.messages = paged.messages;
         }
         for (const message of chat.messages) {
           if (message.activity) {
@@ -14080,7 +14121,7 @@ export function createProtectedHttp(options: {
             owner.profileId,
           );
         }
-        return { chat, usage, entry, page: paged?.page };
+        return { chat, usage, entry, page };
       };
       const artifactDownload = async (
         artifactId: string,
@@ -16538,6 +16579,37 @@ export function createProtectedHttp(options: {
           console.warn("[protected-copilot-catalog-warm]", publicError(error).code);
         });
       }
+      function warmSavedJournalProjection(chatId: string, generation: string) {
+        const controller = new AbortController();
+        const read = { profileId: profile.id, sessionHash: identity.sessionId, controller };
+        const signal = AbortSignal.any([shutdown.signal, controller.signal]);
+        const assertWarm = () => {
+          signal.throwIfAborted();
+          assertGrant();
+        };
+        journalWarmReads.add(read);
+        void track(
+          files(
+            (owned) =>
+              chats.warmSdkJournalProjection(
+                { ...authority, assertCurrent: assertWarm },
+                chatId,
+                generation,
+                owned,
+              ),
+            assertWarm,
+            signal,
+          )
+            .catch((error: unknown) => {
+              if (!signal.aborted && !(error instanceof SessionWorkStartChangedError)) {
+                console.warn("[protected-journal-warm]", { code: publicError(error).code });
+              }
+            })
+            .finally(() => {
+              journalWarmReads.delete(read);
+            }),
+        );
+      }
       async function prepareChatWarm(
         input: { provider: "github-copilot" | "sparky"; accountGrantId?: string },
         id: string | undefined,
@@ -16680,8 +16752,9 @@ export function createProtectedHttp(options: {
             exactChatId && generation
               ? {
                   generation,
-                  withRestore: (open, signal) =>
-                    files(
+                  withRestore: (open, signal) => {
+                    warmSavedJournalProjection(exactChatId, generation);
+                    return files(
                       (owned) =>
                         open((worker) =>
                           chats.prepareSdkJournalWarm({
@@ -16694,7 +16767,8 @@ export function createProtectedHttp(options: {
                         ),
                       assertWarmCurrent,
                       signal,
-                    ),
+                    );
+                  },
                 }
               : undefined,
             prime,
@@ -17908,6 +17982,7 @@ export function createProtectedHttp(options: {
         assertRunChatWritable(chatEntry);
       }
       if (!rest && method === "GET") {
+        const pageRequest = parseChatPageQuery(new URL(request.url).searchParams);
         if (chatEntry.archivedAt !== undefined) {
           options.turns.retireNativeChatWarm?.(profile.id, id);
         }
@@ -17916,7 +17991,8 @@ export function createProtectedHttp(options: {
           !chatEntry.protectedAutomationRunId &&
           !chatEntry.protectedAuthoringKind &&
           (!runs.has(id) || runs.get(id)?.terminal) &&
-          !mutations.has(id)
+          !mutations.has(id) &&
+          (!pageRequest || chatEntry.protectedSideParentId)
         ) {
           primeChatDefault(id);
           primeChatDefault(id, chatEntry.protectedSdkJournal?.generation ?? null);
@@ -17924,7 +18000,6 @@ export function createProtectedHttp(options: {
         if (tracksProtectedChatAdmission(chatEntry, profile.id)) {
           await holdOrdinaryOwnerRead(id);
         }
-        const pageRequest = parseChatPageQuery(new URL(request.url).searchParams);
         const { chat, usage, entry, page } = await readChat(id, authority, pageRequest);
         const latest = entry.protectedLatestTurn;
         const missingTools =
@@ -17932,6 +18007,21 @@ export function createProtectedHttp(options: {
           (latest?.webSearchUnavailable ? [{ name: "web_search" }] : undefined);
         await revalidate();
         const active = runs.get(id);
+        if (
+          page &&
+          pageRequest &&
+          !pageRequest.before &&
+          !pageRequest.from &&
+          entry.archivedAt === undefined &&
+          !entry.protectedAutomationRunId &&
+          !entry.protectedAuthoringKind &&
+          (!active || active.terminal) &&
+          !mutations.has(id) &&
+          !releaseMaintenance.active &&
+          entry.protectedSdkJournal
+        ) {
+          warmSavedJournalProjection(id, entry.protectedSdkJournal.generation);
+        }
         void warmAutomationModels();
         return json({
           chat,

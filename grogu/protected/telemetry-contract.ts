@@ -408,7 +408,26 @@ const toolOutcome = z.enum([
 export type ToolOutcome = z.infer<typeof toolOutcome>;
 const browserFailure = ProtectedBrowserFailureEvidenceSchema.properties;
 
+const journalPageFallbackReason = z.enum([
+  "whole_chat_contract",
+  "legacy_storage",
+  "index_rebuild",
+  "unsupported_history",
+]);
+export type JournalPageFallbackReason = z.infer<typeof journalPageFallbackReason>;
+
 export const telemetryEvent = z.discriminatedUnion("type", [
+  z.strictObject({
+    ...eventIdentity,
+    type: z
+      .literal("journal.page_fallback")
+      .describe("A chat page could not use its journal index."),
+    schema_version: z.literal(1),
+    phase: z.null(),
+    reason: journalPageFallbackReason,
+    http_status: z.null(),
+    facts: z.strictObject({}),
+  }),
   z.strictObject({
     ...eventIdentity,
     type: z.literal("journal.integrity_failed").describe("A saved journal failed verification."),

@@ -1404,3 +1404,105 @@ test("chat projection reuses one committed generation without sharing it across 
   );
   assert.equal(loads, 3);
 });
+
+test("a Send joins history warmup but retains its own authority", async () => {
+  const cache = createSdkJournalProjectionCache();
+  const scope = { profileId: "member", chatId: "chat", lifecycleRevision: "lifecycle" };
+  const events = () => [
+    {
+      event: {
+        type: "user.message",
+        id: "event",
+        data: { content: "Hello", clientTurnId: "submitted" },
+      },
+    },
+  ];
+  const assertAllowed = () => {};
+  const revoked = () => assert.fail("revoked");
+  for (const revokeWarmup of [false, true]) {
+    const generation = revokeWarmup ? "revoked-warmup" : "valid-warmup";
+    const release = Promise.withResolvers<void>();
+    let warmupAllowed = true;
+    let sendAllowed = true;
+    let sendScans = 0;
+    const warm = cache.read(
+      scope,
+      generation,
+      () => {
+        if (!warmupAllowed) {
+          revoked();
+        }
+      },
+      async function* () {
+        await release.promise;
+        yield* events();
+      },
+    );
+    const send = cache.read(scope, generation, assertAllowed, () => {
+      sendScans++;
+      return events();
+    });
+    const otherSend = cache.read(
+      scope,
+      generation,
+      () => {
+        if (!sendAllowed) {
+          revoked();
+        }
+      },
+      () => assert.fail("The revoked caller cannot start a scan."),
+    );
+    const denied = assert.rejects(otherSend, /revoked/u);
+    assert.equal(sendScans, 0);
+    sendAllowed = false;
+    warmupAllowed = !revokeWarmup;
+    const warmed = revokeWarmup ? assert.rejects(warm, /revoked/u) : warm;
+    release.resolve();
+    await Promise.all([warmed, denied]);
+    assert.equal((await send).messages[0]?.text, "Hello");
+    assert.equal(sendScans, revokeWarmup ? 1 : 0);
+  }
+
+  const release = Promise.withResolvers<void>();
+  const stale = cache.read(scope, "retired", assertAllowed, async function* () {
+    await release.promise;
+    yield* events();
+  });
+  cache.clear(scope);
+  await cache.read(scope, "replacement", assertAllowed, events);
+  release.resolve();
+  await stale;
+  assert.equal(cache.needsWarmup(scope, "retired"), true);
+  assert.equal(cache.needsWarmup(scope, "replacement"), false);
+});
+
+test("oversized chat projections do not evict other chats or request repeated warmups", async () => {
+  const cache = createSdkJournalProjectionCache();
+  const scope = { profileId: "member", chatId: "chat", lifecycleRevision: "lifecycle" };
+  const other = { ...scope, profileId: "other" };
+  const assertAllowed = () => {};
+  const events = (content: string) => [
+    { event: { type: "user.message", id: "event", data: { content, clientTurnId: "send" } } },
+  ];
+  await cache.read(other, "small", assertAllowed, () => events("Keep me"));
+  const text = "x".repeat(16 * 1024 * 1024);
+  const projection = await cache.read(scope, "large", assertAllowed, () => events(text));
+  assert.equal(projection.messages[0]?.text.length, text.length);
+  assert.equal(cache.needsWarmup(scope, "large"), false);
+  assert.equal(
+    (await cache.read(other, "small", assertAllowed, () => assert.fail("Small chat was evicted")))
+      .messages[0]?.text,
+    "Keep me",
+  );
+  assert.equal(cache.needsWarmup(scope, "next"), true);
+  assert.equal(
+    (await cache.read(scope, "large", assertAllowed, () => events("Read on demand"))).messages[0]
+      ?.text,
+    "Read on demand",
+  );
+  cache.set(scope, "large", projection);
+  assert.equal(cache.needsWarmup(scope, "large"), false);
+  cache.clear(other);
+  cache.clear(scope);
+  assert.equal(cache.needsWarmup(scope, "large"), true);
+});

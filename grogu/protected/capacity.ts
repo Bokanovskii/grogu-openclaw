@@ -185,6 +185,7 @@ export async function measureProtectedStorage(
       const bytes =
         chatBytes +
         (entry.authoringDraftBytes ?? 0) +
+        (entry.journalPageIndexBytes ?? 0) +
         (await options.chats.transcriptBytes(entry.id, entry.sessionKey)) +
         (await measureAuthorizedUserFileTree(
           files,

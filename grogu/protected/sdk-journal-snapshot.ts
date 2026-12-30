@@ -83,6 +83,7 @@ export type StoredSdkJournal = SdkJournalGeneration & {
   chunks?: NonNullable<SessionEntry["protectedSdkJournal"]>["chunks"];
   importedIdentities?: readonly (readonly [string, SdkJournalImportedMessage])[];
   visibleRequestIds?: readonly string[];
+  pageIndex?: NonNullable<SessionEntry["protectedSdkJournal"]>["pageIndex"];
 };
 type JournalName = Static<typeof journalFile>["name"];
 

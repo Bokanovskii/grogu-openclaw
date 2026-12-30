@@ -18,6 +18,7 @@ import type { sessionUpstreamReadOperations } from "../sessions/session-upstream
 import type { SkillLibraryReadOperations } from "../skills/library/read.contract.js";
 import type { AgentRecoveryReadOperations } from "./agent-deletion-recovery.read-contract.js";
 import type { agentLifecycleReadOperations } from "./agent-lifecycle-read.kernel.js";
+import type { shareCardLabelReadOperations } from "./protected-share-card-label.read.js";
 import {
   createWorkerOperationRegistry,
   type WorkerOperations,
@@ -40,11 +41,14 @@ type Operations = WorkerOperations<typeof localWorkspaceReadOperations> &
   WorkerOperations<typeof sessionUpstreamReadOperations> &
   SecretStoreReadOperations &
   WorkerOperations<typeof configHealthReadOperations> &
-  DeferredPluginMigrationReadOperations;
+  DeferredPluginMigrationReadOperations &
+  WorkerOperations<typeof shareCardLabelReadOperations>;
 export type RegisteredStateReadCommand = SqliteWorkerCommand<Operations>;
 export type RegisteredStateReadResult = Operations[keyof Operations]["output"];
 
 export const stateReadRegistry = createWorkerOperationRegistry<Operations, DatabaseSync>({
+  shareCardLabel: () =>
+    import("./protected-share-card-label.read.js").then((m) => m.shareCardLabelReadOperations),
   updateRecoveryRetirement: () =>
     import("../infra/update-recovery-retirement.read.js").then(
       (m) => m.updateRecoveryRetirementReadOperations,

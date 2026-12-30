@@ -174,6 +174,17 @@ const reviewed = new Map([
 // Match lexical operation paths, not moving line numbers or whole mixed modules.
 const reviewedOperations = new Map([
   [
+    "src/state/protected-sharing.ts",
+    [
+      {
+        tier: "W",
+        operations: ["putChatCardLabel", "updateProtectedChatCardLabel"],
+        evidence:
+          "protected-sharing.worker.ts dispatches protectedSharing.create and protectedSharing.updateCardLabel; only those transactions write chat preview labels.",
+      },
+    ],
+  ],
+  [
     "src/config/sessions/session-accessor.sqlite-transcript-state.ts",
     [
       {
@@ -2199,6 +2210,7 @@ const workerModules = new Set([
   "src/state/protected-automation-lifecycle-cleanup.ts", // user-profiles.worker.ts dispatches removeProtectedAdmission and its automation retirement queries.
   "src/state/protected-automation-method-versions.ts", // Protected automation, lifecycle, results, and sharing workers own method SQL.
   "src/state/protected-conversation-posts.ts", // Runtime SQL runs only in lifecycle and user-profile worker operations; migration is startup-only.
+  "src/state/protected-share-card-label.read.ts", // openclaw-state-read.worker.ts runs the read registry; writers import only types and the pure sanitizer.
   "src/state/session-repository-workspaces.kernel.ts", // SQL callers are shared-state workspace dispatch and the state read worker.
 
   "src/transcripts/store-sqlite-read.ts", // SQL callers are transcript worker read/write dispatchers only.

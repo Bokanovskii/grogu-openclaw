@@ -466,6 +466,7 @@ import {
   protectedMaintenanceResponse,
   protectedSeatsAeroCallbackPath,
   protectedUserDrainMs,
+  publishesShareCardTitle,
   recordProtectedReadinessRefusal,
 } from "./maintenance.js";
 import {
@@ -1137,6 +1138,14 @@ export function createProtectedHttp(options: {
     agentCatalog,
     chatDisclosures,
     onChatChanged: chatChanged,
+    async onTitleChanged(authority, chatId, title) {
+      await runProtectedSharing(
+        options.stateDir,
+        "protectedSharing.updateCardLabel",
+        { ownerProfileId: authority.profileId, chatId, title, publish: false },
+        authority.assertCurrent,
+      );
+    },
   });
   const storageMeasurement = protectedStorageMeasurement({ ...options, chats });
   const assertStorageHostCurrent = options.assertStorageHostCurrent;
@@ -10999,7 +11008,12 @@ export function createProtectedHttp(options: {
       if (path === protectedShareCardImagePath) {
         return await protectedShareCardImageResponse(request);
       }
-      const shareCard = protectedShareCardResponse(request, requestUrl, options, limitShareCard);
+      const shareCard = await protectedShareCardResponse(
+        request,
+        requestUrl,
+        options,
+        limitShareCard,
+      );
       if (shareCard) {
         return shareCard;
       }
@@ -14318,6 +14332,7 @@ export function createProtectedHttp(options: {
             ...(identity.kind !== "development" && {
               artifactSharing: true as const,
               shareCards: true as const,
+              shareCardTitles: true as const,
             }),
             ...(readPersonalConnectionsStatus || hasObservedForegroundStatus || gmailStatus
               ? { personalConnectionsStatusV2: true }
@@ -16942,7 +16957,7 @@ export function createProtectedHttp(options: {
         await revalidate();
         const input = { profileId: profile.id, id: fileShareId };
         const shared =
-          method === "GET"
+          method === "GET" && !publishesShareCardTitle(request)
             ? await runProtectedArtifacts(
                 options.stateDir,
                 "protectedArtifacts.share",
@@ -16952,7 +16967,7 @@ export function createProtectedHttp(options: {
             : await runProtectedArtifacts(
                 options.stateDir,
                 "protectedArtifacts.setShare",
-                { ...input, shared: method === "PUT" },
+                { ...input, shared: method === "GET" ? "publish-title" : method === "PUT" },
                 assertCurrent,
               );
         if (shared === undefined) {
@@ -18026,8 +18041,12 @@ export function createProtectedHttp(options: {
         }
         const ref = { ownerProfileId: profile.id, chatId: id };
         const storageOverheadBytes = storageEntryOverheadBytes;
+        const publishCardTitle = (title: string) =>
+          sharing("protectedSharing.updateCardLabel", { ...ref, title, publish: true });
         if (rest === "share" && method === "GET") {
-          const share = await sharing("protectedSharing.read", ref);
+          const share = publishesShareCardTitle(request)
+            ? await chats.withCurrentTitle(authority, id, publishCardTitle)
+            : await sharing("protectedSharing.read", ref);
           await revalidate();
           const response: ProtectedChatShareResponse = {
             share: share ? projectProtectedChatShare(share) : null,
@@ -18044,17 +18063,22 @@ export function createProtectedHttp(options: {
             holdLocalChatDisclosure(ref);
             const existing = await sharing("protectedSharing.read", ref);
             if (existing) {
-              await revalidate();
-              return json({
-                share: projectProtectedChatShare(existing),
-              } satisfies ProtectedChatShareResponse);
+              const share = await chats.withCurrentTitle(authority, id, publishCardTitle);
+              if (share) {
+                await revalidate();
+                return json({
+                  share: projectProtectedChatShare(share),
+                } satisfies ProtectedChatShareResponse);
+              }
             }
             const entry = await chats.readEntry(authority, id);
             if (!entry.protectedSdkJournal) {
               await chats.readWithUsage(authority, id);
             }
-            const created = await storeSharingEntry(`chat-share:${id}:${now}`, () =>
-              sharing("protectedSharing.create", { ...ref, now, storageOverheadBytes }),
+            const created = await chats.withCurrentTitle(authority, id, (title) =>
+              storeSharingEntry(`chat-share:${id}:${now}`, () =>
+                sharing("protectedSharing.create", { ...ref, now, storageOverheadBytes, title }),
+              ),
             );
             await revalidate();
             if (!created) {

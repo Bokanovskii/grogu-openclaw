@@ -58,6 +58,7 @@ import { onInternalDiagnosticEvent } from "../../src/infra/diagnostic-events.js"
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
 import { AsyncWorkScope, runWithTrackedCancellation } from "../../src/shared/async-work-scope.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import { runProtectedAutomationPersonalReadGrantForOwner } from "../../src/state/protected-automation-operations.js";
 import researchPlugin from "../plugins/research-topics/index.js";
@@ -222,20 +223,32 @@ void test("text file navigation renders a readable page without changing downloa
   assert.equal(await partial.text(), content.slice(0, 10));
 });
 
-void test("public share cards reveal no item data and leave browser opens unthrottled", async (t) => {
-  const { app, call, ok } = await createSharingFixture(t, undefined, undefined, {
+void test("public share cards publish only current opted-in names and leave browser opens unthrottled", async (t) => {
+  let interruptRename: (() => void) | undefined;
+  const { app, call, id, ok, databasePath } = await createSharingFixture(t, undefined, undefined, {
     filesOrigin: "https://files.example",
+    assertIdentityCurrent(request) {
+      if (request.headers.has("x-synthetic-interrupt-card-rename")) {
+        interruptRename?.();
+      }
+    },
   });
   const origin = "https://alcove.example";
-  const title = '<img src="private-title">';
+  const title = '<script>"title"</script>';
   const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: { title } }));
   const settings = `/chats/${chat.id}/share`;
-  const { share } = await ok(await call("owner", settings, { method: "POST" }));
   const artifact = JSON.stringify({ id: '<img src="private-query">' });
   const query = `?${new URLSearchParams({ artifact, other: "ignored" })}`;
-  const chatCard = `/request-access/s/${share.id}${query}`;
-  const fileId = `artifact-${randomUUID()}`;
+  const files = `/chats/${chat.id}/files`;
+  const { artifact: file } = await ok(
+    await call("owner", files, {
+      method: "POST",
+      body: { action: "create", filename: "shared.txt", encoding: "utf8", content: "private-body" },
+    }),
+  );
+  const fileId = file.id;
   const fileCard = `/request-access/f/${fileId}`;
+  const fileSettings = `/artifacts/${fileId}/share`;
   const previewAgent = "Mozilla/5.0 Safari/601.2.4 facebookexternalhit/1.1 Facebot Twitterbot/1.0";
   const open = (pathname: string, agent: string, method = "GET", ip = "192.0.2.1") =>
     app.fetch(
@@ -244,18 +257,40 @@ void test("public share cards reveal no item data and leave browser opens unthro
         headers: { "user-agent": agent, "cf-connecting-ip": ip, "sec-fetch-site": "cross-site" },
       }),
     );
-  assert.equal((await ok(await call("owner", "/me"))).capabilities.shareCards, true);
+  const { capabilities } = await ok(await call("owner", "/me"));
+  assert.equal(capabilities.shareCards, true);
+  assert.equal(capabilities.shareCardTitles, true);
+  const snapshot = async (preview: Response) => ({
+    status: preview.status,
+    headers: [...preview.headers],
+    body: await preview.text(),
+  });
+  const generic = await snapshot(await open("/request-access/s/unknown", previewAgent));
+  assert.equal(generic.status, 200);
+  assert.match(generic.body, /<title>Shared on Alcove<\/title>/u);
+  assert.deepEqual(await snapshot(await open(fileCard, previewAgent)), generic);
+
+  const { share } = await ok(await call("owner", settings, { method: "POST" }));
+  await ok(await call("owner", fileSettings, { method: "PUT" }));
+  const chatCard = `/request-access/s/${share.id}${query}`;
   const response = await open(chatCard, previewAgent);
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "no-store");
   assert.equal(response.headers.get("x-robots-tag"), "noindex, nofollow");
   assert.equal(response.headers.get("set-cookie"), null);
   const html = await response.text();
-  assert.match(html, /<title>Shared on Alcove<\/title>/u);
+  const escaped = "&lt;script&gt;&quot;title&quot;&lt;/script&gt;";
+  assert.ok(html.includes(`<title>${escaped}</title>`));
+  assert.ok(html.includes(`<meta property="og:title" content="${escaped}">`));
   assert.match(html, /content="Shared with you on Alcove\. Sign in to open\."/u);
-  assert.match(html, /content="https:\/\/alcove\.example\/request-access\/share-card-v1\.png"/u);
-  assert.doesNotMatch(html, /private-title|private-query|<script/u);
-  const image = await open("/request-access/share-card-v1.png", "Mozilla/5.0");
+  assert.match(html, /content="https:\/\/alcove\.example\/request-access\/share-card-v2\.png"/u);
+  assert.doesNotMatch(html, /private-query|<script/u);
+  const fileHtml = await (await open(fileCard, previewAgent)).text();
+  assert.match(fileHtml, /<title>shared\.txt<\/title>/u);
+  assert.doesNotMatch(fileHtml, /private-body/u);
+
+  assert.equal((await open("/request-access/share-card-v1.png", previewAgent)).status, 404);
+  const image = await open("/request-access/share-card-v2.png", "Mozilla/5.0");
   assert.equal(image.status, 200);
   assert.equal(image.headers.get("content-type"), "image/png");
   const imageBytes = Buffer.from(await image.arrayBuffer());
@@ -263,15 +298,79 @@ void test("public share cards reveal no item data and leave browser opens unthro
   assert.equal(imageBytes.readUInt32BE(16), 1200);
   assert.equal(imageBytes.readUInt32BE(20), 630);
 
+  // An older database has the shares but neither label table.
+  await closeOpenClawStateDatabaseByPathAsync(databasePath);
+  {
+    using db = new DatabaseSync(databasePath, { timeout: 1_000 });
+    db.exec(
+      "DROP TABLE protected_chat_share_card_labels; DROP TABLE protected_artifact_share_card_labels",
+    );
+  }
+  await ok(await call("owner", settings));
+  await ok(await call("owner", fileSettings));
+  assert.deepEqual(await snapshot(await open(chatCard, previewAgent)), generic);
+  assert.deepEqual(await snapshot(await open(fileCard, previewAgent)), generic);
+  const notice = { headers: { "x-alcove-share-card-title": "1" } };
+  await ok(await call("owner", settings, notice));
+  await ok(await call("owner", fileSettings, notice));
+  assert.equal(await (await open(chatCard, previewAgent)).text(), html);
+  assert.equal(await (await open(fileCard, previewAgent)).text(), fileHtml);
+
+  {
+    const abort = new AbortController();
+    using db = new DatabaseSync(databasePath, { readOnly: true, timeout: 1_000 });
+    const label = db.prepare(
+      "SELECT label FROM protected_chat_share_card_labels WHERE share_id = ?",
+    );
+    // Interrupt at the first authority check after the visible title is withdrawn.
+    interruptRename = () => {
+      if (label.get(share.id)?.label === "") {
+        abort.abort();
+      }
+    };
+    try {
+      const interrupted = await call("owner", `/chats/${chat.id}/title`, {
+        method: "PATCH",
+        headers: { "if-match": chat.version, "x-synthetic-interrupt-card-rename": "1" },
+        body: { title: "Interrupted rename" },
+        signal: abort.signal,
+      });
+      assert.equal(abort.signal.aborted, true);
+      assert.equal(interrupted.ok, false);
+      await interrupted.body?.cancel();
+    } finally {
+      interruptRename = undefined;
+    }
+  }
+  assert.deepEqual(await snapshot(await open(chatCard, previewAgent)), generic);
+
+  await ok(
+    await call("owner", `/chats/${chat.id}/title`, {
+      method: "PATCH",
+      headers: { "if-match": chat.version },
+      body: { title: `Renamed\n\u0001${"🧪".repeat(75)}` },
+    }),
+  );
+  assert.ok(
+    (await (await open(chatCard, previewAgent)).text()).includes(
+      `<title>Renamed ${"🧪".repeat(71)}…</title>`,
+    ),
+  );
+  await ok(
+    await call("owner", files, {
+      method: "POST",
+      body: { action: "rename", id: fileId, expectedVersion: file.version, filename: "new.txt" },
+    }),
+  );
+  assert.match(await (await open(fileCard, previewAgent)).text(), /<title>new\.txt<\/title>/u);
   await ok(await call("owner", settings, { method: "DELETE" }), 204);
+  await ok(await call("owner", fileSettings, { method: "DELETE" }));
   for (const [pathname, agent] of [
     [chatCard, previewAgent],
     ["/request-access/s/unknown", "Slackbot-LinkExpanding 1.0"],
     [fileCard, "WhatsApp/2.23.20.0 A"],
   ] as const) {
-    const preview = await open(pathname, agent);
-    assert.equal(preview.status, 200);
-    assert.equal(await preview.text(), html);
+    assert.deepEqual(await snapshot(await open(pathname, agent)), generic);
   }
   const head = await open(fileCard, previewAgent, "HEAD");
   assert.equal(head.status, 200);
@@ -295,6 +394,45 @@ void test("public share cards reveal no item data and leave browser opens unthro
   const fileRedirect = await open(fileCard, "Mozilla/5.0", "HEAD");
   assert.equal(fileRedirect.status, 302);
   assert.equal(fileRedirect.headers.get("location"), `https://files.example/files/${fileId}`);
+
+  const { chat: empty } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const { share: emptyShare } = await ok(
+    await call("owner", `/chats/${empty.id}/share`, { method: "POST" }),
+  );
+  const emptyCard = `/request-access/s/${emptyShare.id}`;
+  const firstText = "Synthetic private first message";
+  const firstTurn = await call("owner", `/chats/${empty.id}/turns`, {
+    method: "POST",
+    body: { text: firstText, provider: "sparky", model: "synthetic" },
+  });
+  assert.match(await firstTurn.text(), /"type":"done"/u);
+  assert.equal((await ok(await call("owner", `/chats/${empty.id}`))).chat.title, firstText);
+  assert.match(await (await open(emptyCard, previewAgent)).text(), /<title>New chat<\/title>/u);
+  await ok(await call("owner", `/chats/${empty.id}/share`, notice));
+  assert.ok(
+    (await (await open(emptyCard, previewAgent)).text()).includes(`<title>${firstText}</title>`),
+  );
+
+  await ok(await call("owner", fileSettings, { method: "PUT" }));
+  const cards = (agent: string) =>
+    Promise.all([open(emptyCard, agent).then(snapshot), open(fileCard, agent).then(snapshot)]);
+  const browser = "Mozilla/5.0 Safari/601.2.4";
+  const redirects = await cards(browser);
+  const active = await cards(previewAgent);
+  assert.match(active[1].body, /<title>new\.txt<\/title>/u);
+  const ownerId = id("owner");
+  assert.equal(await app.revokeProfile(ownerId), true);
+  assert.deepEqual(await cards(previewAgent), [generic, generic]);
+  assert.deepEqual(await cards(browser), redirects);
+  // Restore access without reopening the owner's session or changing either share.
+  {
+    using db = new DatabaseSync(databasePath, { timeout: 1_000 });
+    const restored = db
+      .prepare("DELETE FROM user_profile_access_denials WHERE profile_id = ?")
+      .run(ownerId);
+    assert.equal(restored.changes, 1);
+  }
+  assert.deepEqual(await cards(previewAgent), active);
 });
 
 void test("file links grant only the selected file and follow its lifetime", async (t) => {

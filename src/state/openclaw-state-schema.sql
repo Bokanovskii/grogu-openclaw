@@ -3114,6 +3114,11 @@ CREATE TABLE IF NOT EXISTS protected_artifact_shares (
 CREATE INDEX IF NOT EXISTS idx_protected_artifact_shares_owner
   ON protected_artifact_shares(owner_profile_id);
 
+CREATE TABLE IF NOT EXISTS protected_artifact_share_card_labels (
+  artifact_id TEXT PRIMARY KEY REFERENCES protected_artifact_shares(artifact_id) ON DELETE CASCADE,
+  label TEXT NOT NULL CHECK (length(label) <= 80)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS protected_artifact_migrations (
   profile_id TEXT PRIMARY KEY REFERENCES user_profiles(id)
 ) STRICT;
@@ -3175,6 +3180,11 @@ CREATE TABLE IF NOT EXISTS protected_chat_share_grants (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_protected_chat_share_grants_recipient
   ON protected_chat_share_grants(recipient_profile_id, granted_at DESC);
+
+CREATE TABLE IF NOT EXISTS protected_chat_share_card_labels (
+  share_id TEXT PRIMARY KEY REFERENCES protected_chat_shares(share_id) ON UPDATE CASCADE ON DELETE CASCADE,
+  label TEXT NOT NULL CHECK (length(label) <= 80)
+) STRICT;
 
 -- Visibility 'shared' is the canonical published flag; this row records when, and is written
 -- with it. Follows are protected_automation_members rows; subscriptions are follower opt-ins.

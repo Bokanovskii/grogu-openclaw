@@ -514,6 +514,7 @@ export async function createSharingFixture(
     maxFileBytes?: number | null;
     withMemoryReview?: boolean;
     assertStorageHostCurrent?: () => void;
+    assertIdentityCurrent?: (request: Request) => void;
     revalidateIdentity?: (request: Request) => void | Promise<void>;
     proxyDisclosures?: Parameters<typeof createProtectedHttp>[0]["proxyDisclosures"];
     probeGuestReadiness?: Parameters<typeof createProtectedHttp>[0]["probeGuestReadiness"];
@@ -586,7 +587,9 @@ export async function createSharingFixture(
         }),
         sessionId: ownerStorage ? "owner-test-owner-storage" : (login ?? `session-${subject}`),
         expiresAt,
-        assertCurrent() {},
+        assertCurrent() {
+          options.assertIdentityCurrent?.(request);
+        },
         async revalidate() {
           await options.revalidateIdentity?.(request);
         },

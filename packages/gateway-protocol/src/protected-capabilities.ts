@@ -34,6 +34,7 @@ export const protectedMeCapabilities = node({
   artifactRetention: Type.Optional(Type.Boolean()),
   artifactSharing: Type.Optional(Type.Literal(true)),
   shareCards: Type.Optional(Type.Literal(true)),
+  shareCardTitles: Type.Optional(Type.Literal(true)),
   personalConnectionsStatus: Type.Optional(Type.Literal(true)),
   personalConnectionsStatusV2: Type.Optional(Type.Literal(true)),
   personalConnectionsSettings: Type.Optional(ProtectedPersonalConnectionsSettingsSchema),

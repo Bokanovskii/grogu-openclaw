@@ -27,11 +27,26 @@ cache answers. The app shells, `sw.js`, the manifest, icons, and 404s stay
 
 The public share preview routes are `/request-access/s/<share-id>` for chats and
 `/request-access/f/<artifact-id>` for files. Alcove advertises them through
-`/me.capabilities.shareCards`. Known preview readers receive the same title and
-card for all links. The preview does not read chat or file data. The backend
-serves the versioned `/request-access/share-card-v1.png` with every release,
+`/me.capabilities.shareCards`. When `/me.capabilities.shareCardTitles` is `true`,
+the Share sheet shows: “Anyone with the link can see this name.” Use
+`X-Alcove-Share-Card-Title: 1` on the owner’s Share settings GET after showing the
+notice. A GET without this header does not publish an older share’s name.
+
+Turning on sharing and opening Share with the notice save the current name with
+the link. A rename updates a published name. It does not publish a name on an
+older link for the first time. The first message can name a new chat privately.
+It does not replace the name that the owner shared. If a chat rename stops
+before the new name reaches the card, the card stays generic until the owner
+opens Share again or renames the chat. Revoking or deleting a share removes its
+public name. Preview readers can retain a card that they already fetched.
+
+The public preview reads only the short display label. It cannot read chat
+content, file contents, or member names. Unknown, revoked, and unlabeled links
+all get the same generic card. Links from suspended owners also get the generic
+card. If the owner regains access, a still-shared name returns. The backend
+serves the versioned `/request-access/share-card-v2.png` with every release,
 even when the installed app bundle does not change. The drawing source is
-`grogu/protected/share-card-art.html`. Use a new URL when the image changes
+`grogu/protected/share-card-v2.html`. Use a new URL when the image changes
 because browsers and the edge can cache it.
 
 Browsers go to the protected chat or file page. The chat redirect keeps the

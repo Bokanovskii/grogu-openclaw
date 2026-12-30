@@ -3082,7 +3082,7 @@ export function createProtectedChats(options: {
         {
           requireWriteSuccess: true,
           commitGuard: authority.assertCurrent,
-          onLifecycleCommitted: (entry) => notifyChatChanged(authority.profileId, entry),
+          onLifecycleCommitted: (committed) => notifyChatChanged(authority.profileId, committed),
         },
       );
       authority.assertCurrent();
@@ -3298,7 +3298,7 @@ export function createProtectedChats(options: {
                 workerGuard: { assertCurrent: authority.assertCurrent },
                 requireWriteSuccess: true,
                 preserveActivity: true,
-                onCommitted: (entry) => notifyChatChanged(authority.profileId, entry),
+                onCommitted: (committed) => notifyChatChanged(authority.profileId, committed),
               },
             ),
         }),
@@ -3329,7 +3329,7 @@ export function createProtectedChats(options: {
           workerGuard: { assertCurrent: authority.assertCurrent },
           requireWriteSuccess: true,
           preserveActivity: true,
-          onCommitted: (entry) => notifyChatChanged(authority.profileId, entry),
+          onCommitted: (committed) => notifyChatChanged(authority.profileId, committed),
         },
       );
     },

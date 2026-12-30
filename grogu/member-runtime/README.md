@@ -149,6 +149,11 @@ The MCP page initializer gives script actions a five-second default and
 preserves the 30-second script navigation default. The `browser_navigate`
 tool still allows 60 seconds. An explicit Playwright timeout takes precedence.
 These defaults do not limit the total time of a script.
+The native MCP server measures recognized Playwright operations only during
+the tool call that started them. It sends fixed numbers to the relay without
+recording arguments, URLs, screenshots, or read results. Parallel operations
+in the same category count once while they overlap. Install a host that
+accepts `browser_timing.script` before the guest that emits it.
 If SDK discovery fails, the turn records the phase, duration, and a redacted
 reason in its diagnostics. The next turn retries browser discovery.
 The installed skill reader is also present in the first request when the host admits it.

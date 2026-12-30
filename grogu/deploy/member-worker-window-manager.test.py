@@ -52,11 +52,11 @@ class WindowManagerTest(unittest.TestCase):
     def test_only_the_pinned_server_may_launch(self):
         node = "/opt/node/bin/node"
         cli = str(path.parent / "node_modules/@playwright/mcp/cli.js")
-        watchdog = str(path.parent / "browser-mcp-watchdog.mjs")
-        self.assertTrue(manager.pinned_server([node, cli, "--isolated"]))
-        self.assertFalse(manager.pinned_server([node, watchdog, node, cli]))
-        self.assertFalse(manager.pinned_server([node, "/tmp/other.js"]))
-        self.assertFalse(manager.pinned_server(["node", cli]))
+        preload = str(path.parent / "browser-script-telemetry.mjs")
+        self.assertTrue(manager.pinned_server([node, "--import", preload, cli, "--isolated"]))
+        self.assertFalse(manager.pinned_server([node, "--import", "/tmp/other.mjs", cli]))
+        self.assertFalse(manager.pinned_server([node, "--import", preload, "/tmp/other.js"]))
+        self.assertFalse(manager.pinned_server(["node", "--import", preload, cli]))
 
 
 if __name__ == "__main__":

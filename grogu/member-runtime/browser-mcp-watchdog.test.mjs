@@ -14,6 +14,7 @@ import {
   serverAnswerMs,
   unresponsivePageText,
 } from "./browser-mcp-watchdog.mjs";
+import { browserScriptPhaseKey } from "./browser-page-setup.mjs";
 
 function harness(restart) {
   mock.timers.enable({ apis: ["setTimeout"] });
@@ -535,6 +536,16 @@ test("the browser endpoint stays lazy and recovers from exit or page crash witho
           send({ id, result: { isError: true, content: [{ type: "text", text: "### Error\\nError: browserBackend.callTool: Target crashed " }] } });
           return;
         }
+        if (params.name === "browser_run_code_unsafe") {
+          if (!params._meta?.[${JSON.stringify(browserScriptPhaseKey)}]) process.exit(5);
+          send({ id, result: { content: [{ type: "text", text: "script result" }], _meta: {
+            [${JSON.stringify(browserScriptPhaseKey)}]: {
+              navigation_ms: 31, sleep_ms: 12, wait_ms: 9, read_ms: 3, screenshot_ms: 16, tab_count: 2,
+            },
+            unrelated: true,
+          } } });
+          return;
+        }
         if (params.name !== "browser_snapshot") process.exit(3);
         if (params._meta?.progressToken !== undefined) {
           send({method:"notifications/progress", params:{progressToken:params._meta.progressToken, progress:1}});
@@ -626,6 +637,22 @@ test("the browser endpoint stays lazy and recovers from exit or page crash witho
   const warmTiming = proxy.finishToolCall("sdk-warm");
   assert.equal(warmTiming?.startup_wait_ms, undefined);
   assert.ok(warmTiming.backend_ms >= 0);
+  await proxy.admitToolCall("sdk-script");
+  const script = await client.callTool({
+    name: "browser_run_code_unsafe",
+    arguments: { code: "async () => 1" },
+    _meta: { "com.github.copilot/toolCallId": "sdk-script" },
+  });
+  assert.equal(script.content[0].text, "script result");
+  assert.deepEqual(script._meta, { unrelated: true });
+  assert.deepEqual(proxy.finishToolCall("sdk-script")?.script, {
+    navigation_ms: 31,
+    sleep_ms: 12,
+    wait_ms: 9,
+    read_ms: 3,
+    screenshot_ms: 16,
+    tab_count: 2,
+  });
   const failure = await client.callTool({ name: "browser_close" });
   assert.match(failure.content[0].text, /Playwright exited before answering \(exit 3\)/u);
   const startupFailure = await client.callTool({ name: "browser_snapshot" });

@@ -137,6 +137,10 @@ Cancellation drops queued actions without running them. The catalog generator
 adds this guidance to the tool descriptions from the pinned MCP package. After
 changing that package, run
 `node grogu/member-runtime/generate-browser-tool-catalog.mjs` from the repository root.
+The MCP page initializer gives script actions a five-second default and
+preserves the 30-second script navigation default. The `browser_navigate`
+tool still allows 60 seconds. An explicit Playwright timeout takes precedence.
+These defaults do not limit the total time of a script.
 If SDK discovery fails, the turn records the phase, duration, and a redacted
 reason in its diagnostics. The next turn retries browser discovery.
 The installed skill reader is also present in the first request when the host admits it.

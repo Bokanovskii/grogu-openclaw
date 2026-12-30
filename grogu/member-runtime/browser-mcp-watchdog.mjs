@@ -71,16 +71,29 @@ function probeAnswer(message) {
   return value === undefined ? undefined : value === "true";
 }
 
-function navigationRecoveryReply(message) {
+function browserRecoveryReply(name, message) {
   const content = message.result?.isError && message.result.content;
   const first = content?.[0];
+  if (first?.type !== "text" || typeof first.text !== "string") {
+    return undefined;
+  }
+  let guidance;
   if (
-    first?.type !== "text" ||
-    typeof first.text !== "string" ||
-    !/^### Error\nTimeoutError: browserBackend\.callTool: Timeout \d+ms exceeded\.\nCall log:\n\s+- navigating to [^\n]+, waiting until "domcontentloaded"/u.test(
+    name === "browser_navigate" &&
+    /^### Error\nTimeoutError: browserBackend\.callTool: Timeout \d+ms exceeded\.\nCall log:\n\s+- navigating to [^\n]+, waiting until "domcontentloaded"/u.test(
       first.text,
     )
   ) {
+    guidance =
+      "The page may already contain usable content. Call browser_snapshot once to inspect the existing page. Use its content only if the page URL and content match the request. Otherwise report the timeout; do not repeat the same navigation.";
+  } else if (
+    name === "browser_run_code_unsafe" &&
+    /^### Error\nTimeoutError: locator\.\w+: Timeout \d+ms exceeded\b/u.test(first.text)
+  ) {
+    guidance =
+      "The script reached a locator that did not become ready. Earlier steps may have run. Inspect the current page before retrying. If the element is optional, return the facts already found and report the missing element.";
+  }
+  if (!guidance) {
     return undefined;
   }
   return {
@@ -90,7 +103,7 @@ function navigationRecoveryReply(message) {
       content: [
         {
           ...first,
-          text: `${first.text.trimEnd()}\n\nThe page may already contain usable content. Call browser_snapshot once to inspect the existing page. Use its content only if the page URL and content match the request. Otherwise report the timeout; do not repeat the same navigation.`,
+          text: `${first.text.trimEnd()}\n\n${guidance}`,
         },
         ...content.slice(1),
       ],
@@ -331,8 +344,8 @@ export function createPageWatchdog({
           failPending(() => "Playwright transport closed after a page crash.");
           return;
         }
-        if (request.method === "tools/call" && request.name === "browser_navigate") {
-          recovery = navigationRecoveryReply(message);
+        if (request.method === "tools/call") {
+          recovery = browserRecoveryReply(request.name, message);
         }
       }
       if (typeof message?.id === "string" && message.id.startsWith(probePrefix)) {

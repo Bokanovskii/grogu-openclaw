@@ -132,6 +132,29 @@ test("a hung navigation closes the page and gives the next navigation a clean st
   watchdog.close();
 });
 
+void test("a missing locator directs script recovery without replaying earlier steps", (t) => {
+  t.after(() => mock.timers.reset());
+  const { watchdog, toClient, call, reply } = harness();
+  const text = "### Error\nTimeoutError: locator.innerText: Timeout 30000ms exceeded.";
+  const result = { isError: true, content: [{ type: "text", text }] };
+  call(1, "browser_run_code_unsafe");
+  reply(1, result);
+  const recovered = toClient[0].result;
+  assert.equal(recovered.isError, true);
+  assert.ok(recovered.content[0].text.startsWith(text));
+  assert.match(recovered.content[0].text, /Earlier steps may have run.*Inspect the current page/u);
+  assert.match(recovered.content[0].text, /optional.*report the missing element/u);
+
+  const unexpected = {
+    isError: true,
+    content: [{ type: "text", text: "### Error\nTypeError: Unexpected script error" }],
+  };
+  call(2, "browser_run_code_unsafe");
+  reply(2, unexpected);
+  assert.deepEqual(toClient[1].result, unexpected);
+  watchdog.close();
+});
+
 test("a navigation that times out waiting for DOMContentLoaded directs the model to inspect the existing page", (t) => {
   t.after(() => mock.timers.reset());
   const { watchdog, toClient, call, reply } = harness();

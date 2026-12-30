@@ -1340,13 +1340,17 @@ python3 -B member-worker-retained-proof.py /private/stage /reviewed/inputs INPUT
 ```
 
 The protected host builds the full tool catalog for a synthetic automation setup
-chat. The host sends it through the disposable worker and parses the real reply.
+chat. It sends the chat, an added message, a workspace file write, and one
+scheduled automation through the real worker service. The proof checks the
+write receipt and reads the saved chat and scheduled result back from the host.
 The model replies from a local fixture. The socket adapter removes only the
 synthetic GitHub credential from SDK startup, so the worker does not contact
 GitHub. It sends the host's turn frame unchanged. The proof loads the compiled
 host code and verifies its bytes and the gateway protocol against the release archive.
-Before installation, make sure that `nativeHostSend.realHostSend` and `diskRemoved`
-are `true`. Match the receipt's host commit, backend archive hash, and worker media
+Before installation, make sure that `nativeHostSend.realHostSend`,
+`nativeHostSend.steeringSaved`, `nativeHostSend.workspaceFileWritten`,
+`nativeHostSend.scheduledResultSaved`, and `diskRemoved` are `true`.
+Match the receipt's host commit, backend archive hash, and worker media
 seal to the planned release. A readiness receipt or a Python-built request is not enough.
 
 For the candidate proof lane, append `--serve` instead. After the replacement

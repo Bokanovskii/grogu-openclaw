@@ -800,10 +800,16 @@ def host_send_fixture(node, checkout, revision, backend, backend_pin):
     ]
     if result.returncode != 0 or len(receipts) != 1 or "using tsx" in result.stdout:
         print(result.stdout[-16_384:], file=sys.stderr)
-        raise RuntimeError("The reviewed host did not settle one real Send through the disposable worker.")
+        raise RuntimeError("The reviewed host did not settle a chat and scheduled automation through the disposable worker.")
     receipt, = receipts
     require(type(receipt.get("toolCount")) is int and receipt["toolCount"] > 1,
             "The real Send did not carry the host tool catalog.")
+    require(receipt.get("scheduledResultSaved") is True,
+            "The real scheduled automation did not save its result.")
+    require(receipt.get("steeringSaved") is True,
+            "The real chat did not save its added message.")
+    require(receipt.get("workspaceFileWritten") is True,
+            "The real chat did not open a saved file into the workspace.")
     return {"host": revision, "backendArchiveSHA256": backend_pin, **receipt}
 
 

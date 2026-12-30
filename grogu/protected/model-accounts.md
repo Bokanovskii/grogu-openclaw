@@ -204,6 +204,8 @@ It does not create a chat, send a provider turn, or start Playwright. Ordinary
 spares do not load a transcript. Before reporting ready, a warm worker checks the
 model catalog, authenticates the SDK's GitHub MCP connection, and prepares the
 eager `web_search` catalog. Send binds the tools authorized for the current turn.
+See [where the start time goes](turn-execution.md#where-the-start-time-goes)
+for measured costs and why these checks stay before readiness.
 For the opening account, the worker fills the separate Copilot inference
 catalog in the background without delaying readiness. If the catalog is not
 ready at Send, the SDK loads it when needed.

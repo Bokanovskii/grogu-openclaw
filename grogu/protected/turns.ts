@@ -213,6 +213,9 @@ export type ProtectedTurn = {
   ) => void;
   markStep: ProtectedTurnTimer["at"];
   onReplyReadyToSave?(): void;
+  refreshSeatsAeroDiscovery?(
+    discovery: ReturnType<typeof import("./seats-aero-mcp.js").openSeatsAeroDiscovery>,
+  ): void;
   deferCompletedNativeCleanup?: (cleanup: () => void) => void;
   noteNativeSessionOpened?: ProtectedTurnTimer["nativeSessionOpened"];
   noteTiming?: ProtectedTurnTimer["note"];

@@ -27,8 +27,10 @@ including isolated runs. An isolated run still cannot use members' personal
 connections or research topics. Only the owner can manage the Seats.aero grant.
 The host stores and refreshes it and sends the access token only to Seats.aero.
 The SDK reaches the host through a private relay, which gives neither the worker
-nor the model Seats.aero credentials. Alcove requests award and reference scopes,
-not account or alert management.
+nor the model Seats.aero credentials. Alcove requests access to award and reference
+data, not account data. The provider can list `list_booked_trips` even when the
+shared grant cannot read booked trips. The relay refuses that call with
+`insufficient_scope`. It does not send the call or ask the owner to sign in again.
 
 ## Connect the owner's account
 

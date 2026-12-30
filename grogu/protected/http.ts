@@ -6623,6 +6623,30 @@ export function createProtectedHttp(options: {
                     onReplyReadyToSave() {
                       run.savingReply = true;
                     },
+                    refreshSeatsAeroDiscovery(discovery) {
+                      // The admitted reply can schedule catalog discovery, not another tool call.
+                      // Check the member grant after the run leaves the run registry.
+                      const assertCurrent = () => {
+                        assertGrant();
+                        profileAuthority.assertCurrent();
+                        signal.throwIfAborted();
+                      };
+                      void track(
+                        import("./seats-aero-mcp.js").then(({ refreshSeatsAeroDiscovery }) =>
+                          refreshSeatsAeroDiscovery(
+                            discovery,
+                            { assertCurrent, revalidate: () => checkGrant(assertCurrent) },
+                            signal,
+                          ),
+                        ),
+                      ).catch(() => {
+                        if (!signal.aborted) {
+                          console.warn(
+                            "[protected-seats-aero-discovery] background refresh failed",
+                          );
+                        }
+                      });
+                    },
                     deferCompletedNativeCleanup: (cleanup) => {
                       completedNativeCleanup.push(cleanup);
                     },

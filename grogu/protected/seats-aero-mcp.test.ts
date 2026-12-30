@@ -2,6 +2,141 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { SeatsAeroCall } from "./seats-aero-mcp.js";
 
+test("discovery replay keeps native definitions in order and opens a fresh session only on use", async (t) => {
+  const { createMcpDiscoveryCache } = await import("./mcp-discovery-cache.js");
+  const cache = createMcpDiscoveryCache();
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const tools = [
+    { name: "two", description: "Find an award.", inputSchema: { type: "object" } },
+    { name: "one", description: "Read a route.", inputSchema: { type: "object" } },
+  ];
+  const protocolVersion = "2025-03-26";
+  const sends: Array<{ method: string; session: string | null }> = [];
+  let upstreamSession = 0;
+  let rejectNextOpen = false;
+  const upstream = async (body: string | undefined, headers: Headers) => {
+    const request = body ? JSON.parse(body) : { method: "DELETE" };
+    const { id, method } = request;
+    sends.push({ method, session: headers.get("mcp-session-id") });
+    switch (method) {
+      case "initialize":
+        if (rejectNextOpen) {
+          rejectNextOpen = false;
+          return new Response("Temporarily unavailable", { status: 503 });
+        }
+        return Response.json(
+          { jsonrpc: "2.0", id, result: { protocolVersion, capabilities: { tools: {} } } },
+          { headers: { "mcp-session-id": `upstream-${++upstreamSession}` } },
+        );
+      case "notifications/initialized":
+        return new Response(null, { status: 202 });
+      case "tools/list":
+        return Response.json({ jsonrpc: "2.0", id, result: { tools } });
+      case "tools/call":
+        return new Response(null, { status: 403 });
+      case "DELETE":
+        return new Response(null, { status: 204 });
+      default:
+        assert.fail(`Unexpected operation: ${method}`);
+    }
+  };
+  const sdk = (member: string, token = "fixture-token") => {
+    const session = cache.open(member);
+    const headers = new Headers({ authorization: `Bearer ${token}` });
+    const request = async (method: string, id?: number, currentToken = token) => {
+      const requestHeaders = new Headers(headers);
+      requestHeaders.set("authorization", `Bearer ${currentToken}`);
+      const body = JSON.stringify({
+        jsonrpc: "2.0",
+        method,
+        id,
+        ...(method === "initialize" && { params: { protocolVersion } }),
+      });
+      const response = await session.request(
+        method === "DELETE" ? undefined : body,
+        requestHeaders,
+        upstream,
+      );
+      const sessionId = response.headers.get("mcp-session-id");
+      if (sessionId) {
+        headers.set("mcp-session-id", sessionId);
+      }
+      return response;
+    };
+    return Object.assign(request, {
+      refresh: () => session.refresh(`Bearer ${token}`, upstream),
+      needsRefresh: () => session.needsRefresh,
+    });
+  };
+  const cold = sdk("member");
+  await cold("initialize", 1);
+  await cold("notifications/initialized");
+  const original = await (await cold("tools/list", 2)).json();
+  assert.deepEqual(await (await cold("tools/list", 3)).json(), { ...original, id: 3 });
+  assert.deepEqual(
+    sends.map(({ method }) => method),
+    ["initialize", "notifications/initialized", "tools/list"],
+  );
+  assert.equal((await sdk("other")("initialize", 1)).headers.get("mcp-session-id"), "upstream-2");
+  now += 23 * 60 * 60 * 1_000;
+  const warm = sdk("member");
+  assert.equal((await warm("initialize", 14)).headers.has("mcp-session-id"), false);
+  await warm("notifications/initialized");
+  assert.deepEqual(await (await warm("ping", 9)).json(), { jsonrpc: "2.0", id: 9, result: {} });
+  const restored = await (await warm("tools/list", 15)).json();
+  assert.equal(JSON.stringify(restored.result), JSON.stringify(original.result));
+  assert.equal(restored.id, 15);
+  assert.equal(sends.length, 4);
+  assert.equal(warm.needsRefresh(), true);
+  tools.reverse();
+  await warm.refresh();
+  assert.equal(
+    JSON.stringify((await (await warm("tools/list", 16)).json()).result),
+    JSON.stringify(original.result),
+  );
+  const next = sdk("member");
+  await next("initialize", 1);
+  assert.deepEqual((await (await next("tools/list", 2)).json()).result, { tools });
+  assert.deepEqual(sends.slice(4), [
+    { method: "initialize", session: null },
+    { method: "notifications/initialized", session: "upstream-3" },
+    { method: "tools/list", session: "upstream-3" },
+    { method: "DELETE", session: "upstream-3" },
+  ]);
+  rejectNextOpen = true;
+  const unavailable = await warm("tools/call", 16);
+  assert.equal(unavailable.status, 503);
+  assert.equal(await unavailable.text(), "Temporarily unavailable");
+  const parallel = await Promise.all([warm("tools/call", 17), warm("tools/call", 18)]);
+  assert.deepEqual(
+    parallel.map(({ status }) => status),
+    [403, 403],
+  );
+  assert.equal((await warm("DELETE")).status, 204);
+  assert.deepEqual(sends.slice(8), [
+    { method: "initialize", session: null },
+    { method: "initialize", session: null },
+    { method: "notifications/initialized", session: "upstream-4" },
+    { method: "tools/call", session: "upstream-4" },
+    { method: "tools/call", session: "upstream-4" },
+    { method: "DELETE", session: "upstream-4" },
+  ]);
+  const reopened = sdk("member");
+  assert.equal((await reopened("initialize", 1)).headers.get("mcp-session-id"), "upstream-5");
+  await reopened("tools/list", 2);
+  const warmBeforeRotation = sdk("member");
+  await warmBeforeRotation("initialize", 1);
+  const callsBeforeRotation = sends.length;
+  assert.equal((await warmBeforeRotation("tools/list", 2, "changed-token")).status, 409);
+  assert.equal((await warmBeforeRotation("tools/call", 3)).status, 409);
+  assert.equal(sends.length, callsBeforeRotation);
+  assert.equal(
+    (await sdk("member", "changed-token")("initialize", 1)).headers.get("mcp-session-id"),
+    "upstream-6",
+  );
+});
+
 test("the fare relay distinguishes HTTP success from upstream MCP errors without logging the body", async (t) => {
   const endpoint = "https://seats.aero/mcp";
   t.mock.module("./travel-oauth.js", {
@@ -199,4 +334,48 @@ test("the fare relay waits out upstream throttles and fails only on the real dai
   const chat = await relay([new Response(result)], false);
   assert.deepEqual(chat.statuses, [200]);
   assert.equal(chat.text, result);
+});
+
+test("the shared award connection refuses booked trips without contacting Seats.aero", async (t) => {
+  const endpoint = "https://seats.aero/mcp";
+  t.mock.module("./travel-oauth.js", {
+    namedExports: { seatsAeroEndpoint: endpoint, resolveTravelOAuthIdentity: () => ({}) },
+  });
+  t.mock.module("../../src/agents/mcp-oauth.js", {
+    namedExports: {
+      resolveMcpOAuthAccessToken: async () => assert.fail("Unexpected token read for booked trips"),
+      recordMcpOAuthAuthorizationRequired: () => assert.fail("unexpected auth failure"),
+    },
+  });
+  t.mock.method(globalThis, "fetch", async () => {
+    assert.fail("The shared award connection does not authorize trip reads.");
+  });
+  const { relaySeatsAeroMcp } = await import("./seats-aero-mcp.js");
+  const calls: SeatsAeroCall[] = [];
+  const frames = [];
+  for await (const frame of relaySeatsAeroMcp(
+    {
+      method: "POST",
+      body: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_booked_trips"}}',
+    },
+    { revalidate: async () => {}, assertCurrent: () => {} },
+    new AbortController().signal,
+    (call) => calls.push(call),
+  )) {
+    frames.push(frame);
+  }
+  assert.deepEqual(frames[0], {
+    phase: "status",
+    status: 403,
+    contentType: "text/plain; charset=utf-8",
+  });
+  assert.match(
+    Buffer.from(frames[1]?.phase === "data" ? frames[1].data : "", "base64").toString(),
+    /does not grant access to booked trips/u,
+  );
+  assert.deepEqual(frames[2], { phase: "end" });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.reason, "insufficient_scope");
+  assert.equal(calls[0]?.httpStatus, null);
+  assert.equal(calls[0]?.relayStatus, 403);
 });

@@ -669,6 +669,7 @@ function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
           )
         ? "unavailable"
         : httpStatus === 401 ||
+            (mcpPrefix && httpStatus === 403) ||
             /(?:permission denied|not authorized|authentication required|tool (?:was )?(?:denied|rejected))/iu.test(
               diagnostic,
             )

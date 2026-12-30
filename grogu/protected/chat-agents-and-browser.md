@@ -49,7 +49,10 @@ the SDK returns source links or confirms a fetch. Native links omit query
 strings and fragments, reject embedded credentials, and use the hostname as
 the source label.
 Session tools recheck the profile and exact chat incarnation, so another
-member's chats are unavailable. Use `current` to read or search the current
+member's chats are unavailable. Keep `enableCrossSessionStore: false` in SDK
+sessions and do not offer SDK peer-session tools. Several members can share
+one Copilot account, and the SDK store does not check Alcove membership.
+Use Alcove's `sessions_*` tools. Use `current` to read or search the current
 chat and `main` for the member's Main chat. History and search use committed
 conversation data. Search also matches an unfinished last word. `sessions_send`
 saves or stages a post to a permitted chat; it does not start or steer a reply.

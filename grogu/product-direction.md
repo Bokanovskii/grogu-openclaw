@@ -75,7 +75,9 @@ same pull request and remove the old rule.
 - Scheduled checks that members create stay. They give the member control over
   how and when to check a topic.
   A topic has one routine checker: its enabled scheduled check, or Research
-  when it has none. Chats and automations can still add evidence, merge, and
+  when it has none. Even repeated failures leave the topic with the scheduled
+  check. Pausing, finishing, or deleting the check returns it to Research.
+  Chats and automations can still add evidence, merge, and
   close topics. Research can close topics past their deadlines.
   Research starts with the most urgent due topics. A paced scheduled check
   starts with its oldest due topics. Both record completed checks even without

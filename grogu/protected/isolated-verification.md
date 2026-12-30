@@ -28,6 +28,11 @@ The SDK lane uses real handlers and synthetic state, not deployed HTTP,
 a guest VM, or Sparky. It grades saved outcomes and reports tool refusals
 and failures separately.
 
+For website access tests, use the guest's Linux ARM64 browser. In a December
+2026 test, one store failed 7 of 7 times on macOS with
+`ERR_HTTP2_PROTOCOL_ERROR`. The same page loaded 3 of 3 times in a local copy
+of the guest browser.
+
 For installed proof, use `--live`, one lane with `kind: "live"`, the installed
 `commit` and approved UTC cutoff `until`, and a new private witness. The runner
 only accepts bundled live cases on the isolated owner-test profile. For chats,

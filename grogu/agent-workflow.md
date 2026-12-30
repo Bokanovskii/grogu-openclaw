@@ -105,6 +105,12 @@ old and new text on Sparky, GPT, and Claude models with the same wording for
 each. Include a case that must not trigger the new behavior. Run
 `copilot-native-prompt-parity.test.mjs` for a system prompt change.
 
+Test each new or changed tool schema in the native worker request. The worker
+accepts at most 16 nested objects or arrays. A tool's `parameters` starts
+at level 5, so its schema can use at most 12 levels, including its root.
+Flatten nullable unions. One schema over the limit blocks every Send that
+offers the tool, even if the model never calls it.
+
 ## Use isolated checks
 
 When removing files, run `node scripts/check-alcove-repo-paths.mjs`. The

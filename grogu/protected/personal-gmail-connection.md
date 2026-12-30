@@ -109,6 +109,9 @@ response text or mail content.
 
 ### Gmail credential custody
 
+After a macOS restart, Gmail recovery checks the inode and file creation time,
+not the [device number](member-worker-installation.md#receipt-and-fixed-lifecycle).
+
 `gmail-credential-custody.ts` defines the boundary between protected admission,
 encrypted storage, and the Gmail adapter. Bind each OAuth attempt to its own
 prepared acceptor before starting sign-in. It checks the original member and

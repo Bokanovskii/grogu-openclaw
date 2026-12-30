@@ -196,6 +196,7 @@ export const WorkerStartupOperationSchema = Type.Union([
   Type.Literal("readiness.nativeJournal"),
   Type.Literal("workspace.open"),
   Type.Literal("native.start"),
+  Type.Literal("native.journal.restore"),
   Type.Literal("native.exchange"),
 ]);
 export type WorkerStartupOperation = Static<typeof WorkerStartupOperationSchema>;
@@ -212,6 +213,35 @@ export const WorkerStartupTransportReasonSchema = Type.Union([
   Type.Literal("endpoint-custody-timeout"),
   Type.Literal("endpoint-changed"),
   Type.Literal("request-size"),
+  Type.Literal("request-too-deep"),
+  Type.Literal("invalid-frame-size"),
+  Type.Literal("trailing-frame-bytes"),
+  Type.Literal("invalid-frame-encoding"),
+]);
+export const NativeJournalOpenReasonSchema = Type.Union([
+  Type.Literal("provider_registry"),
+  Type.Literal("github_identity"),
+  Type.Literal("model_admission"),
+  Type.Literal("journal_state"),
+  Type.Literal("unexpected"),
+]);
+export const NativeSparePreparationPhaseSchema = Type.Union([
+  Type.Literal("session"),
+  Type.Literal("model-catalog"),
+  Type.Literal("github-catalog"),
+  Type.Literal("github-auth"),
+  Type.Literal("github-tools"),
+]);
+export const NativeExchangeFailureReasonSchema = Type.Union([
+  NativeJournalOpenReasonSchema,
+  NativeSparePreparationPhaseSchema,
+  Type.Literal("resume-miss"),
+  Type.Literal("github-tools-unavailable"),
+  Type.Literal("github-search-startup-timeout"),
+  Type.Literal("invalid-native-reply"),
+  Type.Literal("operation-cancelled"),
+  Type.Literal("exchange-deadline"),
+  Type.Literal("exchange-exception"),
 ]);
 export const WorkerWorkspaceCloseRefusalSchema = Type.Union([
   Type.Literal("workspace-scratch-retained"),
@@ -262,6 +292,13 @@ export const protectedWorkerStartFailureSchema = Type.Union([
     refusalReason: Type.Literal("execution-failed"),
     errorClass: Type.Literal("worker_admission_failed"),
     ...ProtectedWorkerAdmissionTerminationSchema.properties,
+  }),
+  node({
+    operation: Type.Literal("native.exchange"),
+    refusalReason: NativeExchangeFailureReasonSchema,
+    errorClass: Type.Literal("native_exchange_failed"),
+    identityKind: Type.Optional(Type.Enum(["network", "timeout", "http"])),
+    httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
   }),
   node({
     operation: WorkerStartupOperationSchema,

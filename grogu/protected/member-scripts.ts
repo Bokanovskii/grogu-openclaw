@@ -29,6 +29,7 @@ import {
   NATIVE_FRESH_WARM_BUDGET_MS,
   MEMBER_WORKER_TEXT_BYTES as maxTextBytes,
   MemberWorkerConnectionLost,
+  MemberWorkerControlTimeout,
   MemberWorkerFailure,
   MemberWorkerAdmissionFailure,
   MemberWorkerRetirementError,
@@ -49,13 +50,20 @@ import {
 import { isLegacyMemberWorkerControlRefusal } from "./member-worker-control.js";
 import {
   isRevokedNativeWarmAuthority,
+  NativeJournalOpenFailure,
   NativeSdkCacheMiss,
   openMemberWorkerNativeSession,
   retryNativeWorkerCapacity,
+  type NativeExchangeFailureObserver,
   type NativeSession,
 } from "./member-worker-native-session.js";
 import type { NativeWarmOrigin, NativeWarmRetirement } from "./native-warm-marks.js";
-import type { ProtectedTurnTimer } from "./turn-timing.js";
+import type { NativeWorkerTiming } from "./telemetry-contract.js";
+import {
+  nativeWorkerPhaseTimings,
+  type ProtectedTurnMark,
+  type ProtectedTurnTimer,
+} from "./turn-timing.js";
 
 export type ScriptInvocation = {
   memberId: string;
@@ -153,6 +161,7 @@ type NativeInvocation = Pick<
   >[0]["authority"]["streamAuthority"];
   firstChatId?: string;
   exactChat?: true;
+  warmOrigin?: NativeWarmOrigin;
   journalFork?: true;
   warmAlternate?: Parameters<typeof openMemberWorkerNativeSession>[0]["warmAlternate"];
   chatWorkspace?: NativeChatWorkspace;
@@ -310,6 +319,13 @@ export function createProtectedScriptBroker(options: {
   /** Cleanup failures stay visible and retain custody. The listener records these failures. */
   onCleanupError: (error: unknown) => void;
   onWarmRetired?: (event: NativeWarmRetirement) => void;
+  onNativeExchangeFailed?: (
+    ...args: [
+      ...Parameters<NativeExchangeFailureObserver>,
+      origin?: NativeWarmOrigin,
+      preparation?: NativeWorkerTiming,
+    ]
+  ) => void;
   onWorkerMemoryTelemetry?: (samples: unknown) => void;
   onFence?: (phase: FencePhase, error: unknown) => void;
 }) {
@@ -1987,7 +2003,6 @@ export function createProtectedScriptBroker(options: {
     requestHot(
       invocation: Omit<NativeInvocation, "signal" | "prepareChatWorkspace"> & {
         shutdownSignal?: AbortSignal;
-        warmOrigin?: NativeWarmOrigin;
         warmHintAt?: number;
         chatStillOpen?: (signal: AbortSignal) => Promise<boolean>;
         prepareChatWorkspace?: (
@@ -2344,9 +2359,10 @@ export function createProtectedScriptBroker(options: {
         const diagnostic = nativeWorkerStartFailure(error, {
           step: workerStartupOperation((mark) => openingMarks.has(mark)),
         });
-        // A spare waiting for readiness is a warm miss, not a failed startup.
+        // A readiness probe can ask a spare to wait without attempting an exchange.
         return diagnostic?.errorClass === "worker_refusal" &&
-          diagnostic.refusalReason === "not-ready"
+          diagnostic.refusalReason === "not-ready" &&
+          diagnostic.operation !== "native.exchange"
           ? undefined
           : diagnostic;
       };
@@ -2446,9 +2462,40 @@ export function createProtectedScriptBroker(options: {
       const capacityBeforeAttempt = capacityEpochFor(target, "capacity");
       const usableBeforeAttempt = capacityEpochFor(target, "not-ready");
       const draftRetryBeforeAttempt = draftRetryEpoch;
+      let retried = false;
       const preparation = (
         chatId === undefined || refillMissing ? prepareWithRetry() : prepareSpare()
       )
+        .catch((error: unknown) => {
+          const identity =
+            error instanceof NativeJournalOpenFailure
+              ? error.sdkFailure.identityFailure
+              : undefined;
+          const temporary =
+            error instanceof MemberWorkerConnectionLost ||
+            error instanceof MemberWorkerControlTimeout ||
+            (error instanceof MemberWorkerFailure &&
+              error.operation === "native.exchange" &&
+              error.reason === "not-ready") ||
+            (identity && (identity.kind !== "http" || identity.httpStatus >= 500));
+          if (
+            origin !== "journal-refresh" ||
+            !temporary ||
+            hotLeases.get(target) !== lease ||
+            lifetime.signal.aborted ||
+            !lease.accountCurrent()
+          ) {
+            throw error;
+          }
+          // The failed open settled its workspace before rejecting. Keep the
+          // same lease so a Send can join the one replacement attempt.
+          retried = true;
+          lease.workerFailure = startupFailure(error);
+          setupNotes.length = 0;
+          lease.sdkOpenStartedAt = undefined;
+          lease.sdkOpenEndedAt = undefined;
+          return prepareSpare();
+        })
         .then(async (session) => {
           if (hotLeases.get(target) === lease) {
             const readyMs = performance.now() - started;
@@ -2471,6 +2518,7 @@ export function createProtectedScriptBroker(options: {
           }
           if (hotLeases.get(target) === lease) {
             if (
+              !retried &&
               error instanceof MemberWorkerFailure &&
               (error.reason === "not-ready" || error.reason === "capacity")
             ) {
@@ -2823,6 +2871,14 @@ export function createProtectedScriptBroker(options: {
         let journal: (NativeJournalOptions & { sdkSessionId?: string }) | undefined;
         let restoredJournal: NativeSession["restoredJournal"];
         let freshJournal: NativeSession["freshJournal"];
+        const preparationMarks: Partial<Record<ProtectedTurnMark, number>> | undefined =
+          warm && options.onNativeExchangeFailed ? {} : undefined;
+        const mark = preparationMarks
+          ? (step: ProtectedTurnMark, at = performance.now()) => {
+              preparationMarks[step] ??= at;
+              markSetup?.(step, at);
+            }
+          : markSetup;
         try {
           if (prepareJournal && native.bootGeneration) {
             const bootGeneration = native.bootGeneration;
@@ -2848,8 +2904,16 @@ export function createProtectedScriptBroker(options: {
               }
             }
           }
-          await (warm ? open(scope) : openNativeWorkspace(scope, markSetup));
-          markSetup?.("nativeWorkspaceReady");
+          await (warm
+            ? open(
+                scope,
+                mark && {
+                  beforeExchange: () => mark("nativeWorkspaceOpenExchangeStarted"),
+                  dispatched: () => mark("nativeWorkspaceOpenDispatched"),
+                },
+              )
+            : openNativeWorkspace(scope, mark));
+          mark?.("nativeWorkspaceReady");
           if (invocation.prepareChatWorkspace) {
             const prepared = await track(
               scope,
@@ -2884,12 +2948,23 @@ export function createProtectedScriptBroker(options: {
           journal,
           chatWorkspace,
           sparky,
-          markSetup,
+          markSetup: mark,
           onStartAccepted:
             awaitingForegroundAdmission && native.memoryAdmission && native.warmAdmission
               ? releaseForegroundAdmission
               : undefined,
           noteSetup,
+          onExchangeFailure: options.onNativeExchangeFailed
+            ? (phase, diagnostic) =>
+                options.onNativeExchangeFailed?.(
+                  phase,
+                  diagnostic,
+                  invocation.warmOrigin,
+                  preparationMarks && phase !== "session"
+                    ? nativeWorkerPhaseTimings(preparationMarks, { phase, at: performance.now() })
+                    : undefined,
+                )
+            : undefined,
           workspaceId: scope.workspaceId,
           authority: { ...invocation, signal: scope.lifetime.signal },
           settleWorkspace: () => close(scope),

@@ -4095,6 +4095,52 @@ export function createProtectedHttp(options: {
     errorClass,
     ...("controlPhase" in detail && { controlPhase: detail.controlPhase }),
   });
+  const recordWorkerObservation = (
+    observation:
+      | Pick<
+          Extract<TelemetryWrite["events"][number], { type: "worker.warm_retired" }>,
+          "type" | "phase" | "reason" | "facts"
+        >
+      | Pick<
+          Extract<TelemetryWrite["events"][number], { type: "worker.native_exchange_failed" }>,
+          "type" | "phase" | "reason" | "facts"
+        >,
+  ): void => {
+    if (shutdown.signal.aborted) {
+      return;
+    }
+    const id = randomUUID();
+    const at = Date.now();
+    void track(
+      writeTraceTelemetry(() => ({
+        traces: [
+          {
+            trace_id: id,
+            request_id: null,
+            feature: "telemetry",
+            trigger: null,
+            started_at_ms: at,
+            ended_at_ms: at,
+            outcome: "complete",
+          },
+        ],
+        spans: [],
+        events: [
+          {
+            ...observation,
+            trace_id: id,
+            event_id: id,
+            span_id: null,
+            schema_version: 1,
+            source: "worker",
+            at_ms: at,
+            recorded_at_ms: at,
+            http_status: null,
+          },
+        ],
+      })),
+    );
+  };
   const recordTurnTrace = ({
     traceId,
     automationRun,
@@ -18558,43 +18604,23 @@ export function createProtectedHttp(options: {
     seedDelegatedUsage,
     warmChatProjection,
     recordWarmRetired({ reason, facts }: NativeWarmRetirement): void {
-      if (shutdown.signal.aborted) {
-        return;
-      }
-      const id = randomUUID();
-      const at = Date.now();
-      void track(
-        writeTraceTelemetry(() => ({
-          traces: [
-            {
-              trace_id: id,
-              request_id: null,
-              feature: "telemetry",
-              trigger: null,
-              started_at_ms: at,
-              ended_at_ms: at,
-              outcome: "complete",
-            },
-          ],
-          spans: [],
-          events: [
-            {
-              trace_id: id,
-              event_id: id,
-              span_id: null,
-              type: "worker.warm_retired",
-              schema_version: 1,
-              source: "worker",
-              at_ms: at,
-              recorded_at_ms: at,
-              phase: null,
-              reason,
-              http_status: null,
-              facts,
-            },
-          ],
-        })),
-      );
+      recordWorkerObservation({ type: "worker.warm_retired", phase: null, reason, facts });
+    },
+    recordNativeExchangeFailed(
+      phase: "admission" | "sdk-open" | "session",
+      diagnostic: ProtectedWorkerStartFailure,
+      origin?: NativeWarmOrigin,
+      preparation?: Extract<
+        TelemetryWrite["events"][number],
+        { type: "worker.native_exchange_failed" }
+      >["facts"]["preparation"],
+    ): void {
+      recordWorkerObservation({
+        type: "worker.native_exchange_failed",
+        phase,
+        reason: null,
+        facts: { failure: diagnostic, warm_origin: origin, preparation },
+      });
     },
     async readInstalledOwnerConnectionsStatus(signal: AbortSignal) {
       const owner = (await listProtectedAdmissions(options.stateDir)).find(

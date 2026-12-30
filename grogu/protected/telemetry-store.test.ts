@@ -106,6 +106,75 @@ test("publishes guest memory samples to System telemetry and OOM counts to Healt
   ]);
 });
 
+test("System telemetry shows a failed native exchange without a turn", async (t) => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "alcove-native-exchange-"));
+  const writer = createProtectedTelemetryWriter(stateDir);
+  t.after(async () => {
+    try {
+      await writer.close();
+    } finally {
+      await rm(stateDir, { recursive: true, force: true });
+    }
+  });
+  const id = randomUUID();
+  const at = Date.now();
+  const event = {
+    trace_id: id,
+    event_id: id,
+    span_id: null,
+    type: "worker.native_exchange_failed",
+    schema_version: 1,
+    source: "worker",
+    at_ms: at,
+    recorded_at_ms: at,
+    phase: "sdk-open",
+    reason: null,
+    http_status: null,
+    facts: {
+      warm_origin: "journal-refresh",
+      failure: {
+        operation: "native.exchange",
+        refusalReason: "github_identity",
+        errorClass: "native_exchange_failed",
+      },
+      preparation: {
+        native_workspace_open_ms: 11,
+        native_journal_restore_ms: 37,
+        native_worker_admission_ms: 13,
+        native_sdk_open_ms: 42,
+      },
+    },
+  } satisfies TelemetryWrite["events"][number];
+  await writer.write({
+    traces: [
+      {
+        trace_id: id,
+        request_id: null,
+        feature: "telemetry",
+        trigger: null,
+        started_at_ms: at,
+        ended_at_ms: at,
+        outcome: "complete",
+      },
+    ],
+    spans: [],
+    events: [event],
+  });
+  const result = await readAdminTelemetry(
+    stateDir,
+    `SELECT phase, facts_json, fields_json FROM events JOIN telemetry_catalog ON name = type
+     WHERE type = 'worker.native_exchange_failed'`,
+    t.signal,
+  );
+  assert.equal(result.failed, false, result.text);
+  const { rows } = JSON.parse(result.text);
+  assert.equal(rows.length, 1);
+  const [[phase, facts, fields]] = rows;
+  assert.equal(phase, "sdk-open");
+  assert.deepEqual(JSON.parse(facts), event.facts);
+  assert.deepEqual(JSON.parse(fields).toSorted(), ["failure", "preparation", "warm_origin"]);
+});
+
 test("groups protected warm and automation action failures by redacted routes", () => {
   const base = "/api/protected/v1";
   for (const [requestPath, method, route] of [

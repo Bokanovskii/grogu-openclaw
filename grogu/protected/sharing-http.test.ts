@@ -43,6 +43,7 @@ import {
   ProtectedChatActivitySchema,
   ProtectedChatResponseSchema,
   ProtectedChatTurnDiagnosticsResponseSchema,
+  ProtectedTurnEventSchema,
 } from "../../packages/gateway-protocol/src/protected.js";
 import { withHostSessionAccess } from "../../src/agents/tools/scoped-session-access.js";
 import { createSessionsSendTool } from "../../src/agents/tools/sessions-send-tool.js";
@@ -9250,6 +9251,143 @@ void test("chat activity and controls follow the profile across Access sessions"
   await ok(await otherDevice("/logout", { method: "POST" }), 204);
   assert.equal((await otherDevice("/chat-activity")).status, 401);
   assert.equal((await call("owner", "/chat-activity")).status, 200);
+});
+
+void test("reply stream rejoins across Access sessions without waiting for stalled readers", async (t) => {
+  const ready = Promise.withResolvers<void>();
+  const sendLive = Promise.withResolvers<void>();
+  const liveSent = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const load = "x".repeat(1024);
+  const savedReply = "first second";
+  const sources = [
+    { title: "First source", url: "https://example.test/first" },
+    { title: "Second source", url: "https://example.test/second" },
+  ];
+  const { call, ok, errorCode } = await createSharingFixture(t, async (turn) => {
+    const publish = await admitSyntheticReply(turn);
+    await turn.delta("first");
+    await turn.delta(" second");
+    await turn.reasoning("thinking");
+    await turn.reasoning(" now");
+    for (const source of sources) {
+      await turn.sources([source]);
+    }
+    ready.resolve();
+    await sendLive.promise;
+    for (let i = 0; i < 300; i++) {
+      await turn.reasoning(load);
+    }
+    liveSent.resolve();
+    await finish.promise;
+    await publish(savedReply);
+    return true;
+  });
+  const device = (login: string, route: string, method?: string) =>
+    call("owner", route, { headers: { "x-test-login": login }, method });
+  assert.equal((await ok(await device("laptop", "/me"))).capabilities.runStream, true);
+  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const route = `/chats/${chat.id}`;
+  const { share } = await ok(await call("owner", `${route}/share`, { method: "POST" }));
+  await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
+  const post = await call("owner", `${route}/turns`, {
+    method: "POST",
+    body: { text: "A reply across devices", provider: "sparky", model: "synthetic" },
+  });
+  assert.equal(post.status, 200);
+  const original = post.body!.getReader();
+  const decoder = new TextDecoder();
+  const parse = (text: string) =>
+    text
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const event: unknown = JSON.parse(line);
+        assert.ok(Value.Check(ProtectedTurnEventSchema, event), line);
+        assert.ok(event.seq);
+        return { ...event, seq: event.seq };
+      });
+  const read = async (reader: ReadableStreamDefaultReader<Uint8Array>) => {
+    const item = await reader.read();
+    assert.ok(!item.done);
+    return parse(decoder.decode(item.value));
+  };
+  const drain = async (reader: ReadableStreamDefaultReader<Uint8Array>) => {
+    const events = [];
+    for (;;) {
+      const item = await reader.read();
+      if (item.done) {
+        return events;
+      }
+      events.push(...parse(decoder.decode(item.value)));
+    }
+  };
+  try {
+    const [start] = await read(original);
+    const [first] = await read(original);
+    assert.ok(start?.type === "start");
+    assert.deepEqual(first, { type: "delta", seq: 2, text: "first" });
+    assert.ok(first);
+    await ready.promise;
+    const streamRoute = `${route}/runs/${start.runId}/stream`;
+    for (const member of ["outsider", "recipient"] as const) {
+      assert.equal((await call(member, streamRoute)).status, 404);
+    }
+    assert.equal((await device("laptop", `${streamRoute}?after=-1`)).status, 400);
+    const join = async (after: number, login = "laptop") => {
+      const response = await device(login, `${streamRoute}?after=${after}`);
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get("content-type") ?? "", /application\/x-ndjson/u);
+      return response.body!.getReader();
+    };
+    const live = await join(0);
+    const sourceEvents = sources.map((source, i) => ({
+      type: "sources",
+      seq: i + 6,
+      sources: [source],
+    }));
+    assert.deepEqual(await read(live), [
+      start,
+      { type: "delta", seq: 3, text: "first second" },
+      { type: "reasoning", seq: 5, text: "thinking now" },
+      ...sourceEvents,
+    ]);
+    const disconnected = await join(first.seq);
+    assert.deepEqual(await read(disconnected), [
+      { type: "delta", seq: 3, text: " second" },
+      { type: "reasoning", seq: 5, text: "thinking now" },
+      ...sourceEvents,
+    ]);
+    await disconnected.cancel();
+    const resumed = await join(7);
+    const stalled = await join(0);
+    await ok(await device("another-device", "/me"));
+    const revoked = await join(7, "another-device");
+    await ok(await device("another-device", "/logout", "POST"), 204);
+    await assert.rejects(revoked.read(), /access_lost/u);
+    await ok(await device("late-device", "/me"));
+    const pending = Promise.all([drain(original), drain(live), drain(resumed)]);
+    sendLive.resolve();
+    await liveSent.promise;
+    const unread = await join(306, "late-device");
+    finish.resolve();
+    const [originalTail, joinedTail, resumedTail] = await pending;
+    assert.deepEqual(joinedTail, originalTail.slice(5));
+    assert.deepEqual(resumedTail, joinedTail);
+    assert.equal(joinedTail.length, 301);
+    assert.equal(joinedTail.at(-1)?.type, "done");
+    assert.ok(joinedTail.every((event, i) => event.seq === i + 8));
+    await assert.rejects(stalled.read(), /slow_reader/u);
+    const ended = await device("laptop", streamRoute);
+    assert.equal(ended.status, 409);
+    assert.equal(await errorCode(ended), "run_stream_ended");
+    await ok(await device("late-device", "/logout", "POST"), 204);
+    await assert.rejects(unread.read(), /access_lost/u);
+    assert.equal((await ok(await device("laptop", route))).chat.messages.at(-1).text, savedReply);
+  } finally {
+    sendLive.resolve();
+    finish.resolve();
+  }
 });
 
 void test("chat links grant live read-only access until revoked", async (t) => {

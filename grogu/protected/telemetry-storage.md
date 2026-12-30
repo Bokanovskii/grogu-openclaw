@@ -49,6 +49,12 @@ The migration preserves existing rows. Update the public entry and runtime
 together. After migration, fix forward because schema 3 runtimes cannot
 read or write a schema 4 store.
 
+`chat.run_stream` records one event per admitted live reply join when the reader
+ends. It records a count, catch-up bytes, and the time until the host queues the
+first catch-up bytes. That time is null if there are no catch-up bytes. The event
+also records the end reason and whether the reader used an owner test lane.
+It contains no member ID, run ID, or reply content.
+
 `kind = 'host'` records runtime and entry startup failures, observed tunnel
 readiness drops, worker kernel panics, and bounded guest storage faults. The entry samples the local tunnel
 readiness endpoint during its existing maintenance check; an interruption

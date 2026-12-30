@@ -10,10 +10,9 @@ type SequencedEvents<T extends TObject[]> = {
   [K in keyof T]: TObject<T[K]["properties"] & { seq: typeof turnEventSequence }>;
 };
 export function sequenceTurnEvents<T extends TObject[]>(...events: T): SequencedEvents<T> {
-  // Map preserves the variant order and length, which TypeBox's static union needs.
-  return events.map((event) =>
-    node({ ...event.properties, seq: turnEventSequence }),
-  ) as SequencedEvents<T>;
+  const sequenced = events.map((event) => node({ ...event.properties, seq: turnEventSequence }));
+  // SAFETY: Each output at index K keeps variant K's properties and adds seq.
+  return sequenced as SequencedEvents<T>;
 }
 
 const errorFields = { code: Type.String(), message: Type.String() };

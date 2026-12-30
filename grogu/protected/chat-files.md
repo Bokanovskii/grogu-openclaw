@@ -238,7 +238,10 @@ wait before parsing. A slow upload does not hold the chat creation gate.
 
 The server inspects PNG, JPEG, WebP, GIF, HEIC and HEIF images. It exposes
 matching UTF-8 `.txt`, `.md`/`.markdown`, `.csv`, and valid `.json` documents
-to the text reader. Other files, including PDFs, remain downloads. The backend
+to the text reader. Other files, including PDFs, remain downloads. In a native
+chat, the upload line gives the worker the PDF path and names `pypdfium2`.
+The worker can count pages, read page text, or render a page with no text.
+The host does not parse the PDF or add its contents to the prompt. The backend
 rejects invalid images, unsupported models, excessive image counts, and quota
 failures before provider dispatch. The model SDK can re-encode images before
 saving its journal; chat downloads still return the original uploaded bytes.

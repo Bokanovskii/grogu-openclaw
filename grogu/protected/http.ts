@@ -466,14 +466,16 @@ import {
 } from "./main-connector-tools/contract.js";
 import {
   createProtectedMaintenance,
-  isProtectedMaintenanceControl,
+  isProtectedMemberApi,
   isProtectedUserMutation,
+  normalizeProtectedMaintenanceFailure,
   protectedListenerReadyHeader,
   protectedMaintenanceResponse,
   protectedSeatsAeroCallbackPath,
   protectedUserDrainMs,
   publishesShareCardTitle,
   recordProtectedReadinessRefusal,
+  refusesProtectedMaintenanceRequest,
 } from "./maintenance.js";
 import {
   createManagedAutomationOwner,
@@ -11092,9 +11094,8 @@ export function createProtectedHttp(options: {
         return json(releaseMaintenance.status(listenerReady() && guestReady()));
       }
       if (
-        releaseMaintenance.active &&
-        isProtectedUserMutation(request, path) &&
-        !isProtectedMaintenanceControl(request)
+        (shutdown.signal.aborted && isProtectedMemberApi(path)) ||
+        (releaseMaintenance.active && refusesProtectedMaintenanceRequest(request, path))
       ) {
         logChatWarmFailure("service_maintenance", 503);
         return protectedMaintenanceResponse();
@@ -18901,7 +18902,10 @@ export function createProtectedHttp(options: {
     return track(
       handle(request, onSettled, withClosedAdmission)
         .finally(release)
-        .then((value) => {
+        .then(async (response) => {
+          const value = releaseMaintenance.active
+            ? await normalizeProtectedMaintenanceFailure(pathname, response)
+            : response;
           if (
             pathname === PROTECTED_OWNER_GMAIL_CALLBACK_PATH ||
             pathname === protectedSeatsAeroCallbackPath
@@ -19907,6 +19911,7 @@ export function createProtectedHttp(options: {
       }
     },
     async shutdown() {
+      releaseMaintenance.begin();
       automationScheduler.beginClose();
       shutdown.abort();
       workerHealth?.stop();

@@ -63,6 +63,27 @@ export function isProtectedMaintenanceControl(request: Request) {
   );
 }
 
+export function isProtectedMemberApi(pathname: string) {
+  return pathname.startsWith("/api/protected/v1/");
+}
+
+export function refusesProtectedMaintenanceRequest(request: Request, pathname: string) {
+  return isProtectedUserMutation(request, pathname) && !isProtectedMaintenanceControl(request);
+}
+
+export async function normalizeProtectedMaintenanceFailure(pathname: string, response: Response) {
+  const { status } = response;
+  if (
+    !isProtectedMemberApi(pathname) ||
+    (status !== 401 && status !== 403 && status < 500) ||
+    response.headers.get(protectedApiReasonHeader) === "service_maintenance"
+  ) {
+    return response;
+  }
+  await response.body?.cancel();
+  return protectedMaintenanceResponse();
+}
+
 /** Counts user work through settlement, not transport lifetime or automation activity. */
 export function createProtectedMaintenance() {
   let maintenance = false;

@@ -18,11 +18,11 @@ import {
   type ProtectedEntryDisclosureStatus,
 } from "./chat-disclosures.js";
 import {
-  isProtectedMaintenanceControl,
-  isProtectedUserMutation,
+  normalizeProtectedMaintenanceFailure,
   protectedListenerReadyHeader,
   protectedMaintenanceResponse,
   recordProtectedReadinessRefusal,
+  refusesProtectedMaintenanceRequest,
 } from "./maintenance.js";
 import type { OnProtectedResponseSettled } from "./server.js";
 
@@ -404,12 +404,7 @@ export function createProtectedReleaseEntry(options: {
           },
         );
       }
-      if (
-        stopped ||
-        (maintenance &&
-          isProtectedUserMutation(request, path) &&
-          !isProtectedMaintenanceControl(request))
-      ) {
+      if (stopped || (maintenance && refusesProtectedMaintenanceRequest(request, path))) {
         return protectedMaintenanceResponse();
       }
       try {
@@ -436,7 +431,7 @@ export function createProtectedReleaseEntry(options: {
             headers.set(runtimeDisclosureHeader, generation);
           }
         }
-        const response = await options.fetch(
+        let response = await options.fetch(
           `${options.runtimeUrl}${path}${new URL(request.url).search}`,
           {
             method: request.method,
@@ -449,6 +444,9 @@ export function createProtectedReleaseEntry(options: {
         if (publicRequest && !publicRequest.accept(response.headers.get(runtimeDisclosureHeader))) {
           await response.body?.cancel();
           throw new Error("The runtime response did not match the live disclosure fence.");
+        }
+        if (maintenance || stopped) {
+          response = await normalizeProtectedMaintenanceFailure(path, response);
         }
         if (
           !response.headers.has(proxyDisclosureHeader) &&
@@ -469,7 +467,7 @@ export function createProtectedReleaseEntry(options: {
         if (request.signal.aborted) {
           throw error;
         }
-        if (maintenance) {
+        if (maintenance || stopped) {
           return protectedMaintenanceResponse();
         }
         process.stderr.write("Protected runtime proxy failed. Inspect the service logs.\n");

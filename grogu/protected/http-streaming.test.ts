@@ -46,6 +46,7 @@ void test("protected chunks publish without remote access work and stop at local
   let remoteChecks = 0;
   let accessElapsedMs = 0;
   let validateRun: (() => Promise<void>) | undefined;
+  let holdIdentity: (() => Promise<void>) | undefined;
   let releaseHeld = () => {};
   const expiresAt = Date.now() + 120_000;
   let expiredCredential = false;
@@ -74,6 +75,7 @@ void test("protected chunks publish without remote access work and stop at local
     storageLimits: { globalBytes: 16_000_000, userBytes: 8_000_000, freeFloorBytes: 1 },
     assertStorageHostCurrent() {},
     verifyIdentity: async (request) => {
+      await holdIdentity?.();
       const subject = request.headers.get("cookie")!;
       return {
         issuer: origin,
@@ -890,7 +892,7 @@ void test("protected chunks publish without remote access work and stop at local
       hold.resolve();
     }
   });
-  await t.test("maintenance closes new writes but lets an accepted user turn settle", async () => {
+  await t.test("maintenance blocks writes but allows reads and accepted turns", async () => {
     const active = await setup("maintenance");
     const accepted = Promise.withResolvers<void>();
     const hold = Promise.withResolvers<void>();
@@ -914,10 +916,69 @@ void test("protected chunks publish without remote access work and stop at local
     assert.equal(rejected.headers.get("retry-after"), "3");
     assert.equal((await rejected.json()).error.code, "service_maintenance");
     assert.equal((await call("maintenance", active.route)).status, 200);
+    expired.add("maintenance");
+    try {
+      const revoked = await call("maintenance", active.route);
+      assert.equal(revoked.status, 503);
+      assert.equal((await revoked.json()).error.code, "service_maintenance");
+    } finally {
+      expired.delete("maintenance");
+    }
     deadline.abort();
     assert.equal((await drain).drained, false);
     hold.resolve();
     assert.match(await acceptedResponse.text(), /accepted response/u);
     assert.deepEqual(await app.drainUserRequests(), { drained: true, remainingUserRequests: 0 });
+    const savedReply = await call("maintenance", active.route);
+    assert.equal(savedReply.status, 200);
+    assert.equal((await savedReply.json()).chat.messages.at(-1)?.text, "accepted response");
   });
+  await t.test(
+    "shutdown refuses new member requests and masks an in-flight authority failure",
+    async () => {
+      const reader = createProtectedHttp(appOptions);
+      const feedback = `${smooth.route}/feedback`;
+      const read = (route: string, init?: RequestInit) => call("smooth", route, init, reader);
+      const verifyMaintenance = async (reply: Response) => {
+        assert.equal(reply.status, 503);
+        assert.equal(reply.headers.get("retry-after"), "3");
+        assert.equal((await reply.json()).error.code, "service_maintenance");
+      };
+      const revoke = () => {
+        throw new ProtectedError(401, "unauthorized", "Synthetic revoked session.");
+      };
+      holdIdentity = revoke;
+      try {
+        assert.equal((await read(feedback)).status, 401);
+      } finally {
+        holdIdentity = undefined;
+      }
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      holdIdentity = async () => {
+        entered.resolve();
+        await resume.promise;
+        revoke();
+      };
+      const inFlight = read(feedback);
+      await entered.promise;
+      holdIdentity = undefined;
+      const closing = reader.shutdown();
+      try {
+        await verifyMaintenance(await read(smooth.route));
+        await verifyMaintenance(await read(feedback));
+        await verifyMaintenance(await read("/chats", { method: "POST", body: "{}" }));
+        await verifyMaintenance(await read("/logout", { method: "POST" }));
+        await verifyMaintenance(
+          await read(`${smooth.route}/runs/${randomUUID()}/stream`, {
+            headers: { "x-grogu-profile": smooth.profileId },
+          }),
+        );
+      } finally {
+        resume.resolve();
+        await closing;
+      }
+      await verifyMaintenance(await inFlight);
+    },
+  );
 });

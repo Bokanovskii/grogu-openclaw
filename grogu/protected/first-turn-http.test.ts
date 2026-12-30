@@ -676,14 +676,14 @@ void test("first turn admission at the member storage limit", async (t) => {
   const lostStart = JSON.parse(new TextDecoder().decode((await lostReader.read()).value));
   assert.equal(lostStart.type, "start");
   await lostReader.cancel();
-  const blockedSteer = await call(
+  const steering = await call(
     "alice",
     `/chats/${lostTarget.chatId}/runs/${lostStart.runId}/steer`,
     alice,
-    { id: randomUUID(), text: "Blocked while draining" },
+    { id: randomUUID(), text: "Add to the admitted turn" },
   );
-  assert.equal(blockedSteer.status, 503);
-  assert.equal((await blockedSteer.json()).error.code, "unavailable");
+  assert.equal(steering.status, 200);
+  assert.deepEqual(await steering.json(), { queued: true });
   assert.equal((await call("alice", "/first-turns", alice, lost)).status, 409);
   assert.equal(drained, false, "Detaching the reader cannot settle its turn");
   detachedReply.resolve();

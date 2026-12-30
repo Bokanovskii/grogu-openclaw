@@ -56,7 +56,7 @@ class RuntimeDriverTests(unittest.TestCase):
         directory_memberships.start()
         self.addCleanup(directory_memberships.stop)
         self.capacity = patch.object(runtime.os, "statvfs",
-                                     return_value=Mock(f_bavail=16 * 1024**3, f_frsize=1))
+                                     return_value=Mock(f_bavail=128 * 1024**3, f_frsize=1))
         self.capacity.start()
         self.addCleanup(self.capacity.stop)
 

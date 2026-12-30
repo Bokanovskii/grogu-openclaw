@@ -2,11 +2,12 @@ name: Grogu offline source gate
 
 on:
   push:
-    branches: [main, grogu/baseline, grogu-daily-tests]
+    branches: [main, grogu/baseline]
   pull_request:
     branches: [main]
   schedule:
-    - cron: "23 10 * * *"
+    - cron: "30 3 * * *"
+      timezone: America/Los_Angeles
   workflow_dispatch:
     inputs:
       target_sha:
@@ -240,7 +241,7 @@ jobs:
   # Each `pnpm check` stage runs in exactly one shard (test/scripts/check.test.ts enforces it).
   offline-shard:
     name: offline (${{ matrix.shard }})
-    if: &offline-source github.event_name != 'schedule' && github.ref_name != 'grogu-daily-tests' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: &offline-source github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -414,7 +415,7 @@ jobs:
             grogu/protected/sharing-http.test.ts
   # The single required check: it passes only when every offline job passes.
   offline:
-    if: always() && github.event_name != 'schedule' && github.ref_name != 'grogu-daily-tests' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: always() && github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     needs: [offline-shard, offline-build, offline-sharing-http]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -430,12 +431,13 @@ jobs:
             fi
           done
   portable-tests:
-    if: github.event_name == 'schedule' || (github.event_name == 'push' && github.ref_name == 'grogu-daily-tests')
+    if: github.event_name == 'schedule'
     name: portable tests (${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix:
         shard: ["1/4", "2/4", "3/4", "4/4"]
     steps:
@@ -453,9 +455,10 @@ jobs:
           npm ci --prefix grogu/member-runtime --ignore-scripts
       - name: Build the Alcove host
         run: node --import ./scripts/tsx.mjs scripts/build-all.mts alcoveHost
-      - name: Install fixture Chromium
+      - name: Install fixture browsers
         run: |
-          grogu/member-runtime/node_modules/.bin/playwright install --with-deps chromium
+          pnpm exec playwright install --with-deps chromium webkit
+          grogu/member-runtime/node_modules/.bin/playwright install chromium
           browser=$(node -p "require('./grogu/member-runtime/node_modules/playwright').chromium.executablePath()")
           echo "ALCOVE_TEST_CHROMIUM=$browser" >> "$GITHUB_ENV"
       - name: Run the discovered test files
@@ -463,7 +466,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: node grogu/run-portable-tests.mjs "$SHARD"
   daily-tests:
-    if: always() && (github.event_name == 'schedule' || (github.event_name == 'push' && github.ref_name == 'grogu-daily-tests'))
+    if: always() && github.event_name == 'schedule'
     needs: portable-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 5

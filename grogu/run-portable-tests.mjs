@@ -15,11 +15,14 @@ const researchConfig = "grogu/plugins/research-topics/vitest.config.ts";
 const vitestFiles = new Set(
   readFileSync(researchConfig, "utf8").match(/grogu\/[^"\s]+\.test\.ts/gu),
 );
+const externalFixtures = new Set([
+  "grogu/protected/http.test.ts", // macOS network isolation
+  "grogu/deploy/member_worker_browser.test.py", // operator-supplied browser and policy fixtures
+]);
 const files = execFileSync("git", ["ls-files", "-z", "--", "grogu"], { encoding: "utf8" })
   .split("\0")
   .filter((file) => /(?:\.test\.[cm]?[jt]s|(?:\.test|-test)\.py)$/u.test(file))
-  // This suite requires the network isolation in test-http-isolated.sh.
-  .filter((file) => file !== "grogu/protected/http.test.ts")
+  .filter((file) => !externalFixtures.has(file))
   .filter((file) => {
     if (!file.endsWith(".py") && /\bfrom\s+["']vitest["']/u.test(readFileSync(file, "utf8"))) {
       if (!vitestFiles.has(file)) {
@@ -44,6 +47,9 @@ if (listOnly) {
           "--experimental-test-module-mocks",
           "--import",
           "./scripts/tsx.mjs",
+          ...(process.platform === "linux"
+            ? ["--import", "./grogu/portable-test-workers.mjs"]
+            : []),
           "--test",
           "--test-concurrency=1",
           "--test-timeout=300000",

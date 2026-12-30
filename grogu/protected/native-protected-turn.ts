@@ -2109,6 +2109,22 @@ export async function runNativeProtectedTurn(options: {
     } else if (event.type === "answerReady") {
       answerBoundary = streamedAnswer.length;
       turn.answerReady?.();
+    } else if (event.type === "answerWorkFailed") {
+      const activity: ProtectedActivity = {
+        id: randomUUID(),
+        kind: "tool",
+        status: "failed",
+        label:
+          event.reason === "stream_disconnected"
+            ? "Connection lost while finishing background work"
+            : "Background work timed out after the answer",
+      };
+      console.warn(
+        "[protected-answer-work]",
+        JSON.stringify({ runId: turn.runId, reason: event.reason }),
+      );
+      await turn.activity(activity);
+      journalActivity.set(activity.id, activity);
     } else if (event.type === "steeringTaken") {
       await moveNarration("", answerBoundary);
       earlierAnswers = liveAnswer(streamedAnswer);
@@ -2343,6 +2359,7 @@ export async function runNativeProtectedTurn(options: {
       ...(streamReasoning && { streamReasoning: true }),
       ...((turn.modelCallTiming || turn.modelRequestObservation) && { recordModelCalls: true }),
       ...(sparky && turn.automationTrigger === "scheduled" && { compactAutomation: true }),
+      ...(turn.automationTrigger && { finalAnswerOnly: true }),
       ...(contextTier && { contextTier }),
       ...(seatsAero && { seatsAero: true }),
       ...(turn.loadedPlugins?.length && { loadedPlugins: turn.loadedPlugins }),

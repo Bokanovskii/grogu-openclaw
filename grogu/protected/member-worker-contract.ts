@@ -218,6 +218,7 @@ export type NativeSessionFrame =
       streamReasoning?: true;
       recordModelCalls?: true;
       compactAutomation?: true;
+      finalAnswerOnly?: true;
       traceWarmSdk?: true;
       contextSize?: number;
       contextTier?: "default" | "long_context";
@@ -670,6 +671,18 @@ const nativeEvent = Type.Union([
   ),
   Type.Object(
     { type: Type.Literal("answerReady"), turnId: nativeId },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("answerWorkFailed"),
+      turnId: nativeId,
+      reason: Type.Union([
+        Type.Literal("timeout"),
+        Type.Literal("stall"),
+        Type.Literal("stream_disconnected"),
+      ]),
+    },
     { additionalProperties: false },
   ),
   Type.Object(

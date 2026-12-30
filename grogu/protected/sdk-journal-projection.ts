@@ -239,6 +239,7 @@ type ProjectionScope = {
   profileId: string;
   chatId: string;
   lifecycleRevision: string;
+  finalAnswerOnly?: true;
 };
 
 export function createSdkJournalProjectionCache() {
@@ -260,10 +261,13 @@ export function createSdkJournalProjectionCache() {
         scope.chatId,
         scope.lifecycleRevision,
         generation,
+        scope.finalAnswerOnly,
       ]);
       let entry = cache.get(key);
       if (!entry) {
-        const projection = await projectSdkJournal(scope.chatId, events(), imported);
+        const projection = await projectSdkJournal(scope.chatId, events(), imported, undefined, {
+          finalAnswerOnly: scope.finalAnswerOnly,
+        });
         assertCurrent();
         entry = {
           projection,
@@ -307,9 +311,9 @@ export async function projectSdkJournal(
   events: AsyncIterable<SdkJournalRecord> | Iterable<SdkJournalRecord>,
   imported?: ReadonlyMap<string, SdkJournalImportedMessage>,
   checkpoint?: { firstMessageId: string },
-  options?: { observeReplyRequestId?: string },
+  options?: { observeReplyRequestId?: string; finalAnswerOnly?: true },
 ): Promise<SdkJournalProjection> {
-  const { observeReplyRequestId } = options ?? {};
+  const { observeReplyRequestId, finalAnswerOnly } = options ?? {};
   const messages: ProtectedMessage[] = [];
   const append = (message: ProtectedMessage, timestamp: unknown) => {
     const time = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN;
@@ -356,6 +360,10 @@ export async function projectSdkJournal(
     | undefined;
   const replyTurns = new Map<string, string>();
   const provisionalText = new Map<string, { before: string; text: string }>();
+  const hasFinishedAnswer = (userId: string) =>
+    !finalAnswerOnly &&
+    !provisionalText.has(userId) &&
+    replyByUserId.get(userId)?.status === "complete";
   const workByUserId = new Map<string, { text: string; positions: Map<string, number> }>();
   const toolCalls = new Map<string, Map<string, { input: unknown; result?: unknown }>>();
   const workFor = (userId: string) => {
@@ -722,7 +730,9 @@ export async function projectSdkJournal(
           }
         : undefined;
     } else if (event.type === "abort" && activeTurn) {
-      markOutcome(activeTurn.userId, event.id, "interrupted", event.timestamp);
+      if (steeringBoundaryId || steeringOriginId || !hasFinishedAnswer(activeTurn.userId)) {
+        markOutcome(activeTurn.userId, event.id, "interrupted", event.timestamp);
+      }
       activeTurn = undefined;
     } else if (
       currentUserId &&
@@ -869,7 +879,9 @@ export async function projectSdkJournal(
       // This ends one model iteration, not the request; failures and aborts emit it too.
       reasoning.delete(data.turnId);
       if (data.turnId === activeTurn?.turnId) {
-        provisionalText.delete(activeTurn.userId);
+        if (!finalAnswerOnly) {
+          provisionalText.delete(activeTurn.userId);
+        }
         const reply = replyByUserId.get(activeTurn.userId);
         if (reply?.text && !reply.status) {
           reply.status = "complete";
@@ -897,7 +909,14 @@ export async function projectSdkJournal(
           continue;
         }
       }
-      markOutcome(data.originatingMessageId, event.id, "failed", event.timestamp);
+      if (
+        !hasFinishedAnswer(data.originatingMessageId) ||
+        (data.statusCode !== 408 &&
+          data.errorType !== "timeout" &&
+          data.errorType !== "stream_disconnected")
+      ) {
+        markOutcome(data.originatingMessageId, event.id, "failed", event.timestamp);
+      }
     }
   }
   for (const [userId, reply] of replyByUserId) {

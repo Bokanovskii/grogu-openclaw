@@ -133,6 +133,7 @@ type Output = Extract<
     type:
       | "delta"
       | "answerReady"
+      | "answerWorkFailed"
       | "steeringTaken"
       | "reasoning"
       | "narration"
@@ -1984,6 +1985,7 @@ export async function openMemberWorkerNativeSession(options: {
             }
             case "reasoning":
             case "answerReady":
+            case "answerWorkFailed":
             case "narration":
             case "delta":
             case "activity":

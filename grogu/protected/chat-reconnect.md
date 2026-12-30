@@ -38,6 +38,10 @@ still have work to finish. The client keeps the answer visible and shows
 “Finishing work…” until the next output or `done`. Text from a later model turn
 adds to the answer. Only that turn's tool narration moves into the work section.
 The journal applies the same rule when the client loads an old chat.
+If background work times out or loses its connection after a finished answer,
+Alcove can save that answer and report the failure in Activity. A partial reply
+or a model response cut off inside a tool call does not qualify as finished.
+Automation results use only the final answer after tool work.
 
 `done.replyMessageId` is the saved assistant message ID, even when several SDK
 messages make up the reply. On `done`, the client uses this ID for the displayed

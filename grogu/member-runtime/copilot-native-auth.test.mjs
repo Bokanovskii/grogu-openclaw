@@ -4682,15 +4682,15 @@ test("native Copilot drops late host results for tool calls the SDK released", a
 test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   t.mock.method(CopilotClient.prototype, "start", async () => {});
-  const started = [Promise.withResolvers(), Promise.withResolvers()];
-  const finish = [Promise.withResolvers(), Promise.withResolvers()];
+  const started = Array.from({ length: 4 }, () => Promise.withResolvers());
+  const finish = Array.from({ length: 4 }, () => Promise.withResolvers());
   const catalog = Promise.withResolvers();
   const attributionRequested = Promise.withResolvers();
   const attribution = Promise.withResolvers();
   let calls = 0;
   const session = new CopilotSession("fixture", {
     async sendRequest(method) {
-      if (method === "session.mcp.startServer") {
+      if (method === "session.mcp.startServer" || method === "session.abort") {
         return;
       }
       if (method === "session.tools.getCurrentMetadata") {
@@ -4823,7 +4823,50 @@ test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
   const settled = withoutSdkTurnOrder(await receive());
   assert.equal(settled.type, "complete");
   assert.equal(settled.text, reply);
-  assert.equal(calls, 2);
+
+  send({ type: "turn", turnId: "helper-timeout", model, prompt: "Answer.", tools: [] });
+  await started[2].promise;
+  emit({ type: "assistant.turn_start", data: { turnId: "timeout-answer" } });
+  emit({ type: "assistant.message", data: { turnId: "timeout-answer", content: "Ready." } });
+  emit({ type: "assistant.turn_end", data: { turnId: "timeout-answer" } });
+  assert.equal((await receive()).text, "Ready.");
+  assert.equal((await receive()).type, "answerReady");
+  emit({ type: "assistant.turn_start", data: { turnId: "timeout-helper" } });
+  finish[2].reject(new Error("Timeout after 100ms waiting for session.idle"));
+  assert.deepEqual(await receive(), {
+    type: "answerWorkFailed",
+    turnId: "helper-timeout",
+    reason: "timeout",
+  });
+  assert.equal(withoutSdkTurnOrder(await receive()).text, "Ready.");
+
+  send({
+    type: "turn",
+    turnId: "silent-automation",
+    model,
+    prompt: "Check for changes.",
+    finalAnswerOnly: true,
+    tools: [],
+  });
+  await started[3].promise;
+  emit({ type: "assistant.turn_start", data: { turnId: "automation-status" } });
+  emit({
+    type: "assistant.message",
+    data: { turnId: "automation-status", content: "Still checking." },
+  });
+  emit({ type: "assistant.turn_end", data: { turnId: "automation-status" } });
+  emit({ type: "assistant.turn_start", data: { turnId: "automation-result" } });
+  await toolActivity("check-changes", true, "Still checking.");
+  await toolActivity("check-changes", false);
+  const silent = {
+    type: "assistant.message",
+    data: { turnId: "automation-result", content: "NO_REPLY" },
+  };
+  emit(silent);
+  emit({ type: "assistant.turn_end", data: { turnId: "automation-result" } });
+  finish[3].resolve({ response: silent });
+  assert.equal(withoutSdkTurnOrder(await receive()).text, "NO_REPLY");
+  assert.equal(calls, 4);
   send({ type: "close" });
   await worker;
   assert.equal(stop.mock.callCount(), 1);

@@ -462,6 +462,7 @@ async function sendTurn(
     signal,
     onDelta,
     onAnswerReady,
+    onAnswerWorkFailed,
     onNarration,
     onReasoning,
     onUsage,
@@ -475,6 +476,7 @@ async function sendTurn(
     finishWithCurrentHistory,
     onContinuationReply,
     native,
+    finalAnswerOnly,
     replayEmptySparkyResponse,
     recoverSparkyTurn,
     sparkyRelayStopped,
@@ -534,6 +536,7 @@ async function sendTurn(
   let pendingNarration;
   let finalReplyEvent;
   let replyTurnId;
+  let replyTurnFailed = false;
   let sawFinalMessage = false;
   const requestedTools = new Set();
   let contentFiltered = false;
@@ -755,10 +758,17 @@ async function sendTurn(
       if (native && !event.checkpoint && !event.ephemeral) {
         if (event.type === "assistant.turn_start") {
           replyTurnId = event.data.turnId;
+          replyTurnFailed = false;
+        } else if (event.type === "session.error" || event.type === "abort") {
+          replyTurnFailed = true;
         } else if (
           event.type === "assistant.turn_end" &&
           event.data.turnId === replyTurnId &&
-          finalReplyText?.trim()
+          finalReplyText?.trim() &&
+          !finalAnswerOnly &&
+          !replyTurnFailed &&
+          !contentFiltered &&
+          !wasSparkyToolCutoff?.()
         ) {
           committedReplyText = finalReplyText;
           committedReplyEvent = finalReplyEvent;
@@ -976,7 +986,11 @@ async function sendTurn(
   signal.throwIfAborted();
   if (stoppedByMember) {
     const replyEvent = firstCommittedReplyEvent ?? finalReplyEvent;
-    if (finishWithCurrentHistory && replyEvent && replyEvent.data.originatingMessageId === undefined) {
+    if (
+      finishWithCurrentHistory &&
+      replyEvent &&
+      replyEvent.data.originatingMessageId === undefined
+    ) {
       onContinuationReply?.(replyEvent.id);
     }
     onSteeringStopped?.();
@@ -987,8 +1001,7 @@ async function sendTurn(
     if (
       contentFiltered ||
       untrackedWork ||
-      committedReplyText?.trim() ||
-      (!toolCutoff && finalReplyText?.trim())
+      (!toolCutoff && (committedReplyText?.trim() || finalReplyText?.trim()))
     ) {
       return;
     }
@@ -1012,35 +1025,54 @@ async function sendTurn(
       native && !(outcome.error instanceof NativeCopilotRequestFailure)
         ? nativeRequestFailure(outcome.error, replaySafe)
         : outcome.error;
-    const invalidRequest =
-      ((failure.reason === "http_error" && failure.status === 400) ||
-        (failure.reason === "sdk_error" && failure.status === null)) &&
-      failure.cause?.data?.providerErrorCode === "invalid_request_error";
-    if (recoverSparkyTurn && failure instanceof NativeCopilotRequestFailure) {
-      const serverFailure = sparkyServerFailure(failure);
-      if (
-        !["timeout", "stall", "stream_disconnected"].includes(failure.reason) &&
-        !invalidRequest &&
-        !serverFailure
-      ) {
-        failure.sparkyContinuationBlocked = "failure_ineligible";
-      } else if (relayInterruptedTool) {
-        failure.sparkyContinuationBlocked = "tool_interrupted";
-      } else if (assistantStream?.finish()?.trim()) {
-        failure.sparkyContinuationBlocked = "answer_visible";
-      } else {
-        const continuation = continuationWithoutAnswer();
+    if (
+      committedReplyEvent &&
+      committedReplyText &&
+      !finalReplyText &&
+      !contentFiltered &&
+      !wasSparkyToolCutoff?.() &&
+      ["timeout", "stall", "stream_disconnected"].includes(failure.reason)
+    ) {
+      stop();
+      const cleanup = await abort;
+      if (!cleanup.ok) {
+        throw cleanup.error;
+      }
+      signal.throwIfAborted();
+      onAnswerWorkFailed?.(failure.reason);
+      assistantStream = createCopilotAssistantStream();
+      outcome = { ok: true, message: committedReplyEvent };
+    } else {
+      if (recoverSparkyTurn && failure instanceof NativeCopilotRequestFailure) {
+        const invalidRequest =
+          ((failure.reason === "http_error" && failure.status === 400) ||
+            (failure.reason === "sdk_error" && failure.status === null)) &&
+          failure.cause?.data?.providerErrorCode === "invalid_request_error";
+        const serverFailure = sparkyServerFailure(failure);
         if (
-          continuation &&
-          ((!invalidRequest && !serverFailure) || continuation === "settled-tools")
+          !["timeout", "stall", "stream_disconnected"].includes(failure.reason) &&
+          !invalidRequest &&
+          !serverFailure
         ) {
-          failure.journalContinuation = continuation;
+          failure.sparkyContinuationBlocked = "failure_ineligible";
+        } else if (relayInterruptedTool) {
+          failure.sparkyContinuationBlocked = "tool_interrupted";
+        } else if (assistantStream?.finish()?.trim()) {
+          failure.sparkyContinuationBlocked = "answer_visible";
         } else {
-          failure.sparkyContinuationBlocked = "journal_not_recoverable";
+          const continuation = continuationWithoutAnswer();
+          if (
+            continuation &&
+            ((!invalidRequest && !serverFailure) || continuation === "settled-tools")
+          ) {
+            failure.journalContinuation = continuation;
+          } else {
+            failure.sparkyContinuationBlocked = "journal_not_recoverable";
+          }
         }
       }
+      throw failure;
     }
-    throw failure;
   }
   const tail = assistantStream?.finish();
   if (tail) {
@@ -2514,6 +2546,7 @@ export async function createNativeCopilotSession({
                 finishWithCurrentHistory: true,
                 onContinuationReply: fallback.onReply,
                 native: true,
+                finalAnswerOnly: turn.finalAnswerOnly,
                 signal,
                 onOrderEvent: turn.onOrderEvent,
                 onEvent(event) {
@@ -2525,6 +2558,7 @@ export async function createNativeCopilotSession({
                 },
                 onDelta: turn.onDelta,
                 onAnswerReady: turn.onAnswerReady,
+                onAnswerWorkFailed: turn.onAnswerWorkFailed,
                 onNarration: turn.onNarration,
                 onReasoning: streamReasoning ? turn.onReasoning : undefined,
                 onUsage: turn.onUsage,

@@ -392,6 +392,35 @@ test("reopened replies keep notes with their tools and only the final answer in 
     },
     { type: "assistant.turn_end", id: "wake-end", data: { turnId: "background" } },
   ];
+  const automation = await projectSdkJournal(
+    chatId,
+    events.map((event) => ({
+      event:
+        event.id === "follow-up"
+          ? { ...event, data: { ...event.data, content: "NO_REPLY" } }
+          : event,
+    })),
+    undefined,
+    undefined,
+    { finalAnswerOnly: true },
+  );
+  assert.equal(automation.messages.at(-1)?.text, "NO_REPLY");
+
+  const timedOut = await project([
+    ...events.slice(
+      0,
+      events.findIndex(({ id }) => id === "check"),
+    ),
+    {
+      type: "session.error",
+      id: "helper-timeout",
+      data: { originatingMessageId: "u", errorType: "timeout" },
+    },
+    { type: "abort", id: "helper-aborted", data: {} },
+  ]);
+  assert.equal(timedOut.messages.at(-1)?.text, answerText);
+  assert.equal(timedOut.messages.at(-1)?.status, "complete");
+
   const cache = createSdkJournalProjectionCache();
   const scope = { profileId: "member", chatId, lifecycleRevision: "revision" };
   const read = (records = events, generation = "generation") =>

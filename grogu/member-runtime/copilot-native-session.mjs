@@ -2063,6 +2063,7 @@ export async function runNativeCopilotSocket(
         (frame.recordModelCalls !== undefined && frame.recordModelCalls !== true) ||
         (frame.compactAutomation !== undefined &&
           (frame.compactAutomation !== true || !sparkyTurn || !retainedState?.journal)) ||
+        (frame.finalAnswerOnly !== undefined && frame.finalAnswerOnly !== true) ||
         (frame.seatsAero !== undefined && frame.seatsAero !== true) ||
         (frame.preloadSkill !== undefined && frame.preloadSkill !== "automations") ||
         (frame.loadedPlugins !== undefined &&
@@ -2397,6 +2398,7 @@ export async function runNativeCopilotSocket(
             streamReasoning: frame.streamReasoning,
             contextSize: frame.contextSize,
             compactAutomation: frame.compactAutomation,
+            finalAnswerOnly: frame.finalAnswerOnly,
             contextTier: frame.contextTier,
             prompt: frame.prompt,
             displayPrompt: frame.displayPrompt,
@@ -2603,6 +2605,9 @@ export async function runNativeCopilotSocket(
             },
             onAnswerReady: () => {
               writeFrame(socket, { type: "answerReady", turnId: accepted.id });
+            },
+            onAnswerWorkFailed: (reason) => {
+              writeFrame(socket, { type: "answerWorkFailed", turnId: accepted.id, reason });
             },
             onNarration: (text) => {
               markPublicDelta(text);

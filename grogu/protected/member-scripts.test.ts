@@ -4,6 +4,7 @@ import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { automationReplyFinalization } from "./automation-run-tools.js";
 import { ProtectedError, publicError } from "./errors.js";
+import { fileToolRefusal } from "./files/contract.js";
 import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scripts.js";
 import {
   MEMBER_WORKER_CHUNK_BYTES,
@@ -23,8 +24,10 @@ import {
 } from "./member-worker-control.js";
 import {
   NativeSparePreparationFailure,
+  NativeWorkspaceFileRefusal,
   type NativeSession,
 } from "./member-worker-native-session.js";
+import { nativeHostToolFailureReason } from "./native-protected-turn.js";
 import { telemetryEvent } from "./telemetry-contract.js";
 import { turnErrorIssue } from "./turn-diagnostics.js";
 import { ProtectedTurnSteering } from "./turn-steering.js";
@@ -5038,6 +5041,7 @@ test("native workspace publication binds exact binary chunks to the active tool 
   data.set([0, 255, 127], data.length - 3);
   let pending: object | undefined;
   const chunks: number[] = [];
+  let missing = false;
   const { broker, calls } = fixture(async (request) => {
     if (request.op === "native.exchange") {
       const { frame } = request;
@@ -5059,6 +5063,19 @@ test("native workspace publication binds exact binary chunks to the active tool 
       }
       if (frame?.type === "workspaceFileRead") {
         assert.equal(frame.callId, "publish-1");
+        if (missing) {
+          return {
+            admitted: true,
+            frame: {
+              type: "workspaceFileChunk",
+              turnId: frame.turnId,
+              callId: frame.callId,
+              offset: frame.offset,
+              refusal: true,
+              reason: "file_missing",
+            },
+          };
+        }
         chunks.push(frame.offset);
         const reply = {
           type: "workspaceFileChunk",
@@ -5080,10 +5097,19 @@ test("native workspace publication binds exact binary chunks to the active tool 
         return { admitted: true, frame: reply };
       }
       if (frame?.type === "toolResult") {
-        assert.equal(frame.text, "Published.");
+        assert.match(
+          frame.text,
+          missing
+            ? /workspace file was not found.*path "\." to list the workspace/u
+            : /^Published\.$/u,
+        );
         return {
           admitted: true,
-          frame: { type: "complete", turnId: frame.turnId, text: "Attached." },
+          frame: {
+            type: "complete",
+            turnId: frame.turnId,
+            text: missing ? "Not published." : "Attached.",
+          },
         };
       }
       const next = pending;
@@ -5135,6 +5161,34 @@ test("native workspace publication binds exact binary chunks to the active tool 
   );
   assert.deepEqual(received, ["Preparing deliverable."]);
   assert.deepEqual(chunks, [0, MEMBER_WORKER_CHUNK_BYTES]);
+  missing = true;
+  assert.deepEqual(
+    await session.send({
+      turn: {
+        model: "fixture",
+        prompt: "Publish the missing fixture.",
+        tools: [
+          { name: NATIVE_WORKSPACE_PUBLICATION_TOOL, description: "Publish", parameters: {} },
+        ],
+      },
+      authority: scope,
+      onEvent: () => assert.fail("Unexpected event."),
+      async onTool(_event, _signal, _custody, read) {
+        assert.ok(read);
+        let refusal: string | undefined;
+        await assert.rejects(read(0), (error) => {
+          assert.ok(error instanceof NativeWorkspaceFileRefusal);
+          assert.equal(error.workspaceReason, "file_missing");
+          assert.equal(nativeHostToolFailureReason("file", error), "path_not_found");
+          refusal = fileToolRefusal(error);
+          return true;
+        });
+        assert.ok(refusal);
+        return { type: "reply", text: refusal };
+      },
+    }),
+    { type: "complete", text: "Not published." },
+  );
   assert.ok(!calls.some(({ op }) => op === "workspace.read"));
 });
 

@@ -25,6 +25,7 @@ import {
   sparkyContextWindow,
   sparkyMaxOutputTokens,
 } from "./copilot-native-sparky.mjs";
+import { nativeViewPathUnavailable } from "./copilot-tool-details.mjs";
 
 export { nativeBrowserTimeouts };
 export const nativeBrowserServer = "alcove_browser";
@@ -1652,6 +1653,12 @@ export async function createNativeCopilotSession({
               return guidance;
             },
             onPostToolUseFailure({ toolName, toolArgs, error }) {
+              if (toolName === "view" && nativeViewPathUnavailable(error)) {
+                return {
+                  additionalContext:
+                    'View could not open that path. Use view with path "." to list the workspace. For a saved file, use the exact relative path returned by the file tool\'s open_workspace_file action.',
+                };
+              }
               // The SDK clears malformed JSON before this hook. An empty object cannot
               // name a valid Research action, whether it was cleared or sent empty.
               if (

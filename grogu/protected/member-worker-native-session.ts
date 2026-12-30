@@ -357,6 +357,35 @@ export class NativeWorkerRequestFailure extends Error {
   }
 }
 
+type WorkspaceFileRefusalReason = Extract<
+  NativeSessionEvent,
+  { type: "workspaceFileChunk"; refusal: true }
+>["reason"];
+
+const workspaceFileRecovery =
+  'Use view with path "." to list the workspace and find the exact relative path.';
+const workspaceFileRefusals = {
+  call_abandoned:
+    "The workspace file transfer ended before publication. Verify the file before trying again.",
+  invalid_path: `Publication needs a relative file path inside the workspace. ${workspaceFileRecovery}`,
+  file_missing: `The workspace file was not found. ${workspaceFileRecovery}`,
+  file_linked_or_not_regular:
+    "Publication needs a regular file. It cannot use a link or directory.",
+  file_too_large: "The workspace file exceeds the 8 MiB publication limit.",
+  file_changed: "The workspace file changed during publication. Finish writing it before retrying.",
+  file_unavailable: "Alcove could not read the workspace file. Check that the file is readable.",
+} satisfies Record<NonNullable<WorkspaceFileRefusalReason>, string>;
+
+export class NativeWorkspaceFileRefusal extends ProtectedError {
+  constructor(readonly workspaceReason: WorkspaceFileRefusalReason) {
+    super(
+      422,
+      "workspace_file_unreadable",
+      workspaceFileRefusals[workspaceReason ?? "file_unavailable"],
+    );
+  }
+}
+
 export class NativeJournalOpenFailure extends MemberWorkerNativeExchangeFailure {
   constructor(
     readonly sdkFailure: Extract<NativeSessionEvent, { type: "journalOpenFailed" }>,
@@ -1557,11 +1586,7 @@ export async function openMemberWorkerNativeSession(options: {
           throw rejectEvent(frame);
         }
         if ("refusal" in frame) {
-          throw new ProtectedError(
-            422,
-            "workspace_file_unreadable",
-            `${frame.reason ? `${frame.reason}: ` : ""}Use an unchanged regular file of at most 8 MiB at a relative path within this workspace. Links are not accepted.`,
-          );
+          throw new NativeWorkspaceFileRefusal(frame.reason);
         }
         let bytes: Buffer;
         try {

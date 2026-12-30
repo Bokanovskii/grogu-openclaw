@@ -11,7 +11,7 @@ import {
 import { loadPluginParameters } from "./copilot-base-tools.mjs";
 import { openNativeSeatsEndpoint } from "./copilot-native-seats.mjs";
 import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
-import { toolDetails, toolResultText } from "./copilot-tool-details.mjs";
+import { nativeViewPathUnavailable, toolDetails, toolResultText } from "./copilot-tool-details.mjs";
 
 const maxFrameBytes = 96 * 1024;
 const maxTurnFrameBytes = 512 * 1024;
@@ -612,8 +612,8 @@ function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
   }
   if (
     data.error?.code === "failure" &&
-    ((name === "view" && diagnostic === "Path does not exist") ||
-      (searchTool && diagnostic.startsWith("Search paths do not exist: ")))
+    searchTool &&
+    diagnostic.startsWith("Search paths do not exist: ")
   ) {
     return { errorClass: errorClass ?? "other", reason: "path_not_found" };
   }
@@ -645,7 +645,7 @@ function sdkToolFailure(call, parameters, data, credentials, httpStatus) {
   }
   // The SDK's other view refusals are fixed strings; the sandbox form appends the path.
   if (name === "view" && data.error?.code === "failure") {
-    const viewReason = diagnostic.startsWith("Path does not exist or cannot be accessed: ")
+    const viewReason = nativeViewPathUnavailable(diagnostic)
       ? "path_not_found"
       : diagnostic === "File too large" || diagnostic === "Directory listing too large"
         ? "result_too_large"

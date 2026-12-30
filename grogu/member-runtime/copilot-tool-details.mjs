@@ -62,3 +62,12 @@ export function toolDetails(input, result, redact = (text) => text) {
 export function toolResultText(data) {
   return data.result?.content ?? data.error?.message;
 }
+
+/** @param {unknown} message A native SDK view failure, not file contents. */
+export function nativeViewPathUnavailable(message) {
+  return (
+    typeof message === "string" &&
+    (message === "Path does not exist" ||
+      message.startsWith("Path does not exist or cannot be accessed: "))
+  );
+}

@@ -330,7 +330,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   };
   await assert.rejects(
     chats.readSdkJournalImage(authority, chatId, imageFilename, changedRender, async () => {}),
-    /Stored SDK journal chunk failed checksum/u,
+    { code: "journal_damaged" },
   );
   await assert.rejects(
     chats.prepareFirstTurnEntry(authority, requestId, "Duplicate", "grogu", () => chatId),
@@ -714,7 +714,7 @@ test("publishes an SDK journal only under the current chat and worker lease", as
   };
   await assert.rejects(
     chats.readSdkJournalImage(authority, chat.id, filename, damagedImageFiles, revalidate),
-    /Stored SDK journal chunk failed checksum/u,
+    { code: "journal_damaged" },
   );
   for (const internal of [hiddenEventId, systemEventId]) {
     await assert.rejects(
@@ -746,10 +746,9 @@ test("publishes an SDK journal only under the current chat and worker lease", as
     },
   };
   chats.clearSdkJournalProjection({ profileId: authority.profileId, chatId: chat.id });
-  await assert.rejects(
-    chats.readSdkJournalProjection(authority, chat.id, corrupted),
-    /failed checksum/u,
-  );
+  await assert.rejects(chats.readSdkJournalProjection(authority, chat.id, corrupted), {
+    code: "journal_damaged",
+  });
   await assert.rejects(publish(worker, next, true), /Lost reply after commit/u);
   const acknowledged = (await chats.readEntry(authority, chat.id)).protectedSdkJournal;
   assert.ok(acknowledged);

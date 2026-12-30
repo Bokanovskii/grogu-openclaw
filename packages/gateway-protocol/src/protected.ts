@@ -475,6 +475,7 @@ export const ProtectedAdminPersonSchema = node({
   profileId: Type.Optional(id),
   lastActiveAt: Type.Optional(Type.Integer({ minimum: 0 })),
   status: Type.Union([Type.Literal("approved"), Type.Literal("removed")]),
+  telemetryAccess: Type.Optional(Type.Boolean()),
   automationCounts: Type.Optional(
     Type.Union([
       node({

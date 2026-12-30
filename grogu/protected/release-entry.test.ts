@@ -358,6 +358,7 @@ void test("stable status survives runtime shutdown and clears only on verified r
   let available = true;
   let ready = false;
   let writes = 0;
+  const pendingRead = createDeferredCore<Response>();
   const entry = createProtectedReleaseEntry({
     origin: "https://synthetic.example",
     runtimeUrl: "http://127.0.0.1:19791",
@@ -367,6 +368,9 @@ void test("stable status survives runtime shutdown and clears only on verified r
       }
       if (String(input).endsWith("/healthz")) {
         return Response.json({ ready }, { status: ready ? 200 : 503 });
+      }
+      if (String(input).endsWith("/feedback")) {
+        return pendingRead.promise;
       }
       if (init?.method === "POST") {
         writes++;
@@ -380,7 +384,13 @@ void test("stable status survives runtime shutdown and clears only on verified r
   const status = async () =>
     (await entry.fetch(request("/api/protected/v1/service-status"))).json();
   assert.deepEqual(await status(), { status: "unavailable" });
+  const feedback = entry.fetch(request("/api/protected/v1/chats/chat/feedback"));
   await entry.control("begin");
+  pendingRead.resolve(Response.json({ error: { code: "unauthorized" } }, { status: 401 }));
+  const refused = await feedback;
+  assert.equal(refused.status, 503);
+  assert.equal((await refused.json()).error.code, "service_maintenance");
+  assert.equal((await entry.fetch(request("/api/protected/v1/chats/chat/feedback"))).status, 503);
   assert.equal((await entry.fetch(request("/api/protected/v1/chats", "POST"))).status, 503);
   assert.equal(writes, 0);
   assert.equal((await entry.fetch(request("/api/protected/v1/logout", "POST"))).status, 200);

@@ -133,9 +133,11 @@ page text. The tool description tells the model to read each page before
 navigating again because the next action reuses the tab.
 Copilot waits for its slot before starting the MCP request timer. The watchdog
 starts the page timer only when it sends the action to Playwright.
-Cancellation drops queued actions without running them. The catalog generator
-adds this guidance to the tool descriptions from the pinned MCP package. After
-changing that package, run
+Cancellation drops queued actions without running them. Parallel page reads
+belong inside one Playwright script because the worker queues separate browser
+calls. The script description directs the model to wait for the needed state,
+keep page handles, and return small results with per-page failures. The catalog
+generator owns these descriptions. After changing them or the pinned package, run
 `node grogu/member-runtime/generate-browser-tool-catalog.mjs` from the repository root.
 The MCP page initializer gives script actions a five-second default and
 preserves the 30-second script navigation default. The `browser_navigate`

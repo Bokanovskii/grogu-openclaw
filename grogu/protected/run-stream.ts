@@ -26,7 +26,7 @@ type Frame = {
   | { type: "event"; key?: "progress" | "usage"; line: string }
 );
 type Reader = {
-  write(bytes: Uint8Array): void;
+  write(bytes: Uint8Array<ArrayBuffer>): void;
   check(): void;
   settle(reason: Terminal): void;
 };
@@ -41,7 +41,7 @@ export function createProtectedRunStream() {
   let terminal: Terminal | undefined;
 
   return {
-    publish(event: ProtectedTurnEvent, writeOriginal: (bytes: Uint8Array) => boolean) {
+    publish(event: ProtectedTurnEvent, writeOriginal: (bytes: Uint8Array<ArrayBuffer>) => boolean) {
       const current = ++seq;
       const line = encode({ ...event, seq: current });
       const bytes = encoder.encode(line);
@@ -109,14 +109,14 @@ export function createProtectedRunStream() {
       let catchup = lines.length ? encoder.encode(lines.join("")) : undefined;
       let catchupBytes = 0;
       let firstCatchupByteMs: number | null = null;
-      const live: Uint8Array[] = [];
+      const live: Uint8Array<ArrayBuffer>[] = [];
       let liveBytes = 0;
       let wanted = false;
       let checking = false;
       let ended = false;
       let settling: Terminal | undefined;
       let deadline: NodeJS.Timeout | undefined;
-      let controller: ReadableStreamDefaultController<Uint8Array>;
+      let controller: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>;
       const finish = (reason: EndReason) => {
         if (ended) {
           return false;
@@ -200,7 +200,7 @@ export function createProtectedRunStream() {
           }
         },
       };
-      const stream = new ReadableStream<Uint8Array>(
+      const stream = new ReadableStream<Uint8Array<ArrayBuffer>>(
         {
           start(value) {
             controller = value;

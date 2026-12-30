@@ -5832,10 +5832,10 @@ export function createProtectedHttp(options: {
     // The client shows "Writing" from the last reply text until done arrives.
     let lastDeltaAt: number | undefined;
     const timingEventId = randomUUID();
-    const turnStream: UnderlyingSource<Uint8Array> = {
+    const turnStream: UnderlyingSource<Uint8Array<ArrayBuffer>> = {
       start(controller) {
         const encoder = new TextEncoder();
-        const write = (bytes: Uint8Array) => {
+        const write = (bytes: Uint8Array<ArrayBuffer>) => {
           if (!attached) {
             return false;
           }
@@ -6480,13 +6480,16 @@ export function createProtectedHttp(options: {
                           }
                           assertRun();
                           flightProofBytes += result.body.length;
+                          // This proof stays on the original Send stream.
                           write(
-                            `${JSON.stringify({
-                              type: "flightProof",
-                              requestId: input.requestId,
-                              callId,
-                              ...result,
-                            })}\n`,
+                            encoder.encode(
+                              `${JSON.stringify({
+                                type: "flightProof",
+                                requestId: input.requestId,
+                                callId,
+                                ...result,
+                              })}\n`,
+                            ),
                           );
                         },
                       }),

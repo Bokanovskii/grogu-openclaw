@@ -1038,6 +1038,10 @@ async function prepareNativeTurns(
                   { ...open, github: null, historyOnly: openFields.historyOnly },
                   { ...open, githubSearchStartup: openFields.githubSearchStartup },
                 ];
+                const requests = [];
+                for (const frame of frames) {
+                  requests.push({ ...relayRequest, frame });
+                }
                 childProcess.execFileSync(
                   "python3",
                   [
@@ -1060,7 +1064,7 @@ for request in json.load(sys.stdin):
                   ],
                   {
                     cwd: new URL("../deploy/", import.meta.url),
-                    input: JSON.stringify(frames.map((frame) => ({ ...relayRequest, frame }))),
+                    input: JSON.stringify(requests),
                   },
                 );
                 relayValidatedLanes.add(lane);

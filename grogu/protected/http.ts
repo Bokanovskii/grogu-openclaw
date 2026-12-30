@@ -574,6 +574,7 @@ import {
   readProtectedResearchTopic,
   readProtectedResearchTopics,
 } from "./research-storage.js";
+import { createProtectedRunStream } from "./run-stream.js";
 import { sdkJournalImageFilename } from "./sdk-journal-projection.js";
 import { protectedStreamProbeHeader, type OnProtectedResponseSettled } from "./server.js";
 import { protectedConnectorGrantTimeoutMs, subjectPattern } from "./settings.js";
@@ -686,6 +687,7 @@ type Run = {
   ownerTestSessionHash?: string;
   firstEntry?: SessionEntry;
   activity?: ProtectedChatActivity["running"][number];
+  stream?: ReturnType<typeof createProtectedRunStream>;
   controller: AbortController;
   steering?: ProtectedTurnSteering;
   chatWrite?: ProtectedChatWriteAdmission;
@@ -1688,6 +1690,11 @@ export function createProtectedHttp(options: {
     }
   };
   const runs = new Map<string, Run>();
+  const joinedRunReaders = new Set<{
+    profileId: string;
+    sessionHash: string;
+    revoke: () => void;
+  }>();
   let activeSparkyHeartbeat: AbortController | undefined;
   const pending = new Set<Promise<unknown>>();
   const revokedSessions = new Set<string>();
@@ -2238,6 +2245,11 @@ export function createProtectedHttp(options: {
     for (const action of foregroundReadActions.values()) {
       if (matches(action)) {
         action.controller.abort();
+      }
+    }
+    for (const reader of joinedRunReaders) {
+      if (matches(reader)) {
+        reader.revoke();
       }
     }
     for (const work of runs.values()) {
@@ -4987,6 +4999,7 @@ export function createProtectedHttp(options: {
           }),
           ...(context.first && { firstEntry: currentEntry }),
           ...(context.automationId === undefined && {
+            stream: createProtectedRunStream(),
             activity: {
               chatId: id,
               id: runId,
@@ -5796,6 +5809,7 @@ export function createProtectedHttp(options: {
     };
     const liveCheck = setInterval(() => {
       void checkRun().catch((error: unknown) => run.controller.abort(accessCheckAbort(error)));
+      run.stream?.checkReaders();
     }, 5000);
     liveCheck.unref();
     const personalMcpScope =
@@ -5818,26 +5832,24 @@ export function createProtectedHttp(options: {
     // The client shows "Writing" from the last reply text until done arrives.
     let lastDeltaAt: number | undefined;
     const timingEventId = randomUUID();
-    const stream = new ReadableStream<Uint8Array>({
+    const turnStream: UnderlyingSource<Uint8Array<ArrayBuffer>> = {
       start(controller) {
         const encoder = new TextEncoder();
-        const write = (line: string) => {
-          if (attached) {
-            try {
-              controller.enqueue(encoder.encode(line));
-              return true;
-            } catch {
-              attached = false;
-            }
+        const write = (bytes: Uint8Array<ArrayBuffer>) => {
+          if (!attached) {
+            return false;
           }
-          return false;
+          controller.enqueue(bytes);
+          return true;
         };
         const send = (event: ProtectedTurnEvent) => {
           // Only a fixed terminal error may cross the boundary after authority is lost.
           if (event.type !== "error") {
             assertRun();
           }
-          const published = write(`${JSON.stringify(event)}\n`);
+          const published = run.stream
+            ? run.stream.publish(event, write)
+            : write(encoder.encode(`${JSON.stringify(event)}\n`));
           if (
             published &&
             event.type !== "start" &&
@@ -5862,7 +5874,11 @@ export function createProtectedHttp(options: {
         };
         // Silent reasoning can last minutes. A blank NDJSON line keeps the Cloudflare tunnel
         // from closing an idle response; clients skip blank lines.
-        const keepalive = setInterval(() => write("\n"), 15_000);
+        const blank = encoder.encode("\n");
+        const keepalive = setInterval(() => {
+          write(blank);
+          run.stream?.keepalive();
+        }, 15_000);
         keepalive.unref();
         let flightProofBytes = 0;
         const complete = async (): Promise<ProtectedTurnCompletion> => {
@@ -6464,13 +6480,16 @@ export function createProtectedHttp(options: {
                           }
                           assertRun();
                           flightProofBytes += result.body.length;
+                          // This proof stays on the original Send stream.
                           write(
-                            `${JSON.stringify({
-                              type: "flightProof",
-                              requestId: input.requestId,
-                              callId,
-                              ...result,
-                            })}\n`,
+                            encoder.encode(
+                              `${JSON.stringify({
+                                type: "flightProof",
+                                requestId: input.requestId,
+                                callId,
+                                ...result,
+                              })}\n`,
+                            ),
                           );
                         },
                       }),
@@ -7425,7 +7444,9 @@ export function createProtectedHttp(options: {
                 runErrorCode: errorCode ?? undefined,
                 degradedIssue: diagnostics?.outcome === "degraded" ? diagnostics.issue : undefined,
                 diagnosticFacts: {
-                  ...(workerStartFailure && { worker_start: workerStartCodes(workerStartFailure) }),
+                  ...(workerStartFailure && {
+                    worker_start: workerStartCodes(workerStartFailure),
+                  }),
                   ...(nativeWorkerFailure && { native_worker_failure: nativeWorkerFailure }),
                   ...(timingMetrics.warmWorkerFailure && {
                     warm_worker_start: workerStartCodes(timingMetrics.warmWorkerFailure),
@@ -7663,6 +7684,7 @@ export function createProtectedHttp(options: {
             clearInterval(keepalive);
             storage?.release();
             clearInterval(liveCheck);
+            run.stream?.close();
             if (run.activity) {
               chatChanged(run.profileId);
             }
@@ -7808,7 +7830,8 @@ export function createProtectedHttp(options: {
         closePrivatePersonalRead();
         attached = false;
       },
-    });
+    };
+    const stream = new ReadableStream(turnStream);
     return {
       response: new Response(stream, {
         headers: {
@@ -11148,10 +11171,13 @@ export function createProtectedHttp(options: {
           : notFound();
       }
       const readChatActivity = pathname === "/chat-activity" && method === "GET";
+      const readRunStream =
+        method === "GET" ? /^\/chats\/([^/]+)\/runs\/([^/]+)\/stream$/u.exec(pathname) : null;
+      const joinStarted = readRunStream ? performance.now() : 0;
       const identity = await timing.admissionStep("identity", () =>
         options.verifyIdentity(
           request,
-          readChatActivity ? { existingMemberOnly: true } : undefined,
+          readChatActivity || readRunStream ? { existingMemberOnly: true } : undefined,
         ),
       );
       timing.at("identityVerified");
@@ -11165,8 +11191,8 @@ export function createProtectedHttp(options: {
         }
       };
       rawCurrent();
-      if (readChatActivity) {
-        // Polls use the admitted session binding, without touching last activity or chat storage.
+      if (readChatActivity || readRunStream) {
+        // Recovery uses the admitted session binding without writing last activity.
         const profileId = request.headers.get("x-grogu-profile");
         const assertCurrent = () => {
           request.signal.throwIfAborted();
@@ -11176,21 +11202,125 @@ export function createProtectedHttp(options: {
             unauthorized();
           }
         };
-        if (
-          !profileId ||
-          !(await updateCanonicalUserProfileAccess(
-            {
-              action: "validate",
-              profileId,
-              sessionHash: identity.sessionId,
-              expiresAt: identity.expiresAt,
-            },
-            { env: chats.env, assertCurrent },
-          ))
-        ) {
+        if (!profileId) {
           return unauthorized();
         }
-        assertCurrent();
+        const revalidate = async () => {
+          assertCurrent();
+          if (readRunStream) {
+            await identity.revalidate();
+            assertCurrent();
+          }
+          if (
+            !(await updateCanonicalUserProfileAccess(
+              {
+                action: "validate",
+                profileId,
+                sessionHash: identity.sessionId,
+                expiresAt: identity.expiresAt,
+              },
+              { env: chats.env, assertCurrent },
+            ))
+          ) {
+            unauthorized();
+          }
+          assertCurrent();
+        };
+        await revalidate();
+        if (readRunStream) {
+          const [, chatId, runId] = readRunStream;
+          const query = new URL(request.url).searchParams;
+          const position = query.get("after") ?? "0";
+          const after = Number(position);
+          if (
+            !chatId ||
+            [...query.keys()].some((key) => key !== "after") ||
+            query.getAll("after").length > 1 ||
+            !/^\d+$/u.test(position) ||
+            !Number.isSafeInteger(after)
+          ) {
+            return invalid();
+          }
+          const active = runs.get(chatId);
+          if (!active || active.id !== runId) {
+            // Only the owner can fall back to the saved chat, and only after the active
+            // stream settles. No replay bytes survive removal from runs.
+            await chats.readEntry({ profileId, assertCurrent }, chatId);
+            assertCurrent();
+            throw new ProtectedError(
+              409,
+              "run_stream_ended",
+              "The reply is no longer streaming. Read the chat for the saved reply.",
+            );
+          }
+          if (!visibleChatRun(active, profileId, identity) || !active.stream) {
+            return notFound();
+          }
+          const joinedAt = Date.now();
+          const reader = {
+            profileId,
+            sessionHash: identity.sessionId,
+            revoke(): void {
+              subscription.revoke();
+            },
+          };
+          const subscription = active.stream.subscribe({
+            after,
+            started: joinStarted,
+            signal: AbortSignal.any([request.signal, shutdown.signal]),
+            assertCurrent,
+            revalidate,
+            onEnd(reason, catchupBytes, firstCatchupByteMs) {
+              joinedRunReaders.delete(reader);
+              const traceId = randomUUID();
+              const now = Date.now();
+              void writeTraceTelemetry(() => ({
+                traces: [
+                  {
+                    trace_id: traceId,
+                    request_id: null,
+                    feature: "chat.run_stream",
+                    trigger: null,
+                    started_at_ms: joinedAt,
+                    ended_at_ms: Math.max(now, joinedAt),
+                    outcome:
+                      reason === "done"
+                        ? "complete"
+                        : reason === "error"
+                          ? "failed"
+                          : "interrupted",
+                  },
+                ],
+                spans: [],
+                events: [
+                  {
+                    event_id: traceId,
+                    trace_id: traceId,
+                    span_id: null,
+                    at_ms: now,
+                    recorded_at_ms: now,
+                    source: "host",
+                    type: "chat.run_stream",
+                    schema_version: 1,
+                    phase: null,
+                    reason,
+                    http_status: null,
+                    facts: {
+                      count: 1,
+                      catchup_bytes: catchupBytes,
+                      first_catchup_byte_ms: firstCatchupByteMs,
+                      test_traffic: Boolean(identity.ownerTestLane),
+                    },
+                  },
+                ],
+              }));
+            },
+          });
+          joinedRunReaders.add(reader);
+          return new Response(subscription.stream, {
+            headers: { ...commonHeaders, "content-type": "application/x-ndjson; charset=utf-8" },
+          });
+        }
         const running: ProtectedChatActivity["running"] = [];
         for (const run of runs.values()) {
           if (visibleChatRun(run, profileId, identity)) {
@@ -14137,6 +14267,7 @@ export function createProtectedHttp(options: {
           }),
           capabilities: {
             chatActivity: true,
+            runStream: true,
             ...(options.filesOrigin && { filesOrigin: options.filesOrigin }),
             modelAccounts: {
               server: modelAccounts.available(),

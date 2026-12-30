@@ -48,6 +48,7 @@ import {
   ProtectedTurnErrorEventSchema,
   ProtectedTurnProgressEventSchema,
   ProtectedWidgetDraftEventSchema,
+  sequenceTurnEvents,
 } from "./protected-turn-events.js";
 
 export * from "./protected-access-invites.js";
@@ -204,9 +205,9 @@ const protectedChatModelFallback = node({
   }),
   reason: Type.Literal("sparky_unavailable"),
 });
-export const ProtectedTurnEventSchema = Type.Union([
+const turnEventVariants = [
   ProtectedFileEventSchema,
-  ProtectedAutomationConversationEventSchema,
+  ...ProtectedAutomationConversationEventSchema.anyOf,
   node({
     type: Type.Literal("start"),
     runId: id,
@@ -244,7 +245,8 @@ export const ProtectedTurnEventSchema = Type.Union([
     diagnostics: Type.Optional(ProtectedTurnDiagnosticsSchema),
   }),
   ...ProtectedTurnErrorEventSchema.anyOf,
-]);
+] as const;
+export const ProtectedTurnEventSchema = Type.Union(sequenceTurnEvents(...turnEventVariants));
 export const ProtectedMessageSchema = node({
   answeringModel: Type.Optional(ProtectedAnsweringModelSchema),
   fallbackReason: Type.Optional(ProtectedModelFallbackReasonSchema),

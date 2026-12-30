@@ -402,6 +402,24 @@ export const telemetryEvent = z.discriminatedUnion("type", [
   z.strictObject({
     ...eventIdentity,
     type: z
+      .literal("chat.run_stream")
+      .describe(
+        "One admitted reply stream join. Counts, catch-up size and timing, and why the reader ended. Contains no member or run identifiers.",
+      ),
+    schema_version: z.literal(1),
+    phase: z.null(),
+    reason: z.enum(["done", "error", "disconnected", "slow_reader", "access_lost"]),
+    http_status: z.null(),
+    facts: z.strictObject({
+      count: z.literal(1),
+      catchup_bytes: time,
+      first_catchup_byte_ms: time.nullable(),
+      test_traffic: z.boolean(),
+    }),
+  }),
+  z.strictObject({
+    ...eventIdentity,
+    type: z
       .literal("worker.memory")
       .describe(
         "Guest memory and workspace counts, balloon target, and Mac free memory. Sampled at guest boot and about every five minutes. Contains no member identifiers.",

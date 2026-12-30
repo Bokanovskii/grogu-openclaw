@@ -54,6 +54,39 @@ The client reads the chat to replace the combined live text with the saved rows
 before enabling saved actions. The client also reads the chat if an older host
 omits the ID.
 
+## Rejoin a running reply
+
+If `/me` reports `capabilities.runStream: true`, send
+`GET /api/protected/v1/chats/:id/runs/:runId/stream?after=<seq>` with
+the admitted `X-Grogu-Profile` header. The chat owner can join from another Access session.
+Shared readers cannot join. Owner test sessions can join only their own lane.
+Sign-out, member removal, or loss of Access closes that reader and clears unread bytes.
+Private connection approvals stay on their original session and route.
+
+The original chat Send and the join return newline-delimited JSON.
+Each event carries a rising `seq` for that run. Save the last applied sequence
+with the reply state. On reconnect, send that sequence. Omit `after` or use `0`
+if there is no reply state. The server sends only newer events, then continues
+with live events. Catch-up combines adjacent text or reasoning and retains only
+the newest of adjacent updates to the same replaceable state. A combined event
+uses the last sequence it covers. Separate source updates stay in order.
+Sequence numbers can skip. Ignore blank lines.
+
+Catch-up includes `answer-ready` if the cursor is earlier than that event.
+Joined readers receive all the same fields on `done`, including the saved reply ID
+and any steering fields.
+
+Both streams deliver the same `done` or `error` event. If the connection ends
+without either, try to join again with the last applied sequence. The server drops
+joined readers that fall behind instead of slowing the reply. This limit does not
+apply to the original Send stream. The active run keeps its replay in memory only.
+If a reader or replay limit prevents a join,
+`409 run_stream_unavailable` tells the client to use chat activity and saved chat reads.
+If the run has settled, `409 run_stream_ended` tells the owner to read the chat.
+An inaccessible chat returns `404`.
+
+## Read saved pages
+
 Clients can read a long chat in pages:
 
 - `?limit=N` returns the newest messages. N is 1 to 1,000.

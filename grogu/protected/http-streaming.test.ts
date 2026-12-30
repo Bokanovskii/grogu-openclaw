@@ -481,13 +481,14 @@ void test("protected chunks publish without remote access work and stop at local
     assert.deepEqual(progress, [
       {
         type: "progress",
+        seq: 2,
         phase: "retrying",
         reason: "busy",
         attempt: 2,
         maxAttempts: 10,
         retryInMs: 15_000,
       },
-      { type: "progress", phase: "responding" },
+      { type: "progress", seq: 3, phase: "responding" },
     ]);
     assert.ok(progress.every((event) => Value.Check(ProtectedTurnEventSchema, event)));
     assert.deepEqual(offered, [true]);
@@ -728,7 +729,7 @@ void test("protected chunks publish without remote access work and stop at local
         .split("\n")
         .map((line) => JSON.parse(line));
       assert.equal(events.at(-1)?.type, "done");
-      assert.deepEqual(events.at(-2), { type: "usage", ...usage });
+      assert.deepEqual(events.at(-2), { type: "usage", seq: 2, ...usage });
       assert.deepEqual((await (await call("query-tokens", query.route)).json()).usage, replyUsage);
     }
   });

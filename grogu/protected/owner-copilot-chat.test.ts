@@ -4725,6 +4725,7 @@ async function prepareNativeTurns(
     assert.equal(forecastDiagnostics.issue.reason, "plan_limit");
     assert.deepEqual(forecastError, {
       type: "error",
+      seq: 2,
       code: "delegated_limit_reached",
       message: "This delegated model reached its usage limit for this turn. Choose another model.",
       provider: "github-copilot",
@@ -4756,7 +4757,8 @@ async function prepareNativeTurns(
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line))
-      .filter(({ type }) => type === "reasoning" || type === "delta");
+      .filter(({ type }) => type === "reasoning" || type === "delta")
+      .map(({ seq: _seq, ...event }) => event);
     assert.deepEqual(thought, [
       { type: "reasoning", text: "Checking the answer." },
       { type: "delta", text: "Synthetic Copilot reply." },

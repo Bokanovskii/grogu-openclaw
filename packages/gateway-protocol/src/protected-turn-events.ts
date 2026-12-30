@@ -1,7 +1,19 @@
-import { Type, type Static } from "typebox";
+import { Type, type Static, type TObject } from "typebox";
 import { id, node } from "./protected-fields.js";
 import { ProtectedDelegatedModelLimitErrorFields } from "./protected-model-accounts.js";
 import { ProtectedTurnDiagnosticsSchema } from "./protected-turn-diagnostics.js";
+
+const turnEventSequence = Type.Optional(
+  Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+);
+type SequencedEvents<T extends TObject[]> = {
+  [K in keyof T]: TObject<T[K]["properties"] & { seq: typeof turnEventSequence }>;
+};
+export function sequenceTurnEvents<T extends TObject[]>(...events: T): SequencedEvents<T> {
+  const sequenced = events.map((event) => node({ ...event.properties, seq: turnEventSequence }));
+  // SAFETY: Each output at index K keeps variant K's properties and adds seq.
+  return sequenced as SequencedEvents<T>;
+}
 
 const errorFields = { code: Type.String(), message: Type.String() };
 const delegatedLimitFields = {

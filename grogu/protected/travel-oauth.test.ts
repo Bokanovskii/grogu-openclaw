@@ -225,15 +225,12 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
     );
     const readBack = await fetchApp(chatRoute, { headers });
     const current = (await readBack.json()).chat;
-    assert.equal(
-      (
-        await fetchApp(chatRoute, {
-          method: "DELETE",
-          headers: { ...headers, "if-match": current.version },
-        })
-      ).status,
-      204,
-    );
+    const deleted = await fetchApp(chatRoute, {
+      method: "DELETE",
+      headers: { ...headers, "if-match": current.version },
+    });
+    assert.equal(deleted.status, 200);
+    assert.deepEqual((await deleted.json()).deletedChatIds, [chat.id]);
   };
   await verifyProofStream(false, true);
   await verifyProofStream(true, false);

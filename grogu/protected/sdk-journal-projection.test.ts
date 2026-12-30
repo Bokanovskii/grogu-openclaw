@@ -214,7 +214,11 @@ test("joins only a whole-word overlap at an SDK message boundary", async () => {
 });
 
 test("the journal places answers after steering without losing earlier answers or work", async () => {
-  for (const workOnly of [true, false]) {
+  for (const { workOnly, delivery, additions } of [
+    { workOnly: true, delivery: "steering", additions: ["close", "location"] },
+    { workOnly: false, delivery: "steering", additions: ["close", "location"] },
+    { workOnly: false, delivery: "queued", additions: ["location"] },
+  ]) {
     const journal = await project([
       {
         type: "user.message",
@@ -247,10 +251,10 @@ test("the journal places answers after steering without losing earlier answers o
           ]
         : []),
       { type: "assistant.turn_end", id: "end", data: { turnId: "one" } },
-      ...["close", "location"].map((id) => ({
+      ...additions.map((id) => ({
         type: "user.message",
         id,
-        data: { content: id, clientTurnId: `request-${id}`, delivery: "steering" },
+        data: { content: id, clientTurnId: `request-${id}`, delivery },
       })),
       { type: "assistant.turn_start", id: "next", data: { turnId: "two" } },
       ...(!workOnly
@@ -281,8 +285,8 @@ test("the journal places answers after steering without losing earlier answers o
     assert.deepEqual(
       journal.messages.map(({ id }) => id),
       workOnly
-        ? ["original", "close", "location", "before"]
-        : ["original", "before", "close", "location", "answer"],
+        ? ["original", ...additions, "before"]
+        : ["original", "before", ...additions, "answer"],
     );
     const answer = journal.messages.at(-1)!;
     assert.equal(journal.lastMessageId, answer.id);
@@ -294,11 +298,13 @@ test("the journal places answers after steering without losing earlier answers o
     } else {
       assert.equal(journal.messages[1]?.text, "The library opens at nine.");
       assert.equal(journal.messages[1]?.status, "complete");
+      assert.equal(journal.messages[1]?.reasoning, undefined);
     }
   }
 });
 
 test("reopened replies keep notes with their tools and only the final answer in chat", async () => {
+  const answerText = "The library opens at nine.\n\n```options\nCheck Saturday\nCheck Sunday\n```";
   const steps = ["Looking up the hours.", "Checking the exceptions."].flatMap((content, index) => {
     const turnId = `call-${index}`;
     const toolCallId = `tool-${index}`;
@@ -349,7 +355,7 @@ test("reopened replies keep notes with their tools and only the final answer in 
     {
       type: "assistant.message",
       id: "answer",
-      data: { turnId: "final", originatingMessageId: "u", content: "The library opens at nine." },
+      data: { turnId: "final", originatingMessageId: "u", content: answerText },
     },
     { type: "assistant.turn_end", id: "final-end", data: { turnId: "final" } },
     {
@@ -363,6 +369,28 @@ test("reopened replies keep notes with their tools and only the final answer in 
       agentId: "child",
       data: { turnId: "final", toolCallId: "another-tool" },
     },
+    { type: "assistant.turn_start", id: "wake", data: { turnId: "background" } },
+    {
+      type: "assistant.message",
+      id: "check",
+      data: {
+        turnId: "background",
+        originatingMessageId: "u",
+        content: "Checking the helper.",
+        toolRequests: [{ toolCallId: "helper-status" }],
+      },
+    },
+    {
+      type: "tool.execution_start",
+      id: "helper-start",
+      data: { turnId: "background", toolCallId: "helper-status" },
+    },
+    {
+      type: "assistant.message",
+      id: "follow-up",
+      data: { turnId: "background", originatingMessageId: "u", content: "The helper stopped." },
+    },
+    { type: "assistant.turn_end", id: "wake-end", data: { turnId: "background" } },
   ];
   const cache = createSdkJournalProjectionCache();
   const scope = { profileId: "member", chatId, lifecycleRevision: "revision" };
@@ -397,19 +425,24 @@ test("reopened replies keep notes with their tools and only the final answer in 
   const result = await read();
   assert.equal(result.messages.length, 2);
   assert.equal(result.messages[1]?.status, "complete");
-  assert.equal(result.messages[1]?.text, "The library opens at nine.");
+  assert.equal(result.messages[1]?.text, `${answerText}\n\nThe helper stopped.`);
   assert.equal(result.replyEventByMessageId.get(result.messages[1]!.id), "note-0");
 
   const first = "Rebuilt reasoning.\n\nLooking up the hours.\n\n";
   const work = `${first}\n\nChecking the exceptions.\n\n`;
-  assert.equal(result.messages[1]?.reasoning, work);
+  assert.equal(result.messages[1]?.reasoning, `${work}\n\nChecking the helper.\n\n`);
   assert.deepEqual(result.messages[1]?.activityOrder, [
     { activityId: "parallel-tool", reasoningOffset: first.length },
     { activityId: "tool-0", reasoningOffset: first.length },
     { activityId: "tool-1", reasoningOffset: work.length },
   ]);
 
-  const blankEvents = structuredClone(events);
+  const blankEvents = structuredClone(
+    events.slice(
+      0,
+      events.findIndex(({ id }) => id === "wake"),
+    ),
+  );
   const answer = blankEvents.find(({ id }) => id === "answer");
   assert.ok(answer && "content" in answer.data);
   answer.data.content = "";
@@ -622,6 +655,40 @@ test("a model continuation binds only its approved SDK answer to the original re
     new Map([["answer", { ...identity, continuationOfRequestId: "older-request" }]]),
   );
   assert.deepEqual(wrongRequest.messages, pending.messages);
+
+  const wake = [
+    { type: "assistant.turn_start", id: "wake", data: { turnId: "1" } },
+    {
+      type: "assistant.message",
+      id: "note",
+      data: {
+        turnId: "1",
+        content: "Checking the helper.",
+        toolRequests: [{ toolCallId: "status" }],
+      },
+    },
+    {
+      type: "assistant.message",
+      id: "follow-up",
+      data: { turnId: "1", content: "The helper stopped." },
+    },
+    { type: "assistant.turn_end", id: "wake-done", data: { turnId: "1" } },
+    { type: "session.resume", id: "resume", data: {} },
+    { type: "assistant.turn_start", id: "later", data: { turnId: "2" } },
+    {
+      type: "assistant.message",
+      id: "other",
+      data: { turnId: "2", content: "Unrelated unbound text." },
+    },
+  ].map((event) => ({ event }));
+  const recovered = await projectSdkJournal(
+    chatId,
+    [...records, ...wake],
+    new Map([["answer", identity]]),
+  );
+  assert.equal(recovered.messages[1]?.id, "answer");
+  assert.equal(recovered.messages[1]?.text, "Found it.\n\nLuna answer\n\nThe helper stopped.");
+  assert.match(recovered.messages[1]?.reasoning ?? "", /Checking the helper\./u);
 });
 
 test("recovery after promoted steering still binds to the original request", async () => {

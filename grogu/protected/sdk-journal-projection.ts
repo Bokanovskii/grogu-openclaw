@@ -330,6 +330,7 @@ export async function projectSdkJournal(
   let originalRequestId: string | undefined;
   let steeringOriginId: string | undefined;
   let steeringBoundaryId: string | undefined;
+  let continuationUserId: string | undefined;
   let nativeFirstMessage = false;
   let checkpointMessageId = checkpoint?.firstMessageId;
   let firstMessageCheckpointErrorId: string | undefined;
@@ -345,9 +346,16 @@ export async function projectSdkJournal(
   let observedUserId: string | undefined;
   const repeats = observeReplyRequestId ? collectSdkReplyRepeats() : undefined;
   let activeTurn:
-    | { userId: string; turnId: string; unbound?: { apiCallId: string; text: string } }
+    | {
+        userId: string;
+        turnId: string;
+        workStart: number;
+        toolStart: number;
+        unbound?: { apiCallId: string; text: string };
+      }
     | undefined;
   const replyTurns = new Map<string, string>();
+  const provisionalText = new Map<string, { before: string; text: string }>();
   const workByUserId = new Map<string, { text: string; positions: Map<string, number> }>();
   const toolCalls = new Map<string, Map<string, { input: unknown; result?: unknown }>>();
   const workFor = (userId: string) => {
@@ -378,13 +386,31 @@ export async function projectSdkJournal(
       }
     }
   };
-  const moveReplyText = (userId: string) => {
+  const moveReplyText = (userId: string, superseded = false) => {
     const reply = replyByUserId.get(userId);
-    if (reply?.text.trim()) {
+    const pending = provisionalText.get(userId);
+    const text = superseded ? reply?.text : pending?.text;
+    provisionalText.delete(userId);
+    if (reply && text?.trim()) {
       const work = workFor(userId);
-      work.text += copilotWorkNote(reply.text, work.text.length > 0);
-      reply.text = "";
-      if (reply.status === "complete") {
+      if (superseded && activeTurn?.userId === userId) {
+        // A recovery can start tools before it identifies the reply it supersedes.
+        const { workStart, toolStart } = activeTurn;
+        const note = copilotWorkNote(text, workStart > 0);
+        const after = work.text.slice(workStart);
+        const insert = after && !workStart ? `${note}\n` : note;
+        work.text = work.text.slice(0, workStart) + insert + after;
+        let index = 0;
+        for (const [activityId, offset] of work.positions) {
+          if (index++ >= toolStart) {
+            work.positions.set(activityId, offset + insert.length);
+          }
+        }
+      } else {
+        work.text += copilotWorkNote(text, work.text.length > 0);
+      }
+      reply.text = superseded ? "" : (pending?.before ?? "");
+      if (!reply.text && reply.status === "complete") {
         delete reply.status;
       }
     }
@@ -523,6 +549,7 @@ export async function projectSdkJournal(
       originalRequestId = undefined;
       steeringOriginId = undefined;
       steeringBoundaryId = undefined;
+      continuationUserId = undefined;
       nativeFirstMessage = false;
       activeTurn = undefined;
     }
@@ -685,7 +712,15 @@ export async function projectSdkJournal(
       }
     } else if (event.type === "assistant.turn_start" && typeof data.turnId === "string") {
       checkpointMessageId = undefined;
-      activeTurn = currentUserId ? { userId: currentUserId, turnId: data.turnId } : undefined;
+      const work = currentUserId ? workByUserId.get(currentUserId) : undefined;
+      activeTurn = currentUserId
+        ? {
+            userId: currentUserId,
+            turnId: data.turnId,
+            workStart: work?.text.length ?? 0,
+            toolStart: work?.positions.size ?? 0,
+          }
+        : undefined;
     } else if (event.type === "abort" && activeTurn) {
       markOutcome(activeTurn.userId, event.id, "interrupted", event.timestamp);
       activeTurn = undefined;
@@ -727,12 +762,16 @@ export async function projectSdkJournal(
         activeTurn !== undefined &&
         activeTurn.userId === currentUserId &&
         activeTurn.turnId === turnId;
+      if (approvedContinuation && data.content.trim()) {
+        continuationUserId = currentUserId;
+      }
       let userId =
         typeof data.originatingMessageId === "string"
           ? data.originatingMessageId === steeringOriginId
             ? currentUserId
             : data.originatingMessageId
-          : (nativeFirstMessage || approvedContinuation) &&
+          : (nativeFirstMessage || continuationUserId === currentUserId) &&
+              currentUserId !== undefined &&
               activeTurn &&
               activeTurn.turnId === turnId
             ? activeTurn.userId
@@ -781,13 +820,18 @@ export async function projectSdkJournal(
       // A host-approved continuation owns the answer, not the work leading up to it.
       const superseded = approvedContinuation && prior ? messages.indexOf(prior) : -1;
       if (superseded !== -1 && data.content.trim()) {
-        moveReplyText(userId);
+        moveReplyText(userId, true);
       }
       flushReasoning(userId, turnId);
       if (turnId && (declaredTools || data.content.trim())) {
         replyTurns.set(userId, turnId);
       }
       if (data.content.trim()) {
+        const pending = provisionalText.get(userId);
+        provisionalText.set(userId, {
+          before: pending?.before ?? prior?.text ?? "",
+          text: joinCopilotAssistantText(pending?.text, data.content),
+        });
         if (userId === observedUserId) {
           repeats?.append(data.content);
         }
@@ -825,6 +869,7 @@ export async function projectSdkJournal(
       // This ends one model iteration, not the request; failures and aborts emit it too.
       reasoning.delete(data.turnId);
       if (data.turnId === activeTurn?.turnId) {
+        provisionalText.delete(activeTurn.userId);
         const reply = replyByUserId.get(activeTurn.userId);
         if (reply?.text && !reply.status) {
           reply.status = "complete";

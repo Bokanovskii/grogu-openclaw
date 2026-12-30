@@ -1108,14 +1108,24 @@ export async function runNativeProtectedTurn(options: {
   let attemptId = randomUUID();
   let attemptKind: Parameters<NonNullable<ProtectedTurn["modelAttempt"]>>[0]["kind"] = "primary";
   let emittedAnswer = false;
+  let earlierAnswers = "";
   let streamedAnswer = "";
+  let answerBoundary = 0;
   let hasWorkText = false;
-  const moveNarration = async (text: string) => {
-    if (emittedAnswer) {
+  const liveAnswer = (segment: string) =>
+    earlierAnswers && segment ? `${earlierAnswers}\n\n${segment}` : earlierAnswers || segment;
+  const moveNarration = async (text: string, keep = 0) => {
+    const retained = streamedAnswer.slice(0, keep);
+    const visible = liveAnswer(retained);
+    if (emittedAnswer && streamedAnswer !== retained) {
       turn.resetAnswer?.();
+      if (visible) {
+        await turn.delta(visible);
+      }
     }
-    emittedAnswer = false;
-    streamedAnswer = "";
+    emittedAnswer = Boolean(visible);
+    streamedAnswer = retained;
+    answerBoundary = retained.length;
     if (text.trim()) {
       await turn.reasoning(copilotWorkNote(text, hasWorkText));
       hasWorkText = true;
@@ -2093,10 +2103,19 @@ export async function runNativeProtectedTurn(options: {
         turn.markTiming("firstProviderOutputMs", attemptNumber);
       }
       emittedAnswer = true;
+      const delta = earlierAnswers && !streamedAnswer ? `\n\n${event.text}` : event.text;
       streamedAnswer += event.text;
-      await turn.delta(event.text);
+      await turn.delta(delta);
+    } else if (event.type === "answerReady") {
+      answerBoundary = streamedAnswer.length;
+      turn.answerReady?.();
+    } else if (event.type === "steeringTaken") {
+      await moveNarration("", answerBoundary);
+      earlierAnswers = liveAnswer(streamedAnswer);
+      streamedAnswer = "";
+      answerBoundary = 0;
     } else if (event.type === "narration") {
-      await moveNarration(event.text ?? streamedAnswer);
+      await moveNarration(event.text ?? streamedAnswer.slice(answerBoundary), answerBoundary);
     } else if (event.type === "compaction") {
       compaction(event.status, !turn.automationTrigger || (!emittedAnswer && !reasoning.length));
     } else if (event.type === "reasoning") {
@@ -3282,7 +3301,7 @@ export async function runNativeProtectedTurn(options: {
     if (!reasoning.length) {
       turn.markTiming("firstProviderOutputMs");
     }
-    await turn.delta(reply.text);
+    await turn.delta(liveAnswer(reply.text));
   }
   turn.usage(metered ? computeUsageTokenTotals(usage).totalTokens : null);
   turn.answeringModel?.(

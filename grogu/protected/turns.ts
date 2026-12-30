@@ -282,6 +282,7 @@ export type ProtectedTurn = {
   ) => void;
   reasoningLength: (length: number) => void;
   delta: (text: string) => Promise<void>;
+  answerReady?: () => void;
   resetAnswer?: () => void;
   reasoning: (text: string) => Promise<void>;
   activity: (item: ProtectedActivity) => Promise<void>;

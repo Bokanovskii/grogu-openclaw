@@ -669,6 +669,10 @@ const nativeEvent = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object(
+    { type: Type.Literal("answerReady"), turnId: nativeId },
+    { additionalProperties: false },
+  ),
+  Type.Object(
     { type: Type.Literal("narration"), turnId: nativeId, text: Type.Optional(nativeText) },
     { additionalProperties: false },
   ),

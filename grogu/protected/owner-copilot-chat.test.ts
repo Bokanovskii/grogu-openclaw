@@ -3757,7 +3757,9 @@ async function prepareNativeTurns(
           body: { chat: { provider: "github-copilot", id: copilotModel } },
         }),
       );
-      await ok(await call("admin", `/chats/${chatId}`, {}));
+      const { chat: savedFresh } = await ok(await call("admin", `/chats/${chatId}`, {}));
+      const freshDone = JSON.parse(freshStream.trimEnd().split("\n").at(-1)!);
+      assert.equal(freshDone.replyMessageId, savedFresh.messages.at(-1)?.id);
       await firstPreparedRestore.promise;
       const { chat: side } = await ok(
         await call("admin", `/chats/${chatId}/side`, {

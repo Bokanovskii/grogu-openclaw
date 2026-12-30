@@ -132,6 +132,8 @@ type Output = Extract<
   {
     type:
       | "delta"
+      | "answerReady"
+      | "steeringTaken"
       | "reasoning"
       | "narration"
       | "usage"
@@ -1898,6 +1900,7 @@ export async function openMemberWorkerNativeSession(options: {
             case "steeringTaken":
               input.steering?.taken(event.steeringId, event.atMs);
               replaySafe = false;
+              await onEvent(event);
               break;
             case "steeringWithdrawn":
               withdrawals.get(event.steeringId)?.resolve(event.removed);
@@ -1980,6 +1983,7 @@ export async function openMemberWorkerNativeSession(options: {
               );
             }
             case "reasoning":
+            case "answerReady":
             case "narration":
             case "delta":
             case "activity":

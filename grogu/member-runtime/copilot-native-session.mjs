@@ -2601,6 +2601,9 @@ export async function runNativeCopilotSocket(
               markPublicDelta(text, "text");
               writeFrame(socket, { type: "delta", turnId: accepted.id, text, sdkFirstTextMs });
             },
+            onAnswerReady: () => {
+              writeFrame(socket, { type: "answerReady", turnId: accepted.id });
+            },
             onNarration: (text) => {
               markPublicDelta(text);
               const note = { type: "narration", turnId: accepted.id, text };

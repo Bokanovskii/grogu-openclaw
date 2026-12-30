@@ -2028,11 +2028,14 @@ test("a journal worker restores imported Main history and truncates only the sel
       .join("") + "data: [DONE]\n\n";
   send({ ...frame, phase: "data", data: Buffer.from(stream).toString("base64") });
   send({ ...frame, phase: "end" });
+  let answerReady = false;
   for (;;) {
     const event = await receive();
     assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
+    answerReady ||= event.type === "answerReady";
     if (event.type === "complete") {
       assert.equal(event.text, reply);
+      assert.ok(answerReady, "The real SDK turn ends before terminal completion.");
       break;
     }
   }
@@ -4767,17 +4770,40 @@ test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
   const answer = await receive();
   assert.equal(answer.type, "delta");
   assert.equal(answer.text, "Final answer.");
-  // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject the terminal SDK event.
-  session._dispatchEvent({ type: "assistant.message", data: { content: "Final answer." } });
+  // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject a transport event into the real SDK session.
+  const emit = session._dispatchEvent.bind(session);
+  emit({ type: "assistant.message", data: { turnId: "0", content: "Final answer." } });
+  emit({ type: "assistant.turn_end", data: { turnId: "0" } });
+  assert.equal((await receive()).type, "answerReady");
+  emit({ type: "assistant.turn_start", data: { turnId: "1" } });
+  emit({
+    type: "assistant.message_delta",
+    data: { messageId: "helper-note", turnId: "1", deltaContent: "Checking the helper." },
+  });
+  assert.equal((await receive()).text, "\n\nChecking the helper.");
+  await toolActivity("helper-status", true, "Checking the helper.");
+  await toolActivity("helper-status", false);
+  emit({
+    type: "assistant.message_delta",
+    data: { messageId: "follow-up", turnId: "1", deltaContent: "The helper stopped." },
+  });
+  assert.equal((await receive()).text, "\n\nThe helper stopped.");
+  const followUp = {
+    type: "assistant.message",
+    data: { turnId: "1", content: "The helper stopped." },
+  };
+  emit(followUp);
+  emit({ type: "assistant.turn_end", data: { turnId: "1" } });
+  assert.equal((await receive()).type, "answerReady");
   finish[0].resolve({
-    response: { type: "assistant.message", data: { content: "Final answer." } },
+    response: followUp,
   });
   await attributionRequested.promise;
   const { sdkToolExposure, ...completion } = withoutSdkTurnOrder(await receive());
   assert.deepEqual(completion, {
     type: "complete",
     turnId: "progressing",
-    text: "Final answer.",
+    text: "Final answer.\n\nThe helper stopped.",
   });
   const [dispatch, firstResponse] = sdkToolExposure;
   assert.deepEqual(dispatch, { phase: "dispatch", tools: null });

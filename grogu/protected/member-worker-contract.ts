@@ -628,6 +628,7 @@ const nativeEvent = Type.Union([
       workspacePublication: Type.Optional(Type.Literal(true)),
       workspaceFileOpen: Type.Optional(Type.Literal(true)),
       steering: Type.Optional(Type.Literal(true)),
+      finalAnswerOnly: Type.Optional(Type.Literal(true)),
       launchTiming: Type.Optional(
         Type.Object(
           {

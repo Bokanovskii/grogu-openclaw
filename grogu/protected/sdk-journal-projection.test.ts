@@ -573,6 +573,40 @@ test("automation results keep split messages and explicit continuations in the f
       "The service is ready.\n\nThe next check is at noon.",
     );
   }
+  const earlier = records.map((event) => ({
+    event: {
+      ...event,
+      id: `older-${event.id}`,
+      data: {
+        ...event.data,
+        ...("clientTurnId" in event.data && { clientTurnId: "older-run" }),
+        ...("originatingMessageId" in event.data && { originatingMessageId: "older-request" }),
+      },
+    },
+  }));
+  const old = await projectSdkJournal(chatId, earlier);
+  const full = [...earlier, ...records.map((event) => ({ event }))];
+  const admission = await projectSdkJournal(chatId, full, undefined, undefined, {
+    finalAnswerOnlyRequestId: "run",
+  });
+  const reopen = await projectSdkJournal(
+    chatId,
+    full,
+    new Map([
+      [
+        "model-0-0",
+        {
+          id: "model-0-0",
+          role: "assistant",
+          native: true,
+          finalAnswerOnlyRequestId: "run",
+        },
+      ],
+    ]),
+  );
+  assert.deepEqual(reopen.messages, admission.messages);
+  assert.deepEqual(reopen.messages.slice(0, 2), old.messages);
+  assert.equal(reopen.messages.at(-1)?.text, "The service is ready.\n\nThe next check is at noon.");
 });
 
 test("counts repeated words before joining final SDK messages and after save for the exact reply", async () => {

@@ -1476,8 +1476,8 @@ class FramingTest(unittest.TestCase):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request(envelope(frame))
 
-    def test_native_timing_flags_are_only_valid_on_a_turn(self):
-        for flag in ("traceWarmSdk", "recordModelCalls"):
+    def test_native_true_flags_are_only_valid_on_a_turn(self):
+        for flag in ("traceWarmSdk", "recordModelCalls", "finalAnswerOnly"):
             turn = {"type": "turn", "turnId": REQUEST_ID, "model": "gpt-6-luna",
                     "prompt": "Answer.", "tools": [], flag: True}
             send = request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,

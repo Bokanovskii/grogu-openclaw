@@ -274,6 +274,7 @@ type Fallback = {
 };
 export type NativeSession = {
   readonly sessionId: string;
+  readonly finalAnswerOnlyAvailable?: boolean;
   readonly freshJournal?: {
     worker: { bootGeneration: string; workspaceId: string; jobId: string };
     readWorkerFence(): { bootGeneration: string; workspaceId: string; jobId: string };
@@ -426,6 +427,7 @@ export async function openMemberWorkerNativeSession(options: {
   let workspacePublicationAvailable = false;
   let workspaceFileOpenAvailable = false;
   let steeringAvailable = false;
+  let finalAnswerOnlyAvailable = false;
   let canPark: boolean;
   let exchangePhase: Parameters<NativeExchangeFailureObserver>[0] | undefined;
   function recordExchangeFailure(phase: NonNullable<typeof exchangePhase>, error: unknown) {
@@ -985,6 +987,7 @@ export async function openMemberWorkerNativeSession(options: {
     workspacePublicationAvailable = event.workspacePublication === true;
     workspaceFileOpenAvailable = event.workspaceFileOpen === true;
     steeringAvailable = event.steering === true;
+    finalAnswerOnlyAvailable = event.finalAnswerOnly === true;
     if (event.launchTiming) {
       options.noteSetup?.("nativeWorkerPrepareMs", event.launchTiming.prepareMs);
       options.noteSetup?.("nativeWorkerContainerCreateMs", event.launchTiming.containerCreateMs);
@@ -1165,6 +1168,9 @@ export async function openMemberWorkerNativeSession(options: {
         return await readSealedJournal(current);
       };
   return {
+    get finalAnswerOnlyAvailable() {
+      return finalAnswerOnlyAvailable;
+    },
     sessionId: opening.sessionId,
     ...(warm && {
       async probeWarmWorkspace(signal: AbortSignal) {
@@ -1633,6 +1639,7 @@ export async function openMemberWorkerNativeSession(options: {
       const {
         reasoningSummary,
         streamReasoning: requestedReasoning,
+        finalAnswerOnly,
         github: turnGithub,
         ...turn
       } = input.turn;
@@ -1654,6 +1661,7 @@ export async function openMemberWorkerNativeSession(options: {
         tools: definitions,
         ...(summary && { reasoningSummary: summary }),
         ...(streamReasoning && { streamReasoning }),
+        ...(finalAnswerOnlyAvailable && finalAnswerOnly && { finalAnswerOnly }),
         ...(stagedTiming && { traceWarmSdk: true }),
         ...(images.length > 0 && { imageCount: images.length }),
         ...(firstMessagePending && { commitFirstMessage: true }),

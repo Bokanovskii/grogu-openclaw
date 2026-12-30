@@ -1466,6 +1466,18 @@ try prepared.validateResponse(json([
   "workspaceId": workspaceID, "jobId": jobID, "admitted": true,
   "frame": ["type": "ready", "prepareSdk": true],
 ]))
+var finalAnswerReady = false
+try prepared.validateResponse(json([
+  "version": workerVersion, "op": "native.exchange", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "admitted": true,
+  "frame": ["type": "ready", "prepareSdk": true, "finalAnswerOnlyGuest": true],
+])) { result in
+  let frame = result["frame"] as? [String: Any]
+  precondition(frame?["finalAnswerOnly"] as? Bool == true)
+  precondition(frame?["finalAnswerOnlyGuest"] == nil)
+  finalAnswerReady = true
+}
+precondition(finalAnswerReady)
 for value: Any in [false, 1, NSNull()] {
   expectRefusal {
     var invalid = preparedOpen
@@ -1511,6 +1523,29 @@ expectRefusal {
   _ = try nativeExchange(historyEditor.merging(["github": copilotCredential]) { _, new in new })
 }
 _ = try nativeExchange(nativeTurn)
+_ = try nativeExchange(nativeTurn.merging([
+  "reasoningEffort": "medium", "reasoningSummary": "concise",
+  "streamReasoning": true, "recordModelCalls": true, "compactAutomation": true,
+  "finalAnswerOnly": true, "traceWarmSdk": true, "contextSize": 100000,
+  "imageCount": 1, "clientTurnId": requestID, "commitFirstMessage": true,
+  "promptContext": "Fixture context", "preloadSkill": "automations",
+  "loadedPlugins": [["plugin": "travel", "skill": "award-flights"]],
+  "seatsAero": true, "displayPrompt": "Fixture prompt", "github": copilotCredential,
+]) { _, new in new })
+_ = try nativeExchange(nativeTurn.merging([
+  "contextTier": "default", "clientTurnId": requestID, "resumeFirstMessage": true,
+]) { _, new in new })
+var searchOpen = preparedOpen
+searchOpen.removeValue(forKey: "prepareSdk")
+searchOpen["github"] = copilotCredential
+searchOpen["githubSearchStartup"] = "bounded"
+_ = try nativeExchange(searchOpen)
+for invalid: Any in [false, 1, NSNull()] {
+  expectRefusal {
+    _ = try nativeExchange(nativeTurn.merging(["finalAnswerOnly": invalid]) { _, new in new })
+  }
+}
+expectRefusal { _ = try nativeExchange(["type": "close", "finalAnswerOnly": true]) }
 _ = try nativeExchange(nativeTurn.merging(["preloadSkill": "automations"]) { _, new in new })
 for invalid: Any in ["travel", true, NSNull()] {
   expectRefusal {

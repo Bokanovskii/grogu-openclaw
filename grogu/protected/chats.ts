@@ -1938,6 +1938,7 @@ export function createProtectedChats(options: {
             noteReplyRepeat?: (
               facts: NonNullable<SdkJournalProjection["replyRepeatEvidence"]>,
             ) => void;
+            finalAnswerOnly?: true;
             /** Turn timing for each serial publish step. */
             mark?: (step: "journalCheckpointRead" | "journalStaged" | "journalVerified") => void;
             attachments?: ProtectedMessage["attachments"];
@@ -2002,6 +2003,7 @@ export function createProtectedChats(options: {
               const continuationId = expected.continuation?.replyEventId;
               const projectionOptions = {
                 observeReplyRequestId: expected.noteReplyRepeat ? expected.requestId : undefined,
+                finalAnswerOnlyRequestId: expected.finalAnswerOnly ? expected.requestId : undefined,
                 preservedAnswerEventId: expected.stopped
                   ? undefined
                   : expected.preservedAnswerEventId,
@@ -2217,6 +2219,9 @@ export function createProtectedChats(options: {
                       native: true,
                       ...(continuationId === nativeReply && {
                         continuationOfRequestId: expected.requestId,
+                      }),
+                      ...(expected.finalAnswerOnly && {
+                        finalAnswerOnlyRequestId: expected.requestId,
                       }),
                       ...(expected.preservedAnswerEventId && {
                         preservedAnswerEventId: expected.preservedAnswerEventId,

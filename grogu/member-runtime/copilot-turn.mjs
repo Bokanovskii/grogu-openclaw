@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 import { openBrowserEndpoint } from "./browser-mcp-watchdog.mjs";
+import { nativeBrowserTimeouts } from "./browser-page-setup.mjs";
 import browserToolCatalog from "./browser-tool-catalog.json" with { type: "json" };
 import {
   createCopilotAssistantStream,
@@ -24,15 +25,12 @@ import {
   sparkyMaxOutputTokens,
 } from "./copilot-native-sparky.mjs";
 
+export { nativeBrowserTimeouts };
 export const nativeBrowserServer = "alcove_browser";
 const automationCompactionPrompt = `Summarize this conversation for the next step of the same automation. Aim for at most 3000 tokens; use fewer when possible.
 Use these headings: Topics and decisions; Open tasks and next actions; Tool results and evidence.
 Keep task state, constraints, stable IDs, source links, and exact tool findings needed to continue. Distinguish settled work from pending work and verified results from guesses.
 Keep only the useful parts of large results. Do not repeat earlier summaries or add new conclusions.`;
-// Playwright needs a bound to hand the tab back: with none, a page that never reaches
-// DOMContentLoaded blocks every later step until the SDK's MCP request timeout. 60 s is
-// Playwright's own default and leaves a 1-CPU guest room for slow script-heavy pages.
-export const nativeBrowserTimeouts = { action: 5000, navigation: 60_000 };
 const nativeImageTool = "image_generation";
 const nativeGithubServer = "github-mcp-server";
 const nativeGithubSearchStartupLimitMs = 8_000;
@@ -227,6 +225,8 @@ function nativeBrowserServerConfig(directory, outputDirectory) {
       String(nativeBrowserTimeouts.action),
       "--timeout-navigation",
       String(nativeBrowserTimeouts.navigation),
+      "--init-page",
+      fileURLToPath(new URL("./browser-page-setup.mjs", import.meta.url)),
     ],
     env: {
       HOME: directory,

@@ -325,6 +325,17 @@ async function prepareNativeTurns(
         content: "synthetic file content",
       },
     },
+    {
+      name: "file",
+      arguments: {
+        action: "update",
+        id: missingFileId,
+        expectedVersion: "fixture-version",
+        content: "test",
+        filename: "new-name.txt",
+        attachToChat: false,
+      },
+    },
   ] as const;
   const messagesRevoked = new AbortController();
   cleanup.defer(() => messagesRevoked.abort());
@@ -1077,7 +1088,12 @@ async function prepareNativeTurns(
                 if (frame?.type === "toolResult") {
                   const previous = invalidToolInputs[invalidToolIndex - 1];
                   if (previous?.name === "file") {
-                    if (previous.arguments.filename === "encoding-proof.txt") {
+                    if (previous.arguments.action === "update") {
+                      assert.match(
+                        frame.text,
+                        /Nothing was run\. To change the name, use rename\. To change the attachment, use attach or detach\./u,
+                      );
+                    } else if (previous.arguments.filename === "encoding-proof.txt") {
                       assert.match(frame.text, /"name":"encoding-proof\.txt"/u);
                     } else if ("unsupportedFixtureField" in previous.arguments) {
                       assert.match(
@@ -6139,6 +6155,7 @@ async function prepareNativeTurns(
         argument_field: "unknown_field",
       },
       { action: "create", status: "done" },
+      { action: "update", status: "failed" },
       { operation: "read", status: "failed" },
     ]);
     const fileFailureEvent = invalidToolEvents.find(({ reason }) => reason === "path_not_found");

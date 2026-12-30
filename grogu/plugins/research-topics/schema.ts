@@ -1265,7 +1265,7 @@ export function describeInvalidRequest(
     parts.push(`Send ${checkShape}. Put check fields directly in each item, not inside changes.`);
   }
   if (schema === exactLookupBatch && "full" in input && input.full === true) {
-    parts.push("For full:true, send one ID. For several summaries, omit full.");
+    parts.push("For full:true, send one ID as id. For several summaries, send ids and omit full.");
   }
   return parts.join(" ");
 }

@@ -395,6 +395,13 @@ test("the native SDK projection separates Research edits, checks, and monitoring
   );
 });
 
+void test("full Research batch lookup names the supported one-topic and summary forms", () => {
+  assert.throws(
+    () => parseRequest({ action: "lookup", ids: ["topic-1", "topic-2"], full: true }, true),
+    /Invalid: full .*For full:true, send one ID as id\. For several summaries, send ids and omit full/u,
+  );
+});
+
 test("invalid research arguments name the failing field of the requested action", () => {
   const singleton = { action: "lookup", ids: ["topic-1"], full: true };
   assert.equal(Check(memberToolSchema, singleton), true);

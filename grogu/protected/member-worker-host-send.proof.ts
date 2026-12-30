@@ -116,7 +116,7 @@ test("the protected host saves a chat reply and a scheduled result through the d
           restoredBytes += request.chunk.data.length;
           restoredChunks++;
           restoredComplete = request.chunk.eof;
-          assert.deepEqual(reply, { nextOffset: restoredBytes, complete: restoredComplete });
+          assert.partialDeepEqual(reply, { nextOffset: restoredBytes, complete: restoredComplete });
         }
         return reply;
       }

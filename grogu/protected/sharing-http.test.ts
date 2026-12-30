@@ -266,7 +266,7 @@ void test("public share cards reveal no item data and leave browser opens unthro
     [chatCard, previewAgent],
     ["/request-access/s/unknown", "Slackbot-LinkExpanding 1.0"],
     [fileCard, "WhatsApp/2.23.20.0 A"],
-  ]) {
+  ] as const) {
     const preview = await open(pathname, agent);
     assert.equal(preview.status, 200);
     assert.equal(await preview.text(), html);

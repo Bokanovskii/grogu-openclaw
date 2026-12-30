@@ -119,6 +119,7 @@ export type ProtectedTurn = {
   };
   nativeFirstChatId?: string;
   noteWarmOrigin?: ProtectedTurnTimer["warmOrigin"];
+  noteJoinedWarmPhases?: ProtectedTurnTimer["joinedWarmPhases"];
   recordWarmWorkerFailure?: (failure: ProtectedWorkerStartFailure) => void;
   prepareNativeGithubTools?: () => Promise<
     | {

@@ -6701,6 +6701,7 @@ export function createProtectedHttp(options: {
                         ...(context.first && { nativeFirstChatId: id }),
                         recordWarmWorkerFailure: timing.warmWorkerFailure,
                         noteWarmOrigin: timing.warmOrigin,
+                        noteJoinedWarmPhases: timing.joinedWarmPhases,
                       }),
                     ...((context.interactiveOwner || context.automationOwner) &&
                       context.automationContextAccess !== "isolated" && {

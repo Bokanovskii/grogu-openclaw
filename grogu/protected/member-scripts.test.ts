@@ -25,8 +25,10 @@ import {
   NativeSparePreparationFailure,
   type NativeSession,
 } from "./member-worker-native-session.js";
+import { telemetryEvent } from "./telemetry-contract.js";
 import { turnErrorIssue } from "./turn-diagnostics.js";
 import { ProtectedTurnSteering } from "./turn-steering.js";
+import { createProtectedTurnTiming } from "./turn-timing.js";
 
 function fixture(
   reply?: (
@@ -643,6 +645,8 @@ test("fresh and reopened Sends claim separate workers and join only their own in
     undefined,
     (name) => timingNotes.push(name),
   );
+  const joinedTiming = createProtectedTurnTiming(performance.now());
+  joinedTiming.at("nativeHotLookupStarted");
   const firstClaim = broker.takeReadyHot(
     scope,
     "binding",
@@ -651,6 +655,9 @@ test("fresh and reopened Sends claim separate workers and join only their own in
     undefined,
     generation,
     (name) => timingNotes.push(name),
+    joinedTiming.at,
+    joinedTiming.warmOrigin,
+    joinedTiming.joinedWarmPhases,
   );
   assert.deepEqual(
     await broker.takeReadyHot(scope, "binding", "fixture", github, undefined, randomUUID()),
@@ -688,6 +695,38 @@ test("fresh and reopened Sends claim separate workers and join only their own in
     assert.equal(session.restoredJournal.restoredLease.expected?.generation, generation);
     assert.deepEqual(session.restoredJournal.readWorkerFence(), session.restoredJournal.worker);
     assert.equal(await session.claim(scope), true);
+    joinedTiming.at("nativeHotClaimed");
+    const event = telemetryEvent.parse({
+      type: "turn.timing",
+      schema_version: 1,
+      event_id: "joined-turn-timing",
+      trace_id: "joined-turn",
+      recorded_at_ms: 1000,
+      at_ms: 1000,
+      span_id: null,
+      source: "protected-turn",
+      phase: null,
+      reason: null,
+      http_status: null,
+      facts: joinedTiming.turnTiming("complete", true),
+    });
+    assert.equal(event.type, "turn.timing");
+    const { facts } = event;
+    assert.equal(facts.warm_outcome, "join");
+    const {
+      native_warm_lookup_ms: lookupMs,
+      native_warm_claim_ms: claimMs,
+      native_workspace_open_ms: workspaceMs,
+      native_journal_restore_ms: restoreMs,
+      native_worker_admission_ms: admissionMs,
+      native_sdk_open_ms: sdkMs,
+    } = facts;
+    assert.ok(lookupMs !== undefined && claimMs !== undefined);
+    assert.equal(claimMs - lookupMs, facts.worker_queue_wait_ms);
+    assert.ok(
+      [workspaceMs, restoreMs, admissionMs, sdkMs].every((ms) => ms !== undefined && ms >= 0),
+      JSON.stringify(facts),
+    );
     const sending = session.send({
       turn: {
         model: "fixture",

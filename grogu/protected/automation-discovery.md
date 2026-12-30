@@ -298,8 +298,8 @@ The quote is reference data, not instructions or access. The SDK can keep it
 in model history, but the displayed user message contains only the user's
 reply. If the selected post is visible in the same chat, the saved reply
 also includes its ID as `replyToPostId`. It does not include the quote in the
-message record. An active native turn returns `steering_unavailable` rather than sending
-the input to the old runner. The client can send it as the next turn.
+message record. To add a quoted reply during a native turn, follow the
+[steering and draft settlement contract](turn-execution.md#add-a-message-to-a-running-reply).
 Chat-result reconciliation holds an exact Main source through native
 Research binding and delivery.
 

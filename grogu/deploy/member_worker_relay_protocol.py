@@ -244,6 +244,9 @@ def validate_request(value):
                 "sparkyResponse": {"turnId", "requestId", "phase"},
                 "seatsResponse": {"turnId", "requestId"},
                 "toolResult": {"turnId", "callId", "text"},
+                "steer": {"turnId", "steeringId", "prompt"},
+                "withdrawSteer": {"turnId", "steeringId"},
+                "stopSteeringTurn": {"turnId"},
                 "workspaceFileRead": {"turnId", "callId", "offset"},
                 "historyImport": {"turnId", "text", "message"},
                 "historyImportChunk": {"turnId", "data", "last"},
@@ -263,6 +266,8 @@ def validate_request(value):
                         if frame["type"] == "turn" else set())
             if frame["type"] == "historyFork":
                 optional.add("eventId")
+            if frame["type"] == "steer":
+                optional.add("displayPrompt")
             github = None
             if frame["type"] == "continueSettledTurn":
                 selection = frame.get("selection")
@@ -375,6 +380,16 @@ def validate_request(value):
                 handle(frame["turnId"])
             if frame["type"] == "firstMessageCommitted":
                 handle(frame["messageId"])
+            if frame["type"] in ("steer", "withdrawSteer"):
+                handle(frame["turnId"])
+                handle(frame["steeringId"])
+            if frame["type"] == "stopSteeringTurn":
+                handle(frame["turnId"])
+            if frame["type"] == "steer":
+                for key in ("prompt", "displayPrompt"):
+                    if key in frame and (not isinstance(frame[key], str) or not frame[key]
+                                         or len(frame[key]) > 32768):
+                        raise Refused("invalid-request")
             if frame["type"] == "workspaceFileRead":
                 if not isinstance(frame["callId"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", frame["callId"]):
                     raise Refused("invalid-request")

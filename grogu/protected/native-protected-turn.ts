@@ -2396,6 +2396,7 @@ export async function runNativeProtectedTurn(options: {
     let lastSeatsDiscovery: SeatsAeroDiscovery | undefined;
     let searchFailure: "github_search_startup_timeout" | "github_search_startup_failed" | undefined;
     const input: Send = {
+      steering: turn.steering,
       onSdkCompaction: turn.sdkCompactionTelemetry,
       onReplyReadyToSave: turn.onReplyReadyToSave,
       turn: request,
@@ -2818,7 +2819,7 @@ export async function runNativeProtectedTurn(options: {
       input.turn.resumeFirstMessage = true;
       input.images = undefined;
     }
-    input.commitJournal = async (sealed, answer, continuation) => {
+    input.commitJournal = async (sealed, answer, continuation, stopped) => {
       const toolFailure =
         turn.automationTrigger && turn.toolCalls?.automationHostToolFailureSummary();
       if (toolFailure) {
@@ -2871,6 +2872,8 @@ export async function runNativeProtectedTurn(options: {
         creationIntents: turn.mainCreationIntents?.(),
         ownerTestSessionHash: turn.ownerTestSessionHash,
         userText: turn.input.text,
+        steering: turn.steering?.expected(),
+        stopped,
         replyToPostId: turn.replyToPostId,
         answer,
         continuation,

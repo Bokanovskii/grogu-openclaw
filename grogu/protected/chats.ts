@@ -418,6 +418,8 @@ export type CommittedSdkReply = {
   responseId: string;
   userCreatedAt: number | undefined;
   createdAt: number | undefined;
+  takenSteeringIds?: readonly string[];
+  stopped?: true;
   proposals: readonly ProtectedAutomationProposal[];
   usage: ReturnType<typeof sdkJournalReplyUsage>;
 };
@@ -1920,6 +1922,8 @@ export function createProtectedChats(options: {
             replyUsage?: SdkJournalImportedMessage["replyUsage"];
             activityFileIds?: SdkJournalImportedMessage["activityFileIds"];
             userText: string;
+            steering?: ReadonlyMap<string, string>;
+            stopped?: true;
             replyToPostId?: string;
             answer: string;
             continuation?: {
@@ -2006,6 +2010,7 @@ export function createProtectedChats(options: {
                       before,
                       expected.requestId,
                       projectionOptions,
+                      expected.steering,
                     )
                   : undefined;
               let projected = appended;
@@ -2030,14 +2035,17 @@ export function createProtectedChats(options: {
                   projectionOptions,
                 );
               }
-              const [user, assistant] = projected.messages.slice(-2);
+              const prior = appended ? [] : (before?.messages ?? []);
+              const start = prior.length - (hasAdmittedFirstMessage ? 1 : 0);
+              const [user, ...tail] = projected.messages.slice(start);
+              const assistant = expected.stopped
+                ? tail.findLast((message) => message.role === "assistant")
+                : tail.at(-1);
+              const takenSteeringIds = new Set<string>();
               const nativeUser = user && projected.userEventByMessageId.get(user.id);
               const nativeReply = assistant && projected.replyEventByMessageId.get(assistant.id);
-              const projectedHistory = projected.messages.slice(
-                0,
-                hasAdmittedFirstMessage ? -1 : -2,
-              );
-              if (!isDeepStrictEqual(projectedHistory, appended ? [] : (before?.messages ?? []))) {
+              const projectedHistory = projected.messages.slice(0, prior.length);
+              if (!isDeepStrictEqual(projectedHistory, prior)) {
                 throw new JournalProjectionMismatch(
                   "history",
                   journalHistoryMismatch(before?.messages ?? [], projected.messages),
@@ -2050,17 +2058,53 @@ export function createProtectedChats(options: {
               ) {
                 throw new JournalProjectionMismatch("user");
               }
-              if (assistant?.role !== "assistant" || assistant.status !== "complete") {
+              if (
+                assistant?.role !== "assistant" ||
+                (assistant.status !== "complete" &&
+                  !(expected.stopped && assistant.status === "interrupted"))
+              ) {
                 throw new JournalProjectionMismatch("reply");
               }
-              if (assistant.text !== expected.answer) {
+              if (!expected.stopped && assistant.text !== expected.answer) {
                 throw new JournalProjectionMismatch("terminal_text");
+              }
+              const admittedUsers = new Set([user.id]);
+              for (const message of tail) {
+                if (message === assistant) {
+                  continue;
+                }
+                if (message.role === "user") {
+                  const id = message.requestId;
+                  if (
+                    !id ||
+                    takenSteeringIds.has(id) ||
+                    expected.steering?.get(id) !== message.text ||
+                    message.attachments?.length ||
+                    !projected.userEventByMessageId.has(message.id)
+                  ) {
+                    throw new JournalProjectionMismatch("user");
+                  }
+                  admittedUsers.add(message.id);
+                  takenSteeringIds.add(id);
+                } else if (
+                  !expected.steering?.size ||
+                  !admittedUsers.has(projected.replyUserByMessageId.get(message.id) ?? "")
+                ) {
+                  throw new JournalProjectionMismatch("reply");
+                }
+              }
+              if (expected.stopped && !takenSteeringIds.size) {
+                throw new ProtectedError(409, "interrupted", "The turn was interrupted.");
               }
               if (
                 !nativeUser ||
                 !nativeReply ||
                 (continuationId && nativeReply !== continuationId) ||
-                !sdkJournalTailBoundary(projected, user.id, assistant.id)
+                (takenSteeringIds.size
+                  ? projected.lastMessageId !==
+                      (expected.stopped ? tail.at(-1)?.id : assistant.id) ||
+                    !admittedUsers.has(projected.replyUserByMessageId.get(assistant.id) ?? "")
+                  : !sdkJournalTailBoundary(projected, user.id, assistant.id))
               ) {
                 throw new JournalProjectionMismatch("tail");
               }
@@ -2117,6 +2161,8 @@ export function createProtectedChats(options: {
                 responseId: assistant.id,
                 userCreatedAt: user.createdAt,
                 createdAt: assistant.createdAt,
+                ...(expected.steering && { takenSteeringIds: [...takenSteeringIds] }),
+                ...(expected.stopped && { stopped: true as const }),
                 proposals: [...(input.automationProposals ?? [])],
                 usage: expected.replyUsage ?? undefined,
               };

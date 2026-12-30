@@ -627,6 +627,7 @@ import {
   workerCleanupFailure,
   type RetainedSdkFailure,
 } from "./turn-diagnostics.js";
+import { ProtectedTurnSteering } from "./turn-steering.js";
 import { createProtectedTurnTiming, type ProtectedTurnTimer } from "./turn-timing.js";
 import type {
   ProtectedModelRequestRecord,
@@ -686,7 +687,7 @@ type Run = {
   firstEntry?: SessionEntry;
   activity?: ProtectedChatActivity["running"][number];
   controller: AbortController;
-  steering: Map<string, AbortController>;
+  steering?: ProtectedTurnSteering;
   chatWrite?: ProtectedChatWriteAdmission;
   privatePersonalRead?: PrivatePersonalRead;
   releaseUserDrain: () => void;
@@ -5000,7 +5001,7 @@ export function createProtectedHttp(options: {
             },
           }),
           controller: new AbortController(),
-          steering: new Map(),
+          ...(context.automationId ? {} : { steering: new ProtectedTurnSteering() }),
           chatWrite,
           releaseUserDrain: context.automationId ? () => {} : releaseMaintenance.trackUser(),
         };
@@ -6052,6 +6053,7 @@ export function createProtectedHttp(options: {
           let reasoningSummaryChars = input.thinking === "off" ? 0 : null;
           const modelRequests: ProtectedModelRequestRecord[] = [];
           const traceId = run.id;
+          let takenSteeringIds: readonly string[] = [];
           // Chats open their trace with the first live event; automation lifecycles own theirs.
           let liveTraceOpen = context.automationRunId !== undefined;
           const writeLiveEvents = (events: TelemetryWrite["events"]) => {
@@ -6396,6 +6398,7 @@ export function createProtectedHttp(options: {
                     id,
                     runId: run.id,
                     profileId: profile.id,
+                    steering: run.steering,
                     nativeChatWorkspace,
                     holdNativeChatWorkspace: context.first?.workspace?.retain,
                     seatsAeroEligible: true,
@@ -6992,6 +6995,7 @@ export function createProtectedHttp(options: {
               );
             }
             const { generation, usage, proposals, userCreatedAt, createdAt } = committedReply;
+            takenSteeringIds = committedReply.takenSteeringIds ?? [];
             const chatVersion = await chats.readCommittedReplyVersion(runAuthority, id, generation);
             timing.at("resultRead");
             await checkRun();
@@ -7022,13 +7026,19 @@ export function createProtectedHttp(options: {
               timing.elapsedMs(),
               modelRequests,
               attemptIssues,
-              undefined,
+              committedReply.stopped
+                ? turnErrorIssue(
+                    new ProtectedError(409, "interrupted", "The turn was interrupted."),
+                    phase,
+                  )
+                : undefined,
               fallbackReason
                 ? providerTurnIssue({ reason: fallbackReason, status: null })
                 : degradedIssue,
               { missingTools: timing.missingNativeTools(), browserPreparationFailure },
             );
             run.terminal = true;
+            outcome = committedReply.stopped ? "interrupted" : "complete";
             // The reply is committed. Close Stop before saving the outcome that done exposes.
             const outcomeSaveStartedAt = performance.now();
             await saveLatestOutcome();
@@ -7039,6 +7049,8 @@ export function createProtectedHttp(options: {
             send({
               type: "done",
               chatVersion,
+              ...(run.steering && { takenSteeringIds: [...takenSteeringIds] }),
+              ...(committedReply.stopped && { stopped: true }),
               ...(userCreatedAt !== undefined && { userCreatedAt }),
               ...(createdAt !== undefined && { createdAt }),
               ...(diagnostics && { diagnostics }),
@@ -7047,10 +7059,12 @@ export function createProtectedHttp(options: {
                 ? { answeringModel, ...(fallbackReason ? { fallbackReason } : {}) }
                 : {}),
             });
-            outcome = "complete";
           } catch (error) {
             recordWriteFailure(error);
-            outcome = signal.aborted ? "interrupted" : "failed";
+            outcome =
+              signal.aborted || publicError(error).code === "interrupted"
+                ? "interrupted"
+                : "failed";
             if (outcome === "failed") {
               nativeWorkerFailure = nativeWorkerFailureCodes(error);
             }
@@ -7271,6 +7285,26 @@ export function createProtectedHttp(options: {
             run.terminal = true;
             send(terminalEvent);
           } finally {
+            const steering = run.steering?.close(takenSteeringIds, outcome === "complete");
+            if (steering?.length) {
+              const now = Date.now();
+              writeLiveEvents(
+                steering.map((facts) => ({
+                  event_id: randomUUID(),
+                  trace_id: traceId,
+                  span_id: null,
+                  at_ms: now,
+                  recorded_at_ms: now,
+                  source: "protected-turn",
+                  type: "turn.steering",
+                  schema_version: 1,
+                  phase: null,
+                  reason: null,
+                  http_status: null,
+                  facts,
+                })),
+              );
+            }
             for (const cleanup of completedNativeCleanup.splice(0)) {
               cleanup();
             }
@@ -7633,9 +7667,6 @@ export function createProtectedHttp(options: {
             runs.delete(id);
             run.released.resolve();
             run.releaseUserDrain();
-            for (const queued of run.steering.values()) {
-              queued.abort();
-            }
             if (attached) {
               attached = false;
               controller.close();
@@ -18382,10 +18413,19 @@ export function createProtectedHttp(options: {
         if (runs.get(id) !== run || run.terminal) {
           return notFound();
         }
-        run.controller.abort(memberStop);
+        const stopping = await run.steering?.stop(() => {
+          assertGrant();
+          if (runs.get(id) !== run || run.terminal) {
+            notFound();
+          }
+        });
+        if (!stopping) {
+          run.controller.abort(memberStop);
+        }
         return json({ stopped: true });
       }
       if (control[2] === "steer" && !control[3] && method === "POST") {
+        const requestedAt = Date.now();
         const data = await body(request);
         if (!isProtectedSteer(data)) {
           return invalid();
@@ -18393,9 +18433,8 @@ export function createProtectedHttp(options: {
         const steeringId = text(data.id, 64);
         const message = text(data.text, 16_000);
         if (
-          !/^[\da-f-]{36}$/u.test(steeringId) ||
-          run.steering.has(steeringId) ||
-          run.steering.size >= 16
+          !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u.test(steeringId) ||
+          steeringId === (run.requestId ?? run.id)
         ) {
           return invalid();
         }
@@ -18403,43 +18442,33 @@ export function createProtectedHttp(options: {
         if (runs.get(id) !== run || run.controller.signal.aborted) {
           return notFound();
         }
-        const queued = new AbortController();
-        run.steering.set(steeringId, queued);
-        const isCurrent = () => runs.get(id) === run && !run.controller.signal.aborted;
+        const assertSteeringCurrent = () => {
+          assertGrant();
+          if (runs.get(id) !== run || run.controller.signal.aborted || run.terminal) {
+            notFound();
+          }
+        };
         const steer = () =>
-          options.turns.steer({
-            id,
-            steeringId,
+          run.steering?.add({
+            id: steeringId,
             text: message,
+            requestedAt,
             ...(data.replyTo && { replyContextText: quotedReplyPost(data.replyTo) }),
-            signal: AbortSignal.any([queued.signal, run.controller.signal]),
-            assertCurrent: () => {
-              assertGrant();
-              if (!isCurrent()) {
-                notFound();
-              }
-            },
-            onSettled: () => run.steering.delete(steeringId),
-            isCurrent,
+            assertCurrent: assertSteeringCurrent,
           });
-        let result;
-        try {
-          result = await (run.chatWrite
-            ? chatDisclosures.withTranscriptWrite({ ownerProfileId: profile.id, chatId: id }, steer)
-            : steer());
-        } catch (error) {
-          run.steering.delete(steeringId);
-          if (data.replyTo) {
-            const { code, status } = publicError(error);
-            console.info("[protected-reply-steer-rejected]", { code, status });
-          }
-          throw error;
-        }
-        if (!result.queued) {
-          run.steering.delete(steeringId);
-          if (data.replyTo) {
-            console.info("[protected-reply-steer-deferred]", { reason: "steering_unavailable" });
-          }
+        assertSteeringCurrent();
+        if (
+          !(await (run.chatWrite
+            ? chatDisclosures.withTranscriptWrite(
+                { ownerProfileId: profile.id, chatId: id },
+                async () => {
+                  assertSteeringCurrent();
+                  return steer();
+                },
+                run.chatWrite,
+              )
+            : steer()))
+        ) {
           throw new ProtectedError(
             409,
             "steering_unavailable",
@@ -18450,15 +18479,15 @@ export function createProtectedHttp(options: {
       }
       if (control[2] === "steer" && control[3] && method === "DELETE") {
         await revalidate();
-        if (runs.get(id) !== run) {
+        const assertWithdrawalCurrent = () => {
+          assertGrant();
+          if (runs.get(id) !== run || run.controller.signal.aborted || run.terminal) {
+            notFound();
+          }
+        };
+        if (!(await run.steering?.withdraw(control[3], assertWithdrawalCurrent))) {
           return notFound();
         }
-        const queued = run.steering.get(control[3]);
-        if (!queued) {
-          return notFound();
-        }
-        queued.abort();
-        run.steering.delete(control[3]);
         return noContent();
       }
       return notFound();

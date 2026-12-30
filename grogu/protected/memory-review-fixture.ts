@@ -71,9 +71,6 @@ const app = createProtectedHttp({
     async run() {
       throw new Error("The memory review fixture does not run turns.");
     },
-    async steer() {
-      throw new Error("The memory review fixture does not steer turns.");
-    },
   },
 });
 

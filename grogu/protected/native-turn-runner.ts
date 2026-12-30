@@ -353,9 +353,5 @@ export function createNativeProtectedTurns(options: {
         }
       }
     },
-    async steer({ assertCurrent }: { assertCurrent: () => void }) {
-      assertCurrent();
-      return { queued: false as const };
-    },
   };
 }

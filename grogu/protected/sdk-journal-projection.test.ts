@@ -213,6 +213,91 @@ test("joins only a whole-word overlap at an SDK message boundary", async () => {
   }
 });
 
+test("the journal places answers after steering without losing earlier answers or work", async () => {
+  for (const workOnly of [true, false]) {
+    const journal = await project([
+      {
+        type: "user.message",
+        id: "original",
+        data: { content: "Check the library.", clientTurnId: "request" },
+      },
+      { type: "assistant.turn_start", id: "start", data: { turnId: "one" } },
+      {
+        type: "assistant.message",
+        id: "before",
+        data: {
+          turnId: "one",
+          originatingMessageId: "original",
+          content: workOnly ? "I will look it up." : "The library opens at nine.",
+          ...(workOnly && { toolRequests: [{ toolCallId: "lookup" }] }),
+        },
+      },
+      ...(workOnly
+        ? [
+            {
+              type: "tool.execution_start",
+              id: "tool-start",
+              data: { turnId: "one", toolCallId: "lookup" },
+            },
+            {
+              type: "tool.execution_complete",
+              id: "tool-end",
+              data: { turnId: "one", toolCallId: "lookup", success: true },
+            },
+          ]
+        : []),
+      { type: "assistant.turn_end", id: "end", data: { turnId: "one" } },
+      ...["close", "location"].map((id) => ({
+        type: "user.message",
+        id,
+        data: { content: id, clientTurnId: `request-${id}`, delivery: "steering" },
+      })),
+      { type: "assistant.turn_start", id: "next", data: { turnId: "two" } },
+      ...(!workOnly
+        ? [
+            {
+              type: "tool.execution_start",
+              id: "after-steering-tool-start",
+              data: { turnId: "two", toolCallId: "find-location" },
+            },
+            {
+              type: "tool.execution_complete",
+              id: "after-steering-tool-end",
+              data: { turnId: "two", toolCallId: "find-location", success: true },
+            },
+          ]
+        : []),
+      {
+        type: "assistant.message",
+        id: "answer",
+        data: {
+          turnId: "two",
+          originatingMessageId: "original",
+          content: "It closes at six on Main Street.",
+        },
+      },
+      { type: "assistant.turn_end", id: "done", data: { turnId: "two" } },
+    ]);
+    assert.deepEqual(
+      journal.messages.map(({ id }) => id),
+      workOnly
+        ? ["original", "close", "location", "before"]
+        : ["original", "before", "close", "location", "answer"],
+    );
+    const answer = journal.messages.at(-1)!;
+    assert.equal(journal.lastMessageId, answer.id);
+    assert.equal(answer.text, "It closes at six on Main Street.");
+    assert.equal(answer.status, "complete");
+    assert.equal(journal.replyUserByMessageId.get(answer.id), workOnly ? "original" : "location");
+    if (workOnly) {
+      assert.match(answer.reasoning ?? "", /I will look it up\./);
+    } else {
+      assert.equal(journal.messages[1]?.text, "The library opens at nine.");
+      assert.equal(journal.messages[1]?.status, "complete");
+    }
+  }
+});
+
 test("reopened replies keep notes with their tools and only the final answer in chat", async () => {
   const steps = ["Looking up the hours.", "Checking the exceptions."].flatMap((content, index) => {
     const turnId = `call-${index}`;
@@ -537,6 +622,84 @@ test("a model continuation binds only its approved SDK answer to the original re
     new Map([["answer", { ...identity, continuationOfRequestId: "older-request" }]]),
   );
   assert.deepEqual(wrongRequest.messages, pending.messages);
+});
+
+test("recovery after promoted steering still binds to the original request", async () => {
+  const records = [
+    {
+      type: "user.message",
+      id: "original",
+      data: { clientTurnId: "original-request", content: "Check opening hours." },
+    },
+    { type: "assistant.turn_start", id: "start", data: { turnId: "one" } },
+    {
+      type: "assistant.message",
+      id: "first-answer",
+      data: { turnId: "one", originatingMessageId: "original", content: "It opens at nine." },
+    },
+    { type: "assistant.turn_end", id: "end", data: { turnId: "one" } },
+    {
+      type: "user.message",
+      id: "steering",
+      data: { clientTurnId: "steering-request", content: "And closing time?", delivery: "queued" },
+    },
+    { type: "assistant.turn_start", id: "promoted", data: { turnId: "two" } },
+    {
+      type: "assistant.message",
+      id: "work",
+      data: {
+        turnId: "two",
+        originatingMessageId: "original",
+        content: "I will look it up.",
+        toolRequests: [{ toolCallId: "lookup" }],
+      },
+    },
+    {
+      type: "tool.execution_start",
+      id: "tool-start",
+      data: { turnId: "two", toolCallId: "lookup" },
+    },
+    {
+      type: "tool.execution_complete",
+      id: "tool-end",
+      data: { turnId: "two", toolCallId: "lookup", success: true },
+    },
+    { type: "assistant.turn_end", id: "promoted-end", data: { turnId: "two" } },
+    { type: "assistant.turn_start", id: "recovery", data: { turnId: "three" } },
+    {
+      type: "assistant.message",
+      id: "answer",
+      data: { turnId: "three", content: "It closes at six." },
+    },
+    { type: "assistant.turn_end", id: "done", data: { turnId: "three" } },
+  ].map((event) => ({ event }));
+  const projected = await projectSdkJournal(
+    chatId,
+    records,
+    new Map([
+      [
+        "answer",
+        {
+          id: "answer",
+          role: "assistant",
+          native: true,
+          continuationOfRequestId: "original-request",
+        },
+      ],
+    ]),
+  );
+  assert.deepEqual(
+    projected.messages.map(({ id, text }) => [id, text]),
+    [
+      ["original", "Check opening hours."],
+      ["first-answer", "It opens at nine."],
+      ["steering", "And closing time?"],
+      ["answer", "It closes at six."],
+    ],
+  );
+  assert.equal(projected.replyUserByMessageId.get("answer"), "steering");
+  assert.equal(projected.replyEventByMessageId.get("answer"), "answer");
+  assert.equal(projected.lastMessageId, "answer");
 });
 
 test("the approved continuation replaces a watchdog abort, but cannot hide a later abort", async () => {

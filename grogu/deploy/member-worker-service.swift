@@ -641,6 +641,9 @@ struct ControlRequest {
             "sparkyResponse": ["turnId", "requestId", "phase"],
             "seatsResponse": ["turnId", "requestId"],
             "toolResult": ["turnId", "callId", "text"],
+            "steer": ["turnId", "steeringId", "prompt"],
+            "withdrawSteer": ["turnId", "steeringId"],
+            "stopSteeringTurn": ["turnId"],
             "workspaceFileRead": ["turnId", "callId", "offset"],
             "historyImport": ["turnId", "text", "message"],
             "historyImportChunk": ["turnId", "data", "last"],
@@ -656,6 +659,22 @@ struct ControlRequest {
         var keys = Set(fields + ["type"])
         if type == "historyFork", frame["eventId"] != nil {
           keys.insert("eventId")
+        }
+        if type == "steer" || type == "withdrawSteer" {
+          try require(canonicalUUID(frame["turnId"]) && canonicalUUID(frame["steeringId"]),
+            "Invalid native steering binding.")
+        }
+        if type == "stopSteeringTurn" {
+          try require(canonicalUUID(frame["turnId"]), "Invalid native steering Stop binding.")
+        }
+        if type == "steer" {
+          guard let prompt = frame["prompt"] as? String, !prompt.isEmpty, prompt.utf16.count <= 32768
+          else { throw WorkerError.refused("Invalid native steering prompt.") }
+          if let display = frame["displayPrompt"] {
+            keys.insert("displayPrompt")
+            guard let text = display as? String, !text.isEmpty, text.utf16.count <= 32768
+            else { throw WorkerError.refused("Invalid native steering display prompt.") }
+          }
         }
         if type == "open", let prepare = frame["prepareSdk"] {
           keys.insert("prepareSdk")

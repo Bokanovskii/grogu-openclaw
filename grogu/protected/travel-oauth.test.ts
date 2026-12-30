@@ -174,9 +174,6 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
       async run(turn) {
         turn.captureSeatsAeroFlightProof?.("fixture-call", { body: "e30=" });
       },
-      async steer() {
-        assert.fail("OAuth does not steer turns.");
-      },
     },
     maxChatsPerUser: 1,
     maxFileBytes: 1024,

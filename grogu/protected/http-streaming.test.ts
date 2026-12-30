@@ -116,9 +116,6 @@ void test("protected chunks publish without remote access work and stop at local
         },
       ],
       run: (turn) => run(turn),
-      async steer() {
-        assert.fail("No steering is needed.");
-      },
     },
   });
   t.after(async () => {

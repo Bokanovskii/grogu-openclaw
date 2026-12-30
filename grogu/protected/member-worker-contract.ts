@@ -249,6 +249,9 @@ export type NativeSessionFrame =
       | { phase: "end" | "idle" | "disconnect" }
     ))
   | { type: "toolResult"; turnId: string; callId: string; text: string }
+  | { type: "steer"; turnId: string; steeringId: string; prompt: string; displayPrompt?: string }
+  | { type: "withdrawSteer"; turnId: string; steeringId: string }
+  | { type: "stopSteeringTurn"; turnId: string }
   | { type: "workspaceFileRead"; turnId: string; callId: string; offset: number }
   | ({
       type: "seatsResponse";
@@ -612,6 +615,7 @@ const nativeEvent = Type.Union([
       streamReasoning: Type.Optional(Type.Literal(true)),
       contextTiers: Type.Optional(Type.Literal(true)),
       workspacePublication: Type.Optional(Type.Literal(true)),
+      steering: Type.Optional(Type.Literal(true)),
       launchTiming: Type.Optional(
         Type.Object(
           {
@@ -776,6 +780,28 @@ const nativeEvent = Type.Union([
   ),
   sparkyGuestCloseFrame,
   Type.Object(
+    {
+      type: Type.Literal("steeringTaken"),
+      turnId: nativeId,
+      steeringId: nativeId,
+      atMs: Type.Integer({ minimum: 0 }),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("steeringWithdrawn"),
+      turnId: nativeId,
+      steeringId: nativeId,
+      removed: Type.Boolean(),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { type: Type.Literal("steeringStop"), turnId: nativeId, accepted: Type.Boolean() },
+    { additionalProperties: false },
+  ),
+  Type.Object(
     { type: Type.Literal("sdkTiming"), turnId: nativeId, report: nativeSdkTiming },
     { additionalProperties: false },
   ),
@@ -877,6 +903,7 @@ const nativeEvent = Type.Union([
   Type.Object(
     {
       type: Type.Literal("complete"),
+      stopped: Type.Optional(Type.Literal(true)),
       turnId: nativeId,
       text: nativeText,
       continuationReplyEventId: Type.Optional(nativeId),

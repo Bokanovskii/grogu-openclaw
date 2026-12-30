@@ -10,6 +10,39 @@ title: "Turn execution and timing"
 
 [Protected runtime index](README.md)
 
+## Add a message to a running reply
+
+The active chat run accepts up to 16 text additions with `POST /chats/:chatId/runs/:runId/steer`.
+The request includes `id`, `text`, and optional `replyTo`. The app uses one UUID per addition.
+`200 { "queued": true }` means that the host accepted the text in memory. It does not mean that the SDK took it.
+Resubmit only the same draft with the same UUID.
+`409 steering_unavailable` means that the run did not accept the draft. Keep it for the next turn.
+`DELETE /chats/:chatId/runs/:runId/steer/:id` returns 204 only if it withdrew the addition before delivery.
+
+The guest sends additions to the active Copilot SDK session in order. The SDK leaves running tools alone.
+If an addition misses the final model request, the SDK starts a follow-up in the same Alcove run.
+The host waits for that work before publishing the SDK journal.
+Saved additions appear before the answer that uses them. Any earlier completed answer stays in place.
+Unchanged history stays in the journal. Alcove does not rebuild the next model prompt from the rendered chat.
+The SDK can carry attachments, but this route does not accept uploads or bind files mid-run.
+The app must send a message with attachments as the next turn.
+
+Update the app and backend together. Keep each queued draft, including its UUID, until a terminal result or chat read settles it.
+When `done` includes `takenSteeringIds`, discard only those UUIDs and additions that the app withdrew.
+On a successful reply, send the remaining additions in order as normal turns with their original UUIDs as `requestId`.
+On `done.stopped: true`, return remaining additions to the draft instead.
+Stop saves the partial reply when the guest confirms Stop and the journal contains a delivered addition.
+If the guest does not confirm Stop, or the member presses Stop again, the host cancels the run normally.
+When the SDK recovers a reply from saved history, the guest honors Stop but does not take new additions.
+On error, disconnect, or reload, read the chat before restoring text. A saved user message with the same `requestId` settles that addition.
+If the run is still active, keep waiting. If the run ended without a confirmed successful result, restore unmatched additions as unsent.
+Do not resend unmatched additions automatically after an uncertain result. The SDK can take a message before the guest loses its unsaved journal.
+Other devices read delivered additions from chat history. They do not replay drafts from the sending device.
+
+The System telemetry catalog documents `turn.steering`. One event counts one accepted addition.
+The event records an outcome and the elapsed time to SDK delivery when the host received that receipt.
+It contains no message content.
+
 Before a scheduled automation creates its SDK session, a transport failure or
 HTTP 5xx during GitHub identity lookup can trigger one retry in a fresh
 workspace. The first workspace must settle and run authority must still be

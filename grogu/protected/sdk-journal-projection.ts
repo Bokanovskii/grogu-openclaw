@@ -63,6 +63,7 @@ export async function projectSdkJournalReplyAppend(
   previous: SdkJournalProjection,
   requestId: string,
   options?: Parameters<typeof projectSdkJournal>[4],
+  steering?: ReadonlyMap<string, string>,
 ): Promise<SdkJournalProjection | undefined> {
   const append: SdkJournalRecord[] = [];
   let newUser = false;
@@ -89,14 +90,17 @@ export async function projectSdkJournalReplyAppend(
         event.agentId !== undefined ||
         event.checkpoint === true ||
         event.ephemeral === true ||
-        data.delivery === "steering" ||
         data.isAutopilotContinuation === true ||
         data.source === "system" ||
         (typeof data.source === "string" &&
           (data.source.startsWith("skill-") || data.source.startsWith("agent-"))) ||
         isRecord(data.fusion) ||
         typeof data.content !== "string" ||
-        data.clientTurnId !== requestId
+        (newUser
+          ? (data.delivery !== "steering" && data.delivery !== "queued") ||
+            typeof data.clientTurnId !== "string" ||
+            steering?.get(data.clientTurnId) !== data.content
+          : data.delivery === "steering" || data.clientTurnId !== requestId)
       ) {
         return undefined;
       }
@@ -323,7 +327,9 @@ export async function projectSdkJournal(
   const imageReferences = new Map<string, SdkJournalImageReference>();
   const imageRecords = new Map<string, SdkJournalImageRecord>();
   let currentUserId: string | undefined;
-  let currentUserRequestId: string | undefined;
+  let originalRequestId: string | undefined;
+  let steeringOriginId: string | undefined;
+  let steeringBoundaryId: string | undefined;
   let nativeFirstMessage = false;
   let checkpointMessageId = checkpoint?.firstMessageId;
   let firstMessageCheckpointErrorId: string | undefined;
@@ -383,6 +389,23 @@ export async function projectSdkJournal(
       }
     }
   };
+  const openSteeredSegment = () => {
+    if (!currentUserId || !steeringBoundaryId) {
+      return;
+    }
+    const reply = replyByUserId.get(currentUserId);
+    if (!reply?.text.trim()) {
+      return;
+    }
+    reply.status ??= "complete";
+    steeringOriginId ??= currentUserId;
+    currentUserId = steeringBoundaryId;
+    if (activeTurn) {
+      activeTurn.userId = currentUserId;
+    }
+    steeringBoundaryId = undefined;
+    return currentUserId;
+  };
   const markOutcome = (
     userId: string,
     id: string,
@@ -399,6 +422,11 @@ export async function projectSdkJournal(
       append(message, timestamp);
       trailingProposalCount = 0;
       replyByUserId.set(userId, message);
+      if (status === "interrupted") {
+        recordTail(id);
+        replyUserByMessageId.set(id, userId);
+        replyEventByMessageId.set(id, id);
+      }
     }
   };
   for await (const { event, range } of events) {
@@ -438,6 +466,14 @@ export async function projectSdkJournal(
     }
     // Subagent tools have rows too, so this runs before the root-only filter.
     if (isRecord(event) && event.checkpoint !== true && isRecord(event.data) && currentUserId) {
+      if (
+        isCopilotReplyToolStart(
+          { ...event, data: event.data },
+          activeTurn?.turnId ?? replyTurns.get(currentUserId),
+        )
+      ) {
+        openSteeredSegment();
+      }
       const callId = projectToolCallId(event.data.toolCallId);
       const calls = toolCalls.get(currentUserId) ?? new Map();
       if (callId && event.type === "tool.execution_start" && !calls.has(callId)) {
@@ -473,13 +509,20 @@ export async function projectSdkJournal(
       nativeFirstMessage &&
       currentUserId !== undefined &&
       !replyByUserId.has(currentUserId);
+    const queuedReply =
+      event.type === "user.message" &&
+      data.delivery === "queued" &&
+      currentUserId !== undefined &&
+      replyByUserId.get(currentUserId)?.status === "complete";
     if (
-      (event.type === "user.message" && data.delivery !== "steering") ||
+      (event.type === "user.message" && data.delivery !== "steering" && !queuedReply) ||
       (event.type === "session.resume" && !resumesFirstMessage) ||
       event.type === "session.shutdown"
     ) {
       currentUserId = undefined;
-      currentUserRequestId = undefined;
+      originalRequestId = undefined;
+      steeringOriginId = undefined;
+      steeringBoundaryId = undefined;
       nativeFirstMessage = false;
       activeTurn = undefined;
     }
@@ -532,11 +575,21 @@ export async function projectSdkJournal(
         continue;
       }
       userEventByMessageId.set(id, event.id);
-      if (data.delivery !== "steering") {
+      if (queuedReply) {
+        // The SDK promotes late steering to a queued turn but keeps the original reply origin.
+        steeringOriginId ??= currentUserId;
+        steeringBoundaryId = undefined;
         currentUserId = id;
-        currentUserRequestId = data.clientTurnId;
+        nativeFirstMessage = false;
+        activeTurn = undefined;
+        reasoning.clear();
+      } else if (data.delivery !== "steering") {
+        currentUserId = id;
+        originalRequestId = data.clientTurnId;
         nativeFirstMessage = legacy?.native === true && legacy.nativeFirstMessage === true;
         reasoning.clear();
+      } else {
+        steeringBoundaryId = id;
       }
       const entries = Array.isArray(data.attachments) ? data.attachments : [];
       const shape: SdkJournalProjection["firstMessageAttachments"] =
@@ -669,14 +722,16 @@ export async function projectSdkJournal(
         legacy?.native === true &&
         legacy.role === "assistant" &&
         legacy.continuationOfRequestId !== undefined &&
-        legacy.continuationOfRequestId === currentUserRequestId &&
+        legacy.continuationOfRequestId === originalRequestId &&
         data.originatingMessageId === undefined &&
         activeTurn !== undefined &&
         activeTurn.userId === currentUserId &&
         activeTurn.turnId === turnId;
-      const userId =
+      let userId =
         typeof data.originatingMessageId === "string"
-          ? data.originatingMessageId
+          ? data.originatingMessageId === steeringOriginId
+            ? currentUserId
+            : data.originatingMessageId
           : (nativeFirstMessage || approvedContinuation) &&
               activeTurn &&
               activeTurn.turnId === turnId
@@ -684,6 +739,25 @@ export async function projectSdkJournal(
             : undefined;
       const requests = Array.isArray(data.toolRequests) ? data.toolRequests : [];
       const declaredTools = requests.length > 0;
+      if (
+        userId &&
+        userId === currentUserId &&
+        steeringBoundaryId &&
+        (declaredTools || data.content.trim())
+      ) {
+        const segment = openSteeredSegment();
+        if (segment) {
+          userId = segment;
+        } else if (data.content.trim() && !declaredTools) {
+          // A work-only slot keeps its identity and activity, but its eventual answer follows steering.
+          const previousReply = replyByUserId.get(userId);
+          if (previousReply) {
+            messages.splice(messages.indexOf(previousReply), 1);
+            messages.push(previousReply);
+          }
+          steeringBoundaryId = undefined;
+        }
+      }
       if (!userId || !userEventByMessageId.has(userId)) {
         if (activeTurn && activeTurn.turnId === turnId && data.originatingMessageId === undefined) {
           const apiCallId = typeof data.apiCallId === "string" ? data.apiCallId : undefined;

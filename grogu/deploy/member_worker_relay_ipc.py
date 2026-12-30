@@ -95,7 +95,7 @@ class NativeJobChannel:
                          limit=NATIVE_TURN_FRAME_BYTES if outbound["type"] == "turn" else FRAME_BYTES)
                 except (BrokenPipeError, ConnectionResetError) as error:
                     raise Refused("execution-failed") from error
-                if outbound["type"] == "close":
+                if outbound["type"] in ("close", "steer", "withdrawSteer", "stopSteeringTurn"):
                     return None
             if select.select([self.connection], [], [], 0)[0]:
                 try:

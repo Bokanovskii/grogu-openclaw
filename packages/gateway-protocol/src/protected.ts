@@ -231,6 +231,8 @@ export const ProtectedTurnEventSchema = Type.Union([
   node({
     type: Type.Literal("done"),
     chatVersion: Type.String(),
+    takenSteeringIds: Type.Optional(Type.Array(Type.String(), { maxItems: 16 })),
+    stopped: Type.Optional(Type.Literal(true)),
     // Saved times of this turn's user message and reply, matching createdAt on a later chat read.
     userCreatedAt: Type.Optional(Type.Integer({ minimum: 0 })),
     createdAt: Type.Optional(Type.Integer({ minimum: 0 })),

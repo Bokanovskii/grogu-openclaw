@@ -8,6 +8,7 @@ import {
   nativeAttachmentImageBytes,
 } from "../member-runtime/attachment-image-limits.mjs";
 import { nativeAttachmentImageMimeTypes, protectedAttachmentPolicy } from "./attachments.js";
+import { protectedUserModelText } from "./automation-notification-text.js";
 import { AutomationNotificationIncomplete } from "./automation-run-tools.js";
 import { ProtectedError, publicError } from "./errors.js";
 import {
@@ -199,6 +200,7 @@ type SettledContinuation = {
 };
 type TurnInput = {
   turn: Omit<Turn, "type" | "turnId" | "imageCount" | "traceWarmSdk">;
+  steering?: import("./turn-steering.js").ProtectedTurnSteering;
   onSdkCompaction?(id: string, facts: SdkCompactionEvent["facts"]): void;
   traceSdk?: true;
   prepareContinuation?(authority: Authority): SettledContinuation | undefined;
@@ -241,6 +243,7 @@ type TurnInput = {
     sealed: SealedSdkJournal,
     text: string,
     continuation?: { replyEventId: string; authority: Authority },
+    stopped?: true,
   ): Promise<void>;
   onTool(
     event: Tool,
@@ -415,6 +418,7 @@ export async function openMemberWorkerNativeSession(options: {
   let streamReasoningAvailable = false;
   let contextTiersAvailable = false;
   let workspacePublicationAvailable = false;
+  let steeringAvailable = false;
   let canPark: boolean;
   let exchangePhase: Parameters<NativeExchangeFailureObserver>[0] | undefined;
   function recordExchangeFailure(phase: NonNullable<typeof exchangePhase>, error: unknown) {
@@ -512,6 +516,7 @@ export async function openMemberWorkerNativeSession(options: {
     turnId: string | null,
     onDispatch?: () => void,
     ordinaryStreamData?: true,
+    assertControlCurrent?: () => void,
   ): Promise<{ admitted: boolean; frame: NativeSessionEvent | null }> {
     signal.throwIfAborted();
     const admitted = exchangeAuthority;
@@ -538,11 +543,25 @@ export async function openMemberWorkerNativeSession(options: {
       await refreshAuthorities(admitted, current, signal);
     }
     const request = { ...envelope(), op: "native.exchange" as const, frame };
+    let controlDispatched = false;
     const assertCurrent = () => {
       admitted.assertCurrent();
       current.assertCurrent();
+      if (!controlDispatched) {
+        assertControlCurrent?.();
+      }
     };
-    const response = await control.exchange(request, assertCurrent, signal, onDispatch);
+    const response = await control.exchange(
+      request,
+      assertCurrent,
+      signal,
+      assertControlCurrent
+        ? () => {
+            controlDispatched = true;
+            onDispatch?.();
+          }
+        : onDispatch,
+    );
     signal.throwIfAborted();
     assertCurrent();
     const result = parseNativeSessionExchange(request, response, turnId);
@@ -957,6 +976,7 @@ export async function openMemberWorkerNativeSession(options: {
     streamReasoningAvailable = event.streamReasoning === true;
     contextTiersAvailable = options.relayContextTiers === true && event.contextTiers === true;
     workspacePublicationAvailable = event.workspacePublication === true;
+    steeringAvailable = event.steering === true;
     if (event.launchTiming) {
       options.noteSetup?.("nativeWorkerPrepareMs", event.launchTiming.prepareMs);
       options.noteSetup?.("nativeWorkerContainerCreateMs", event.launchTiming.containerCreateMs);
@@ -1322,6 +1342,65 @@ export async function openMemberWorkerNativeSession(options: {
       replyComplete = false;
       completedTurnId = undefined;
       const turnId = randomUUID();
+      let continuing: SettledContinuation | undefined;
+      let stoppingSteeringTurn = false;
+      const steeringToolStop = input.steering && new AbortController();
+      const withdrawals = new Map<string, PromiseWithResolvers<boolean>>();
+      let steeringReceiptReady = Promise.withResolvers<void>();
+      let stopReceipt: PromiseWithResolvers<boolean> | undefined;
+      let steeringClosed = false;
+      let unbindSteering: (() => void) | undefined;
+      const receiveStop = (accepted: boolean) => {
+        if (accepted && stopReceipt) {
+          stoppingSteeringTurn = true;
+          steeringToolStop?.abort();
+        }
+        stopReceipt?.resolve(accepted);
+      };
+      const finishSteering = () => {
+        steeringClosed = true;
+        unbindSteering?.();
+        stopReceipt?.resolve(false);
+        for (const withdrawal of withdrawals.values()) {
+          withdrawal.resolve(false);
+        }
+        withdrawals.clear();
+      };
+      const controlSteering = async (
+        frame: Extract<
+          NativeSessionFrame,
+          { type: "steer" | "withdrawSteer" | "stopSteeringTurn" }
+        >,
+        assertCurrent: () => void,
+        controlSignal = signal,
+      ) => {
+        const continuation = continuing;
+        const attempt = continuation?.authority ?? current;
+        const attemptSignal = continuation
+          ? AbortSignal.any([controlSignal, attempt.signal])
+          : controlSignal;
+        const received = await exchange(
+          frame,
+          attempt,
+          attemptSignal,
+          turnId,
+          undefined,
+          undefined,
+          () => {
+            assertCurrent();
+            if (steeringClosed || continuing !== continuation) {
+              throw new ProtectedError(
+                409,
+                "steering_unavailable",
+                "The turn is no longer active.",
+              );
+            }
+          },
+        );
+        if (!received.admitted || received.frame) {
+          throw unexpected();
+        }
+      };
       guestCloseObserver =
         opening.sparky && input.onSparkyGuestClose
           ? { turnId, note: input.onSparkyGuestClose }
@@ -1433,7 +1512,6 @@ export async function openMemberWorkerNativeSession(options: {
       let replaySafe = true;
       let timingReceived = false;
       let continuationOffered = false;
-      let continuing: SettledContinuation | undefined;
       let firstMessagePending = input.commitFirstMessage !== undefined;
       const canReplaySparkyRequest = () =>
         !firstMessagePending && replaySafe && sparkyRequests.size === 1;
@@ -1637,6 +1715,7 @@ export async function openMemberWorkerNativeSession(options: {
           }
           let event: NativeSessionEvent | null = deferred[0] ?? null;
           if (outbound || !event) {
+            const sent = outbound?.type;
             const attempt = continuing?.authority ?? current;
             const attemptSignal = continuing ? AbortSignal.any([signal, attempt.signal]) : signal;
             const received = await waitOutNotReady(
@@ -1649,6 +1728,65 @@ export async function openMemberWorkerNativeSession(options: {
             }
             if (received.frame) {
               deferred.push(received.frame);
+            }
+            if (
+              steeringAvailable &&
+              input.steering &&
+              !unbindSteering &&
+              ((sent === "turn" && !firstMessagePending) || sent === "firstMessageCommitted")
+            ) {
+              unbindSteering = input.steering.bind({
+                async send(message) {
+                  const frame = {
+                    type: "steer",
+                    turnId,
+                    steeringId: message.id,
+                    prompt: protectedUserModelText(message.text, message.replyContextText),
+                    ...(message.replyContextText && { displayPrompt: message.text }),
+                  } as const;
+                  if (Buffer.byteLength(JSON.stringify(frame)) > 90 * 1024) {
+                    throw new Error("The native steering prompt exceeds the relay frame limit.");
+                  }
+                  await controlSteering(frame, message.assertCurrent);
+                },
+                async withdraw(steeringId, assertCurrent) {
+                  const prior = withdrawals.get(steeringId);
+                  if (prior) {
+                    return prior.promise;
+                  }
+                  const result = Promise.withResolvers<boolean>();
+                  withdrawals.set(steeringId, result);
+                  try {
+                    await controlSteering(
+                      { type: "withdrawSteer", turnId, steeringId },
+                      assertCurrent,
+                    );
+                    steeringReceiptReady.resolve();
+                    return await result.promise;
+                  } finally {
+                    withdrawals.delete(steeringId);
+                  }
+                },
+                async stop(assertCurrent) {
+                  const receipt = Promise.withResolvers<boolean>();
+                  stopReceipt = receipt;
+                  const deadline = AbortSignal.timeout(1_000);
+                  const expired = () => receipt.resolve(false);
+                  deadline.addEventListener("abort", expired, { once: true });
+                  try {
+                    await controlSteering(
+                      { type: "stopSteeringTurn", turnId },
+                      assertCurrent,
+                      AbortSignal.any([signal, deadline]),
+                    );
+                    steeringReceiptReady.resolve();
+                    return await receipt.promise;
+                  } finally {
+                    stopReceipt = undefined;
+                    deadline.removeEventListener("abort", expired);
+                  }
+                },
+              });
             }
             outbound = null;
             ordinaryStreamData = undefined;
@@ -1698,6 +1836,10 @@ export async function openMemberWorkerNativeSession(options: {
               firstMessagePending = false;
               break;
             case "complete":
+              finishSteering();
+              if (event.stopped && !stoppingSteeringTurn) {
+                throw rejectEvent(event);
+              }
               if (firstMessagePending) {
                 throw rejectEvent(event, "first-message-pending");
               }
@@ -1707,7 +1849,10 @@ export async function openMemberWorkerNativeSession(options: {
               if (seatsPending.length) {
                 throw rejectEvent(event, "seats-request-pending");
               }
-              if (Boolean(event.continuationReplyEventId) !== Boolean(continuing)) {
+              if (
+                (event.continuationReplyEventId && !continuing) ||
+                (!event.stopped && continuing && !event.continuationReplyEventId)
+              ) {
                 throw rejectEvent(event, "continuation-binding-mismatch");
               }
               try {
@@ -1741,6 +1886,7 @@ export async function openMemberWorkerNativeSession(options: {
                         authority: continuing.authority,
                       }
                     : undefined,
+                  event.stopped || (stoppingSteeringTurn ? true : undefined),
                 );
               }
               replyComplete = true;
@@ -1749,6 +1895,16 @@ export async function openMemberWorkerNativeSession(options: {
                 input.seatsAeroDiscovery?.afterReply(seatsDiscovery);
               }
               return { type: "complete", text: event.text } as const;
+            case "steeringTaken":
+              input.steering?.taken(event.steeringId, event.atMs);
+              replaySafe = false;
+              break;
+            case "steeringWithdrawn":
+              withdrawals.get(event.steeringId)?.resolve(event.removed);
+              break;
+            case "steeringStop":
+              receiveStop(event.accepted);
+              break;
             case "continuationReady":
               if (
                 (!opening.sparky && !input.prepareContinuation) ||
@@ -1984,6 +2140,9 @@ export async function openMemberWorkerNativeSession(options: {
               break;
             }
             case "tool": {
+              if (steeringToolStop?.signal.aborted) {
+                break;
+              }
               replaySafe = false;
               if (!tools.has(event.name)) {
                 throw rejectEvent(
@@ -2013,8 +2172,14 @@ export async function openMemberWorkerNativeSession(options: {
               if (attempt !== current) {
                 await attempt.revalidate();
               }
-              const toolSignal =
+              if (steeringToolStop?.signal.aborted) {
+                break;
+              }
+              const attemptSignal =
                 attempt === current ? signal : AbortSignal.any([signal, attempt.signal]);
+              const toolSignal = steeringToolStop
+                ? AbortSignal.any([attemptSignal, steeringToolStop.signal])
+                : attemptSignal;
               toolSignal.throwIfAborted();
               admitted.assertCurrent();
               current.assertCurrent();
@@ -2023,17 +2188,66 @@ export async function openMemberWorkerNativeSession(options: {
               if (!plan) {
                 throw rejectEvent(event);
               }
-              const result =
-                plan === "execute"
-                  ? await onTool(
-                      event,
-                      toolSignal,
-                      Object.freeze({ jobId, workspaceId }),
-                      event.name === NATIVE_WORKSPACE_PUBLICATION_TOOL
-                        ? readWorkspaceFile(event.callId)
-                        : undefined,
-                    )
-                  : plan;
+              let result: Awaited<ReturnType<TurnInput["onTool"]>>;
+              try {
+                if (plan !== "execute") {
+                  result = plan;
+                } else {
+                  const work = onTool(
+                    event,
+                    toolSignal,
+                    Object.freeze({ jobId, workspaceId }),
+                    event.name === NATIVE_WORKSPACE_PUBLICATION_TOOL
+                      ? readWorkspaceFile(event.callId)
+                      : undefined,
+                  );
+                  if (unbindSteering) {
+                    // This is still the sole guest output reader. Keep unrelated frames in order.
+                    let settled = false;
+                    const finished = work.then(
+                      () => true,
+                      () => true,
+                    );
+                    try {
+                      while (!settled) {
+                        if (withdrawals.size === 0 && !stopReceipt) {
+                          settled = await Promise.race([
+                            finished,
+                            steeringReceiptReady.promise.then(() => false),
+                          ]);
+                          steeringReceiptReady = Promise.withResolvers<void>();
+                          continue;
+                        }
+                        const { frame } = await exchange(null, attempt, attemptSignal, turnId);
+                        if (frame?.type === "steeringWithdrawn") {
+                          withdrawals.get(frame.steeringId)?.resolve(frame.removed);
+                        } else if (frame?.type === "steeringStop") {
+                          receiveStop(frame.accepted);
+                        } else if (frame) {
+                          deferred.push(frame);
+                        }
+                        settled = await Promise.race([
+                          finished,
+                          frame ? false : pause(25, false, { signal: attemptSignal }),
+                        ]);
+                      }
+                    } catch (error) {
+                      steeringToolStop?.abort();
+                      await finished;
+                      throw error;
+                    }
+                  }
+                  result = await work;
+                }
+              } catch (error) {
+                if (steeringToolStop?.signal.aborted && error === steeringToolStop.signal.reason) {
+                  break;
+                }
+                throw error;
+              }
+              if (steeringToolStop?.signal.aborted) {
+                break;
+              }
               if (result.type === "retire") {
                 // The callback remains pending in the SDK until the workspace owner settles it.
                 await close();
@@ -2128,6 +2342,7 @@ export async function openMemberWorkerNativeSession(options: {
           return reply;
         }
       } finally {
+        finishSteering();
         try {
           await closeSeatsOutput();
           sparkyExchange?.abort.abort();

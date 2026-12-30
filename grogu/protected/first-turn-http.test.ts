@@ -253,9 +253,6 @@ void test("first turn admission at the member storage limit", async (t) => {
         await turn.file(file);
         await publish("Synthetic answer");
       },
-      async steer() {
-        assert.fail("No steering in this fixture.");
-      },
     },
   };
   const app = createProtectedHttp(appOptions);

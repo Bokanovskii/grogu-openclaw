@@ -172,9 +172,6 @@ void test("one verified setup wins an invite; cleanup only changes invite-owned 
       async run() {
         assert.fail("Admission cannot start a model.");
       },
-      async steer() {
-        assert.fail("Admission cannot steer a model.");
-      },
     },
   });
   scope.defer(async () => {
@@ -606,9 +603,6 @@ void test("only the current owner can approve and the owner cannot be removed", 
       async run() {
         assert.fail("An admin request must not start a model.");
       },
-      async steer() {
-        assert.fail("An admin request must not steer a model.");
-      },
     },
   });
   scope.defer(async () => {
@@ -710,9 +704,6 @@ void test("public requests hide duplicates and require their receipt", async (t)
       models: [],
       async run() {
         assert.fail("A public request must not start a model.");
-      },
-      async steer() {
-        assert.fail("A public request must not steer a model.");
       },
     },
   });

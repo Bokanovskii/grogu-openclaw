@@ -358,9 +358,6 @@ async function exerciseOwnerGmail(
       async run() {
         assert.fail("Gmail must not run a model turn.");
       },
-      async steer() {
-        assert.fail("Gmail must not steer a model turn.");
-      },
     },
   } satisfies Parameters<typeof createProtectedHttp>[0];
   const disabled = createProtectedHttp(options);

@@ -2062,9 +2062,13 @@ syncBuiltinESMExports();
 
     const children: { child: ChildProcess; finished: Promise<unknown> }[] = [];
     function launch(file: string, env: NodeJS.ProcessEnv = {}) {
+      const linuxProcessOwner =
+        process.platform === "linux"
+          ? ["--import", fileURLToPath(new URL("../portable-test-workers.mjs", import.meta.url))]
+          : [];
       const child = spawn(
         process.execPath,
-        ["--import", preload, "--import", loader, entry, "--config", file],
+        ["--import", preload, "--import", loader, ...linuxProcessOwner, entry, "--config", file],
         { env, timeout: 15_000 },
       );
       let out = "";

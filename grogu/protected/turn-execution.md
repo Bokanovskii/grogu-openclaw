@@ -656,8 +656,12 @@ took 908 ms, and the model catalog took 531 ms. These are medians, not
 addends. The model catalog loads in parallel, and reopened workers already
 start MCP and validation together. Use `turn-timings` to compare phases on
 the same open. A local pinned-SDK probe spent about 0.1 to 0.2 s of CPU on
-imports. That probe did not measure the production GitHub connection. Before
-raw restore frames, copying a 126 MB journal took about 3.9 s on R39.1.
+imports. That probe did not measure the production GitHub connection.
+
+On December 30, one production Send on R40 joined a warming worker for a 131 MB
+chat: journal restore took 1,130 ms (3,988 ms before raw frames), SDK open took
+2,223 ms, admission took 299 ms, and model start took 3,723 ms (6,634 and 7,708 ms
+before). Opening the chat with the index took 0.11 s (1.5 to 1.6 s before).
 
 From December 26 at 11:06 UTC through December 30, production turn telemetry
 recorded 563 chat turns after excluding tests. Model start took a median of

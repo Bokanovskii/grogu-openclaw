@@ -141,6 +141,8 @@ const reasons = new Set([
   "post_destination_unavailable",
   "post_isolated_destination",
   "post_main_reference_required",
+  "post_not_due",
+  "post_outcome_unconfirmed",
   "post_self",
   "post_source_unavailable",
   "post_topic_context_changed",
@@ -222,6 +224,7 @@ const reasons = new Set([
   "version_required",
   "widget_immutable",
   "worker_busy",
+  "workspace_file_unavailable",
   "workspace_file_unreadable",
 ]);
 const protectedTemplates = [

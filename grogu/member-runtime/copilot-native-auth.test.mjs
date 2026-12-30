@@ -4042,6 +4042,7 @@ test("native browser discovery records a failure on the turn and retries on the 
   const secret = "github_pat_synthetic_not_a_token";
   let attempts = 0;
   let exposed = [];
+  const listeners = new Set();
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
     setTools: async () => {},
     rpc: {
@@ -4061,8 +4062,16 @@ test("native browser discovery records a failure on the turn and retries on the 
         },
       },
     },
-    on: () => () => {},
-    sendAndWait: async () => ({ type: "assistant.message", data: { content: "Reply survived." } }),
+    on: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    sendAndWait: async () => {
+      for (const listener of listeners) {
+        listener({ type: "assistant.turn_start", data: { turnId: `browser-${attempts}` } });
+      }
+      return { type: "assistant.message", data: { content: "Reply survived." } };
+    },
   }));
   const { send, receive, worker } = await nativeSocketFixture(t);
   const model = "claude-haiku-5.5";
@@ -8883,10 +8892,17 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   assert.ok(Number.isInteger(sdkFirstTextMs) && sdkFirstTextMs >= 0 && sdkFirstTextMs <= 120_000);
   await sdkFinished.promise;
   end();
+  let answerReady = false;
   for (;;) {
     const response = await receiveReplyFrame();
     assert.equal(response.turnId, turnId);
+    if (response.type === "answerReady") {
+      assert.equal(answerReady, false);
+      answerReady = true;
+      continue;
+    }
     if (response.type === "complete") {
+      assert.ok(answerReady);
       assert.equal(response.text, "Sparky replied.");
       const observed = (phase) =>
         response.sdkToolExposure.find((snapshot) => snapshot.phase === phase)?.tools;

@@ -25,6 +25,7 @@ import { root } from "../../src/infra/fs-safe.js";
 import { openSecretStoreValue } from "../../src/secrets/store/secret-store-encryption.js";
 import { resolveOpenClawAgentSqlitePath } from "../../src/state/openclaw-agent-db.paths.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
+import { PROTECTED_SHARED_STATE_SCHEMA_VERSION } from "../../src/state/openclaw-state-protected-marker.js";
 import { createStorageValueEncryption } from "../../src/storage/encryption.js";
 import {
   disposeSqliteStorageValueEncryption,
@@ -34,9 +35,56 @@ import {
   setSqliteStorageValueEncryptionStrict,
 } from "../../src/storage/sqlite-encryption.js";
 import { captureEnv } from "../../src/test-utils/env.js";
+import { sparkyRef } from "./settings.js";
 import { requireProtectedStorageEncryption } from "./storage-key.js";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
+
+async function prepareStorageMaintenance(home: string, env: NodeJS.ProcessEnv) {
+  const delegationFile = path.join(home, "secrets", "copilot-requests-pat");
+  await writeFile(delegationFile, "github_pat_syntheticDelegation", { mode: 0o600 });
+  const repository = "fixture/private";
+  await writeFile(
+    path.join(home, "config", "protected.json"),
+    JSON.stringify({
+      origin: "https://chat.bokanovski.com",
+      accessIssuer: "https://synthetic.cloudflareaccess.com",
+      accessAudience: "a".repeat(64),
+      port: 19789,
+      stateDir: env.OPENCLAW_STATE_DIR,
+      allowedSubjects: [],
+      sparkySecret: sparkyRef,
+      ownerCopilotDelegationCredentialFile: delegationFile,
+      ownerCopilotDelegationPrivateRepository: repository,
+      storageLimits: {
+        globalBytes: 32 * 1024 * 1024,
+        userBytes: 16 * 1024 * 1024,
+        freeFloorBytes: 1,
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const scopeFixture = `--import=data:text/javascript,${encodeURIComponent(`
+    import assert from "node:assert/strict";
+    globalThis.fetch = async (input, options) => {
+      assert.equal(input, ${JSON.stringify(`https://api.github.com/repos/${repository}`)});
+      assert.equal(options.headers.Authorization, "Bearer github_pat_syntheticDelegation");
+      return new Response(null, { status: 404 });
+    };
+  `)}`;
+  return () =>
+    spawnSync(
+      process.execPath,
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        scopeFixture,
+        "grogu/protected/maintain.ts",
+        "provision-storage-key",
+      ],
+      { cwd: repoRoot, env, encoding: "utf8" },
+    );
+}
 
 void test("storage key admits only the prepared search-only member-files layout", async (t) => {
   const uid = process.getuid?.();
@@ -123,12 +171,11 @@ void test("the predecessor maintenance environment provisions and migrates witho
     OPENCLAW_CONFIG_PATH: path.join(configDir, "openclaw.json"),
   };
   delete env[PROTECTED_STORAGE_KEY_FILE_ENV];
-  const run = (scriptOrAction: string, isScript = false) =>
+  const provision = await prepareStorageMaintenance(home, env);
+  const run = (script: string) =>
     spawnSync(
       process.execPath,
-      isScript
-        ? ["--import", "./scripts/tsx.mjs", "--input-type=module", "--eval", scriptOrAction]
-        : ["--import", "./scripts/tsx.mjs", "grogu/protected/maintain.ts", scriptOrAction],
+      ["--import", "./scripts/tsx.mjs", "--input-type=module", "--eval", script],
       { cwd: repoRoot, env, encoding: "utf8" },
     );
   const seeded = run(
@@ -147,11 +194,10 @@ void test("the predecessor maintenance environment provisions and migrates witho
         ).run("identity", "synthetic-member", "model-account:synthetic", "synthetic shared credential", "secret", 1, 1);
       }, { env: process.env });
     `,
-    true,
   );
   assert.equal(seeded.status, 0, seeded.stderr);
 
-  const migrated = run("provision-storage-key");
+  const migrated = provision();
   assert.equal(migrated.status, 0, migrated.stderr);
   assert.match(migrated.stdout, /shared state, the agent store, and user files are encrypted/u);
   const admitted = run(
@@ -171,7 +217,6 @@ void test("the predecessor maintenance environment provisions and migrates witho
         owner.release();
       }
     `,
-    true,
   );
   assert.equal(admitted.status, 0, admitted.stderr);
   const originalKey = await readFile(keyPath);
@@ -221,7 +266,10 @@ void test("the predecessor maintenance environment provisions and migrates witho
     loadStorageValueEncryptionFromFile(keyPath, stateDir),
   );
   try {
-    assert.equal(shared.prepare("PRAGMA user_version").get()?.user_version, 21);
+    assert.equal(
+      shared.prepare("PRAGMA user_version").get()?.user_version,
+      PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+    );
     assert.equal(
       shared.prepare("SELECT cleanup_pending FROM grogu_protected_shared_state").get()
         ?.cleanup_pending,
@@ -255,20 +303,20 @@ void test("the predecessor maintenance environment provisions and migrates witho
     }
   }
 
-  const retried = run("provision-storage-key");
+  const retried = provision();
   assert.equal(retried.status, 0, retried.stderr);
   assert.deepEqual(await readFile(keyPath), originalKey);
 
   await unlink(userFilePath);
   await unlink(keyPath);
-  const missingKey = run("provision-storage-key");
+  const missingKey = provision();
   assert.notEqual(missingKey.status, 0);
   assert.match(missingKey.stderr, /refusing to generate a replacement key/u);
   await assert.rejects(lstat(keyPath));
 
   const wrongKey = Buffer.alloc(32, 0x5a);
   await writeFile(keyPath, wrongKey, { mode: 0o600, flag: "wx" });
-  const refusedWrongKey = run("provision-storage-key");
+  const refusedWrongKey = provision();
   assert.notEqual(refusedWrongKey.status, 0);
   assert.match(refusedWrongKey.stderr, /configured storage key/u);
   assert.deepEqual(await readFile(keyPath), wrongKey);
@@ -309,11 +357,8 @@ void test("refuses to create a key when user files are already encrypted", async
     OPENCLAW_CONFIG_PATH: path.join(configDir, "openclaw.json"),
   };
   delete env[PROTECTED_STORAGE_KEY_FILE_ENV];
-  const result = spawnSync(
-    process.execPath,
-    ["--import", "./scripts/tsx.mjs", "grogu/protected/maintain.ts", "provision-storage-key"],
-    { cwd: repoRoot, env, encoding: "utf8" },
-  );
+  const provision = await prepareStorageMaintenance(home, env);
+  const result = provision();
   assert.notEqual(result.status, 0);
   assert.match(
     result.stderr,
@@ -350,12 +395,9 @@ void test("refuses to replace a missing key when shared state may be encrypted",
   shared.exec("PRAGMA user_version = 21");
   shared.close();
 
+  const provision = await prepareStorageMaintenance(home, env);
   const assertRefused = async () => {
-    const result = spawnSync(
-      process.execPath,
-      ["--import", "./scripts/tsx.mjs", "grogu/protected/maintain.ts", "provision-storage-key"],
-      { cwd: repoRoot, env, encoding: "utf8" },
-    );
+    const result = provision();
     assert.notEqual(result.status, 0);
     await assert.rejects(lstat(keyPath));
     assert.match(result.stderr, /shared state.*refusing to generate a replacement key/iu);

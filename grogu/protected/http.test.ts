@@ -1,3 +1,4 @@
+// grogu-daily-requires: macOS network isolation from test-http-isolated.sh
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";

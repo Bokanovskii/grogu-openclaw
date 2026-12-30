@@ -621,7 +621,7 @@ test("unavailable native readiness returns bounded failed operator evidence with
   assert.equal(result.value.failure, "admission-failed");
   assert.deepEqual(result.value.admissionFailure, {
     phase: "native-readiness",
-    code: "unknown",
+    code: "not-ready",
   });
   assert.equal(f.workspaces.size, 0);
   assert.equal(f.broker.availability().available, false);
@@ -797,7 +797,7 @@ for (const [name, failure, probe] of [
   });
 }
 
-test("uncertain cleanup retains custody and is not retried by the runner", async (t) => {
+test("uncertain cleanup retains custody after one bounded broker cleanup", async (t) => {
   const f = await fixture(t, { expiryError: "internal-error", cleanupError: "not-found" });
   await f.idle();
   f.advance(601_000);
@@ -812,7 +812,7 @@ test("uncertain cleanup retains custody and is not retried by the runner", async
         call.op === "workspace.close" &&
         f.workspaces.get(call.workspaceId ?? "")?.sourcePath === "installed_acceptance.py",
     ).length,
-    1,
+    3,
   );
   assert.ok(
     [...f.workspaces.values()].some(
@@ -821,7 +821,7 @@ test("uncertain cleanup retains custody and is not retried by the runner", async
   );
 });
 
-test("cancellation joins one failed cleanup rather than replaying automatic close", async (t) => {
+test("cancellation joins the same bounded broker cleanup", async (t) => {
   const f = await fixture(t, { cleanupError: "not-found" });
   await f.idle();
   f.controller.abort();
@@ -835,7 +835,7 @@ test("cancellation joins one failed cleanup rather than replaying automatic clos
         call.op === "workspace.close" &&
         f.workspaces.get(call.workspaceId ?? "")?.sourcePath === "installed_acceptance.py",
     ).length,
-    1,
+    3,
   );
 });
 

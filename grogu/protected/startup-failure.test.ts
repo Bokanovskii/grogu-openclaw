@@ -56,13 +56,23 @@ void test("startup failure line names each cause and withholds secrets and conte
 void test("runtime startup failure writes the guidance line and a detail line", async (t) => {
   const home = path.resolve(".artifacts", `protected-startup-${randomUUID()}`);
   t.after(() => rm(home, { recursive: true, force: true }));
-  await mkdir(home, { recursive: true });
-  const config = path.join(home, "protected.json");
+  const configDir = path.join(home, "config");
+  await mkdir(configDir, { recursive: true, mode: 0o700 });
+  const config = path.join(configDir, "protected.json");
   await writeFile(config, `private member words ${fakeToken}`, { mode: 0o600 });
   const result = spawnSync(
     process.execPath,
     ["--import", "./scripts/tsx.mjs", "grogu/protected/main.ts", config],
-    { encoding: "utf8" },
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        HOME: home,
+        OPENCLAW_STATE_DIR: path.join(home, "state"),
+        OPENCLAW_CONFIG_PATH: path.join(configDir, "openclaw.json"),
+        OPENCLAW_PROTECTED_STORAGE_KEY_FILE: path.join(home, "secrets", "storage-key"),
+      },
+    },
   );
   assert.equal(result.status, 1);
   const lines = result.stderr.trimEnd().split("\n");

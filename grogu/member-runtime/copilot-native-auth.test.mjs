@@ -8471,6 +8471,34 @@ test("the native SDK dispatches an exposed browser click and reports failures th
     return;
   }
   const executable = browserOverride ?? localChromium;
+  if (process.platform === "linux" && process.env.GITHUB_ACTIONS === "true" && executable) {
+    let browser;
+    try {
+      browser = await chromium.launch({
+        executablePath: executable,
+        chromiumSandbox: true,
+        timeout: 10_000,
+      });
+    } catch (error) {
+      if (
+        !/Chromium sandboxing failed!|No usable sandbox!|Failed to move to new namespace:.*Operation not permitted/u.test(
+          String(error),
+        )
+      ) {
+        throw error;
+      }
+      const reason = "The hosted Linux runner refused the pinned Chromium sandbox.";
+      if (process.env.GITHUB_STEP_SUMMARY) {
+        await appendFile(
+          process.env.GITHUB_STEP_SUMMARY,
+          `\nNot run: \`grogu/member-runtime/copilot-native-auth.test.mjs\`, real browser click case. ${reason}\n`,
+        );
+      }
+      t.skip(reason);
+      return;
+    }
+    await browser.close();
+  }
   const browserDir = await mkdtemp("/tmp/grogu-pw-");
   const traceSocket = join(browserDir, "mcp.sock");
   const trace = createSocketServer();
@@ -8774,6 +8802,11 @@ test("the native SDK dispatches an exposed browser click and reports failures th
     activities.find(({ callId, status }) => callId === "wait-without-page" && status === "failed")
       ?.browserFailure,
     { stage: "wait", error: "no-page", pageState: "no-page", timeoutMs: 2000 },
+    JSON.stringify(
+      beforeNavigate.body.messages.find(
+        ({ role, tool_call_id }) => role === "tool" && tool_call_id === "wait-without-page",
+      )?.content,
+    ),
   );
   const page = `<script>
     addEventListener("DOMContentLoaded", () => {

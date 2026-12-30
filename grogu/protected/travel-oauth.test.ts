@@ -426,7 +426,7 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
       assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${bearer}`);
       const { method, params } = JSON.parse(String(init?.body));
       if (method === "initialize") {
-        return new Response(null, { status: 429 });
+        return new Response(null, { status: 503 });
       }
       if (method === "tools/list") {
         const body = new ReadableStream<Uint8Array>({
@@ -617,7 +617,7 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method }),
       signal: AbortSignal.timeout(5_000),
     });
-  assert.equal((await sdkRequest("initialize")).status, 429);
+  assert.equal((await sdkRequest("initialize")).status, 503);
   await exchange;
   assert.ok(catalog.length > MEMBER_WORKER_CHUNK_BYTES);
   const listed = await sdkRequest("tools/list");
@@ -659,7 +659,7 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
   assert.deepEqual(discovery, [
     {
       phase: "connect",
-      httpStatus: 429,
+      httpStatus: 503,
       relayStatus: undefined,
       reason: "http_error",
       responseBytes: 0,

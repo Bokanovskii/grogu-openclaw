@@ -3865,7 +3865,7 @@ async function assertQuotedSteeringSettlement(t: TestContext, stopped?: true) {
       "Interpret this update.",
       ...(stopped ? [] : ["Initial answer."]),
       "Also check this.",
-      stopped ? "" : "Answered.",
+      "Answered.",
     ],
   );
   assert.equal(chat.messages.at(-2)?.requestId, steeringId);
@@ -3891,6 +3891,84 @@ void test("quoted steering settles from the saved journal after a reply", (t) =>
   assertQuotedSteeringSettlement(t));
 void test("quoted steering settles from the saved journal after Stop", (t) =>
   assertQuotedSteeringSettlement(t, true));
+
+void test("Stop saves the question and the partial answer without an addition", async (t) => {
+  const { app, call, ok, stateDir, useCanonicalTurns } = await createSharingFixture(t);
+  let started = createDeferredCore<void>();
+  useCanonicalTurns({
+    models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
+    async run(turn) {
+      const publish = await admitSyntheticReply(turn);
+      if (turn.input.text === "Then go on.") {
+        await publish("Went on.");
+        return;
+      }
+      const stop = createDeferredCore<void>();
+      assert.ok(turn.steering);
+      const unbind = turn.steering.bind({
+        send: () => assert.fail("No addition was sent."),
+        withdraw: () => assert.fail("No addition was withdrawn."),
+        async stop() {
+          stop.resolve();
+          return true;
+        },
+      });
+      started.resolve();
+      try {
+        await stop.promise;
+        await publish(turn.input.text === "Stop before text." ? "" : "Partial words", undefined, {
+          stopped: true,
+        });
+      } finally {
+        unbind();
+      }
+    },
+  });
+  const invoke = (route: string, body?: object) =>
+    call("owner", route, body ? { method: "POST", body } : {});
+  const { chat: created } = await ok(await invoke("/chats", {}));
+  const route = `/chats/${created.id}`;
+  const send = (text: string) =>
+    invoke(`${route}/turns`, { provider: "sparky", model: "synthetic", text });
+  for (const text of ["Stop before text.", "Stop during text."]) {
+    started = createDeferredCore<void>();
+    const response = await send(text);
+    await started.promise;
+    const { activeRun } = await ok(await invoke(route));
+    await ok(await invoke(`${route}/runs/${activeRun.id}/stop`, {}));
+    const stream = await response.text();
+    assert.match(stream, /"type":"done"[^\n]*"stopped":true/u);
+    assert.doesNotMatch(stream, /"type":"error"|"diagnostics"/u);
+  }
+  assert.match(await (await send("Then go on.")).text(), /"type":"done"/u);
+  const { chat } = await ok(await invoke(route));
+  assert.deepEqual(
+    chat.messages.map(({ role, text, status }: { role: string; text: string; status?: string }) => [
+      role,
+      text,
+      status,
+    ]),
+    [
+      ["user", "Stop before text.", undefined],
+      ["assistant", "", "interrupted"],
+      ["user", "Stop during text.", undefined],
+      ["assistant", "Partial words", "interrupted"],
+      ["user", "Then go on.", undefined],
+      ["assistant", "Went on.", "complete"],
+    ],
+  );
+  await app.expireRetainedEvidence(Date.now());
+  using db = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+    readOnly: true,
+  });
+  assert.deepEqual(
+    db
+      .prepare("SELECT outcome FROM traces WHERE feature = 'chat' ORDER BY started_at_ms")
+      .all()
+      .map(({ outcome }) => outcome),
+    ["stopped", "stopped", "complete"],
+  );
+});
 
 void test("Main sends only new ledger posts plus an explicitly quoted older post", async (t) => {
   const {
@@ -4035,6 +4113,7 @@ void test("Main sends only new ledger posts plus an explicitly quoted older post
   );
   await assert.rejects(
     chats.resetMainAlertJournal(authority, plan, {
+      ...files,
       async remove() {
         throw new Error("Synthetic interruption after pointer commit");
       },
@@ -11702,6 +11781,28 @@ void test("Send reports retain owned refusal and failure facts without exposing 
   const unreadableChat = await createChat("owner");
   await seedJournal("owner", unreadableChat, "Synthetic question", "Synthetic answer");
   const authority = { profileId, assertCurrent() {} };
+  const retainedSource = await chats.readReportChatSource(authority, unreadableChat);
+  const retainedResponse = retainedSource.chat.messages.find(({ role }) => role === "assistant");
+  assert.ok(retainedResponse);
+  const retainedAt = Date.now();
+  const retainedBeforeDamage = await submitProtectedFeedbackReport(stateDir, {
+    profileId,
+    chatId: unreadableChat,
+    responseId: retainedResponse.id,
+    submissionId: randomUUID(),
+    memberLabel: "Synthetic member",
+    description: "Synthetic retained report",
+    now: retainedAt,
+    storageOverheadBytes: 4096,
+    chatReference: captureProtectedReportChatReference(
+      retainedSource.events,
+      [],
+      retainedAt,
+      retainedSource.chat.title,
+      retainedSource.source,
+    ),
+  });
+  assert.equal(retainedBeforeDamage.kind, "created");
   const { protectedSdkJournal: journal } = await chats.readEntry(authority, unreadableChat);
   assert.ok(journal);
   const files = await createAuthorizedUserFiles({
@@ -11720,6 +11821,23 @@ void test("Send reports retain owned refusal and failure facts without exposing 
   assert.deepEqual(
     (await ok(await call("admin", `/admin/reports/${unreadable.report.id}/chat`))).chat,
     { state: "unavailable", reason: "not_retained" },
+  );
+  assert.deepEqual(
+    (await ok(await call("admin", `/admin/reports/${retainedBeforeDamage.report.id}/chat`))).chat,
+    { state: "unavailable", reason: "not_retained" },
+  );
+  const retainedDetail = await detail(retainedBeforeDamage.report.id);
+  assert.equal(retainedDetail.description, "Synthetic retained report");
+  assert.equal(retainedDetail.evidence.prompt, "");
+  assert.equal(retainedDetail.evidence.response, "");
+  const { chats: ownerChats } = await ok(await call("owner", "/chats"));
+  const damagedSummary = ownerChats.find((item: { id: string }) => item.id === unreadableChat);
+  assert.ok(damagedSummary);
+  await ok(
+    await call("owner", `/chats/${unreadableChat}`, {
+      method: "DELETE",
+      headers: { "if-match": damagedSummary.version },
+    }),
   );
   const list = await ok(await call("admin", "/admin/reports"));
   assert.deepEqual(

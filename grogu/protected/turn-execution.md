@@ -31,8 +31,16 @@ Update the app and backend together. Keep each queued draft, including its UUID,
 When `done` includes `takenSteeringIds`, discard only those UUIDs and additions that the app withdrew.
 On a successful reply, send the remaining additions in order as normal turns with their original UUIDs as `requestId`.
 On `done.stopped: true`, return remaining additions to the draft instead.
-Stop saves the partial reply when the guest confirms Stop and the journal contains a delivered addition.
-If the guest does not confirm Stop, or the member presses Stop again, the host cancels the run normally.
+
+A confirmed Stop always saves the turn: the question, the delivered additions, the finished tool work, and the partial answer.
+The saved reply has the status `interrupted`. Its text is empty if Stop came before the first word.
+The SDK journals a message only when it ends, so an abort drops the text streamed so far.
+The guest therefore appends that text with `history.importConversation` after the abort.
+The projection adds a message without a turn that follows an `abort` to the stopped reply.
+The next turn continues from this journal. The SDK itself marks a tool call that Stop cut off.
+If the guest does not confirm Stop, or the member presses Stop again, the host cancels the run and saves nothing.
+The stream then ends with the error `interrupted`, and the app returns the question and additions to the draft.
+Automation runs have no Stop confirmation and are always canceled this way.
 When the SDK recovers a reply from saved history, the guest honors Stop but does not take new additions.
 On error, disconnect, or reload, read the chat before restoring text. A saved user message with the same `requestId` settles that addition.
 If the run is still active, keep waiting. If the run ended without a confirmed successful result, restore unmatched additions as unsent.
@@ -206,13 +214,34 @@ journal generation for the chat version. It does not read the full journal
 again to confirm the reply. A reconnect still reads the committed journal.
 For a new text turn, publication can project only the new records. The staged
 journal must start with the exact bytes of the committed history and end that
-prefix at a record boundary. The host checks the new records and compares the
-stored ciphertext for the old prefix with what it wrote. It does not decrypt
-the old prefix again for verification. Storage admission passes through the
-write receipt and lets the journal flush the staged files together.
-Rewrites, continuations, images in the new
-turn, and records that refer to older replies use full verification. Staging
-still copies the old bytes into the new generation.
+prefix at a record boundary. The guest seals that prefix and the new tail
+while it computes the whole-file checksum. The host compares the prefix seal
+with the previous checksum, checks the boundary byte, and verifies the new tail
+before commit. For a journal with a chunk map, reads verify the host's chunk
+checksums. A guest's whole-file checksum cannot replace them.
+
+The host keeps complete encrypted chunks in place. It writes only the new tail
+and the previous partial chunk, if there is one. The database commits a chunk
+map, which names the physical file and checksum at each byte position.
+That map allows reads by byte position without reading earlier chunks.
+The host flushes new files before it switches the journal pointer. The encrypted
+agent database syncs the pointer commit to storage. On macOS it requests a full
+hardware sync. The host waits for active readers before it removes old files.
+Startup makes a durable checkpoint before cleanup. If cleanup finds a missing
+or damaged committed chunk, it keeps all versions of that chat's files.
+If a chat read fails this check, Alcove returns `journal_damaged`. The
+`journal.integrity_failed` telemetry event records the chat ID and error code,
+not the history. An existing chat reaches the model without an agent database
+write. A new chat commits its first-message checkpoint before inference.
+Members can still report a failed Send without the damaged history. The
+report marks that history as unavailable, not deleted.
+The committed map is the only authority for a generation. Files without a map
+cannot be promoted as a replacement. Forks store their own chunks. Deleting a
+chat removes its journal generation by generation.
+
+A journal without a chunk map or a guest prefix seal uses the full save path.
+Rewrites use the full save path. Continuations, images in the new turn, and
+records that refer to older replies can still require full projection.
 For a retried Send, the host checks the request IDs stored with the committed
 journal. It does not open the journal unless the generation predates those IDs.
 The next verified publication saves a complete list for that chat. Turn

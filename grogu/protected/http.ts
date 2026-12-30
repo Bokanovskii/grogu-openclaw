@@ -391,7 +391,13 @@ import type {
   ExistingChatPrivacyAuthority,
   WithClosedProtectedChatAdmission,
 } from "./deployment-control.js";
-import { ProtectedError, ProtectedRequestFieldError, publicError, unavailable } from "./errors.js";
+import {
+  ProtectedError,
+  ProtectedJournalDamagedError,
+  ProtectedRequestFieldError,
+  publicError,
+  unavailable,
+} from "./errors.js";
 import {
   expireProtectedReportEvidence,
   findProtectedFeedbackSubmission,
@@ -1146,6 +1152,7 @@ export function createProtectedHttp(options: {
         authority.assertCurrent,
       );
     },
+    noteDamagedJournal: (chatId) => recordDamagedJournal(chatId),
   });
   const storageMeasurement = protectedStorageMeasurement({ ...options, chats });
   const assertStorageHostCurrent = options.assertStorageHostCurrent;
@@ -4033,6 +4040,40 @@ export function createProtectedHttp(options: {
       console.warn("[protected-telemetry]", publicError(error).code);
     }
   };
+  function recordDamagedJournal(chatId: string) {
+    const traceId = randomUUID();
+    const at = Date.now();
+    return writeTraceTelemetry(() => ({
+      traces: [
+        {
+          trace_id: traceId,
+          request_id: null,
+          feature: "journal.integrity",
+          trigger: null,
+          started_at_ms: at,
+          ended_at_ms: at,
+          outcome: "failed",
+        },
+      ],
+      spans: [],
+      events: [
+        {
+          event_id: randomUUID(),
+          trace_id: traceId,
+          span_id: null,
+          at_ms: at,
+          recorded_at_ms: at,
+          source: "host",
+          type: "journal.integrity_failed",
+          schema_version: 1,
+          phase: null,
+          reason: "journal_damaged",
+          http_status: 500,
+          facts: { chat_id: chatId },
+        },
+      ],
+    }));
+  }
   type AutomationTransition = Extract<
     TelemetryWrite["events"][number],
     { type: "automation.lifecycle" }
@@ -4885,6 +4926,11 @@ export function createProtectedHttp(options: {
             protectedAttachmentPolicy(options.maxFileBytes),
             model.attachments ?? protectedModelAttachments(model.provider),
             shutdown.signal,
+            ({ originalBytes, modelBytes, elapsedMs }) => {
+              timing.note("photoOriginalBytes", originalBytes);
+              timing.note("photoModelBytes", modelBytes);
+              timing.note("photoPrepareMs", elapsedMs);
+            },
           );
         }
         timing.at("turnEntryRead");
@@ -5892,6 +5938,8 @@ export function createProtectedHttp(options: {
         let flightProofBytes = 0;
         const complete = async (): Promise<ProtectedTurnCompletion> => {
           let outcome: "complete" | "failed" | "interrupted" = "failed";
+          // A confirmed Stop saves the turn, so it does not abort the signal.
+          let stopSaved = false;
           let tokens: number | null = null;
           let contextTokens: number | undefined;
           let answeringModel: ProtectedMessage["answeringModel"];
@@ -7069,19 +7117,15 @@ export function createProtectedHttp(options: {
               timing.elapsedMs(),
               modelRequests,
               attemptIssues,
-              committedReply.stopped
-                ? turnErrorIssue(
-                    new ProtectedError(409, "interrupted", "The turn was interrupted."),
-                    phase,
-                  )
-                : undefined,
+              undefined,
               fallbackReason
                 ? providerTurnIssue({ reason: fallbackReason, status: null })
                 : degradedIssue,
               { missingTools: timing.missingNativeTools(), browserPreparationFailure },
             );
             run.terminal = true;
-            outcome = committedReply.stopped ? "interrupted" : "complete";
+            stopSaved = committedReply.stopped === true;
+            outcome = stopSaved ? "interrupted" : "complete";
             // The reply is committed. Close Stop before saving the outcome that done exposes.
             const outcomeSaveStartedAt = performance.now();
             await saveLatestOutcome();
@@ -7449,7 +7493,7 @@ export function createProtectedHttp(options: {
                   ),
                   ...(outcome === "interrupted" && {
                     interruption_reason:
-                      signal.reason === memberStop
+                      stopSaved || signal.reason === memberStop
                         ? "member_stop"
                         : signal.reason === releaseInterruption
                           ? "release_interrupted"
@@ -11826,7 +11870,10 @@ export function createProtectedHttp(options: {
             try {
               return await read();
             } catch (error) {
-              if (!(error instanceof ProtectedError && error.status === 404)) {
+              if (
+                !(error instanceof ProtectedJournalDamagedError) &&
+                !(error instanceof ProtectedError && error.status === 404)
+              ) {
                 throw error;
               }
               return null;
@@ -12649,13 +12696,17 @@ export function createProtectedHttp(options: {
           }
           return json({ chat });
         } catch (error) {
-          if (!(error instanceof ProtectedError && error.status === 404)) {
+          const damaged = error instanceof ProtectedJournalDamagedError;
+          if (!damaged && !(error instanceof ProtectedError && error.status === 404)) {
             throw error;
           }
           const current = await readProtectedFeedbackReport(options.stateDir, reportId);
           await revalidate();
           if (!current) {
             return notFound();
+          }
+          if (damaged && current.evidence === "available") {
+            return json({ chat: { state: "unavailable", reason: "not_retained" } });
           }
           return json({
             chat: {
@@ -12698,10 +12749,11 @@ export function createProtectedHttp(options: {
           return json({ report: feedbackReportSummary(updated) });
         }
         await revalidate();
-        const report = await readReportForDisclosure(reportId);
-        if (!report) {
+        const disclosedReport = await readReportForDisclosure(reportId);
+        if (!disclosedReport) {
           return json({ error: "not_found" }, 404);
         }
+        let report = disclosedReport;
         let evidence:
           | {
               state: "available";
@@ -12720,6 +12772,24 @@ export function createProtectedHttp(options: {
           | { state: "deleted" | "member_removed" | "expired" };
         let evidenceState = report.evidence;
         let automation = report.automation;
+        const readUnavailableEvidence = async (error: unknown): Promise<typeof evidence> => {
+          const damaged = error instanceof ProtectedJournalDamagedError;
+          if (!damaged && !(error instanceof ProtectedError && error.status === 404)) {
+            throw error;
+          }
+          const current = await readProtectedFeedbackReport(options.stateDir, reportId);
+          await revalidate();
+          if (!current) {
+            return notFound();
+          }
+          report = current;
+          automation = current.automation;
+          evidenceState =
+            !damaged && current.evidence === "available" ? "deleted" : current.evidence;
+          return evidenceState === "available"
+            ? { state: "available", prompt: "", response: "", sources: [], widgets: [], files: [] }
+            : { state: evidenceState };
+        };
         if (report.evidence === "available" && !report.responseId) {
           try {
             const retained =
@@ -12748,12 +12818,7 @@ export function createProtectedHttp(options: {
               files: [],
             };
           } catch (error) {
-            if (!(error instanceof ProtectedError && error.status === 404)) {
-              throw error;
-            }
-            await revalidate();
-            evidenceState = "deleted";
-            evidence = { state: "deleted" };
+            evidence = await readUnavailableEvidence(error);
           }
         } else if (report.evidence === "available" && report.responseId) {
           try {
@@ -12837,12 +12902,7 @@ export function createProtectedHttp(options: {
               };
             }
           } catch (error) {
-            if (!(error instanceof ProtectedError && error.status === 404)) {
-              throw error;
-            }
-            await revalidate();
-            evidenceState = "deleted";
-            evidence = { state: "deleted" };
+            evidence = await readUnavailableEvidence(error);
           }
         } else if (report.evidence !== "available") {
           evidence = { state: report.evidence };
@@ -17578,7 +17638,10 @@ export function createProtectedHttp(options: {
               const { code, status } = publicError(error);
               if (
                 !requestId ||
-                (status !== 404 && code !== "chat_conflict" && code !== "operation_failed")
+                (status !== 404 &&
+                  code !== "chat_conflict" &&
+                  code !== "operation_failed" &&
+                  !(error instanceof ProtectedJournalDamagedError))
               ) {
                 throw error;
               }
@@ -19638,6 +19701,10 @@ export function createProtectedHttp(options: {
       return chats.recoverTransient(assertCurrent);
     },
     async recoverFirstTurnFiles(assertCurrent: () => void) {
+      const removedJournalEntries = await chats.recoverSdkJournals(assertCurrent);
+      if (removedJournalEntries) {
+        console.info("[protected-journal-recovery]", JSON.stringify({ removedJournalEntries }));
+      }
       return recoverFirstTurnFiles(
         {
           usersRoot: await getMemberFilesRoot(),

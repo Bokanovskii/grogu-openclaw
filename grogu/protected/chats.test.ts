@@ -335,7 +335,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   };
   await assert.rejects(
     chats.readSdkJournalImage(authority, chatId, imageFilename, changedRender, async () => {}),
-    /image failed integrity/u,
+    { code: "journal_damaged" },
   );
   await assert.rejects(
     chats.prepareFirstTurnEntry(authority, requestId, "Duplicate", "grogu", () => chatId),
@@ -394,6 +394,13 @@ test("a first SDK message creates the recoverable chat before its reply is publi
       { role: "assistant", text: answer },
     ],
   );
+  const orphanGeneration = randomUUID();
+  const journalRoot = `chats/${chatId}/sdk-journal`;
+  await files.create(`${journalRoot}/${orphanGeneration}/events.jsonl/0`, "abandoned");
+  assert.equal(await chats.recoverSdkJournals(authority.assertCurrent), 1);
+  assert.ok(!(await files.list(journalRoot)).includes(orphanGeneration));
+  chats.clearSdkJournalProjection({ profileId: authority.profileId, chatId });
+  assert.equal((await chats.read(authority, chatId)).messages.at(-1)?.text, answer);
   await t.test(
     "a steered first reply is saved, also when the guest reports other text",
     async () => {
@@ -596,6 +603,9 @@ test("a first SDK message creates the recoverable chat before its reply is publi
       String(warnings.mock.calls[0]?.arguments[1]),
       /"reason":"fork_worker_cleanup_failed_after_commit","code":"script_cleanup_pending"/u,
     );
+    await chats.delete(authority, chat.id, chat.version, () => files.remove(`chats/${chat.id}`));
+    chats.clearSdkJournalProjection({ profileId: authority.profileId, chatId });
+    assert.equal((await chats.read(authority, chatId)).messages.at(-1)?.text, answer);
   });
 });
 
@@ -816,7 +826,7 @@ test("publishes an SDK journal only under the current chat and worker lease", as
   };
   await assert.rejects(
     chats.readSdkJournalImage(authority, chat.id, filename, damagedImageFiles, revalidate),
-    /image failed integrity/u,
+    { code: "journal_damaged" },
   );
   for (const internal of [hiddenEventId, systemEventId]) {
     await assert.rejects(
@@ -848,10 +858,9 @@ test("publishes an SDK journal only under the current chat and worker lease", as
     },
   };
   chats.clearSdkJournalProjection({ profileId: authority.profileId, chatId: chat.id });
-  await assert.rejects(
-    chats.readSdkJournalProjection(authority, chat.id, corrupted),
-    /failed checksum/u,
-  );
+  await assert.rejects(chats.readSdkJournalProjection(authority, chat.id, corrupted), {
+    code: "journal_damaged",
+  });
   await assert.rejects(publish(worker, next, true), /Lost reply after commit/u);
   const acknowledged = (await chats.readEntry(authority, chat.id)).protectedSdkJournal;
   assert.ok(acknowledged);

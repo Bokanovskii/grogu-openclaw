@@ -234,6 +234,9 @@ const turnTimingFacts = z.strictObject({
   sdk_tool_binding_ms: time.optional(),
   first_text_guest_ms: time.optional(),
   last_text_to_done_ms: time.optional(),
+  photo_original_bytes: z.int().positive().optional(),
+  photo_model_bytes: z.int().positive().optional(),
+  photo_prepare_ms: time.optional(),
   journal_bytes: z.int().nonnegative().optional(),
   journal_scratch_bytes: z.int().positive().optional(),
   journal_limit_bytes: z.int().positive().optional(),
@@ -406,6 +409,15 @@ export type ToolOutcome = z.infer<typeof toolOutcome>;
 const browserFailure = ProtectedBrowserFailureEvidenceSchema.properties;
 
 export const telemetryEvent = z.discriminatedUnion("type", [
+  z.strictObject({
+    ...eventIdentity,
+    type: z.literal("journal.integrity_failed").describe("A saved journal failed verification."),
+    schema_version: z.literal(1),
+    phase: z.null(),
+    reason: z.literal("journal_damaged"),
+    http_status: z.literal(500),
+    facts: z.strictObject({ chat_id: z.uuid() }),
+  }),
   z.strictObject({
     ...eventIdentity,
     type: z

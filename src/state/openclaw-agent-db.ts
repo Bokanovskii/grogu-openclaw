@@ -467,7 +467,8 @@ function* openOpenClawAgentDatabaseSteps(
         databaseLabel: `openclaw-agent:${agentId}`,
         databasePath: pathname,
         foreignKeys: true,
-        synchronous: "NORMAL",
+        // Protected entries publish pointers to files that can be reclaimed after commit.
+        synchronous: agentId === "protected" ? "FULL" : "NORMAL",
       });
       openedWalMaintenance = walMaintenance;
       finishPhase("configuration");

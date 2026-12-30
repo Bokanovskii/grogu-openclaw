@@ -134,14 +134,14 @@ async function openSyntheticJournal({
     for (const { name, bytes } of restore.files) {
       const chunks: Buffer[] = [];
       for (let offset = 0; offset < bytes;) {
-        const chunk = await restore.read(
+        const { data }: { data: Uint8Array } = await restore.read(
           name,
           offset,
           Math.min(bytes - offset, MEMBER_WORKER_CHUNK_BYTES),
         );
-        assert.ok(chunk.data.length);
-        chunks.push(Buffer.from(chunk.data));
-        offset += chunk.data.length;
+        assert.ok(data.length);
+        chunks.push(Buffer.from(data));
+        offset += data.length;
       }
       files[name] = Buffer.concat(chunks, bytes);
     }
@@ -480,6 +480,9 @@ export async function admitSyntheticReply(
       append("assistant.message", { turnId, originatingMessageId: messageId, content: answer });
     }
     append("assistant.turn_end", { turnId });
+    if (stopped && answer) {
+      append("assistant.message", { messageId: randomUUID(), content: answer });
+    }
     await checkpoint.publish(manifest(), read, {
       ...admitted,
       ...metadata,

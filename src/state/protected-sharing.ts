@@ -18,6 +18,10 @@ import {
   type MainMessagesNativeChat,
   type MainMessagesOwnerChat,
 } from "./protected-main-messages-consent.js";
+import {
+  sanitizeShareCardLabel,
+  type ShareCardLabelTables,
+} from "./protected-share-card-label.read.js";
 
 type ChatRef = { ownerProfileId: string; chatId: string };
 type ProtectedChatShareTarget = ChatRef & {
@@ -26,7 +30,7 @@ type ProtectedChatShareTarget = ChatRef & {
   granted: boolean;
 };
 
-type SharingDatabase = {
+type SharingDatabase = ShareCardLabelTables & {
   user_profiles: { id: string; display_name: string | null };
   user_profile_access_denials: { profile_id: string };
   protected_admissions: { profile_id: string | null; status: "approved" | "removed" };
@@ -57,6 +61,10 @@ const ensureSchema = createOpenClawStateSchemaEnsurer({
   endMarker:
     "CREATE INDEX IF NOT EXISTS idx_protected_chat_share_grants_recipient\n  ON protected_chat_share_grants(recipient_profile_id, granted_at DESC);\n",
   operationLabel: "protected.sharing.schema",
+});
+const ensureCardLabels = createOpenClawStateSchemaEnsurer({
+  table: "protected_chat_share_card_labels",
+  operationLabel: "protected.sharing.card-label.schema",
 });
 
 function ensureProtectedSharingSchema(database: OpenClawStateDatabase) {
@@ -276,11 +284,79 @@ export function readProtectedChatShare(
     : undefined;
 }
 
+function putChatCardLabel(db: DatabaseSync, id: string, title: string) {
+  const label = sanitizeShareCardLabel(title);
+  executeSqliteQuerySync(
+    db,
+    queries(db)
+      .insertInto("protected_chat_share_card_labels")
+      .values({ share_id: id, label })
+      .onConflict((conflict) => conflict.column("share_id").doUpdateSet({ label })),
+  );
+}
+
+export function updateProtectedChatCardLabel(
+  database: OpenClawStateDatabase,
+  input: ChatRef & { title: string; publish: boolean },
+): ProtectedChatShareRecord | undefined {
+  if (!getAdmittedSqliteSchemaFacts(database.db)?.tables.has("protected_chat_shares")) {
+    return undefined;
+  }
+  if (input.publish) {
+    ensureCardLabels({ database, path: database.path });
+  } else if (
+    !getAdmittedSqliteSchemaFacts(database.db)?.tables.has("protected_chat_share_card_labels")
+  ) {
+    return undefined;
+  }
+  const admit = (stage: "transaction" | "commit") =>
+    requestSqliteWorkerOperationAdmission({ stage, facts: input });
+  admit("transaction");
+  return runOpenClawStateWriteTransaction(
+    ({ db }) => {
+      if (!isActiveMember(db, input.ownerProfileId)) {
+        return undefined;
+      }
+      if (input.publish) {
+        const share = readShare(db, input);
+        if (share) {
+          putChatCardLabel(db, share.shareId, input.title);
+          admit("commit");
+        }
+        return share;
+      }
+      executeSqliteQuerySync(
+        db,
+        queries(db)
+          .updateTable("protected_chat_share_card_labels")
+          .set({ label: sanitizeShareCardLabel(input.title) })
+          .where(
+            "share_id",
+            "=",
+            queries(db)
+              .selectFrom("protected_chat_shares")
+              .select("share_id")
+              .where("owner_profile_id", "=", input.ownerProfileId)
+              .where("chat_id", "=", input.chatId),
+          ),
+      );
+      admit("commit");
+      return undefined;
+    },
+    { path: database.path },
+    { operationLabel: "protected.sharing.card-label.update" },
+  );
+}
+
 export function createProtectedChatShare(
   database: OpenClawStateDatabase,
-  input: ChatRef & { now: number; storageOverheadBytes: number },
+  input: ChatRef & { now: number; storageOverheadBytes: number; title: string },
 ) {
   ensureProtectedSharingSchema(database);
+  ensureCardLabels({ database, path: database.path });
+  const admit = (stage: "transaction" | "commit") =>
+    requestSqliteWorkerOperationAdmission({ stage, facts: input });
+  admit("transaction");
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
       if (!isActiveMember(db, input.ownerProfileId)) {
@@ -288,17 +364,22 @@ export function createProtectedChatShare(
       }
       const existing = readShare(db, input);
       if (existing) {
+        putChatCardLabel(db, existing.shareId, input.title);
+        admit("commit");
         return { created: false, share: existing, entries: [] };
       }
+      const shareId = newShareId();
       executeSqliteQuerySync(
         db,
         queries(db).insertInto("protected_chat_shares").values({
           owner_profile_id: input.ownerProfileId,
           chat_id: input.chatId,
-          share_id: newShareId(),
+          share_id: shareId,
           created_at: input.now,
         }),
       );
+      putChatCardLabel(db, shareId, input.title);
+      admit("commit");
       return {
         created: true,
         share: readShare(db, input)!,

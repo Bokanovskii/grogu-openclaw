@@ -9,6 +9,9 @@ export const protectedListenerReadyHeader = "x-grogu-listener-ready";
 export const protectedSeatsAeroCallbackPath =
   "/api/protected/v1/personal-connections/seats-aero/callback";
 
+export const publishesShareCardTitle = (request: Request) =>
+  request.method === "GET" && request.headers.get("x-alcove-share-card-title") === "1";
+
 export function recordProtectedReadinessRefusal(source: "entry" | "runtime", reason: string) {
   process.stderr.write(
     `${JSON.stringify({
@@ -25,7 +28,9 @@ export function isProtectedUserMutation(request: Request, pathname: string) {
     !["GET", "HEAD"].includes(request.method) ||
     (request.method === "GET" &&
       (pathname === PROTECTED_OWNER_GMAIL_CALLBACK_PATH ||
-        pathname === protectedSeatsAeroCallbackPath))
+        pathname === protectedSeatsAeroCallbackPath ||
+        (publishesShareCardTitle(request) &&
+          /^\/api\/protected\/v1\/(?:chats|artifacts)\/[^/]+\/share$/u.test(pathname))))
   );
 }
 

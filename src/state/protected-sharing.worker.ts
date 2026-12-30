@@ -24,6 +24,7 @@ import {
   readProtectedSharingStorageUsage,
   removeProtectedChatShareRecipient,
   resolveProtectedChatShare,
+  updateProtectedChatCardLabel,
 } from "./protected-sharing.js";
 import type { WorkerOperationHandlers, WorkerOperations } from "./worker-operation-registry.js";
 
@@ -48,6 +49,10 @@ export const protectedSharingOperations = {
     readProtectedChatShare(open(), input),
   "protectedSharing.create": (input: Parameters<typeof createProtectedChatShare>[1], { open }) =>
     createProtectedChatShare(open(), input),
+  "protectedSharing.updateCardLabel": (
+    input: Parameters<typeof updateProtectedChatCardLabel>[1],
+    { open },
+  ) => updateProtectedChatCardLabel(open(), input),
   "protectedSharing.delete": (input: Parameters<typeof deleteProtectedChatShare>[1], { open }) =>
     deleteProtectedChatShare(open(), input),
   "protectedSharing.removeRecipient": (

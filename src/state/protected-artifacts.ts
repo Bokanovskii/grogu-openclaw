@@ -16,6 +16,10 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
+import {
+  sanitizeShareCardLabel,
+  type ShareCardLabelTables,
+} from "./protected-share-card-label.read.js";
 import { isActiveMember } from "./protected-sharing.js";
 
 const location = Type.String({
@@ -61,7 +65,7 @@ export type ProtectedArtifactRow = {
   pending: ProtectedArtifactPending | null;
   storedBytes: number;
 };
-type ArtifactDatabase = {
+type ArtifactDatabase = ShareCardLabelTables & {
   protected_artifact_migrations: { profile_id: string };
   protected_artifact_shares: { artifact_id: string; owner_profile_id: string; generation: string };
   protected_artifacts: {
@@ -90,6 +94,10 @@ const ensureShares = createOpenClawStateSchemaEnsurer({
   indexes: ["idx_protected_artifact_shares_owner"],
   endMarker: "  ON protected_artifact_shares(owner_profile_id);\n",
   operationLabel: "protected.artifacts.shares.schema",
+});
+const ensureCardLabels = createOpenClawStateSchemaEnsurer({
+  table: "protected_artifact_share_card_labels",
+  operationLabel: "protected.artifacts.card-label.schema",
 });
 const context = (profileId: string, id: string, column: string) =>
   protectedStorageValueContext("protected_artifacts", column, [profileId, id]);
@@ -167,13 +175,13 @@ function hasArtifactShares(db: DatabaseSync) {
   return schema.tables.has("protected_artifact_shares");
 }
 
-function isOwnedFile(db: DatabaseSync, { profileId, id }: ArtifactShareTarget) {
+function ownedFile(db: DatabaseSync, { profileId, id }: ArtifactShareTarget) {
   const schema = getAdmittedSqliteSchemaFacts(db);
   if (!schema) {
     throw new Error("File sharing requires an admitted database.");
   }
   if (!schema.tables.has("protected_artifacts") || !isActiveMember(db, profileId)) {
-    return false;
+    return undefined;
   }
   const row = executeSqliteQuerySync(
     db,
@@ -183,7 +191,37 @@ function isOwnedFile(db: DatabaseSync, { profileId, id }: ArtifactShareTarget) {
       .where("profile_id", "=", profileId)
       .where("id", "=", id),
   ).rows[0];
-  return row !== undefined && decode(db, row).current?.artifact.kind === "file";
+  const artifact = row && decode(db, row).current?.artifact;
+  return artifact?.kind === "file" ? artifact : undefined;
+}
+
+function putFileCardLabel(
+  db: DatabaseSync,
+  input: ArtifactShareTarget,
+  name: string,
+  publish: boolean,
+) {
+  const label = sanitizeShareCardLabel(name);
+  executeSqliteQuerySync(
+    db,
+    publish
+      ? queries(db)
+          .insertInto("protected_artifact_share_card_labels")
+          .values({ artifact_id: input.id, label })
+          .onConflict((conflict) => conflict.column("artifact_id").doUpdateSet({ label }))
+      : queries(db)
+          .updateTable("protected_artifact_share_card_labels")
+          .set({ label })
+          .where(
+            "artifact_id",
+            "=",
+            queries(db)
+              .selectFrom("protected_artifact_shares")
+              .select("artifact_id")
+              .where("artifact_id", "=", input.id)
+              .where("owner_profile_id", "=", input.profileId),
+          ),
+  );
 }
 
 const hasOwnedArtifactShare = (db: DatabaseSync, { profileId, id }: ArtifactShareTarget) =>
@@ -200,7 +238,7 @@ export function readProtectedArtifactShare(
   { db }: OpenClawStateDatabase,
   input: ArtifactShareTarget,
 ): boolean | undefined {
-  if (!isOwnedFile(db, input)) {
+  if (!ownedFile(db, input)) {
     return undefined;
   }
   return hasArtifactShares(db) && hasOwnedArtifactShare(db, input);
@@ -208,29 +246,31 @@ export function readProtectedArtifactShare(
 
 export function setProtectedArtifactShare(
   database: OpenClawStateDatabase,
-  input: ArtifactShareTarget & { shared: boolean },
+  input: ArtifactShareTarget & { shared: boolean | "publish-title" },
 ): boolean | undefined {
   const admit = (stage: "transaction" | "commit") =>
     requestSqliteWorkerOperationAdmission({ stage, facts: input });
-  if (!isOwnedFile(database.db, input)) {
+  if (!ownedFile(database.db, input)) {
     return undefined;
   }
   if (!hasArtifactShares(database.db)) {
-    if (!input.shared) {
+    if (input.shared !== true) {
       return false;
     }
     ensureShares({ database, path: database.path });
   }
+  if (input.shared !== false) {
+    ensureCardLabels({ database, path: database.path });
+  }
   admit("transaction");
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
-      if (!isOwnedFile(db, input)) {
+      const file = ownedFile(db, input);
+      if (!file) {
         return undefined;
       }
-      if (hasOwnedArtifactShare(db, input) === input.shared) {
-        return input.shared;
-      }
-      if (input.shared) {
+      const existing = hasOwnedArtifactShare(db, input);
+      if (input.shared === true && !existing) {
         executeSqliteQuerySync(
           db,
           queries(db).insertInto("protected_artifact_shares").values({
@@ -239,11 +279,15 @@ export function setProtectedArtifactShare(
             generation: randomUUID(),
           }),
         );
-      } else {
+      } else if (input.shared === false && existing) {
         removeProtectedArtifactShares(db, input.profileId, input.id);
       }
+      const shared = input.shared === "publish-title" ? existing : input.shared;
+      if (shared) {
+        putFileCardLabel(db, input, file.name, true);
+      }
       admit("commit");
-      return input.shared;
+      return shared;
     },
     { path: database.path },
     { operationLabel: "protected.artifacts.share.set" },
@@ -458,6 +502,13 @@ export function compareAndSwapProtectedArtifact(
           .values(row)
           .onConflict((conflict) => conflict.columns(["profile_id", "id"]).doUpdateSet(row)),
       );
+      const artifact = input.current?.artifact;
+      if (
+        artifact?.kind === "file" &&
+        getAdmittedSqliteSchemaFacts(db)?.tables.has("protected_artifact_share_card_labels")
+      ) {
+        putFileCardLabel(db, input, artifact.name, false);
+      }
       return decode(db, row);
     },
     { path: database.path },

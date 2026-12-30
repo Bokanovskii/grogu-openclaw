@@ -419,6 +419,10 @@ export function isReadRequest(input: unknown): input is OpenClawStateReadRequest
         )) ||
       (input.command.type === "workspace.snapshot" &&
         typeof input.command.workspaceDir === "string") ||
+      (input.command.type === "shareCardLabel.read" &&
+        isRecord(input.command.input) &&
+        (input.command.input.kind === "s" || input.command.input.kind === "f") &&
+        typeof input.command.input.id === "string") ||
       (input.command.type === "updateRuns.get" && typeof input.command.runId === "string") ||
       input.command.type === "updateRuns.interruptedCandidate" ||
       input.command.type === "updateRuns.status" ||

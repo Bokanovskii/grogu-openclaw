@@ -460,6 +460,7 @@ export function createProtectedChats(options: {
   usersRoot: Parameters<typeof createAuthorizedUserFiles>[0]["usersRoot"];
   encryption?: Parameters<typeof createAuthorizedUserFiles>[0]["encryption"];
   assertStorageHostCurrent?: () => void;
+  onTitleChanged?: (authority: ProtectedChatAuthority, id: string, title: string) => Promise<void>;
   onChatChanged?: (profileId: string) => void;
   maxFileBytes: number | null;
   chatDisclosures?: Pick<
@@ -3314,6 +3315,17 @@ export function createProtectedChats(options: {
         ),
       );
     },
+    async withCurrentTitle<T>(
+      authority: ProtectedChatAuthority,
+      id: string,
+      use: (title: string) => Promise<T>,
+    ) {
+      return await runExclusiveSessionLifecycle({
+        scope: storePath,
+        identities: [id, scope(authority, id).sessionKey],
+        run: async () => use(summary(await readEntry(authority, id)).title),
+      });
+    },
     async rename(
       authority: ProtectedChatAuthority,
       id: string,
@@ -3327,38 +3339,47 @@ export function createProtectedChats(options: {
         throw new ProtectedError(409, "busy", "Wait for the chat change before renaming.");
       }
       const updatedAt = Number(version);
+      const prepareRename = (candidate: SessionEntry) => {
+        const latest = check(authority, id, candidate);
+        // A reply can advance the version without replacing the chat.
+        if (
+          latest.lifecycleRevision !== current.lifecycleRevision ||
+          !Number.isSafeInteger(updatedAt) ||
+          updatedAt < (latest.createdAt ?? 0) ||
+          updatedAt > latest.updatedAt ||
+          String(updatedAt) !== version
+        ) {
+          throw new ProtectedError(
+            412,
+            "version_conflict",
+            "Reload the chat before renaming. The chat version does not match.",
+          );
+        }
+        return { displayName: title, protectedTitlePending: false };
+      };
       const entry = await withTrackedChatWrite(authority, current, () =>
         runExclusiveSessionLifecycle({
           scope: storePath,
           identities,
-          run: () =>
-            patchSessionEntryCore(
-              target,
-              (candidate) => {
-                const latest = check(authority, id, candidate);
-                // A reply can advance the version without replacing the chat.
-                if (
-                  latest.lifecycleRevision !== current.lifecycleRevision ||
-                  !Number.isSafeInteger(updatedAt) ||
-                  updatedAt < (latest.createdAt ?? 0) ||
-                  updatedAt > latest.updatedAt ||
-                  String(updatedAt) !== version
-                ) {
-                  throw new ProtectedError(
-                    412,
-                    "version_conflict",
-                    "Reload the chat before renaming. The chat version does not match.",
-                  );
-                }
-                return { displayName: title, protectedTitlePending: false };
-              },
-              {
-                workerGuard: { assertCurrent: authority.assertCurrent },
-                requireWriteSuccess: true,
-                preserveActivity: true,
-                onCommitted: (committed) => notifyChatChanged(authority.profileId, committed),
-              },
-            ),
+          run: async () => {
+            if (options.onTitleChanged) {
+              prepareRename(await readEntry(authority, id));
+              // If the process stops between database commits, the old name must not stay public.
+              await options.onTitleChanged(authority, id, "");
+            }
+            const renamed = await patchSessionEntryCore(target, prepareRename, {
+              workerGuard: { assertCurrent: authority.assertCurrent },
+              requireWriteSuccess: true,
+              preserveActivity: true,
+              onCommitted: (committed) => notifyChatChanged(authority.profileId, committed),
+            });
+            await options.onTitleChanged?.(
+              authority,
+              id,
+              summary(check(authority, id, renamed ?? undefined)).title,
+            );
+            return renamed;
+          },
         }),
       );
       return summary(check(authority, id, entry ?? undefined));

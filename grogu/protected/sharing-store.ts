@@ -36,7 +36,9 @@ export async function runProtectedSharing<Key extends keyof Operations>(
         assertCurrent();
       },
       ...(type === "protectedSharing.enableMainMessagesConsent" ||
-      type === "protectedSharing.disableMainMessagesConsent"
+      type === "protectedSharing.disableMainMessagesConsent" ||
+      type === "protectedSharing.create" ||
+      type === "protectedSharing.updateCardLabel"
         ? {
             createAdmission: () => ({
               nativeLocations: [context.admission.databasePath],

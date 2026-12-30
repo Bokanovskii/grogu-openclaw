@@ -443,9 +443,6 @@ void test("model health flags offered models with a recent majority of unavailab
       async run() {
         assert.fail("Checking model health must not run a model.");
       },
-      async steer() {
-        assert.fail("Checking model health must not run a model.");
-      },
     },
     maxChatsPerUser: 1,
     maxFileBytes: 1024,

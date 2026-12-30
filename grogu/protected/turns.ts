@@ -97,6 +97,7 @@ export type ProtectedTurn = {
   id: string;
   runId: string;
   profileId: string;
+  steering?: import("./turn-steering.js").ProtectedTurnSteering;
   /** Set by authenticated owner-chat admission, never by model arguments. */
   seatsAeroEligible?: true;
   seatsAeroBudget?: { stateDir: string; automation: boolean };
@@ -293,17 +294,6 @@ export type ProtectedTurn = {
 
 type NativeTurns = ReturnType<typeof createNativeProtectedTurns>;
 export type ProtectedTurns = Pick<NativeTurns, "models" | "run"> &
-  Partial<Omit<NativeTurns, "models" | "run" | "steer">> & {
-    steer(input: {
-      id: string;
-      steeringId: string;
-      text: string;
-      replyContextText?: string;
-      signal: AbortSignal;
-      assertCurrent: () => void;
-      onSettled: () => void;
-      isCurrent: () => boolean;
-    }): Promise<{ queued: boolean }>;
-  };
+  Partial<Omit<NativeTurns, "models" | "run">>;
 
 export type { ProtectedModel };

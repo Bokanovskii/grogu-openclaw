@@ -63,6 +63,7 @@ export async function projectSdkJournalReplyAppend(
   previous: SdkJournalProjection,
   requestId: string,
   options?: Parameters<typeof projectSdkJournal>[4],
+  steering?: ReadonlyMap<string, string>,
 ): Promise<SdkJournalProjection | undefined> {
   const append: SdkJournalRecord[] = [];
   let newUser = false;
@@ -89,14 +90,17 @@ export async function projectSdkJournalReplyAppend(
         event.agentId !== undefined ||
         event.checkpoint === true ||
         event.ephemeral === true ||
-        data.delivery === "steering" ||
         data.isAutopilotContinuation === true ||
         data.source === "system" ||
         (typeof data.source === "string" &&
           (data.source.startsWith("skill-") || data.source.startsWith("agent-"))) ||
         isRecord(data.fusion) ||
         typeof data.content !== "string" ||
-        data.clientTurnId !== requestId
+        (newUser
+          ? (data.delivery !== "steering" && data.delivery !== "queued") ||
+            typeof data.clientTurnId !== "string" ||
+            steering?.get(data.clientTurnId) !== data.content
+          : data.delivery === "steering" || data.clientTurnId !== requestId)
       ) {
         return undefined;
       }
@@ -324,6 +328,7 @@ export async function projectSdkJournal(
   const imageRecords = new Map<string, SdkJournalImageRecord>();
   let currentUserId: string | undefined;
   let currentUserRequestId: string | undefined;
+  let steeringOriginId: string | undefined;
   let nativeFirstMessage = false;
   let checkpointMessageId = checkpoint?.firstMessageId;
   let firstMessageCheckpointErrorId: string | undefined;
@@ -390,7 +395,7 @@ export async function projectSdkJournal(
     timestamp: unknown,
   ) => {
     const reply = replyByUserId.get(userId);
-    if (reply) {
+    if (reply && (status !== "interrupted" || reply === messages.at(-1))) {
       if (reply.status !== "failed") {
         reply.status = status;
       }
@@ -399,6 +404,11 @@ export async function projectSdkJournal(
       append(message, timestamp);
       trailingProposalCount = 0;
       replyByUserId.set(userId, message);
+      if (status === "interrupted") {
+        recordTail(id);
+        replyUserByMessageId.set(id, userId);
+        replyEventByMessageId.set(id, id);
+      }
     }
   };
   for await (const { event, range } of events) {
@@ -473,13 +483,19 @@ export async function projectSdkJournal(
       nativeFirstMessage &&
       currentUserId !== undefined &&
       !replyByUserId.has(currentUserId);
+    const queuedReply =
+      event.type === "user.message" &&
+      data.delivery === "queued" &&
+      currentUserId !== undefined &&
+      replyByUserId.get(currentUserId)?.status === "complete";
     if (
-      (event.type === "user.message" && data.delivery !== "steering") ||
+      (event.type === "user.message" && data.delivery !== "steering" && !queuedReply) ||
       (event.type === "session.resume" && !resumesFirstMessage) ||
       event.type === "session.shutdown"
     ) {
       currentUserId = undefined;
       currentUserRequestId = undefined;
+      steeringOriginId = undefined;
       nativeFirstMessage = false;
       activeTurn = undefined;
     }
@@ -532,7 +548,15 @@ export async function projectSdkJournal(
         continue;
       }
       userEventByMessageId.set(id, event.id);
-      if (data.delivery !== "steering") {
+      if (queuedReply) {
+        // The SDK promotes late steering to a queued turn but keeps the original reply origin.
+        steeringOriginId ??= currentUserId;
+        currentUserId = id;
+        currentUserRequestId = data.clientTurnId;
+        nativeFirstMessage = false;
+        activeTurn = undefined;
+        reasoning.clear();
+      } else if (data.delivery !== "steering") {
         currentUserId = id;
         currentUserRequestId = data.clientTurnId;
         nativeFirstMessage = legacy?.native === true && legacy.nativeFirstMessage === true;
@@ -676,7 +700,9 @@ export async function projectSdkJournal(
         activeTurn.turnId === turnId;
       const userId =
         typeof data.originatingMessageId === "string"
-          ? data.originatingMessageId
+          ? data.originatingMessageId === steeringOriginId
+            ? currentUserId
+            : data.originatingMessageId
           : (nativeFirstMessage || approvedContinuation) &&
               activeTurn &&
               activeTurn.turnId === turnId

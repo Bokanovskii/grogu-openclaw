@@ -549,6 +549,18 @@ export const telemetryEvent = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     ...eventIdentity,
+    type: z.literal("turn.steering").describe("One accepted addition to an interactive reply."),
+    schema_version: z.literal(1),
+    phase: z.null(),
+    reason: z.null(),
+    http_status: z.null(),
+    facts: z.strictObject({
+      outcome: z.enum(["taken", "withdrawn", "deferred", "unsent"]),
+      taken_after_ms: time.nullable(),
+    }),
+  }),
+  z.strictObject({
+    ...eventIdentity,
     type: z.literal("model.attempt").describe("A model choice, attempt, or skipped fallback."),
     schema_version: z.literal(1),
     phase: issuePhase.nullable(),

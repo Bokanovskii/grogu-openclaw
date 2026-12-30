@@ -141,9 +141,6 @@ void test("personal connection status is member-scoped and fenced by removal", a
       async run() {
         assert.fail("Status cannot run a turn.");
       },
-      async steer() {
-        assert.fail("Status cannot steer a turn.");
-      },
     },
   } satisfies Parameters<typeof createProtectedHttp>[0];
   const noReader = createProtectedHttp(options);
@@ -645,9 +642,6 @@ void test("standalone foreground Gmail search releases only the exact live priva
       models: [],
       async run() {
         assert.fail("Gmail search must not run a turn.");
-      },
-      async steer() {
-        assert.fail("Gmail search must not steer a turn.");
       },
     },
   } satisfies Parameters<typeof createProtectedHttp>[0];
@@ -1243,9 +1237,6 @@ void test("standalone foreground Calendar read binds one private result to the e
       models: [],
       async run() {
         assert.fail("A foreground read cannot run a turn.");
-      },
-      async steer() {
-        assert.fail("A foreground read cannot steer a turn.");
       },
     },
   } satisfies Parameters<typeof createProtectedHttp>[0];
@@ -1849,9 +1840,6 @@ void test("standalone foreground recent Messages releases only approved metadata
       async run() {
         assert.fail("A foreground read cannot run a turn.");
       },
-      async steer() {
-        assert.fail("A foreground read cannot steer a turn.");
-      },
     },
   } satisfies Parameters<typeof createProtectedHttp>[0];
   const disabled = createProtectedHttp(options);
@@ -2260,9 +2248,6 @@ for (const saveDrafts of [false, true]) {
               once: true,
             });
           });
-        },
-        async steer() {
-          assert.fail("A removed person's turn cannot be steered.");
         },
       },
     });

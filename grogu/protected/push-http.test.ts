@@ -79,9 +79,6 @@ void test("members manage their own push devices and only the owner receives req
       async run() {
         assert.fail("A push request must not start a model.");
       },
-      async steer() {
-        assert.fail("A push request must not steer a model.");
-      },
     },
   });
   scope.defer(async () => {

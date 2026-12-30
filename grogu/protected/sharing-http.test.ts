@@ -1177,9 +1177,6 @@ void test("Main opens empty without reading legacy history", async (t) => {
     async run() {
       assert.fail("Import does not run a model.");
     },
-    async steer() {
-      assert.fail("This fixture has no steering.");
-    },
     mainJournalWorker: {
       async openNativeCopilot() {
         assert.fail("A read must not open a journal worker.");
@@ -1369,9 +1366,6 @@ void test("native first-turn HTTP preserves the input only after journal admissi
         runId: turn.runId,
         answer,
       });
-    },
-    async steer() {
-      assert.fail("This fixture does not steer turns.");
     },
   });
   const send = (text: string, requestId: string) => {
@@ -3481,10 +3475,14 @@ void test("a detached Main turn keeps its exact write admission until native com
   }
 });
 
-void test("quoted automation posts use normal turns and steering without a binding", async (t) => {
-  const { call, ok, useCanonicalTurns } = await createSharingFixture(t);
+async function assertQuotedSteeringSettlement(t: TestContext, stopped?: true) {
+  const { app, call, ok, stateDir, useCanonicalTurns } = await createSharingFixture(t);
   const started = createDeferredCore<void>();
   const resume = createDeferredCore<void>();
+  const steeringId = randomUUID();
+  const withdrawnId = randomUUID();
+  const pendingId = randomUUID();
+  const received = createDeferredCore<void>();
   const quote = {
     postId: "arbitrary-post-id",
     text: "An earlier alert.\n\n```options\nHold Cedar\nHold Birch\n```",
@@ -3499,15 +3497,37 @@ void test("quoted automation posts use normal turns and steering without a bindi
       assert.match(turn.replyContextText ?? "", /An earlier alert\.\\n\\nHold Cedar\\nHold Birch/u);
       assert.doesNotMatch(turn.replyContextText ?? "", /```/u);
       assert.match(turn.replyContextText ?? "", /"postId":"arbitrary-post-id"/u);
+      const steering = turn.steering;
+      assert.ok(steering);
+      const unbind = steering.bind({
+        async send(input) {
+          if (input.id === steeringId) {
+            assert.equal(input.text, "Also check this.");
+            assert.match(input.replyContextText ?? "", /An earlier alert\./u);
+            steering.taken(input.id, input.requestedAt + 5);
+            received.resolve();
+          }
+        },
+        async withdraw(id) {
+          assert.equal(id, withdrawnId);
+          return true;
+        },
+        async stop() {
+          resume.resolve();
+        },
+      });
       started.resolve();
-      await resume.promise;
-      await publishSyntheticReply(turn, "Answered.");
-    },
-    async steer(input) {
-      assert.equal(input.text, "Also check this.");
-      assert.match(input.replyContextText ?? "", /An earlier alert\./u);
-      input.onSettled();
-      return { queued: true, sessionId: input.id, target: "embedded_run", gatewayHealth: "live" };
+      try {
+        await resume.promise;
+        const publish = await admitSyntheticReply(turn);
+        await publish("Answered.", undefined, {
+          takeSteering: [{ id: steeringId, text: "Also check this." }],
+          stopped,
+          answerBeforeSteering: stopped ? undefined : "Initial answer.",
+        });
+      } finally {
+        unbind();
+      }
     },
   });
   const invoke = (route: string, body?: object) =>
@@ -3528,24 +3548,76 @@ void test("quoted automation posts use normal turns and steering without a bindi
     assert.deepEqual(
       await ok(
         await invoke(`/chats/${chatId}/runs/${activeRun.id}/steer`, {
-          id: randomUUID(),
+          id: steeringId,
           text: "Also check this.",
           replyTo: quote,
         }),
       ),
       { queued: true },
     );
+    await received.promise;
+    await ok(
+      await invoke(`/chats/${chatId}/runs/${activeRun.id}/steer`, {
+        id: withdrawnId,
+        text: "Leave this out.",
+      }),
+    );
+    assert.equal(
+      (
+        await call("owner", `/chats/${chatId}/runs/${activeRun.id}/steer/${withdrawnId}`, {
+          method: "DELETE",
+        })
+      ).status,
+      204,
+    );
+    await ok(
+      await invoke(`/chats/${chatId}/runs/${activeRun.id}/steer`, {
+        id: pendingId,
+        text: "Not taken before the run ended.",
+      }),
+    );
+    if (stopped) {
+      await ok(await invoke(`/chats/${chatId}/runs/${activeRun.id}/stop`, {}));
+    }
   } finally {
     resume.resolve();
   }
-  assert.match(await response.text(), /"type":"done"/u);
+  const stream = await response.text();
+  assert.match(stream, new RegExp(`"takenSteeringIds":\\["${steeringId}"\\]`, "u"));
+  assert.equal(stream.includes(`"stopped":true`), Boolean(stopped));
   const { chat } = await ok(await invoke(`/chats/${chatId}`));
   assert.deepEqual(
     chat.messages.map(({ text }: { text: string }) => text),
-    ["Interpret this update.", "Answered."],
+    [
+      "Interpret this update.",
+      ...(stopped ? [] : ["Initial answer."]),
+      "Also check this.",
+      stopped ? "" : "Answered.",
+    ],
   );
+  assert.equal(chat.messages.at(-2)?.requestId, steeringId);
   assert.equal(chat.messages[0]?.replyToPostId, undefined);
-});
+  await app.expireRetainedEvidence(Date.now());
+  using db = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+    readOnly: true,
+  });
+  const events = db
+    .prepare("SELECT facts_json FROM events WHERE type = 'turn.steering' ORDER BY rowid")
+    .all();
+  assert.deepEqual(
+    events.map(({ facts_json }) => JSON.parse(String(facts_json))),
+    [
+      { outcome: "taken", taken_after_ms: 5 },
+      { outcome: "withdrawn", taken_after_ms: null },
+      { outcome: stopped ? "unsent" : "deferred", taken_after_ms: null },
+    ],
+  );
+}
+
+void test("quoted steering settles from the saved journal after a reply", (t) =>
+  assertQuotedSteeringSettlement(t));
+void test("quoted steering settles from the saved journal after Stop", (t) =>
+  assertQuotedSteeringSettlement(t, true));
 
 void test("Main sends only new ledger posts plus an explicitly quoted older post", async (t) => {
   const {
@@ -6929,9 +7001,6 @@ void test(
         assert.equal(proposal.writeApplied, false);
         await reply("Review the proposed check.");
       },
-      async steer() {
-        assert.fail("This fixture does not steer turns.");
-      },
     });
     const intakePath = `/chats/${intake.id}`;
     const { chat: currentIntake } = await ok(await invoke(intakePath));
@@ -8821,7 +8890,7 @@ void test("chat activity and controls follow the profile across Access sessions"
   const automationReady = Promise.withResolvers<void>();
   const finishAutomation = Promise.withResolvers<void>();
   const automationSaved = Promise.withResolvers<void>();
-  const steer = t.mock.fn(async () => ({ queued: true }));
+  const steer = t.mock.fn(async (_input: { id: string; text: string }) => {});
   const { call, ok, id, restart } = await createSharingFixture(
     t,
     async (turn) => {
@@ -8844,14 +8913,26 @@ void test("chat activity and controls follow the profile across Access sessions"
         await finishStop.promise;
         turn.signal.throwIfAborted();
       }
-      const publish = await admitSyntheticReply(turn);
-      ready.resolve();
-      await finish.promise;
-      await publish("Saved device reply");
+      assert.ok(turn.steering);
+      const unbind = turn.steering.bind({
+        send: steer,
+        async withdraw() {
+          return true;
+        },
+        async stop() {
+          return false;
+        },
+      });
+      try {
+        const publish = await admitSyntheticReply(turn);
+        ready.resolve();
+        await finish.promise;
+        await publish("Saved device reply");
+      } finally {
+        unbind();
+      }
       return true;
     },
-    undefined,
-    { steer },
   );
   const secondSession = { "x-test-login": "second-owner-device" };
   const otherDevice = (route: string, init?: Parameters<typeof call>[2]) =>
@@ -8917,7 +8998,11 @@ void test("chat activity and controls follow the profile across Access sessions"
     assert.deepEqual(await ok(await otherDevice(`${control}/steer`, steerRequest)), {
       queued: true,
     });
+    const withdraw = `${control}/steer/${steerRequest.body.id}`;
+    assert.equal((await call("outsider", withdraw, { method: "DELETE" })).status, 404);
+    assert.equal((await otherDevice(withdraw, { method: "DELETE" })).status, 204);
     assert.equal(steer.mock.callCount(), 1);
+    assert.equal(steer.mock.calls[0]?.arguments[0].text, steerRequest.body.text);
     await ok(
       await otherDevice(`${route}/title`, {
         method: "PATCH",
@@ -10620,9 +10705,6 @@ void test("shared recipients see the same saved tool timeline as the chat owner"
         { toolInvocation: { toolCallId: "call_search", toolName: "web_search", arguments: {} } },
       );
     },
-    async steer() {
-      assert.fail("This fixture does not steer turns.");
-    },
   });
   const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
   const turn = await call("owner", `/chats/${chat.id}/turns`, {
@@ -10953,9 +11035,6 @@ void test("admin feedback and the owner grant read only the reported journal pre
   useCanonicalTurns({
     models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
     run: (turn) => publishSyntheticReply(turn, `Reply to ${turn.input.text}`),
-    async steer() {
-      assert.fail("This fixture does not steer turns.");
-    },
   });
   const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
   const route = `/chats/${chat.id}`;

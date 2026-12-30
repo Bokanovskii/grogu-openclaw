@@ -1671,6 +1671,7 @@ export async function runNativeCopilotSocket(
           reasoningSummaries: true,
           streamReasoning: true,
           contextTiers: true,
+          steering: true,
           ...(process.platform === "linux" && { workspacePublication: true }),
           ...(openTiming && {
             openTiming: {
@@ -2036,6 +2037,20 @@ export async function runNativeCopilotSocket(
         await seatsEndpoint.accept(frame);
         continue;
       }
+      if (
+        frame.type === "steer" ||
+        frame.type === "withdrawSteer" ||
+        frame.type === "stopSteeringTurn"
+      ) {
+        if (
+          turn?.id === frame.turnId &&
+          retainedState?.journal &&
+          (frame.type === "stopSteeringTurn" || isId(frame.steeringId))
+        ) {
+          await turn.controlSteering(frame);
+        }
+        continue;
+      }
       const sparkyTurn = typeof frame.model === "string" && frame.model.startsWith("sparky/");
       const traceJournal = Boolean(retainedState?.journal && frame.traceWarmSdk === true);
       const flushTiming = traceSdk || traceJournal;
@@ -2108,6 +2123,52 @@ export async function runNativeCopilotSocket(
       if (frame.github) {
         reboundGithubToken = frame.github.token;
       }
+      const waitingSteering = new Map();
+      let steer;
+      let steeringClosed = false;
+      let queuedStop;
+      let steeringStopped = false;
+      let steeringCommands;
+      const emitWithdrawal = (steeringId, removed) =>
+        writeFrame(socket, {
+          type: "steeringWithdrawn",
+          turnId: frame.turnId,
+          steeringId,
+          removed,
+        });
+      const controlSteering = async (command) => {
+        if (!steer) {
+          if (command.type === "steer") {
+            if (!steeringClosed && waitingSteering.size < 16) {
+              waitingSteering.set(command.steeringId, command);
+            }
+          } else {
+            if (command.type === "withdrawSteer") {
+              emitWithdrawal(command.steeringId, waitingSteering.delete(command.steeringId));
+            } else if (!steeringClosed) {
+              waitingSteering.clear();
+              queuedStop = command;
+            }
+          }
+          return;
+        }
+        const dispatch = steer;
+        steeringCommands = (steeringCommands ?? Promise.resolve()).then(async () => {
+          if (steer !== dispatch) {
+            if (command.type === "withdrawSteer") {
+              emitWithdrawal(command.steeringId, false);
+            }
+            return;
+          }
+          const removed = await dispatch(command);
+          if (command.type === "withdrawSteer") {
+            emitWithdrawal(command.steeringId, removed);
+          }
+        });
+        if (steeringCommands) {
+          await steeringCommands;
+        }
+      };
       const accepted = {
         sparkyRelayStopped: sparkyTurn ? new AbortController() : undefined,
         compactAutomation: frame.compactAutomation,
@@ -2117,6 +2178,7 @@ export async function runNativeCopilotSocket(
         abandonedCalls: abandonedToolCalls,
         acceptingTools: true,
         seatsAero: frame.seatsAero,
+        controlSteering,
       };
       const exposure = [];
       let orderStarted = performance.now();
@@ -2342,6 +2404,34 @@ export async function runNativeCopilotSocket(
             loadedPlugins: frame.loadedPlugins,
             attachments,
             signal: lifetime.signal,
+            ...(retainedState?.journal && {
+              bindSteering(dispatch) {
+                steer = dispatch;
+                for (const command of waitingSteering.values()) {
+                  void controlSteering(command).catch(() => socket.destroy());
+                }
+                waitingSteering.clear();
+                if (queuedStop) {
+                  void controlSteering(queuedStop).catch(() => socket.destroy());
+                  queuedStop = undefined;
+                }
+                return () => {
+                  steeringClosed = true;
+                  steer = undefined;
+                };
+              },
+              onSteeringTaken(steeringId) {
+                writeFrame(socket, {
+                  type: "steeringTaken",
+                  turnId: accepted.id,
+                  steeringId,
+                  atMs: Date.now(),
+                });
+              },
+              onSteeringStopped() {
+                steeringStopped = true;
+              },
+            }),
             ...(sparkyTurn &&
               sparky && {
                 sparkyRelayStopped: accepted.sparkyRelayStopped.signal,
@@ -2603,6 +2693,7 @@ export async function runNativeCopilotSocket(
         })
         .then(
           async (text) => {
+            await steeringCommands;
             settleToolSlots(accepted);
             // Drain accepted requests, but don't admit fresh background work after the answer.
             await sparky?.waitForEnd(accepted.id, { settle: true });
@@ -2635,6 +2726,7 @@ export async function runNativeCopilotSocket(
                 type: "complete",
                 turnId: accepted.id,
                 text,
+                ...(steeringStopped && { stopped: true }),
                 ...(continuationReplyEventId && { continuationReplyEventId }),
               }),
             );

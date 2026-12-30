@@ -1028,9 +1028,6 @@ void test("protected script Stop confirms owned native cleanup before acknowledg
           broker.releaseTurn({ memberId: turn.profileId, runId: turn.runId });
         }
       },
-      async steer() {
-        assert.fail("No steering in script Stop fixture.");
-      },
     },
   });
   const server = createProtectedServer(origin, app.fetch);
@@ -1137,9 +1134,6 @@ void test("protected responses use neutral service wording", async (t) => {
     turns: {
       models: [],
       async run() {},
-      async steer() {
-        assert.fail("Steering is not used by this fixture.");
-      },
     },
   });
   t.after(() => app.shutdown());
@@ -1210,9 +1204,6 @@ void test("/me reports capable fields without a capability header", async (t) =>
     turns: {
       models: [],
       async run() {},
-      async steer() {
-        assert.fail("Steering is not used by this fixture.");
-      },
     },
   });
   t.after(() => app.shutdown());
@@ -1266,9 +1257,6 @@ void test("member memory review reads only the current member's encrypted notes"
     turns: {
       models: [],
       async run() {},
-      async steer() {
-        assert.fail("This fixture does not steer turns.");
-      },
     },
   });
   t.after(() => app.shutdown());
@@ -2193,9 +2181,6 @@ void test("deleting another member's chat frees quota for a running turn", async
           throw error;
         }
       },
-      async steer() {
-        assert.fail("Steering is not used by this fixture.");
-      },
     },
   });
   t.after(() => app.shutdown());
@@ -2275,9 +2260,6 @@ void test("side chats fork their parent and are deleted with it", async (t) => {
           await proceed.promise;
         }
         await publishSyntheticReply(turn, `Answer to ${turn.input.text}`);
-      },
-      async steer() {
-        assert.fail("Steering is not used by this fixture.");
       },
     },
   });
@@ -2556,9 +2538,6 @@ void test("chat reads return one page only when the query asks for it", async (t
       models: [{ provider: "anthropic", id: "synthetic", label: "Synthetic only" }],
       mainJournalWorker: syntheticHistoryWorker,
       run: (turn) => publishSyntheticReply(turn, `Answer to ${turn.input.text}`),
-      async steer() {
-        assert.fail("Steering is not used by this fixture.");
-      },
     },
   });
   t.after(() => app.shutdown());
@@ -2676,9 +2655,6 @@ void test("a new turn hides the previous issue before it publishes a successful 
         answering.resolve();
         await finish.promise;
         await publish("A reply.");
-      },
-      async steer() {
-        assert.fail("Steering is not used by this fixture.");
       },
     },
   });
@@ -2817,9 +2793,6 @@ void test("a follow-up Send waits while its chat saves a reply", async (t) => {
           assert.deepEqual(turn.input.attachments?.[0]?.bytes, photo);
         }
         await publish("Synthetic reply.");
-      },
-      async steer() {
-        assert.fail("This fixture does not steer replies.");
       },
     },
   });
@@ -3029,9 +3002,6 @@ void test("the widget stream event names the earlier widget of the same title in
         await turn.delta("Done.");
         await publish("Done.", { widgets });
       },
-      async steer() {
-        assert.fail("Steering is not used by this fixture.");
-      },
     },
   });
   t.after(() => app.shutdown());
@@ -3103,9 +3073,6 @@ void test("artifact pages expose only owned saved content through guarded reads"
     turns: {
       models: [],
       async run() {},
-      async steer() {
-        assert.fail("This fixture does not steer turns.");
-      },
     },
   });
   t.after(() => app.shutdown());
@@ -3416,9 +3383,6 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
           submitted.resolve();
           await release.promise;
           await turn.delta("Synthetic reply without any committed transcript.");
-        },
-        async steer() {
-          assert.fail("No steering should reach the runtime in this fixture.");
         },
       },
     });
@@ -4368,9 +4332,6 @@ void test("Family directory lists admitted people and isolates the development i
       turns: {
         models: [],
         async run() {},
-        async steer() {
-          assert.fail("This fixture does not run turns.");
-        },
       },
     });
     const server = createProtectedServer(origin, app.fetch);
@@ -4758,9 +4719,6 @@ void test("An in-flight session capability stops when its profile is merged", as
         });
         await turn.delta("Must not cross the profile merge.");
       },
-      async steer() {
-        assert.fail("Unexpected steering.");
-      },
     },
   });
   const call = (subject: string, route: string, init?: RequestInit) =>
@@ -4842,9 +4800,6 @@ void test("a member at full storage can still sign in before Main exists", async
       async run() {
         assert.fail("Sign-in proof does not run an agent.");
       },
-      async steer() {
-        assert.fail("Sign-in proof does not steer an agent.");
-      },
     },
   });
   t.after(() => app.shutdown());
@@ -4904,9 +4859,6 @@ void test("automation definitions consume member and global storage quota", asyn
       ],
       async run() {
         assert.fail("Automation quota proof does not run an agent.");
-      },
-      async steer() {
-        assert.fail("Automation quota proof does not steer an agent.");
       },
     },
   };
@@ -5111,9 +5063,6 @@ void test("owner automation inventory lists every person's automations behind it
       async run() {
         assert.fail("The automation inventory does not run an agent.");
       },
-      async steer() {
-        assert.fail("The automation inventory does not steer an agent.");
-      },
     },
   });
   t.after(() => app.shutdown());
@@ -5252,9 +5201,6 @@ void test("automation deletion opts in to owned run chats and retries failed cle
       ],
       async run() {
         assert.fail("Deletion does not run an agent.");
-      },
-      async steer() {
-        assert.fail("Deletion does not steer an agent.");
       },
     },
   };
@@ -5420,9 +5366,6 @@ void test("the owner sets member storage limits and is exempt from them", async 
       ],
       async run() {
         assert.fail("Storage limit proof does not run an agent.");
-      },
-      async steer() {
-        assert.fail("Storage limit proof does not steer an agent.");
       },
     },
   };
@@ -5640,9 +5583,6 @@ void test("automation proposals use the device zone for create and keep the save
         });
         assert.equal(proposal.status, "proposed");
         await publishSyntheticReply(turn, "Ready for review.");
-      },
-      async steer() {
-        assert.fail("This setup proof does not steer a turn.");
       },
     },
   });

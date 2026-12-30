@@ -7,6 +7,270 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { test } from "node:test";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
+import { runCopilotTurn } from "./copilot-turn.mjs";
+
+test(
+  "SDK takes steering in order at the tool boundary and withdraws a pending message",
+  {
+    timeout: 15_000,
+  },
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "alcove-sdk-steering-"));
+    const toolEntered = Promise.withResolvers();
+    const releaseTool = Promise.withResolvers();
+    const finalRequestEntered = Promise.withResolvers();
+    const releaseFinalRequest = Promise.withResolvers();
+    const stopRequestEntered = Promise.withResolvers();
+    const takenBeforeStop = Promise.withResolvers();
+    const requests = [];
+    const server = createServer(async (request, response) => {
+      const chunks = [];
+      for await (const chunk of request) {
+        chunks.push(chunk);
+      }
+      const { messages, stream } = JSON.parse(Buffer.concat(chunks));
+      requests.push(messages);
+      const first = requests.length === 1 || requests.length === 5;
+      if (requests.length === 2) {
+        finalRequestEntered.resolve();
+        await releaseFinalRequest.promise;
+      }
+      if (requests.length === 6) {
+        stopRequestEntered.resolve();
+        return;
+      }
+      const delta = first
+        ? {
+            tool_calls: [
+              {
+                index: 0,
+                id: "fixture-call",
+                type: "function",
+                function: { name: "blocked_tool", arguments: "{}" },
+              },
+            ],
+          }
+        : { role: "assistant", content: "Fixture answer." };
+      const finishReason = first ? "tool_calls" : "stop";
+      if (!stream) {
+        response.setHeader("Content-Type", "application/json");
+        response.end(
+          JSON.stringify({
+            id: "fixture",
+            object: "chat.completion",
+            created: 1,
+            model: "fixture-model",
+            choices: [
+              { index: 0, message: { role: "assistant", ...delta }, finish_reason: finishReason },
+            ],
+          }),
+        );
+        return;
+      }
+      response.setHeader("Content-Type", "text/event-stream");
+      for (const [part, finish] of [
+        [delta, null],
+        [{}, finishReason],
+      ]) {
+        response.write(
+          `data: ${JSON.stringify({
+            id: "fixture",
+            object: "chat.completion.chunk",
+            created: 1,
+            model: "fixture-model",
+            choices: [{ index: 0, delta: part, finish_reason: finish }],
+          })}\n\n`,
+        );
+      }
+      response.end("data: [DONE]\n\n");
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const client = new CopilotClient({
+      mode: "empty",
+      runtime: RuntimeConnection.forInProcess({ baseDirectory: root }),
+      github: { useLoggedInUser: false },
+    });
+    try {
+      const session = await client.createSession({
+        workingDirectory: root,
+        configDirectory: root,
+        enableConfigDiscovery: false,
+        model: "fixture-model",
+        github: { capi: { enabled: false }, telemetryEnabled: false },
+        inference: {
+          defaultProvider: "fixture",
+          providers: [
+            {
+              name: "fixture",
+              type: "openai",
+              wireApi: "completions",
+              baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+              bearerTokenProvider: async () => "synthetic-fixture",
+            },
+          ],
+        },
+        tools: {
+          availableTools: ["custom:blocked_tool"],
+          definitions: [
+            {
+              name: "blocked_tool",
+              description: "Return a fixture value when released.",
+              parameters: { type: "object", properties: {}, additionalProperties: false },
+              handler: async () => {
+                toolEntered.resolve();
+                await releaseTool.promise;
+                return { textResultForLlm: "Fixture tool result.", resultType: "success" };
+              },
+            },
+          ],
+        },
+        permissions: { onRequest: () => ({ kind: "approve-once" }) },
+        state: { enableCrossSessionStore: false, skipEmbeddingRetrieval: true },
+      });
+      const running = session.sendAndWait({ prompt: "Fixture original." }, 10_000);
+      void running.catch(toolEntered.reject);
+      await toolEntered.promise;
+      const first = await session.send({
+        prompt: "Fixture steering one.",
+        mode: "immediate",
+        clientTurnId: "fixture-steer-one",
+      });
+      const withdrawn = await session.send({ prompt: "Fixture withdrawn.", mode: "immediate" });
+      const second = await session.send({
+        prompt: "Fixture steering two.",
+        mode: "immediate",
+        clientTurnId: "fixture-steer-two",
+      });
+      assert.deepEqual(
+        await session.rpc.queue.withdrawMessage({
+          messageId: withdrawn,
+          expectedPrompt: "Fixture withdrawn.",
+        }),
+        { removed: true, interrupted: false },
+      );
+      assert.equal(requests.length, 1);
+      releaseTool.resolve();
+      await finalRequestEntered.promise;
+      const lateDelivered = Promise.withResolvers();
+      const lateFinished = Promise.withResolvers();
+      let sawLate = false;
+      const unsubscribe = session.on((event) => {
+        if (event.type === "user.message" && event.data.clientTurnId === "fixture-steer-late") {
+          sawLate = true;
+          lateDelivered.resolve(event.data);
+        } else if (sawLate && event.type === "session.idle") {
+          lateFinished.resolve();
+        }
+      });
+      const late = await session.send({
+        prompt: "Fixture late steering.",
+        mode: "immediate",
+        clientTurnId: "fixture-steer-late",
+      });
+      releaseFinalRequest.resolve();
+      await running;
+      const lateEvent = await lateDelivered.promise;
+      assert.equal(lateEvent.messageId, late);
+      const events = await session.getEvents();
+      const steering = events.filter(
+        (event) => event.type === "user.message" && event.data.delivery === "steering",
+      );
+      assert.deepEqual(
+        steering.slice(0, 2).map(({ data }) => [data.messageId, data.clientTurnId]),
+        [
+          [first, "fixture-steer-one"],
+          [second, "fixture-steer-two"],
+        ],
+      );
+      const next = JSON.stringify(requests[1]);
+      assert.match(next, /Fixture tool result\..*Fixture steering one\..*Fixture steering two\./);
+      assert.doesNotMatch(next, /Fixture withdrawn/);
+      // The pinned SDK promotes steering that misses the final provider request.
+      assert.notEqual(lateEvent.turnId, steering[0].data.turnId);
+      assert.equal(lateEvent.delivery, "queued");
+      await lateFinished.promise;
+      unsubscribe();
+      assert.equal(requests.length, 3);
+      assert.match(JSON.stringify(requests[2]), /Fixture late steering/);
+      const journal = await session.getEvents();
+      const original = journal.find((event) => event.data?.content === "Fixture original.");
+      const replies = journal.filter(
+        (event) => event.type === "assistant.message" && event.data.content === "Fixture answer.",
+      );
+      assert.deepEqual(
+        replies.map((event) => event.data.originatingMessageId),
+        [original.data.messageId, original.data.messageId],
+      );
+      await session.sendAndWait({ prompt: "Fixture next turn." }, 10_000);
+      assert.deepEqual(requests[3].slice(0, requests[2].length), requests[2]);
+      await session.disconnect();
+
+      const stopToolEntered = Promise.withResolvers();
+      const releaseStopTool = Promise.withResolvers();
+      const stoppedEvents = [];
+      let steer;
+      let stopped = false;
+      const stopping = runCopilotTurn({
+        directory: root,
+        model: "fixture-model",
+        baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+        tools: [
+          {
+            name: "blocked_tool",
+            description: "Return a fixture value when released.",
+            parameters: { type: "object", properties: {}, additionalProperties: false },
+            handler: async () => {
+              stopToolEntered.resolve();
+              await releaseStopTool.promise;
+              return { textResultForLlm: "Fixture tool result.", resultType: "success" };
+            },
+          },
+        ],
+        prompt: "Fixture stop turn.",
+        signal: new AbortController().signal,
+        bindSteering(dispatch) {
+          steer = dispatch;
+          return () => {};
+        },
+        onSteeringTaken: takenBeforeStop.resolve,
+        onEvent: (event) => stoppedEvents.push(event),
+        onSteeringStopped() {
+          stopped = true;
+        },
+      });
+      void stopping.catch(stopToolEntered.reject);
+      try {
+        await stopToolEntered.promise;
+        await steer({ type: "steer", steeringId: "taken-before-stop", prompt: "Taken." });
+        releaseStopTool.resolve();
+        await stopRequestEntered.promise;
+        assert.equal(await takenBeforeStop.promise, "taken-before-stop");
+        await steer({ type: "steer", steeringId: "pending-at-stop", prompt: "Pending." });
+        await steer({ type: "stopSteeringTurn" });
+        await stopping;
+        assert.ok(stopped);
+        assert.equal(requests.length, 6);
+        assert.ok(stoppedEvents.some((event) => event.type === "abort" && !event.ephemeral));
+        assert.ok(
+          !stoppedEvents.some(
+            (event) =>
+              event.type === "user.message" && event.data.clientTurnId === "pending-at-stop",
+          ),
+        );
+      } finally {
+        releaseStopTool.resolve();
+      }
+    } finally {
+      releaseTool.resolve();
+      releaseFinalRequest.resolve();
+      await client.stop();
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+      await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    }
+  },
+);
 
 test("SDK imports Main history and truncates the exact inclusive native boundary", async () => {
   const root = await mkdtemp(join(tmpdir(), "alcove-main-history-"));

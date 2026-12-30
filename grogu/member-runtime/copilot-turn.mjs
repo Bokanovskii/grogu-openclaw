@@ -478,6 +478,9 @@ async function sendTurn(
     recoverSparkyTurn,
     sparkyRelayStopped,
     wasSparkyToolCutoff,
+    bindSteering,
+    onSteeringTaken,
+    onSteeringStopped,
     replyToolStarts = new Set(),
   },
 ) {
@@ -548,6 +551,12 @@ async function sendTurn(
     assistantStream = createCopilotAssistantStream();
   };
   const activeTools = new Set();
+  const steering = new Map();
+  const taken = new Set();
+  let steeringIdle;
+  let steeringRevision = 0;
+  let unbindSteering;
+  let stoppedByMember = false;
   const disconnected = sparkyRelayStopped && Promise.withResolvers();
   let relayInterruptedTool = false;
   const startedAt = performance.now();
@@ -603,6 +612,79 @@ async function sendTurn(
       untrackedWork = true;
     }
     try {
+      if (bindSteering && !event.agentId && !event.checkpoint) {
+        if (event.type === "assistant.turn_start") {
+          steeringRevision += 1;
+        }
+        if (event.type === "assistant.turn_start" && !unbindSteering) {
+          unbindSteering = bindSteering(async (command) => {
+            if (command.type === "stopSteeringTurn") {
+              stoppedByMember = true;
+              for (const [id, pending] of steering) {
+                if (!taken.has(id) && pending.messageId) {
+                  await session.rpc.queue.withdrawMessage({
+                    messageId: pending.messageId,
+                    expectedPrompt: pending.prompt,
+                  });
+                }
+              }
+              stop();
+              return false;
+            }
+            if (command.type === "steer") {
+              const { steeringId, prompt, displayPrompt } = command;
+              if (!steering.has(steeringId) && !taken.has(steeringId)) {
+                steeringIdle ??= Promise.withResolvers();
+                steeringRevision += 1;
+                const pending = { prompt, messageId: undefined };
+                steering.set(steeringId, pending);
+                pending.messageId = await session.send({
+                  mode: "immediate",
+                  prompt,
+                  displayPrompt,
+                  clientTurnId: steeringId,
+                });
+              }
+              return false;
+            }
+            const pending = steering.get(command.steeringId);
+            if (!pending?.messageId || taken.has(command.steeringId)) {
+              return false;
+            }
+            const result = await session.rpc.queue.withdrawMessage({
+              messageId: pending.messageId,
+              expectedPrompt: pending.prompt,
+            });
+            return result.removed;
+          });
+        } else if (event.type === "user.message" && steering.has(event.data.clientTurnId)) {
+          if (finalReplyText) {
+            moveNarration();
+          }
+          taken.add(event.data.clientTurnId);
+          onSteeringTaken?.(event.data.clientTurnId);
+        } else if (event.type === "session.idle") {
+          if (!steeringIdle || stoppedByMember || event.data.aborted) {
+            unbindSteering?.();
+            steeringIdle?.resolve();
+          } else {
+            const idleRevision = steeringRevision;
+            void session.rpc.queue.pendingItems().then(
+              ({ items, steeringMessages }) => {
+                if (
+                  idleRevision === steeringRevision &&
+                  items.length === 0 &&
+                  steeringMessages.length === 0
+                ) {
+                  unbindSteering?.();
+                  steeringIdle.resolve();
+                }
+              },
+              (error) => steeringIdle.resolve({ ok: false, error }),
+            );
+          }
+        }
+      }
       if (native && isCopilotReplyToolStart(event, replyTurnId)) {
         const { toolCallId } = event.data;
         if (!toolCallId || !replyToolStarts.has(toolCallId)) {
@@ -805,9 +887,23 @@ async function sendTurn(
     (message) => ({ ok: true, message }),
     (error) => ({ ok: false, error }),
   );
-  const outcome = await (disconnected
+  let outcome = await (disconnected
     ? Promise.race([completion, disconnected.promise])
     : completion);
+  if (outcome.ok && steeringIdle && !signal.aborted && !stoppedByMember) {
+    const stopWaiting = addAbortListener(signal, () => steeringIdle.resolve());
+    try {
+      const failure = await (disconnected
+        ? Promise.race([steeringIdle.promise, disconnected.promise])
+        : steeringIdle.promise);
+      if (failure) {
+        outcome = failure;
+      }
+    } finally {
+      stopWaiting[Symbol.dispose]();
+    }
+  }
+  unbindSteering?.();
   relayFailure?.[Symbol.dispose]();
   const stopped = await abort;
   cancellation[Symbol.dispose]();
@@ -821,6 +917,10 @@ async function sendTurn(
       : deliveryError.error;
   }
   signal.throwIfAborted();
+  if (stoppedByMember) {
+    onSteeringStopped?.();
+    return finalReplyText ?? "";
+  }
   const continuationWithoutAnswer = () => {
     const toolCutoff = wasSparkyToolCutoff?.();
     if (contentFiltered || untrackedWork || (!toolCutoff && finalReplyText?.trim())) {

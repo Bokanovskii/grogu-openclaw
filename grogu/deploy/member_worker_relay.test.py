@@ -1844,6 +1844,30 @@ class FramingTest(unittest.TestCase):
                 self.assertEqual(json.loads(actual), turn)
                 self.assertIsNone(delivered.result())
 
+    def test_steering_controls_do_not_take_reply_frames_from_the_turn_reader(self):
+        ipc = sys.modules["member_worker_relay_ipc"]
+        relay, child = socket.socketpair()
+        process, marker = socket.socketpair()
+        with relay, child, process, marker:
+            channel = object.__new__(ipc.NativeJobChannel)
+            channel.lock = threading.Lock()
+            channel.closed, channel.connection, channel.pidfd = False, relay, process.fileno()
+            delta = {"type": "delta", "turnId": REQUEST_ID, "text": "Fixture reply."}
+            protocol.send(child, delta)
+            for frame in (
+                {"type": "steer", "turnId": REQUEST_ID, "steeringId": TRANSFER_ID,
+                 "prompt": "Fixture addition."},
+                {"type": "withdrawSteer", "turnId": REQUEST_ID, "steeringId": TRANSFER_ID},
+                {"type": "stopSteeringTurn", "turnId": REQUEST_ID},
+            ):
+                admission = protocol.validate_request(request(
+                    "native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID, frame=frame))
+                deadline = time.monotonic() + 5
+                self.assertIsNone(channel.exchange(admission["frame"], deadline))
+                self.assertEqual(protocol.receive(child, deadline=deadline, validator=lambda value: value),
+                                 frame)
+            self.assertEqual(channel.exchange(None, time.monotonic() + 5), delta)
+
     def test_shared_absolute_phase_and_smaller_frame_limit(self):
         left, right = socket.socketpair()
         with left, right:

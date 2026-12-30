@@ -619,9 +619,6 @@ async function foregroundReadHttp(t: TestContext, stateDir: string, hashLogin = 
           async run() {
             assert.fail("A foreground read cannot run a turn.");
           },
-          async steer() {
-            assert.fail("A foreground read cannot steer a turn.");
-          },
         },
       });
       const route = `/api/protected/v1/personal-connections/${

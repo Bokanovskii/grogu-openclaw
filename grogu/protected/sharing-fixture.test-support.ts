@@ -385,7 +385,7 @@ export function syntheticSparkyJournalWorker(baseUrl: string, key: string) {
 export async function admitSyntheticReply(
   turn: Pick<
     ProtectedTurn,
-    "prepareMainJournal" | "input" | "runId" | "ownerTestSessionHash" | "replyToPostId"
+    "prepareMainJournal" | "input" | "runId" | "ownerTestSessionHash" | "replyToPostId" | "steering"
   >,
   journalImages?: readonly { bytes: Buffer; mimeType: string }[],
 ) {
@@ -433,25 +433,58 @@ export async function admitSyntheticReply(
     reply?: Parameters<SyntheticJournalCheckpoint["publish"]>[2]["reply"],
     {
       toolInvocation,
+      takeSteering,
+      stopped,
+      answerBeforeSteering,
       ...metadata
     }: Pick<
       Parameters<SyntheticJournalCheckpoint["publish"]>[2],
       "activityFileIds" | "replyUsage"
     > & {
       toolInvocation?: SyntheticToolInvocation;
+      takeSteering?: readonly { id: string; text: string }[];
+      stopped?: true;
+      answerBeforeSteering?: string;
     } = {},
   ) => {
-    const turnId = randomUUID();
+    let turnId = randomUUID();
     append("assistant.turn_start", { turnId });
     if (toolInvocation) {
       append("tool.execution_start", { ...toolInvocation, turnId });
       append("tool.execution_complete", { toolCallId: toolInvocation.toolCallId, success: true });
     }
-    append("assistant.message", { turnId, originatingMessageId: messageId, content: answer });
+    if (answerBeforeSteering) {
+      append("assistant.message", {
+        turnId,
+        originatingMessageId: messageId,
+        content: answerBeforeSteering,
+      });
+      append("assistant.turn_end", { turnId });
+      turnId = randomUUID();
+    }
+    for (const { id, text } of takeSteering ?? []) {
+      append("user.message", {
+        messageId: randomUUID(),
+        clientTurnId: id,
+        delivery: answerBeforeSteering ? "queued" : "steering",
+        turnId,
+        content: text,
+      });
+    }
+    if (answerBeforeSteering) {
+      append("assistant.turn_start", { turnId });
+    }
+    if (stopped) {
+      append("abort", {});
+    } else {
+      append("assistant.message", { turnId, originatingMessageId: messageId, content: answer });
+    }
     append("assistant.turn_end", { turnId });
     await checkpoint.publish(manifest(), read, {
       ...admitted,
       ...metadata,
+      ...(stopped && { stopped }),
+      ...(turn.steering && { steering: turn.steering.expected() }),
       answer,
       reply,
     });
@@ -481,7 +514,6 @@ export async function createSharingFixture(
     withMemoryReview?: boolean;
     assertStorageHostCurrent?: () => void;
     revalidateIdentity?: (request: Request) => void | Promise<void>;
-    steer?: ProtectedTurns["steer"];
     proxyDisclosures?: Parameters<typeof createProtectedHttp>[0]["proxyDisclosures"];
     probeGuestReadiness?: Parameters<typeof createProtectedHttp>[0]["probeGuestReadiness"];
     agentExtensions?: Parameters<typeof createProtectedHttp>[0]["agentExtensions"];
@@ -600,11 +632,6 @@ export async function createSharingFixture(
           throw error;
         }
       },
-      steer:
-        options.steer ??
-        (async () => {
-          assert.fail("This fixture does not steer turns.");
-        }),
     },
   };
   let activeHttpOptions = httpOptions;

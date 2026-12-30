@@ -1028,9 +1028,7 @@ struct ControlRequest {
     let accepted: Bool
     var reply = bytes
     do {
-      accepted = try validateResponse(bytes) { result in
-        reply = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
-      }
+      accepted = try validateResponse(bytes)
     } catch is InvalidNativeSessionReply {
       workerLog.error("Refused a malformed native session event (invalid-native-reply).")
       reply = try JSONSerialization.data(
@@ -1102,9 +1100,7 @@ struct ControlRequest {
   }
 
   @discardableResult
-  func validateResponse(
-    _ bytes: Data, onFinalAnswerReady: ([String: Any]) throws -> Void = { _ in }
-  ) throws -> Bool {
+  func validateResponse(_ bytes: Data) throws -> Bool {
     let result = try privateJSONObject(bytes)
     var keys: Set<String> = ["version", "requestId", "op"]
     for key in [
@@ -1295,15 +1291,6 @@ struct ControlRequest {
           else { throw InvalidNativeSessionReply() }
           // The host runtime owns the event catalog. Check bounded evidence and
           // custody receipts without restricting additive events.
-          if type == "ready", let support = frame["finalAnswerOnlyGuest"] {
-            try require(try boolean(support), "Invalid native SDK final answer capability.")
-            var ready = frame
-            ready.removeValue(forKey: "finalAnswerOnlyGuest")
-            ready["finalAnswerOnly"] = true
-            var response = result
-            response["frame"] = ready
-            try onFinalAnswerReady(response)
-          }
           if type == "activity", let exitCode = frame["shellExitCode"] {
             try require(frame["name"] as? String == "bash"
               && ["done", "failed"].contains(frame["status"] as? String ?? ""),

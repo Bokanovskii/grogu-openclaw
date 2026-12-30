@@ -1466,18 +1466,11 @@ try prepared.validateResponse(json([
   "workspaceId": workspaceID, "jobId": jobID, "admitted": true,
   "frame": ["type": "ready", "prepareSdk": true],
 ]))
-var finalAnswerReady = false
 try prepared.validateResponse(json([
   "version": workerVersion, "op": "native.exchange", "requestId": requestID,
   "workspaceId": workspaceID, "jobId": jobID, "admitted": true,
-  "frame": ["type": "ready", "prepareSdk": true, "finalAnswerOnlyGuest": true],
-])) { result in
-  let frame = result["frame"] as? [String: Any]
-  precondition(frame?["finalAnswerOnly"] as? Bool == true)
-  precondition(frame?["finalAnswerOnlyGuest"] == nil)
-  finalAnswerReady = true
-}
-precondition(finalAnswerReady)
+  "frame": ["type": "ready", "prepareSdk": true, "finalAnswerOnly": true],
+]))
 for value: Any in [false, 1, NSNull()] {
   expectRefusal {
     var invalid = preparedOpen

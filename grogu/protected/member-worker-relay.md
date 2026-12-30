@@ -21,12 +21,12 @@ The producer must pin a complete production source closure after its matching br
 
 ## Private control contract
 
-The guest announces `finalAnswerOnlyGuest` in its native `ready` event when
-it can return only the final model iteration. A Swift service that accepts
-the turn flag changes the capability name to `finalAnswerOnly`. The host
-sends the turn flag only after that announcement. Both frame validators
-accept only `true` for the flag. The host records the mode per saved reply,
-so reopening a chat does not reinterpret replies from an older guest.
+The guest announces `finalAnswerOnly` in its native `ready` event when it
+can return only the final model iteration. The paired release installs the
+matching Swift service before the guest media. The host sends the turn flag
+only after the guest announces it. Both frame validators accept only `true`
+for the flag. The host records the mode per saved reply, so reopening a
+chat does not reinterpret replies from an older guest.
 
 The [Python validator](../deploy/member_worker_relay_protocol.py) owns the guest schema.
 The native producer mirrors this schema and authenticates the protected host service.

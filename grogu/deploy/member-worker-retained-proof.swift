@@ -43,7 +43,8 @@ enum RetainedWorkerProof {
     do {
       umask(0o077)
       var args = CommandLine.arguments
-      let memberFiles = args.last == "--member-files"
+      let hostSendFiles = args.last == "--host-send-member-files"
+      let memberFiles = hostSendFiles || args.last == "--member-files"
       if memberFiles { args.removeLast() }
       try require((args.count == 5 || args.count == 6 || args.count == 9 || args.count == 10)
         && args[1].hasPrefix("/")
@@ -97,8 +98,11 @@ enum RetainedWorkerProof {
       try require(fcntl(listener, F_SETFL, O_NONBLOCK) == 0, "The diagnostic listener is invalid.")
       let console = Pipe()
       let nativeNetwork = phase == "next"
+      let memberFilesState = hostSendFiles
+        ? stage.appendingPathComponent("host-send-state", isDirectory: true) : stage
+      if hostSendFiles { try inspectPrivate(memberFilesState, directory: true) }
       let memberFilesRoot = memberFiles
-        ? stage.appendingPathComponent("member-files", isDirectory: true) : nil
+        ? memberFilesState.appendingPathComponent("member-files", isDirectory: true) : nil
       if let memberFilesRoot {
         let fd = open(memberFilesRoot.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         try require(fd >= 0, "The diagnostic member-files share is unavailable.")

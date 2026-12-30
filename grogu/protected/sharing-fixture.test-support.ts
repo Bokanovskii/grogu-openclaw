@@ -515,6 +515,7 @@ export async function createSharingFixture(
     stateDir?: string;
     maxChatsPerUser?: number;
     maxFileBytes?: number | null;
+    storageUserBytes?: number;
     withMemoryReview?: boolean;
     assertStorageHostCurrent?: () => void;
     assertIdentityCurrent?: (request: Request) => void;
@@ -550,7 +551,11 @@ export async function createSharingFixture(
   const memoryReview = options.withMemoryReview
     ? (await import("./memory-review.js")).createProtectedMemoryReview()
     : undefined;
-  const storageLimits = { globalBytes: 50_000_000, userBytes: 10_000_000, freeFloorBytes: 1 };
+  const storageLimits = {
+    globalBytes: 50_000_000,
+    userBytes: options.storageUserBytes ?? 10_000_000,
+    freeFloorBytes: 1,
+  };
   let canonicalResearchRun: ProtectedTurns["run"] | undefined;
   const httpOptions: Parameters<typeof createProtectedHttp>[0] = {
     origin,

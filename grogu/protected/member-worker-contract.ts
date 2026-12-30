@@ -677,11 +677,8 @@ const nativeEvent = Type.Union([
     {
       type: Type.Literal("answerWorkFailed"),
       turnId: nativeId,
-      reason: Type.Union([
-        Type.Literal("timeout"),
-        Type.Literal("stall"),
-        Type.Literal("stream_disconnected"),
-      ]),
+      reason: ProtectedProviderFailureReasonSchema,
+      answerEventId: nativeId,
     },
     { additionalProperties: false },
   ),

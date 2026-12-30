@@ -2117,7 +2117,9 @@ export async function runNativeProtectedTurn(options: {
         label:
           event.reason === "stream_disconnected"
             ? "Connection lost while finishing background work"
-            : "Background work timed out after the answer",
+            : event.reason === "timeout" || event.reason === "stall"
+              ? "Background work timed out after the answer"
+              : "Background work failed after the answer",
       };
       console.warn(
         "[protected-answer-work]",
@@ -2431,6 +2433,7 @@ export async function runNativeProtectedTurn(options: {
     }
     let lastSeatsDiscovery: SeatsAeroDiscovery | undefined;
     let searchFailure: "github_search_startup_timeout" | "github_search_startup_failed" | undefined;
+    let preservedAnswerEventId: string | undefined;
     const input: Send = {
       steering: turn.steering,
       onSdkCompaction: turn.sdkCompactionTelemetry,
@@ -2525,6 +2528,8 @@ export async function runNativeProtectedTurn(options: {
       async onEvent(event) {
         if (event.type === "sdkTiming") {
           turn.markStep("nativeSdkTimingReceived");
+        } else if (event.type === "answerWorkFailed") {
+          preservedAnswerEventId = event.answerEventId;
         }
         await onEvent(event, selected);
       },
@@ -2910,6 +2915,7 @@ export async function runNativeProtectedTurn(options: {
         userText: turn.input.text,
         steering: turn.steering?.expected(),
         stopped,
+        preservedAnswerEventId,
         replyToPostId: turn.replyToPostId,
         answer,
         continuation,

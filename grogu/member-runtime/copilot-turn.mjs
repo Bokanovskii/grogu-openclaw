@@ -818,10 +818,9 @@ async function sendTurn(
         }
         replyTurnId = event.data.turnId ?? replyTurnId;
         if (event.data.content?.trim()) {
-          finalReplyText = joinCopilotAssistantText(
-            finalReplyText ?? committedReplyText,
-            event.data.content,
-          );
+          finalReplyText = finalAnswerOnly
+            ? event.data.content
+            : joinCopilotAssistantText(finalReplyText ?? committedReplyText, event.data.content);
           pendingNarration = joinCopilotAssistantText(pendingNarration, event.data.content);
           finalReplyEvent = event;
         }
@@ -1031,7 +1030,9 @@ async function sendTurn(
       !finalReplyText &&
       !contentFiltered &&
       !wasSparkyToolCutoff?.() &&
-      ["timeout", "stall", "stream_disconnected"].includes(failure.reason)
+      failure instanceof NativeCopilotRequestFailure &&
+      !["auth", "policy_block", "disk_full"].includes(failure.reason) &&
+      failure.cause?.name !== "AbortError"
     ) {
       stop();
       const cleanup = await abort;
@@ -1039,7 +1040,7 @@ async function sendTurn(
         throw cleanup.error;
       }
       signal.throwIfAborted();
-      onAnswerWorkFailed?.(failure.reason);
+      onAnswerWorkFailed?.(failure.reason, committedReplyEvent.id);
       assistantStream = createCopilotAssistantStream();
       outcome = { ok: true, message: committedReplyEvent };
     } else {

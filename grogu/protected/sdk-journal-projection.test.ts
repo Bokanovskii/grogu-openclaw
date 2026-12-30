@@ -219,7 +219,7 @@ test("the journal places answers after steering without losing earlier answers o
     { workOnly: false, delivery: "steering", additions: ["close", "location"] },
     { workOnly: false, delivery: "queued", additions: ["location"] },
   ]) {
-    const journal = await project([
+    const records = [
       {
         type: "user.message",
         id: "original",
@@ -281,7 +281,8 @@ test("the journal places answers after steering without losing earlier answers o
         },
       },
       { type: "assistant.turn_end", id: "done", data: { turnId: "two" } },
-    ]);
+    ];
+    const journal = await project(records);
     assert.deepEqual(
       journal.messages.map(({ id }) => id),
       workOnly
@@ -299,6 +300,36 @@ test("the journal places answers after steering without losing earlier answers o
       assert.equal(journal.messages[1]?.text, "The library opens at nine.");
       assert.equal(journal.messages[1]?.status, "complete");
       assert.equal(journal.messages[1]?.reasoning, undefined);
+      const wake = { type: "assistant.turn_start", id: "wake", data: { turnId: "three" } };
+      const abort = { type: "abort", id: "stop", data: { reason: "remote_command" } };
+      const memberStop = await project([...records, wake, abort]);
+      assert.equal(memberStop.messages.at(-1)?.status, "interrupted");
+      const leftovers = [
+        ...records,
+        wake,
+        {
+          type: "session.error",
+          id: "helper-unavailable",
+          data: { originatingMessageId: "original", errorType: "query", statusCode: 503 },
+        },
+        abort,
+      ].map((event) => ({ event }));
+      const committed = await projectSdkJournal(chatId, leftovers, undefined, undefined, {
+        preservedAnswerEventId: "answer",
+      });
+      assert.equal(committed.preservedReplyId, answer.id);
+      assert.deepEqual(committed.messages, journal.messages);
+      const reopened = await projectSdkJournal(
+        chatId,
+        leftovers,
+        new Map([
+          [
+            "answer",
+            { id: answer.id, role: "assistant", native: true, preservedAnswerEventId: "answer" },
+          ],
+        ]),
+      );
+      assert.deepEqual(reopened.messages, journal.messages);
     }
   }
 });
@@ -392,21 +423,25 @@ test("reopened replies keep notes with their tools and only the final answer in 
     },
     { type: "assistant.turn_end", id: "wake-end", data: { turnId: "background" } },
   ];
-  const automation = await projectSdkJournal(
-    chatId,
-    events.map((event) => ({
-      event:
-        event.id === "follow-up"
-          ? { ...event, data: { ...event.data, content: "NO_REPLY" } }
-          : event,
-    })),
-    undefined,
-    undefined,
-    { finalAnswerOnly: true },
-  );
-  assert.equal(automation.messages.at(-1)?.text, "NO_REPLY");
+  for (const withTools of [true, false]) {
+    const automation = await projectSdkJournal(
+      chatId,
+      events
+        .filter(({ id }) => withTools || !["check", "helper-start"].includes(id))
+        .map((event) => ({
+          event:
+            event.id === "follow-up"
+              ? { ...event, data: { ...event.data, content: "NO_REPLY" } }
+              : event,
+        })),
+      undefined,
+      undefined,
+      { finalAnswerOnly: true },
+    );
+    assert.equal(automation.messages.at(-1)?.text, "NO_REPLY");
+  }
 
-  const timedOut = await project([
+  const timeoutEvents = [
     ...events.slice(
       0,
       events.findIndex(({ id }) => id === "check"),
@@ -417,7 +452,10 @@ test("reopened replies keep notes with their tools and only the final answer in 
       data: { originatingMessageId: "u", errorType: "timeout" },
     },
     { type: "abort", id: "helper-aborted", data: {} },
-  ]);
+  ].map((event) => ({ event }));
+  const timedOut = await projectSdkJournal(chatId, timeoutEvents, undefined, undefined, {
+    preservedAnswerEventId: "answer",
+  });
   assert.equal(timedOut.messages.at(-1)?.text, answerText);
   assert.equal(timedOut.messages.at(-1)?.status, "complete");
 

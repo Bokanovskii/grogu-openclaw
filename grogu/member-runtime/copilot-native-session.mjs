@@ -2606,8 +2606,13 @@ export async function runNativeCopilotSocket(
             onAnswerReady: () => {
               writeFrame(socket, { type: "answerReady", turnId: accepted.id });
             },
-            onAnswerWorkFailed: (reason) => {
-              writeFrame(socket, { type: "answerWorkFailed", turnId: accepted.id, reason });
+            onAnswerWorkFailed: (reason, answerEventId) => {
+              writeFrame(socket, {
+                type: "answerWorkFailed",
+                turnId: accepted.id,
+                reason,
+                answerEventId,
+              });
             },
             onNarration: (text) => {
               markPublicDelta(text);

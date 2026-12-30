@@ -4682,8 +4682,8 @@ test("native Copilot drops late host results for tool calls the SDK released", a
 test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   t.mock.method(CopilotClient.prototype, "start", async () => {});
-  const started = Array.from({ length: 4 }, () => Promise.withResolvers());
-  const finish = Array.from({ length: 4 }, () => Promise.withResolvers());
+  const started = Array.from({ length: 5 }, () => Promise.withResolvers());
+  const finish = Array.from({ length: 5 }, () => Promise.withResolvers());
   const catalog = Promise.withResolvers();
   const attributionRequested = Promise.withResolvers();
   const attribution = Promise.withResolvers();
@@ -4827,7 +4827,11 @@ test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
   send({ type: "turn", turnId: "helper-timeout", model, prompt: "Answer.", tools: [] });
   await started[2].promise;
   emit({ type: "assistant.turn_start", data: { turnId: "timeout-answer" } });
-  emit({ type: "assistant.message", data: { turnId: "timeout-answer", content: "Ready." } });
+  emit({
+    type: "assistant.message",
+    id: "finished-answer-event",
+    data: { turnId: "timeout-answer", content: "Ready." },
+  });
   emit({ type: "assistant.turn_end", data: { turnId: "timeout-answer" } });
   assert.equal((await receive()).text, "Ready.");
   assert.equal((await receive()).type, "answerReady");
@@ -4837,39 +4841,102 @@ test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
     type: "answerWorkFailed",
     turnId: "helper-timeout",
     reason: "timeout",
+    answerEventId: "finished-answer-event",
   });
   assert.equal(withoutSdkTurnOrder(await receive()).text, "Ready.");
 
-  send({
-    type: "turn",
-    turnId: "silent-automation",
-    model,
-    prompt: "Check for changes.",
-    finalAnswerOnly: true,
-    tools: [],
-  });
-  await started[3].promise;
-  emit({ type: "assistant.turn_start", data: { turnId: "automation-status" } });
-  emit({
-    type: "assistant.message",
-    data: { turnId: "automation-status", content: "Still checking." },
-  });
-  emit({ type: "assistant.turn_end", data: { turnId: "automation-status" } });
-  emit({ type: "assistant.turn_start", data: { turnId: "automation-result" } });
-  await toolActivity("check-changes", true, "Still checking.");
-  await toolActivity("check-changes", false);
-  const silent = {
-    type: "assistant.message",
-    data: { turnId: "automation-result", content: "NO_REPLY" },
-  };
-  emit(silent);
-  emit({ type: "assistant.turn_end", data: { turnId: "automation-result" } });
-  finish[3].resolve({ response: silent });
-  assert.equal(withoutSdkTurnOrder(await receive()).text, "NO_REPLY");
-  assert.equal(calls, 4);
+  for (const [index, withTools] of [
+    [3, true],
+    [4, false],
+  ]) {
+    send({
+      type: "turn",
+      turnId: `silent-automation-${index}`,
+      model,
+      prompt: "Check for changes.",
+      finalAnswerOnly: true,
+      tools: [],
+    });
+    await started[index].promise;
+    emit({ type: "assistant.turn_start", data: { turnId: "automation-status" } });
+    emit({
+      type: "assistant.message",
+      data: { turnId: "automation-status", content: "Still checking." },
+    });
+    emit({ type: "assistant.turn_end", data: { turnId: "automation-status" } });
+    emit({ type: "assistant.turn_start", data: { turnId: "automation-result" } });
+    if (withTools) {
+      await toolActivity("check-changes", true, "Still checking.");
+      await toolActivity("check-changes", false);
+    }
+    const silent = {
+      type: "assistant.message",
+      data: { turnId: "automation-result", content: "NO_REPLY" },
+    };
+    emit(silent);
+    emit({ type: "assistant.turn_end", data: { turnId: "automation-result" } });
+    finish[index].resolve({ response: silent });
+    assert.equal(withoutSdkTurnOrder(await receive()).text, "NO_REPLY");
+  }
+  assert.equal(calls, 5);
   send({ type: "close" });
   await worker;
   assert.equal(stop.mock.callCount(), 1);
+});
+
+test("a provider failure after steering retains only the steered terminal answer", async (t) => {
+  const { runCopilotTurn } = await import("./copilot-turn.mjs");
+  const session = new CopilotSession("steered-fixture", {});
+  const started = Promise.withResolvers();
+  const bound = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  t.mock.method(CopilotClient.prototype, "createSession", async () => session);
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  t.mock.method(session, "disconnect", async () => {});
+  t.mock.method(session, "send", async () => "queued");
+  const abort = t.mock.method(session, "abort", async () => {});
+  t.mock.method(session, "sendAndWait", () => {
+    started.resolve();
+    return finish.promise;
+  });
+  const failures = [];
+  const result = runCopilotTurn({
+    directory: tmpdir(),
+    model: "fixture",
+    baseUrl: "http://127.0.0.1",
+    prompt: "First request.",
+    native: true,
+    signal: new AbortController().signal,
+    bindSteering(dispatch) {
+      bound.resolve(dispatch);
+      return () => {};
+    },
+    onAnswerWorkFailed(reason, answerEventId) {
+      failures.push({ reason, answerEventId });
+    },
+  });
+  await Promise.race([started.promise, result]);
+  // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject events into the pinned SDK session.
+  const emit = session._dispatchEvent.bind(session);
+  const answer = (turnId, content) => {
+    emit({ type: "assistant.turn_start", data: { turnId } });
+    emit({ type: "assistant.message", id: `${turnId}-message`, data: { turnId, content } });
+    emit({ type: "assistant.turn_end", data: { turnId } });
+  };
+  answer("initial", "The first answer.");
+  const steer = await bound.promise;
+  await steer({ type: "steer", steeringId: "addition", prompt: "Add details." });
+  emit({ type: "user.message", data: { clientTurnId: "addition", delivery: "queued" } });
+  answer("steered", "The second answer.");
+  emit({ type: "assistant.turn_start", data: { turnId: "wake" } });
+  finish.reject(
+    Object.assign(new Error("Provider unavailable"), {
+      data: { errorType: "query", turnId: "wake", statusCode: 503 },
+    }),
+  );
+  assert.equal(await result, "The second answer.");
+  assert.deepEqual(failures, [{ reason: "overloaded", answerEventId: "steered-message" }]);
+  assert.equal(abort.mock.callCount(), 1);
 });
 
 test("a Sparky GitHub identity failure reports no readiness or private error details", async (t) => {

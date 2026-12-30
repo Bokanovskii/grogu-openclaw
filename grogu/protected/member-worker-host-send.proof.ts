@@ -44,7 +44,9 @@ test("the protected host saves a chat reply and a scheduled result through the d
   let largestJournalChunk = 0;
   let scheduledAutomation = false;
   let scheduledTurnFrames = 0;
+  let scheduledFinalAnswerOnly = false;
   let decidedQuiet = false;
+  const finalAnswerOnlyByJob = new Map<string, boolean>();
   const scheduledReceipts = new Map<string, number>();
   const noteScheduledReceipt = (key: string) =>
     scheduledReceipts.set(key, (scheduledReceipts.get(key) ?? 0) + 1);
@@ -84,6 +86,10 @@ test("the protected host saves a chat reply and a scheduled result through the d
       if (request.op === "native.exchange" && request.frame?.type === "turn") {
         if (scheduledAutomation) {
           scheduledTurnFrames++;
+          const advertised = finalAnswerOnlyByJob.get(request.jobId);
+          assert.notEqual(advertised, undefined, "The scheduled native session must report ready.");
+          assert.equal(request.frame.finalAnswerOnly, advertised ? true : undefined);
+          scheduledFinalAnswerOnly = advertised === true;
           noteScheduledReceipt(`compact:${request.frame.compactAutomation === true}`);
           noteScheduledReceipt(
             `notificationTool:${request.frame.tools.some((tool) => tool.name === "notification_decision")}`,
@@ -123,6 +129,9 @@ test("the protected host saves a chat reply and a scheduled result through the d
         const reply = JSON.parse(
           new TextDecoder("utf-8", { fatal: true }).decode(response.subarray(4)),
         );
+        if (request.op === "native.exchange" && reply.frame?.type === "ready") {
+          finalAnswerOnlyByJob.set(request.jobId, reply.frame.finalAnswerOnly === true);
+        }
         if (request.op === "native.journal.read" && typeof reply.data === "string") {
           largestJournalChunk = Math.max(
             largestJournalChunk,
@@ -230,6 +239,7 @@ test("the protected host saves a chat reply and a scheduled result through the d
         respond(
           {
             role: "assistant",
+            ...(scheduledFinalAnswerOnly && { content: "Disposable text before the tool call." }),
             tool_calls: [
               {
                 index: 0,

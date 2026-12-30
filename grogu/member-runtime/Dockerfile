@@ -78,6 +78,7 @@ COPY system-admin/ /opt/member-runtime/system-admin/
 COPY --chmod=0644 browser-window-manager.py browser-mcp-watchdog.mjs browser-page-setup.mjs /opt/member-runtime/
 RUN ! command -v python \
     && ln -s /usr/bin/python3 /usr/local/bin/python \
+    && python --version \
     && groupadd --gid 10001 member \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /work/home --shell /bin/bash member \
     && mkdir /work \

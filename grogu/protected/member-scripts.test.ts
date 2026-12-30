@@ -4694,7 +4694,7 @@ async function checkNativeSparkyLateSummary(t: TestContext, staleFrame: boolean)
       return { accepted: true };
     }
     if (operation.op === "native.journal.restore") {
-      const restored = Buffer.from(operation.chunk.data, "base64");
+      const restored = Buffer.from(operation.chunk.data);
       if (operation.name === "events.jsonl") {
         assert.deepEqual(restored, priorHistory);
         restoreReceived = true;

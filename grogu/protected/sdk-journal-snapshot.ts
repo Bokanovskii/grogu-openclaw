@@ -203,7 +203,7 @@ export function bindSdkJournalWorkerTransfer(options: {
               name: file.name,
               offset: sent,
               chunk: {
-                data: batch.toString("base64", 0, buffered),
+                data: batch.subarray(0, buffered),
                 totalBytes: file.bytes,
                 eof,
               },

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, mkdtemp, realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { createConnection } from "node:net";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -13,6 +13,28 @@ import { installProtectedRuntimeSourceArchive } from "./runtime-source-archive.m
 const frameLimit = 96 * 1024;
 const expectedReply = "PONG from the disposable worker.";
 const fixtureToken = "gho_syntheticWorkerProof";
+
+function proofPdf(code: string): Uint8Array<ArrayBuffer> {
+  const content = `BT /F1 14 Tf 40 700 Td (Warehouse code: ${code}) Tj ET\n`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    `<< /Length ${content.length} >>\nstream\n${content}endstream`,
+  ];
+  let document = "%PDF-1.4\n";
+  const offsets = objects.map((object, index) => {
+    const offset = document.length;
+    document += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return offset;
+  });
+  const xref = document.length;
+  document += `xref\n0 6\n0000000000 65535 f \n${offsets
+    .map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`)
+    .join("")}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new TextEncoder().encode(document);
+}
 
 test("the protected host saves a chat reply and a scheduled result through the disposable worker", async (t) => {
   const endpoint = process.env.ALCOVE_DISPOSABLE_CONTROL_SOCKET;
@@ -32,12 +54,21 @@ test("the protected host saves a chat reply and a scheduled result through the d
   const { racePromiseWithAbortSignal } = await import("../../src/infra/abort-signal.js");
   const { GatewayScheduler } = await import("../../src/infra/gateway-scheduler.js");
   const { canonicalProtectedTurns } = await import("./canonical-turns.test-support.js");
+  const { createMemberWorkerControl } = await import("./member-worker-control.js");
   const { createProtectedScriptBroker } = await import("./member-scripts.js");
   const { createProtectedModelAccounts } = await import("./model-accounts.js");
   const { protectedMaxFileBytes } = await import("./settings.js");
   const { createSharingFixture } = await import("./sharing-fixture.test-support.js");
   const { useTestStorageKey } = await import("./storage-key.test-support.js");
   const model = "synthetic";
+  const productionControl = createMemberWorkerControl(endpoint);
+  const pdfCode = `R40PDF${randomUUID().replaceAll("-", "")}`;
+  const restoreCode = `R40RESTORE${randomUUID().replaceAll("-", "")}`;
+  let caseName: "initial" | "pdf" | "reopen" = "initial";
+  let pdfToolRequested = false;
+  let restoredBytes = 0;
+  let restoredChunks = 0;
+  let restoredComplete = false;
 
   let sentTurns = 0;
   let toolCount = 0;
@@ -58,7 +89,7 @@ test("the protected host saves a chat reply and a scheduled result through the d
   let workspaceRequested = false;
   let workspaceWritten = false;
   const control: MemberWorkerControl = {
-    async exchange(request, assertCurrent, signal, onDispatch) {
+    async exchange(request, assertCurrent, signal, onDispatch, context, reporting) {
       assertCurrent();
       signal?.throwIfAborted();
       const currentSocket = await lstat(endpoint);
@@ -69,12 +100,32 @@ test("the protected host saves a chat reply and a scheduled result through the d
           currentSocket.ino === initialSocket.ino &&
           currentSocket.mode === initialSocket.mode,
       );
+      if (request.op === "native.journal.restore") {
+        const reply = await productionControl.exchange(
+          request,
+          assertCurrent,
+          signal,
+          onDispatch,
+          context,
+          reporting,
+        );
+        if (caseName === "reopen" && request.name === "events.jsonl") {
+          assert.equal(request.offset, restoredBytes);
+          assert.ok(!restoredComplete);
+          assert.ok(request.chunk.data.length > 0);
+          restoredBytes += request.chunk.data.length;
+          restoredChunks++;
+          restoredComplete = request.chunk.eof;
+          assert.deepEqual(reply, { nextOffset: restoredBytes, complete: restoredComplete });
+        }
+        return reply;
+      }
       let outbound = request;
       if (request.op === "native.exchange" && request.frame?.type === "open") {
         if (request.frame.historyOnly) {
           assert.equal(request.frame.github, null);
           assert.equal(request.frame.sparky, null);
-        } else {
+        } else if (caseName === "initial") {
           assert.ok(request.frame.sparky);
           assert.equal(request.frame.github?.token, fixtureToken);
           // Offline Sparky cannot send GitHub telemetry or start GitHub search.
@@ -173,13 +224,19 @@ test("the protected host saves a chat reply and a scheduled result through the d
       }
     },
   });
-  await mkdir(".artifacts", { recursive: true });
-  const stateDir = await mkdtemp(path.resolve(".artifacts/member-worker-host-send-"));
+  const stateDir = process.env.ALCOVE_DISPOSABLE_HOST_STATE;
+  assert.equal(stateDir, path.join(path.dirname(endpoint), "host-send-state"));
+  assert.ok(stateDir);
+  const proofState = await lstat(stateDir);
+  assert.ok(
+    proofState.isDirectory() && proofState.uid === uid && (proofState.mode & 0o777) === 0o700,
+  );
   const cleanup = await useTestStorageKey(t, stateDir);
   const fixtureCleanup = { after: cleanup.defer.bind(cleanup) };
   const fixture = await createSharingFixture(fixtureCleanup, undefined, undefined, {
     stateDir,
     maxFileBytes: protectedMaxFileBytes,
+    storageUserBytes: 40 * 1024 * 1024,
   });
   const accounts = createProtectedModelAccounts(stateDir, () => {});
   const accountAuthority = {
@@ -214,7 +271,63 @@ test("the protected host saves a chat reply and a scheduled result through the d
     fixtureCleanup,
     stateDir,
     "active",
-    async (_body, respond) => {
+    async (body, respond) => {
+      if (caseName === "pdf") {
+        const messages = JSON.stringify(body.messages);
+        if (!pdfToolRequested) {
+          assert.ok(!messages.includes(pdfCode));
+          assert.match(messages, /\/work\/uploads\//u);
+          pdfToolRequested = true;
+          const command =
+            "python3 - <<'PY'\n" +
+            "from pathlib import Path\n" +
+            "from pypdfium2 import PdfDocument\n" +
+            "files = list(Path('/work/uploads').iterdir())\n" +
+            "assert len(files) == 1\n" +
+            "print(PdfDocument(files[0])[0].get_textpage().get_text_range())\n" +
+            "PY";
+          respond(
+            {
+              role: "assistant",
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call_disposable_pdf",
+                  type: "function",
+                  function: {
+                    name: "bash",
+                    arguments: JSON.stringify({ command, description: "Read the attached PDF" }),
+                  },
+                },
+              ],
+            },
+            false,
+          );
+          return;
+        }
+        assert.ok(
+          Array.isArray(body.messages) &&
+            body.messages.some(
+              (message) =>
+                message?.role === "tool" && JSON.stringify(message.content).includes(pdfCode),
+            ),
+          "Guest PDF tool result must carry the answer.",
+        );
+        respond({ role: "assistant", content: pdfCode }, true);
+        return;
+      }
+      if (caseName === "reopen") {
+        assert.ok(
+          Array.isArray(body.messages) &&
+            body.messages.some(
+              (message) =>
+                message?.role === "user" && JSON.stringify(message.content).includes(restoreCode),
+            ),
+          "Guest must restore the prior user message before asking the provider.",
+        );
+        respond({ role: "assistant", content: restoreCode }, true);
+        return;
+      }
       if (scheduledAutomation) {
         noteScheduledReceipt("provider-request");
       }
@@ -328,6 +441,74 @@ test("the protected host saves a chat reply and a scheduled result through the d
   );
   assert.equal(messages.at(-1)?.role, "assistant");
   assert.equal(messages.at(-1)?.text, expectedReply);
+  const newChat = async (title: string): Promise<string> => {
+    const { chat } = await fixture.ok(
+      await fixture.call("admin", "/chats", {
+        method: "POST",
+        body: { title },
+      }),
+    );
+    return chat.id;
+  };
+  const sendAndRequireSavedAnswer = async (chatId: string, body: object, answer: string) => {
+    const turnResponse = await fixture.call("admin", `/chats/${chatId}/turns`, {
+      method: "POST",
+      body,
+    });
+    const stream = await turnResponse.text();
+    assert.equal(turnResponse.status, 200, stream);
+    assert.equal(JSON.parse(stream.trim().split("\n").at(-1)!).type, "done", stream);
+    const { chat } = await fixture.ok(await fixture.call("admin", `/chats/${chatId}`));
+    assert.equal(chat.messages.at(-1)?.role, "assistant");
+    assert.equal(chat.messages.at(-1)?.text, answer);
+  };
+  const pdfChatId = await newChat("Disposable PDF proof");
+  const form = new FormData();
+  form.set(
+    "turn",
+    JSON.stringify({
+      provider: "sparky",
+      model,
+      requestId: randomUUID(),
+      text: "What is the warehouse code in the attached PDF?",
+    }),
+  );
+  form.set("file", new File([proofPdf(pdfCode)], "warehouse.pdf", { type: "application/pdf" }));
+  caseName = "pdf";
+  await sendAndRequireSavedAnswer(pdfChatId, form, pdfCode);
+  assert.ok(pdfToolRequested);
+
+  const reopenedChatId = await newChat("Disposable large reopened chat");
+  const journalPadding = "x".repeat(6 * 1024 * 1024);
+  for (let index = 0; index < 3; index++) {
+    await fixture.seedJournal(
+      "admin",
+      reopenedChatId,
+      `Case ${restoreCode}: part ${index}.`,
+      "Saved.",
+      {
+        toolInvocation: {
+          toolCallId: `r40_restore_padding_${index}`,
+          toolName: "synthetic_padding",
+          arguments: { journalPadding },
+        },
+      },
+    );
+  }
+  caseName = "reopen";
+  await sendAndRequireSavedAnswer(
+    reopenedChatId,
+    {
+      provider: "sparky",
+      model,
+      requestId: randomUUID(),
+      text: "Repeat the prior case code.",
+    },
+    restoreCode,
+  );
+  assert.ok(restoredBytes > 16 * 1024 * 1024);
+  assert.ok(restoredChunks >= 3 && restoredComplete);
+  caseName = "initial";
   // Catalog admission runs offline without a Copilot account to query.
   await fixture.ok(
     await fixture.call("admin", "/model-accounts/github-copilot", { method: "DELETE" }),
@@ -407,6 +588,10 @@ test("the protected host saves a chat reply and a scheduled result through the d
       steeringSaved: true,
       workspaceFileWritten: true,
       scheduledResultSaved: true,
+      pdfAnswerSaved: true,
+      reopenedAnswerSaved: true,
+      restoredBytes,
+      restoredChunks,
     }),
   );
 });

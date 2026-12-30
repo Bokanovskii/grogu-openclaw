@@ -62,7 +62,7 @@ RECOVERY_ROOT = "recovery-root.img"
 RENAME_SWAP = 0x00000002
 RENAME_EXCL = 0x00000004
 # A reviewed media transition must pin a predecessor that issues clean-stop receipts.
-MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "8a579fb883a043c54126989a24b190c92c3e44a14946fad7ec3c0d2bbe67e24d"
+MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "a8416dac057dfa291247cc5bd5d46ce1f6be3a4a2466f050faf7ec1831520596"
 LEGACY_DISK_BYTES = 8 * 1024**3
 DISK_BYTES = 64 * 1024**3
 DISK_FREE_FLOOR = 1024**3
@@ -70,22 +70,22 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
+    "control.iso": "2b6680136a57d2f8ea359301e7723795ed4e9a7227c1fd352a2988f80616e820",
+    "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
+    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
+    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
+    "seed.iso": "08e36e8102f2c50ba329efd6bdb2025e7bd21a7b7cd2b144e8e372fcdf6f0859",
+    "worker": "ffedfd1bb444d58daff454c8736d2ddc71d61e627b222327750a92a47e68c6ff",
+}
+# The guest media and native worker activate with the protected host.
+MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
+MEDIA_REPLACEMENT_FROM_PINS = {
     "control.iso": "73d2d15639514b2cdc4a6c12dfc6951693961a33fc27a44321baa048d16f4ded",
     "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
     "seed.iso": "98d4dc48680e02cc1d333c92c33d31bd68ef8f2068679944a3cf765b83aa9c29",
     "worker": "a8416dac057dfa291247cc5bd5d46ce1f6be3a4a2466f050faf7ec1831520596",
-}
-# The guest media and native worker activate with the protected host.
-MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
-MEDIA_REPLACEMENT_FROM_PINS = {
-    "control.iso": "a74eca3ca84e02cef6437337c2ecc4fb63f19b11ecaed778da97161439dc4023",
-    "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
-    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
-    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
-    "seed.iso": "b7b1f09684b94939974d91f8c9f2ed70a18be027642fd01b758527a0c23b4ffa",
-    "worker": "8a579fb883a043c54126989a24b190c92c3e44a14946fad7ec3c0d2bbe67e24d",
 }
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"
 MEDIA_ROLLBACK_INSTALLER_SHA256 = None

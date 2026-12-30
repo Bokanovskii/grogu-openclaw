@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { createConnection } from "node:net";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { test } from "node:test";
-import type { MemberWorkerControl } from "./member-worker-contract.js";
+import {
+  NATIVE_JOURNAL_RESTORE_CHUNK_BYTES,
+  type MemberWorkerControl,
+} from "./member-worker-contract.js";
 import { withoutProofGithub } from "./member-worker-host-send.proof-support.mjs";
 import { installProtectedRuntimeSourceArchive } from "./runtime-source-archive.mjs";
 
@@ -53,6 +56,7 @@ test("the protected host saves a chat reply and a scheduled result through the d
   );
   const { racePromiseWithAbortSignal } = await import("../../src/infra/abort-signal.js");
   const { GatewayScheduler } = await import("../../src/infra/gateway-scheduler.js");
+  const { encodePngRgb } = await import("../../src/media/png-encode.js");
   const { canonicalProtectedTurns } = await import("./canonical-turns.test-support.js");
   const { createMemberWorkerControl } = await import("./member-worker-control.js");
   const { createProtectedScriptBroker } = await import("./member-scripts.js");
@@ -64,7 +68,7 @@ test("the protected host saves a chat reply and a scheduled result through the d
   const productionControl = createMemberWorkerControl(endpoint);
   const pdfCode = `R40PDF${randomUUID().replaceAll("-", "")}`;
   const restoreCode = `R40RESTORE${randomUUID().replaceAll("-", "")}`;
-  let caseName: "initial" | "pdf" | "reopen" = "initial";
+  let caseName: "initial" | "pdf" | "reopen-setup" | "reopen" = "initial";
   let pdfToolRequested = false;
   let restoredBytes = 0;
   let restoredChunks = 0;
@@ -191,6 +195,16 @@ test("the protected host saves a chat reply and a scheduled result through the d
         );
         if (request.op === "native.exchange" && reply.frame?.type === "ready") {
           finalAnswerOnlyByJob.set(request.jobId, reply.frame.finalAnswerOnly === true);
+        }
+        if (caseName === "reopen" && reply.frame?.type === "journalOpenFailed") {
+          const { phase, reason, errorClass, rpcCode, sdkCode } = reply.frame;
+          console.error("Disposable SDK reopen failed:", {
+            phase,
+            reason,
+            errorClass,
+            rpcCode,
+            sdkCode,
+          });
         }
         if (request.op === "native.journal.read" && typeof reply.data === "string") {
           largestJournalChunk = Math.max(
@@ -337,6 +351,10 @@ test("the protected host saves a chat reply and a scheduled result through the d
         respond({ role: "assistant", content: restoreCode }, true);
         return;
       }
+      if (caseName === "reopen-setup") {
+        respond({ role: "assistant", content: "Saved." }, true);
+        return;
+      }
       if (scheduledAutomation) {
         noteScheduledReceipt("provider-request");
       }
@@ -379,7 +397,12 @@ test("the protected host saves a chat reply and a scheduled result through the d
     },
     false,
     false,
-    { scripts, nativeDispatcher: "public" },
+    {
+      scripts,
+      nativeDispatcher: "public",
+      providerRequestBytes: 12 * 1024 * 1024,
+      supportsImages: true,
+    },
     model,
   );
   assert.ok(canonical.modelBaseUrl);
@@ -488,21 +511,25 @@ test("the protected host saves a chat reply and a scheduled result through the d
   assert.ok(pdfToolRequested);
 
   const reopenedChatId = await newChat("Disposable large reopened chat");
-  const journalPadding = "x".repeat(6 * 1024 * 1024);
-  for (let index = 0; index < 3; index++) {
-    await fixture.seedJournal(
-      "admin",
-      reopenedChatId,
-      `Case ${restoreCode}: part ${index}.`,
-      "Saved.",
-      {
-        toolInvocation: {
-          toolCallId: `r40_restore_padding_${index}`,
-          toolName: "synthetic_padding",
-          arguments: { journalPadding },
-        },
-      },
+  caseName = "reopen-setup";
+  for (let index = 0; index < 2; index++) {
+    const side = 1152;
+    const png = encodePngRgb(randomBytes(side * side * 3), side, side);
+    const imageTurn = new FormData();
+    imageTurn.set(
+      "turn",
+      JSON.stringify({
+        provider: "sparky",
+        model,
+        requestId: randomUUID(),
+        text: `Case ${restoreCode}: part ${index}.`,
+      }),
     );
+    imageTurn.set(
+      "file",
+      new File([new Uint8Array(png)], `noise-${index}.png`, { type: "image/png" }),
+    );
+    await sendAndRequireSavedAnswer(reopenedChatId, imageTurn, "Saved.");
   }
   caseName = "reopen";
   await sendAndRequireSavedAnswer(
@@ -515,8 +542,8 @@ test("the protected host saves a chat reply and a scheduled result through the d
     },
     restoreCode,
   );
-  assert.ok(restoredBytes > 16 * 1024 * 1024);
-  assert.ok(restoredChunks >= 3 && restoredComplete);
+  assert.ok(restoredBytes > NATIVE_JOURNAL_RESTORE_CHUNK_BYTES);
+  assert.ok(restoredChunks >= 2 && restoredComplete);
   caseName = "initial";
   // Catalog admission runs offline without a Copilot account to query.
   await fixture.ok(

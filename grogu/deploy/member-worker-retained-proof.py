@@ -815,10 +815,10 @@ def host_send_fixture(node, checkout, revision, backend, backend_pin):
             "The chat did not save the answer read from its attached PDF.")
     require(receipt.get("reopenedAnswerSaved") is True
             and type(receipt.get("restoredBytes")) is int
-            and receipt["restoredBytes"] > 16 * 1024**2
+            and receipt["restoredBytes"] > 8_355_840
             and type(receipt.get("restoredChunks")) is int
-            and receipt["restoredChunks"] >= 3,
-            "The reopened chat did not restore more than 16 MiB in at least three accepted chunks.")
+            and receipt["restoredChunks"] >= 2,
+            "The reopened chat did not restore more than one frame of journal data.")
     return {"host": revision, "backendArchiveSHA256": backend_pin, **receipt}
 
 

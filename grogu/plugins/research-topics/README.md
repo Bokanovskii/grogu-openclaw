@@ -635,6 +635,10 @@ It then ranks eligible work by:
 The order does not use `serviceCount`. Existing topics keep their counts.
 Merge preserves the higher count.
 
+If a source is down, managed Research saves the source and retry time in the
+check observation. It uses another source until then. If no other source can
+answer, it sets `nextCheck` for the retry. This does not change the topic deadline.
+
 The standalone ledger still returns `score` and sorts by service round,
 then priority, waiting time, and topic ID.
 

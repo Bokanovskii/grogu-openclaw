@@ -272,6 +272,12 @@ append path. `record_read_ms` counts reads that supply records to projection.
 `projection_ms` covers decoding, projection, and reply checks, excluding those
 reads and hashes. `access_check_ms` counts access revalidation before commit.
 If a save fails before access revalidation starts, it has no save facts.
+`text_differs` means that the saved reply text was not the text that the guest
+streamed. The host kept the journal's version. The field has both lengths and
+the first differing position, in UTF-16 code units, and no text. The turn stays
+complete, and its `turn.diagnostics` event has `degraded: true` with the journal
+mismatch `terminal_text`. Each such event is a defect in one of the two text
+rules. Compare the guest's `copilot-turn.mjs` with `sdk-journal-projection.ts`.
 The first message has no saved prefix. Its reply and any continuation use
 full projection to match the saved message or the continued reply.
 For a later Send, the append path needs a growing event file with an unchanged

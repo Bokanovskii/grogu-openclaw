@@ -420,9 +420,20 @@ export type CommittedSdkReply = {
   createdAt: number | undefined;
   takenSteeringIds?: readonly string[];
   stopped?: true;
+  /** The saved text is not what the guest streamed, so the reader must load the saved chat. */
+  textDiffers?: NonNullable<JournalSaveFacts["text_differs"]>;
   proposals: readonly ProtectedAutomationProposal[];
   usage: ReturnType<typeof sdkJournalReplyUsage>;
 };
+
+/** Where the saved text and the streamed text part, without keeping either. */
+function textDifference(saved: string, streamed: string) {
+  let first = 0;
+  while (first < saved.length && saved[first] === streamed[first]) {
+    first += 1;
+  }
+  return { saved_chars: saved.length, streamed_chars: streamed.length, first_difference: first };
+}
 
 function summarizeChat(entry: SessionEntry, selectedAgentId: string): ProtectedChatSummary {
   const side = sideOf(entry);
@@ -2070,7 +2081,18 @@ export function createProtectedChats(options: {
               ) {
                 throw new JournalProjectionMismatch("reply");
               }
-              if (!expected.stopped && assistant.text !== expected.answer) {
+              const textDiffers =
+                !expected.stopped && assistant.text !== expected.answer
+                  ? textDifference(assistant.text, expected.answer)
+                  : undefined;
+              // The sealed journal owns an ordinary chat reply. Discarding it would lose the member's messages too.
+              // A recovered or preserved answer and an automation result act on the guest's exact text, so they stay strict.
+              if (
+                textDiffers &&
+                (continuationId ||
+                  expected.preservedAnswerEventId ||
+                  entry.protectedAutomationRunId)
+              ) {
                 throw new JournalProjectionMismatch("terminal_text");
               }
               if (expected.preservedAnswerEventId && projected.preservedReplyId !== assistant.id) {
@@ -2146,12 +2168,13 @@ export function createProtectedChats(options: {
                   record_read_ms: Math.round(checks.recordReadMs),
                   access_check_ms: accessMs,
                 };
+                const facts = { ...measured, ...(textDiffers && { text_differs: textDiffers }) };
                 input.noteJournalSave?.(
                   "reply",
                   appended
-                    ? { ...measured, verification: "append" }
+                    ? { ...facts, verification: "append" }
                     : {
-                        ...measured,
+                        ...facts,
                         verification: "whole",
                         reason: hasAdmittedFirstMessage
                           ? "first_message_reply"
@@ -2171,6 +2194,7 @@ export function createProtectedChats(options: {
                 createdAt: assistant.createdAt,
                 ...(expected.steering && { takenSteeringIds: [...takenSteeringIds] }),
                 ...(expected.stopped && { stopped: true as const }),
+                ...(textDiffers && { textDiffers }),
                 proposals: [...(input.automationProposals ?? [])],
                 usage: expected.replyUsage ?? undefined,
               };

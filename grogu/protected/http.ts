@@ -6240,6 +6240,7 @@ export function createProtectedHttp(options: {
               );
             }
           };
+          let committedReply: CommittedSdkReply | undefined;
           try {
             assertRun();
             if (personalMcpScope) {
@@ -6361,7 +6362,6 @@ export function createProtectedHttp(options: {
                 message.sideNote ? [] : (message.widgets ?? []),
               ),
             );
-            let committedReply: CommittedSdkReply | undefined;
             await files(
               async (owned) => {
                 let nativeChatWorkspace = firstNativeChatWorkspace;
@@ -7092,7 +7092,8 @@ export function createProtectedHttp(options: {
             send({
               type: "done",
               chatVersion,
-              replyMessageId: responseId,
+              // Without the ID, the app replaces its live text with the saved chat.
+              ...(!committedReply.textDiffers && { replyMessageId: responseId }),
               ...(run.steering && { takenSteeringIds: [...takenSteeringIds] }),
               ...(committedReply.stopped && { stopped: true }),
               ...(userCreatedAt !== undefined && { userCreatedAt }),
@@ -7475,6 +7476,10 @@ export function createProtectedHttp(options: {
                     warm_worker_start: workerStartCodes(timingMetrics.warmWorkerFailure),
                   }),
                   ...(outcome === "failed" && cleanupFailure && { worker_cleanup: cleanupFailure }),
+                  ...(committedReply?.textDiffers && {
+                    degraded: true,
+                    journal: { reason: "projection_mismatch", mismatch: "terminal_text" },
+                  }),
                   ...(nativeSdkFailure && {
                     sdk_failure: {
                       code: nativeSdkFailure.code,

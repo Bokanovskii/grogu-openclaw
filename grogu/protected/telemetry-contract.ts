@@ -172,6 +172,13 @@ const journalSaveMeasurements = {
   record_read_ms: time,
   projection_ms: time,
   access_check_ms: time,
+  text_differs: z
+    .strictObject({
+      saved_chars: z.int().nonnegative(),
+      streamed_chars: z.int().nonnegative(),
+      first_difference: z.int().nonnegative(),
+    })
+    .optional(),
 };
 const journalSaveFacts = z.discriminatedUnion("verification", [
   z.strictObject({ ...journalSaveMeasurements, verification: z.literal("append") }),
@@ -505,7 +512,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     type: z
       .literal("turn.timing")
       .describe(
-        "Host, guest streaming, and finish timing, test traffic, and warm worker facts. journal_first_message_save and journal_reply_save report journal_bytes, written_bytes (staged plaintext, including retries), verification (append or whole, with a fixed reason for whole), seal_check_ms, stored_prefix_check_ms, record_read_ms, projection_ms, and access_check_ms.",
+        "Host, guest streaming, and finish timing, test traffic, and warm worker facts. journal_first_message_save and journal_reply_save report journal_bytes, written_bytes (staged plaintext, including retries), verification (append or whole, with a fixed reason for whole), seal_check_ms, stored_prefix_check_ms, record_read_ms, projection_ms, access_check_ms, and text_differs (both lengths and the first differing position) when the saved reply text is not the text the guest streamed.",
       ),
     schema_version: z.literal(1),
     phase: z.null(),

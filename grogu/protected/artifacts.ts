@@ -7,6 +7,7 @@ import {
   chatArtifactsDirectory,
   chatGeneratedArtifactsDirectory,
   chatWidgetsDirectory,
+  isChatAttachmentFilename,
 } from "./chat-files.js";
 import { ProtectedError } from "./errors.js";
 import { widgetIdPattern } from "./tool-events.js";
@@ -53,6 +54,20 @@ export function pageProtectedArtifacts(artifacts: Artifact[], value: string | nu
 
 export function validFilename(name: string) {
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name);
+}
+
+/** The name a member gave an upload, reduced to a valid library filename. */
+export function uploadLibraryName(name: string) {
+  const plain = name
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[^A-Za-z0-9._-]+/gu, "-");
+  const dot = plain.lastIndexOf(".");
+  const extension = dot === -1 ? "" : plain.slice(dot).slice(0, 16);
+  const stem = (dot === -1 ? plain : plain.slice(0, dot))
+    .replace(/^[^A-Za-z0-9]+|-+$/gu, "")
+    .slice(0, 128 - extension.length);
+  return validFilename(stem) ? `${stem}${extension}` : undefined;
 }
 
 function generatedSlug(name: string) {
@@ -167,6 +182,12 @@ export async function listProtectedChatFileCandidates(files: AuthorizedUserFiles
         : [];
     }),
   ];
+}
+
+export async function listProtectedChatUploads(files: AuthorizedUserFiles, chatId: string) {
+  return (await listDirectory(files, chatArtifactsDirectory(chatId))).filter(
+    isChatAttachmentFilename,
+  );
 }
 
 export async function listProtectedArtifacts(options: {

@@ -237,6 +237,7 @@ import {
 } from "./api-response-outcomes.js";
 import {
   listProtectedChatFileCandidates,
+  listProtectedChatUploads,
   validFilename,
   validGeneratedFilename,
 } from "./artifacts.js";
@@ -15222,6 +15223,21 @@ export function createProtectedHttp(options: {
         },
       ) => {
         let retirement = { retainedArtifacts: 0, deletedArtifacts: 0 };
+        const uploadNames = new Map<string, string>();
+        if (artifactDeletion?.retention !== "delete-exclusive") {
+          for (const selectedId of artifactDeletion?.chats.map((chat) => chat.id) ?? [chatId]) {
+            if (!(await files((owned) => listProtectedChatUploads(owned, selectedId))).length) {
+              continue;
+            }
+            // The original names are only in the history. Without it, kept uploads use their stored names.
+            const saved = await chats.read(authority, selectedId).catch(() => undefined);
+            await revalidate();
+            for (const upload of saved?.messages.flatMap((message) => message.attachments ?? []) ??
+              []) {
+              uploadNames.set(upload.id, upload.name);
+            }
+          }
+        }
         await chats.delete(
           authority,
           chatId,
@@ -15233,6 +15249,7 @@ export function createProtectedHttp(options: {
                 artifactDeletion?.chats.map((chat) => chat.id) ?? [chatId],
                 artifactDeletion?.retention ?? "retain",
                 artifactDeletion,
+                uploadNames,
               ),
             );
             for (const selectedId of artifactDeletion?.chats.map((chat) => chat.id) ?? [chatId]) {

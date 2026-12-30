@@ -310,8 +310,13 @@ route. Sharing revocation, member removal, chat deletion and artifact indexing
 retain their existing owners. Rejected/canceled input files with no saved user
 message are removed at settlement; no server drafts or backups are retained.
 After restart, saved request IDs reconcile from the committed SDK journal.
-Deleting a chat with keep-files moves input bytes to detached library files;
-delete-files removes them. Neither choice leaves inputs in the deleted chat's
+Deleting a chat with keep-files moves input bytes to detached library files.
+Each keeps the member's original name from the chat history, reduced to a valid
+library filename; an unreadable history or a name with no usable characters
+falls back to the stored `attachment-*` name. Files kept before this rule are
+not renamed. Delete-files removes the inputs. The delete preview counts uploads
+as exclusive: they live in one chat's own directory, so no other chat or file
+share can use them. Neither choice leaves inputs in the deleted chat's
 workspace. Do not retry a request against a deleted chat. There is no import
 or fallback to the old ciphertext attachment path.
 This is a forward-only storage cutover. Do not run code that cannot read the

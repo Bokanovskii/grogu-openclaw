@@ -259,24 +259,33 @@ files under the protected state directory's dedicated `member-files` root,
 separate from encrypted journals and attachment metadata. Unsupported text
 formats and binary files are stored unchanged and downloaded as
 `application/octet-stream`.
-Images reach the provider as image parts. The server makes full-resolution JPEG
-copies for HEIC, HEIF, rotated JPEGs, and JPEGs that need macOS color conversion.
-Copies turn upright and omit metadata. The macOS host converts
-embedded color profiles to sRGB in the JPEG encode, then removes metadata
-without re-encoding. If conversion fails, the server tries the previous
-decode path.
-PNG, WebP, GIF, and
-JPEGs that need neither rotation nor conversion pass through unchanged.
+Images reach the provider as image parts. Alcove treats verified JPEG, HEIC,
+and HEIF uploads as photos. It does not inspect the subject of the image. A JPEG
+screenshot or a photo of a document follows the photo rule. Use PNG for a
+screenshot or scan, or attach the original PDF, to keep those bytes unchanged.
+PNG, WebP, and GIF image parts pass through unchanged.
 
-Copies start at quality 95, or at the previous HEIF quality of 85 when the
-incoming HEIF bytes already exceed the model's batch budget. If quality 95
-does not fit, the server tries 85 and then 80 at full size. It only reduces pixel
-dimensions if the previous decode path also exceeds a model image limit.
-It never resizes a pass-through upload or reduces
-a copy below a 2,000-pixel longest side. The previous input is a last resort
-before a refusal.
-Concurrent Sends share two preparation slots. Each Send queues one photo at
-a time. Server shutdown can cancel preparation, but a lost connection cannot.
+At Send, the host prepares an upright, quality-88 JPEG model copy with a long
+edge of at most 2,048 pixels. It never enlarges a photo. When a large JPEG's
+copy is not smaller, the host uses the original JPEG bytes. A smaller JPEG
+passes through unless it needs orientation or color correction. HEIC and HEIF
+always need a JPEG for model input. New copies omit metadata such as location.
+The host uses the existing color conversion to sRGB and tries the other
+decoder if native photo conversion fails.
+
+When a photo becomes smaller, its upload note gives the model both image
+sizes and the path to the original. The model can crop the original with
+Pillow to inspect a detail that the smaller copy does not show. If the original JPEG needs
+orientation correction, the note gives its upright size and names Pillow’s
+orientation operation. For HEIC and HEIF, the note tells the model to register
+the worker’s HEIF decoder before it opens the original.
+
+If converted files exceed the model byte limits, the host tries quality 85
+and then 80 without raising the dimension limit. It can reduce a copy as far
+as a 2,000-pixel long edge to meet that budget. Other image types are never
+resized to meet the budget. Concurrent Sends share two preparation slots.
+Each Send queues one photo at a time. Server shutdown can cancel preparation,
+but a lost connection cannot. Existing chat history is not rewritten.
 
 The SDK can still save both a resized model image and a full-resolution edit
 source. A full-size source preserved fine detail better in repeated edits even

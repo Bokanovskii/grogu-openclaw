@@ -2384,7 +2384,7 @@ export async function runNativeProtectedTurn(options: {
     const sizeProbeId = randomUUID();
     const uploadLines = turn.nativeChatWorkspace
       ? (turn.input.attachments ?? [])
-          .map(({ metadata }) => mountedUploadLine(metadata, turn.id))
+          .map((attachment) => mountedUploadLine(attachment, turn.id))
           .filter(Boolean)
           .join("\n")
       : "";

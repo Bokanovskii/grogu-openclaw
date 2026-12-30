@@ -30,12 +30,17 @@ export const nativeAttachmentImageMimeTypes = [
   "image/gif",
 ];
 const maxAttachmentImagePixels = 50_000_000;
+const modelPhotoSide = 2_048;
 const minimumRescuePhotoSide = 2_000;
-const photoQuality = 95;
+const photoQuality = 88;
 const rescuePhotoQuality = 85;
 // Bound both worker encodes and native codec fallbacks across concurrent Sends.
 const prepareImage = pLimit(2);
 const heifMimeTypes = ["image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence"];
+
+function isModelPhotoMimeType(mimeType: string): boolean {
+  return mimeType === "image/jpeg" || heifMimeTypes.includes(mimeType);
+}
 
 const photoProcessor = createImageProcessorWithPixelLimits({
   inputPixels: maxAttachmentImagePixels,
@@ -48,7 +53,9 @@ export type PreparedAttachment = {
   metadata: ProtectedAttachment;
   bytes: Buffer;
   modelImage?: { mimeType: string; bytes: Buffer };
+  originalPhotoSize?: { width: number; height: number; orientation: number | null };
 };
+type PhotoPreparation = { originalBytes: number; modelBytes: number; elapsedMs: number };
 const documentExtensions: Record<string, readonly string[]> = {
   "text/plain": [".txt"],
   "text/markdown": [".md", ".markdown"],
@@ -126,20 +133,14 @@ export async function prepareProtectedAttachments(
   policy: ProtectedAttachmentPolicy,
   model: ProtectedModelAttachments,
   signal?: AbortSignal,
+  onPhotoPreparation?: (facts: PhotoPreparation) => void,
 ): Promise<PreparedAttachment[]> {
   if (inputs.length > policy.maxAttachments) {
     rejected(`Send at most ${policy.maxAttachments} attachments together.`);
   }
-  // Use source sizes only to choose the first encode. Admission uses JPEG byte counts.
-  const quality =
-    inputs.reduce(
-      (bytes, input) => bytes + (heifMimeTypes.includes(input.type) ? input.size : 0),
-      0,
-    ) > nativeAttachmentImageBatchBytes
-      ? rescuePhotoQuality
-      : photoQuality;
   let total = 0;
   let images = 0;
+  let photoPreparationMs = 0;
   const prepared: PreparedAttachment[] = [];
   // Submit only the next photo from this Send to the shared queue.
   for (const input of inputs) {
@@ -179,12 +180,35 @@ export async function prepareProtectedAttachments(
       if (size > policy.maxImageBytes) {
         attachmentTooLarge(policy.maxImageBytes, "Each image sent to the model");
       }
-      prepared.push(await prepareImage(() => prepareAttachment(chatId, input, quality, signal)));
+      const started = performance.now();
+      const attachment = await prepareImage(() => prepareAttachment(chatId, input, true, signal));
+      if (isModelPhotoMimeType(attachment.metadata.mimeType)) {
+        photoPreparationMs += performance.now() - started;
+      }
+      prepared.push(attachment);
     } else {
-      prepared.push(await prepareAttachment(chatId, input, undefined, signal));
+      prepared.push(await prepareAttachment(chatId, input, false, signal));
     }
   }
-  await fitModelImages(prepared, quality, signal);
+  const fitStarted = performance.now();
+  await fitModelImages(prepared, signal);
+  if (onPhotoPreparation) {
+    let originalBytes = 0;
+    let modelBytes = 0;
+    for (const attachment of prepared) {
+      if (attachment.modelImage && isModelPhotoMimeType(attachment.metadata.mimeType)) {
+        originalBytes += attachment.bytes.length;
+        modelBytes += attachment.modelImage.bytes.length;
+      }
+    }
+    if (originalBytes > 0) {
+      onPhotoPreparation({
+        originalBytes,
+        modelBytes,
+        elapsedMs: Math.round(photoPreparationMs + performance.now() - fitStarted),
+      });
+    }
+  }
   return prepared;
 }
 
@@ -203,25 +227,21 @@ function modelImageLimit(attachments: readonly PreparedAttachment[]) {
   return undefined;
 }
 
-async function fitModelImages(
-  attachments: PreparedAttachment[],
-  initialQuality: number,
-  signal?: AbortSignal,
-) {
+async function fitModelImages(attachments: PreparedAttachment[], signal?: AbortSignal) {
   if (!modelImageLimit(attachments)) {
     return;
   }
   const corrected = attachments.filter(
     (attachment) => attachment.modelImage && attachment.modelImage.bytes !== attachment.bytes,
   );
-  const retry = async (attachment: PreparedAttachment, quality: number, side?: number) => {
+  const retry = async (attachment: PreparedAttachment, quality: number, side = modelPhotoSide) => {
     const copy = await prepareImage(() =>
       tryPhotoConversion("rescue", signal, async () => {
-        const orientation = (await photoProcessor.probe(attachment.bytes))?.orientation;
+        const probe = await photoProcessor.probe(attachment.bytes);
         return encodeCorrectedPhoto(attachment.bytes, {
           quality,
-          side,
-          orientation,
+          side: probe && Math.max(probe.width, probe.height) > side ? side : undefined,
+          orientation: probe?.orientation,
           heif: heifMimeTypes.includes(attachment.metadata.mimeType),
           signal,
         });
@@ -231,51 +251,15 @@ async function fitModelImages(
       attachment.modelImage = copy;
     }
   };
-  if (initialQuality > rescuePhotoQuality) {
+  for (const quality of [rescuePhotoQuality, rescuePhotoQuality - 5]) {
     for (const attachment of corrected) {
-      await retry(attachment, rescuePhotoQuality);
+      await retry(attachment, quality);
+      if (!modelImageLimit(attachments)) {
+        return;
+      }
     }
   }
-  if (!modelImageLimit(attachments)) {
-    return;
-  }
-  for (const attachment of corrected) {
-    await retry(attachment, rescuePhotoQuality - 5);
-    if (!modelImageLimit(attachments)) {
-      return;
-    }
-  }
-  const legacyCopies = new Map<PreparedAttachment, PreparedAttachment["modelImage"]>();
-  const legacyCopy = async (attachment: PreparedAttachment) => {
-    if (!legacyCopies.has(attachment)) {
-      const { bytes, metadata, modelImage } = attachment;
-      legacyCopies.set(
-        attachment,
-        !modelImage || modelImage.bytes === bytes
-          ? modelImage
-          : heifMimeTypes.includes(metadata.mimeType)
-            ? await prepareImage(() =>
-                tryPhotoConversion("legacy", signal, () =>
-                  legacyPhoto(bytes, metadata.mimeType, signal),
-                ),
-              )
-            : { mimeType: metadata.mimeType, bytes },
-      );
-    }
-    return legacyCopies.get(attachment);
-  };
-  // Never remove pixels unless the shipped path actually exceeds a byte cap.
-  let legacyTotal = 0;
-  let legacyOverBudget = false;
-  for (const attachment of attachments) {
-    const size = (await legacyCopy(attachment))?.bytes.length ?? 0;
-    legacyTotal += size;
-    if (size > nativeAttachmentImageBytes || legacyTotal > nativeAttachmentImageBatchBytes) {
-      legacyOverBudget = true;
-      break;
-    }
-  }
-  const shrinkable = (legacyOverBudget ? corrected : [])
+  const shrinkable = corrected
     .flatMap((attachment) => {
       const source = attachment.modelImage?.bytes;
       const dimensions = source && readImageProbeFromHeader(source);
@@ -318,10 +302,14 @@ async function fitModelImages(
   }
   let limit = modelImageLimit(attachments);
   if (limit) {
-    for (const attachment of corrected) {
-      const legacy = await legacyCopy(attachment);
-      if (legacy && legacy.bytes.length < (attachment.modelImage?.bytes.length ?? Infinity)) {
-        attachment.modelImage = legacy;
+    // Keep an already smaller JPEG if orientation or color correction exceeded the budget.
+    for (const { bytes, metadata, modelImage } of corrected) {
+      if (
+        metadata.mimeType === "image/jpeg" &&
+        modelImage &&
+        bytes.length < modelImage.bytes.length
+      ) {
+        modelImage.bytes = bytes;
       }
     }
     limit = modelImageLimit(attachments);
@@ -396,6 +384,23 @@ function stripPhotoMetadata(jpeg: Buffer): Buffer {
   throw new Error("Photo color conversion did not produce a valid JPEG header.");
 }
 
+async function encodePortablePhoto(
+  bytes: Buffer,
+  quality: number,
+  side?: number,
+  signal?: AbortSignal,
+) {
+  const copy = await photoProcessor.encode(bytes, {
+    format: "jpeg",
+    quality,
+    autoOrient: true,
+    metadata: "strip",
+    ...(side && { resize: { maxSide: side, enlarge: false } }),
+    signal,
+  });
+  return { mimeType: copy.mimeType, bytes: copy.data };
+}
+
 async function encodeCorrectedPhoto(
   bytes: Buffer,
   {
@@ -415,15 +420,7 @@ async function encodeCorrectedPhoto(
   },
 ): Promise<PreparedAttachment["modelImage"]> {
   if (process.platform !== "darwin") {
-    const copy = await photoProcessor.encode(bytes, {
-      format: "jpeg",
-      quality,
-      autoOrient: true,
-      metadata: "strip",
-      ...(side && { resize: { maxSide: side, enlarge: false } }),
-      signal,
-    });
-    return { mimeType: copy.mimeType, bytes: copy.data };
+    return encodePortablePhoto(bytes, quality, side, signal);
   }
   return withTempWorkspace(
     { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "alcove-photo-" },
@@ -470,11 +467,7 @@ async function encodeCorrectedPhoto(
   );
 }
 
-async function legacyPhoto(bytes: Buffer, mimeType: string, signal?: AbortSignal) {
-  if (heifMimeTypes.includes(mimeType)) {
-    const jpeg = await photoProcessor.encode(bytes, { format: "jpeg", signal });
-    return { mimeType: jpeg.mimeType, bytes: jpeg.data };
-  }
+async function validateImage(bytes: Buffer, mimeType: string, signal?: AbortSignal) {
   // Check that the pixels decode without changing the model input.
   await photoProcessor.encode(bytes, {
     format: "jpeg",
@@ -488,15 +481,16 @@ async function legacyPhoto(bytes: Buffer, mimeType: string, signal?: AbortSignal
 async function prepareAttachment(
   chatId: string,
   input: File,
-  quality: number | undefined,
+  image: boolean,
   signal?: AbortSignal,
 ): Promise<PreparedAttachment> {
   signal?.throwIfAborted();
   const { name, type } = input;
   const bytes = Buffer.from(await input.arrayBuffer());
   let modelImage: PreparedAttachment["modelImage"];
+  let originalPhotoSize: PreparedAttachment["originalPhotoSize"];
   let imageMimeType: string | undefined;
-  if (quality !== undefined) {
+  if (image) {
     const actualType = await detectMime({ buffer: bytes });
     const heif = heifMimeTypes.includes(type);
     if (!actualType || (actualType !== type && !(heif && heifMimeTypes.includes(actualType)))) {
@@ -509,21 +503,48 @@ async function prepareAttachment(
         rejected("The image is invalid or has too many pixels.");
       }
       const orientation = metadata.orientation;
+      const side =
+        isModelPhotoMimeType(actualType) &&
+        Math.max(metadata.width, metadata.height) > modelPhotoSide
+          ? modelPhotoSide
+          : undefined;
       const rotateJpeg = type === "image/jpeg" && orientation !== null && orientation > 1;
       const checkProfile =
-        process.platform === "darwin" && type === "image/jpeg" && bytes.includes(detectJpegProfile);
-      if (heif || rotateJpeg || checkProfile) {
-        modelImage = await tryPhotoConversion("normalize", signal, () =>
+        !side &&
+        process.platform === "darwin" &&
+        type === "image/jpeg" &&
+        bytes.includes(detectJpegProfile);
+      if (side || heif || rotateJpeg || checkProfile) {
+        const normalize = () =>
           encodeCorrectedPhoto(bytes, {
-            quality,
+            quality: photoQuality,
+            side,
             orientation,
             heif,
             checkProfile,
             signal,
-          }),
-        );
+          });
+        modelImage =
+          process.platform !== "darwin" && (side || heif)
+            ? await normalize()
+            : await tryPhotoConversion("normalize", signal, normalize);
       }
-      modelImage ??= await legacyPhoto(bytes, actualType, signal);
+      if (!modelImage && (side || heif)) {
+        modelImage = await encodePortablePhoto(bytes, photoQuality, side, signal);
+      }
+      if (
+        side &&
+        actualType === "image/jpeg" &&
+        modelImage &&
+        modelImage.bytes.length >= bytes.length
+      ) {
+        modelImage = { mimeType: actualType, bytes };
+      }
+      modelImage ??= await validateImage(bytes, actualType, signal);
+      if (modelImage.bytes !== bytes && isModelPhotoMimeType(actualType)) {
+        const { width, height } = metadata;
+        originalPhotoSize = { width, height, orientation };
+      }
     } catch (error) {
       if (isRastermillError(error) && error.code === "RASTERMILL_UNDECODABLE") {
         rejected("The image content is truncated or cannot be decoded.");
@@ -536,12 +557,13 @@ async function prepareAttachment(
   return {
     bytes,
     ...(modelImage && { modelImage }),
+    ...(originalPhotoSize && { originalPhotoSize }),
     metadata: {
       id: `${chatId}~${filename}`,
       name,
       mimeType,
       size: bytes.length,
-      kind: quality === undefined ? "document" : "image",
+      kind: image ? "image" : "document",
     },
   };
 }
@@ -559,13 +581,36 @@ export function attachmentPath(attachment: ProtectedAttachment) {
   return `${chatArtifactsDirectory(chatId)}/${filename}`;
 }
 
-export function mountedUploadLine(attachment: ProtectedAttachment, chatId: string) {
-  if (!attachment.id.startsWith(`${chatId}~`)) {
+export function mountedUploadLine(attachment: PreparedAttachment, chatId: string) {
+  const { metadata, originalPhotoSize, modelImage } = attachment;
+  if (!metadata.id.startsWith(`${chatId}~`)) {
     return undefined;
   }
-  const filename = attachmentPath(attachment).split("/").at(-1);
-  const name = attachment.name.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "").slice(0, 100);
-  return `Upload ${JSON.stringify(name || "file")}: /work/uploads/${filename}`;
+  const filename = attachmentPath(metadata).split("/").at(-1);
+  const name = metadata.name.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "").slice(0, 100);
+  const label = `Upload ${JSON.stringify(name || "file")}:`;
+  const path = `/work/uploads/${filename}`;
+  if (originalPhotoSize && modelImage && modelImage.bytes !== attachment.bytes) {
+    const shown = readImageProbeFromHeader(modelImage.bytes);
+    const { width, height, orientation } = originalPhotoSize;
+    if (shown && Math.max(shown.width, shown.height) < Math.max(width, height)) {
+      const heif = heifMimeTypes.includes(metadata.mimeType);
+      const rotated = orientation != null && orientation > 1;
+      // HEIF can rotate its stored axes without an EXIF orientation tag.
+      const swapAxes = heif
+        ? shown.width !== shown.height && width > height !== shown.width > shown.height
+        : orientation != null && orientation >= 5 && orientation <= 8;
+      const uprightSize = swapAxes ? `${height}×${width}` : `${width}×${height}`;
+      const original = `Original ${uprightSize}${rotated || swapAxes ? " upright" : ""}`;
+      const crop = heif
+        ? "Crop the original with Pillow and pillow_heif for small details. Call pillow_heif.register_heif_opener() before Image.open()."
+        : rotated
+          ? "Crop the original with Pillow for small details after ImageOps.exif_transpose()."
+          : "Crop the original with Pillow for small details.";
+      return `${label} Shown at ${shown.width}×${shown.height}. ${original}: ${path}. ${crop}`;
+    }
+  }
+  return `${label} ${path}`;
 }
 
 export async function storeTurnAttachments(

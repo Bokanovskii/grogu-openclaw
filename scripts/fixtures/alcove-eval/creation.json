@@ -48,6 +48,18 @@
     ]
   },
   {
+    "id": "creation-notify-every-run",
+    "live": true,
+    "steps": [
+      { "save": "draft", "operation": "automation.draft", "input": { "text": "Set up an automation named Test tide check. Every Monday at 6 in the morning, check the tide times for Lisbon. Notify me on each run." } }
+    ],
+    "expect": [
+      { "path": "draft.proposal.draft.instructions", "matches": "tide" },
+      { "path": "draft.proposal.draft.schedule", "equals": { "kind": "cron", "expr": "0 6 * * 1", "tz": "America/Los_Angeles" } },
+      { "path": "draft.proposal.draft.doneWhen", "absent": true }
+    ]
+  },
+  {
     "id": "creation-permanent-stop",
     "live": true,
     "steps": [

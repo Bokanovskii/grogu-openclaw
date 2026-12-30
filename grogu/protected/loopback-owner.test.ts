@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
@@ -15,7 +14,7 @@ import { parseRuntimeSettings, sparkyRef } from "./settings.js";
 
 const owner = "00000000-0000-4000-8000-000000000001";
 const issuer = "https://example.cloudflareaccess.com";
-const token = `alcove_loopback_owner_${randomBytes(32).toString("base64url")}`;
+const token = `alcove_loopback_owner_${Buffer.alloc(32, 0x40).toString("base64url")}`;
 
 function verifierFor(allowed = true) {
   let accessCalls = 0;
@@ -50,7 +49,7 @@ void test("a loopback owner bearer resolves to the owner and every off-host shap
     { authorization: `Bearer ${token}`, "cf-connecting-ip": "203.0.113.1" },
     { authorization: `Bearer ${token}`, "cf-ray": "abc" },
     { authorization: `Bearer ${token}`, host: "chat.bokanovski.com" },
-    { authorization: `Bearer ${token.slice(0, -1)}A` },
+    { authorization: `Bearer ${token.slice(0, -1)}${token.endsWith("A") ? "Q" : "A"}` },
   ];
   for (const headers of refused) {
     await assert.rejects(verify(request(headers)), { status: 401 });

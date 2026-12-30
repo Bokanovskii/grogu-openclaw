@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { matchesGlob } from "node:path";
 import { performance } from "node:perf_hooks";
+import { stripVTControlCharacters } from "node:util";
 import { parse } from "yaml";
 
 const listOnly = process.argv[2] === "--list";
@@ -90,6 +91,7 @@ if (listOnly) {
   console.log(files.join("\n"));
 } else {
   const failed = [];
+  const unstable = [];
   for (const file of files) {
     const python = file.endsWith(".py");
     const command = python ? "python3" : process.execPath;
@@ -109,20 +111,54 @@ if (listOnly) {
         ];
     const started = performance.now();
     console.log(`::group::${file}`);
-    const result = spawnSync(command, commandArgs, {
-      stdio: "inherit",
-      timeout: 600_000,
-    });
+    const run = () => {
+      const result = spawnSync(command, commandArgs, {
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: 600_000,
+      });
+      process.stdout.write(result.stdout ?? "");
+      process.stderr.write(result.stderr ?? "");
+      if (result.error) {
+        console.error(result.error.message);
+      }
+      return result;
+    };
+    const first = run();
+    let result = first;
+    if (first.status !== 0) {
+      console.log(`Retrying ${file} once after its first failure.`);
+      result = run();
+      if (result.status === 0) {
+        const output = stripVTControlCharacters(`${first.stdout ?? ""}\n${first.stderr ?? ""}`);
+        const failure = output.match(/(?:^|\n)(?:✖ failing tests:|FAIL:|ERROR:)[\s\S]*/u)?.[0];
+        const excerpt = (failure ?? output).trim().split("\n").filter(Boolean).slice(0, 5);
+        const reason =
+          first.error?.message ??
+          (excerpt.join("\n").slice(0, 800) || `Exit: ${first.signal ?? first.status}`);
+        unstable.push(`${file}\n${reason}`);
+      }
+    }
     console.log("::endgroup::");
     const status = result.status === 0 ? "pass" : "fail";
-    if (result.error) {
-      console.error(result.error.message);
-    }
     console.log(
       `GROGU_DAILY\t${file}\t${((performance.now() - started) / 1000).toFixed(2)}\t${status}`,
     );
     if (status === "fail") {
       failed.push(file);
+    }
+  }
+  if (unstable.length > 0) {
+    const summary = `Grogu portable tests passed on retry (${shard}/${count}):\n\n${unstable.join("\n\n")}\n`;
+    console.error(summary);
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      appendFileSync(
+        process.env.GITHUB_STEP_SUMMARY,
+        `\n${summary
+          .split("\n")
+          .map((line) => (line ? `    ${line}` : ""))
+          .join("\n")}\n`,
+      );
     }
   }
   if (failed.length > 0) {

@@ -103,6 +103,7 @@ void test(
         },
         { html, theme, draft, baseline, themeTokens },
       );
+      await page.locator('body[data-ready-count="1"]').waitFor();
       const inner = page.locator("iframe").contentFrame().locator("iframe").contentFrame();
       await inner.locator(selector).first().waitFor();
       return inner;

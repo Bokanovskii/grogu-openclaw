@@ -4108,6 +4108,15 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
         ],
         ["mcp-auth", { toolTelemetry: { metrics: { httpStatusCode: 401 } } }],
         [
+          "mcp-scope-denied",
+          {
+            error: {
+              message:
+                "MCP server 'seats-aero': MCP request failed: Transport send error: Client error: HTTP 403 Forbidden: ",
+            },
+          },
+        ],
+        [
           "mcp-rate-limited",
           {
             error: {
@@ -4368,6 +4377,7 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
     ["sdk-silent", { errorClass: "other", reason: "unknown" }, undefined],
     ["mcp-error-result", { errorClass: "other", reason: "error_result" }, 200],
     ["mcp-auth", { errorClass: "other", reason: "permission_denied" }, 401],
+    ["mcp-scope-denied", { errorClass: "other", reason: "permission_denied" }, 403],
     ["mcp-rate-limited", { errorClass: "other", reason: "http_error" }, 429],
     ["mcp-timeout", { errorClass: "TimeoutError", reason: "timeout" }, undefined],
     ["mcp-tool-refused", { errorClass: "other", reason: "tool_reported_error" }, undefined],

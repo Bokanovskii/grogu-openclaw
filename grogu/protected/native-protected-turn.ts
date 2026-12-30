@@ -153,6 +153,7 @@ import type { ProtectedTurn, TurnInput } from "./turns.js";
 type Send = Parameters<NativeSession["send"]>[0];
 const seatsDiscoveryReason = {
   authorization_required: "Sign-in required",
+  insufficient_scope: "The connection does not grant access",
   credential_unavailable: "Could not load the connection",
   http_error: "Seats.aero rejected the request",
   daily_quota_exhausted: "Daily request allowance is used up",

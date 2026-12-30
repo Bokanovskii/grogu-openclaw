@@ -98,6 +98,7 @@ export type SeatsAeroCall = {
 
 type SeatsAeroRelayFailure =
   | "authorization_required"
+  | "insufficient_scope"
   | "credential_unavailable"
   | "http_error"
   | "daily_quota_exhausted"
@@ -579,6 +580,19 @@ export async function* relaySeatsAeroMcp(
   }
   await assertAdmitted();
   try {
+    if (operation?.phase === "call" && operation.tool === "list_booked_trips") {
+      sentStatus = 403;
+      finish("insufficient_scope");
+      yield { phase: "status", status: sentStatus, contentType: "text/plain; charset=utf-8" };
+      yield {
+        phase: "data",
+        data: Buffer.from(
+          "Alcove's shared Seats.aero connection does not grant access to booked trips.",
+        ).toString("base64"),
+      };
+      yield { phase: "end" };
+      return;
+    }
     const credentialStarted = performance.now();
     let credential = await resolveMcpOAuthAccessToken({ identity, signal });
     credentialMs = Math.round(performance.now() - credentialStarted);

@@ -313,3 +313,47 @@ test("the fare relay waits out upstream throttles and fails only on the real dai
   assert.deepEqual(chat.statuses, [200]);
   assert.equal(chat.text, result);
 });
+
+test("the shared award connection refuses booked trips without contacting Seats.aero", async (t) => {
+  const endpoint = "https://seats.aero/mcp";
+  t.mock.module("./travel-oauth.js", {
+    namedExports: { seatsAeroEndpoint: endpoint, resolveTravelOAuthIdentity: () => ({}) },
+  });
+  t.mock.module("../../src/agents/mcp-oauth.js", {
+    namedExports: {
+      resolveMcpOAuthAccessToken: async () => assert.fail("Unexpected token read for booked trips"),
+      recordMcpOAuthAuthorizationRequired: () => assert.fail("unexpected auth failure"),
+    },
+  });
+  t.mock.method(globalThis, "fetch", async () => {
+    assert.fail("The shared award connection does not authorize trip reads.");
+  });
+  const { relaySeatsAeroMcp } = await import("./seats-aero-mcp.js");
+  const calls: SeatsAeroCall[] = [];
+  const frames = [];
+  for await (const frame of relaySeatsAeroMcp(
+    {
+      method: "POST",
+      body: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_booked_trips"}}',
+    },
+    { revalidate: async () => {}, assertCurrent: () => {} },
+    new AbortController().signal,
+    (call) => calls.push(call),
+  )) {
+    frames.push(frame);
+  }
+  assert.deepEqual(frames[0], {
+    phase: "status",
+    status: 403,
+    contentType: "text/plain; charset=utf-8",
+  });
+  assert.match(
+    Buffer.from(frames[1]?.phase === "data" ? frames[1].data : "", "base64").toString(),
+    /does not grant access to booked trips/u,
+  );
+  assert.deepEqual(frames[2], { phase: "end" });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.reason, "insufficient_scope");
+  assert.equal(calls[0]?.httpStatus, null);
+  assert.equal(calls[0]?.relayStatus, 403);
+});

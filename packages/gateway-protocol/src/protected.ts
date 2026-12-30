@@ -1,4 +1,4 @@
-import { Type, type Static, type TObject } from "typebox";
+import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { ProtectedActivitySchema } from "./protected-activity.js";
 import {
@@ -48,6 +48,7 @@ import {
   ProtectedTurnErrorEventSchema,
   ProtectedTurnProgressEventSchema,
   ProtectedWidgetDraftEventSchema,
+  sequenceTurnEvents,
 } from "./protected-turn-events.js";
 
 export * from "./protected-access-invites.js";
@@ -204,18 +205,6 @@ const protectedChatModelFallback = node({
   }),
   reason: Type.Literal("sparky_unavailable"),
 });
-const turnEventSequence = Type.Optional(
-  Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
-);
-type SequencedEvents<T extends TObject[]> = {
-  [K in keyof T]: TObject<T[K]["properties"] & { seq: typeof turnEventSequence }>;
-};
-function sequencedEvents<T extends TObject[]>(...events: T): SequencedEvents<T> {
-  // Map preserves the variant order and length, which TypeBox's static union needs.
-  return events.map((event) =>
-    node({ ...event.properties, seq: turnEventSequence }),
-  ) as SequencedEvents<T>;
-}
 const turnEventVariants = [
   ProtectedFileEventSchema,
   ...ProtectedAutomationConversationEventSchema.anyOf,
@@ -257,7 +246,7 @@ const turnEventVariants = [
   }),
   ...ProtectedTurnErrorEventSchema.anyOf,
 ] as const;
-export const ProtectedTurnEventSchema = Type.Union(sequencedEvents(...turnEventVariants));
+export const ProtectedTurnEventSchema = Type.Union(sequenceTurnEvents(...turnEventVariants));
 export const ProtectedMessageSchema = node({
   answeringModel: Type.Optional(ProtectedAnsweringModelSchema),
   fallbackReason: Type.Optional(ProtectedModelFallbackReasonSchema),

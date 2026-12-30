@@ -9260,6 +9260,8 @@ void test("reply stream rejoins across Access sessions without waiting for stall
   const finish = Promise.withResolvers<void>();
   const load = "x".repeat(1024);
   const savedReply = "first second";
+  const steeringId = randomUUID();
+  const steeringText = "Check one more detail.";
   const sources = [
     { title: "First source", url: "https://example.test/first" },
     { title: "Second source", url: "https://example.test/second" },
@@ -9273,14 +9275,35 @@ void test("reply stream rejoins across Access sessions without waiting for stall
     for (const source of sources) {
       await turn.sources([source]);
     }
-    ready.resolve();
-    await sendLive.promise;
-    for (let i = 0; i < 300; i++) {
-      await turn.reasoning(load);
+    assert.ok(turn.answerReady);
+    turn.answerReady();
+    const steering = turn.steering;
+    assert.ok(steering);
+    const unbind = steering.bind({
+      async send(input) {
+        steering.taken(input.id, input.requestedAt);
+      },
+      async withdraw() {
+        return false;
+      },
+      async stop() {
+        return false;
+      },
+    });
+    try {
+      ready.resolve();
+      await sendLive.promise;
+      for (let i = 0; i < 300; i++) {
+        await turn.reasoning(load);
+      }
+      liveSent.resolve();
+      await finish.promise;
+      await publish(savedReply, undefined, {
+        takeSteering: [{ id: steeringId, text: steeringText }],
+      });
+    } finally {
+      unbind();
     }
-    liveSent.resolve();
-    await finish.promise;
-    await publish(savedReply);
     return true;
   });
   const device = (login: string, route: string, method?: string) =>
@@ -9329,11 +9352,21 @@ void test("reply stream rejoins across Access sessions without waiting for stall
     assert.deepEqual(first, { type: "delta", seq: 2, text: "first" });
     assert.ok(first?.seq);
     await ready.promise;
-    const streamRoute = `${route}/runs/${start.runId}/stream`;
+    const runRoute = `${route}/runs/${start.runId}`;
+    const streamRoute = `${runRoute}/stream`;
     for (const member of ["outsider", "recipient"] as const) {
       assert.equal((await call(member, streamRoute)).status, 404);
     }
     assert.equal((await device("laptop", `${streamRoute}?after=-1`)).status, 400);
+    assert.deepEqual(
+      await ok(
+        await call("owner", `${runRoute}/steer`, {
+          method: "POST",
+          body: { id: steeringId, text: steeringText },
+        }),
+      ),
+      { queued: true },
+    );
     const join = async (cursor: number, login = "laptop") => {
       const response = await device(login, `${streamRoute}?after=${cursor}`);
       assert.equal(response.status, 200);
@@ -9346,45 +9379,52 @@ void test("reply stream rejoins across Access sessions without waiting for stall
       seq: i + 6,
       sources: [source],
     }));
+    const answerReady = { type: "answer-ready", seq: 8 };
     assert.deepEqual(await read(live), [
       start,
       { type: "delta", seq: 3, text: "first second" },
       { type: "reasoning", seq: 5, text: "thinking now" },
       ...sourceEvents,
+      answerReady,
     ]);
     const disconnected = await join(first.seq);
     assert.deepEqual(await read(disconnected), [
       { type: "delta", seq: 3, text: " second" },
       { type: "reasoning", seq: 5, text: "thinking now" },
       ...sourceEvents,
+      answerReady,
     ]);
     await disconnected.cancel();
-    const resumed = await join(7);
+    const resumed = await join(answerReady.seq);
     const stalled = await join(0);
     await ok(await device("another-device", "/me"));
-    const revoked = await join(7, "another-device");
+    const revoked = await join(answerReady.seq, "another-device");
     await ok(await device("another-device", "/logout", "POST"), 204);
     await assert.rejects(revoked.read(), /access_lost/u);
     await ok(await device("late-device", "/me"));
     const pending = Promise.all([drain(live), drain(resumed)]);
     sendLive.resolve();
     await liveSent.promise;
-    const unread = await join(306, "late-device");
+    const unread = await join(answerReady.seq + 299, "late-device");
     finish.resolve();
     const [joinedTail, resumedTail] = await pending;
     const originalTail = await drain(original);
-    assert.deepEqual(joinedTail, originalTail.slice(5));
+    assert.deepEqual(joinedTail, originalTail.slice(6));
     assert.deepEqual(resumedTail, joinedTail);
     assert.equal(joinedTail.length, 301);
-    assert.equal(joinedTail.at(-1)?.type, "done");
-    assert.ok(joinedTail.every((event, i) => event.seq === i + 8));
+    const done = joinedTail.at(-1);
+    assert.ok(done?.type === "done");
+    assert.deepEqual(done.takenSteeringIds, [steeringId]);
+    assert.ok(joinedTail.every((event, i) => event.seq === i + answerReady.seq + 1));
     await assert.rejects(stalled.read(), /slow_reader/u);
     const ended = await device("laptop", streamRoute);
     assert.equal(ended.status, 409);
     assert.equal(await errorCode(ended), "run_stream_ended");
     await ok(await device("late-device", "/logout", "POST"), 204);
     await assert.rejects(unread.read(), /access_lost/u);
-    assert.equal((await ok(await device("laptop", route))).chat.messages.at(-1).text, savedReply);
+    const saved = (await ok(await device("laptop", route))).chat.messages.at(-1);
+    assert.equal(saved.text, savedReply);
+    assert.equal(done.replyMessageId, saved.id);
   } finally {
     sendLive.resolve();
     finish.resolve();

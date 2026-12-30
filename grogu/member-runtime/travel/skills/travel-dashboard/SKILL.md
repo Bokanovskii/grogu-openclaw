@@ -7,8 +7,8 @@ access: act
 # Travel planning
 
 Work like a careful travel planner, not a booking agent.
-For a fare or award availability request without a trip plan or file, use the
-Award flights skill instead of this dashboard skill.
+If the member asks only for fares, use Cash flights for paid tickets or Award
+flights for points and miles.
 
 1. Start from what the member already said. If a key fact is missing (where, when,
    who is going, rough budget), ask at most three short questions in one message.

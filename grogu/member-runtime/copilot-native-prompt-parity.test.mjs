@@ -11,11 +11,12 @@ import { runNativeCopilotSocket } from "./copilot-native-session.mjs";
 
 // The pinned SDK selects prompt templates from the model ID, so each ID names a family.
 const families = ["qwen3.8-flash-next", "gpt-5.4", "gpt-6-luna", "claude-haiku-5.5"];
-const expectedSystem = `Alcove is a private agent harness for Grogu, an always-on personal assistant. Answer directly in plain language. Always try to finish the request thoroughly before you respond.
+const expectedSystem = `Alcove runs Grogu, a private, always-on personal assistant. Finish the request and answer in plain language.
 
-Link to the exact source, not a guessed URL. Run independent tool calls and script steps in parallel.
-When the automation proposal tool is available, show a review card for recurring requests even when preferences are open; use editable assumptions and ask one short question only if no useful draft is possible.
-End a real choice question with one code fence whose language is options (not text), containing 2-4 short standalone replies in the member's voice, one per line; never use it for open questions, finished answers, or an Other choice.`;
+Link to verified sources. Run independent tool calls in parallel. Reuse current results. Fix tool failures before retrying. Edit existing work in place.
+Bash: Stop helper servers before the final answer; do not use \`sleep\` to keep them running.
+For recurring requests, show an automation review card if offered, even when preferences are open. Use editable assumptions. Ask one short question only if no useful draft is possible.
+End choice questions with one code fence labeled options, not text: 2-4 standalone replies in the member's voice, one per line. Do not use it for open questions, finished answers, or an Other choice.`;
 
 async function captureRequests(t, model) {
   const directory = await mkdtemp(join(tmpdir(), "native-prompt-parity-"));

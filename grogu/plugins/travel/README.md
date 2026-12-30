@@ -1,11 +1,14 @@
 # Travel
 
-Travel bundles the Award flights and Travel dashboard skills, the dashboard
-page design, and the Seats.aero connection. Alcove lists Travel in the native
-Copilot prompt for Main, chats, side chats, and scheduled runs.
-`load_plugin` with `name: "travel/award-flights"` loads the award
-guidance and adds the Seats.aero tools to the session. Loading `name: "travel/travel-dashboard"` returns
-the planning guidance and example page content without contacting Seats.aero.
+Travel bundles Cash flights, Award flights, and Travel dashboard. Alcove lists
+Travel in Main, chats, side chats, and scheduled runs.
+`load_plugin` with `name: "travel/cash-flights"` loads guidance for paid tickets
+without attaching Seats.aero. Compare airports and dates before checking the
+fare brand, party total, and sale code on the airline's site. If the chat
+already loaded Award flights, a follow-up can restore that connector.
+`load_plugin` with `name: "travel/award-flights"` loads guidance for points and
+miles and adds the Seats.aero tools. The dashboard skill loads trip planning
+guidance and example page content without contacting Seats.aero.
 
 ## Seats.aero permission
 

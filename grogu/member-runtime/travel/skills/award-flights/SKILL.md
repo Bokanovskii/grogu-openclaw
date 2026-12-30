@@ -1,6 +1,6 @@
 ---
 name: Award flights
-description: Load for flight recommendations or availability, including unqualified flight requests and follow-up origins or dates, plus award fares, miles, points, deals, and upgrades.
+description: Search award flights, mileage deals, and upgrades with miles or points. Not for paid airfare or promo codes.
 connectors: [seats-aero]
 access: read
 ---

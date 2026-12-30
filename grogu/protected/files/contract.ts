@@ -51,7 +51,7 @@ export function fileUpdateArgumentRepair(input: unknown): string | undefined {
 export const alcoveFileDefinition = {
   name: ALCOVE_FILE_TOOL_NAME,
   description:
-    "List or read saved chat files. Create a durable file only when asked. Pass filename (start with a letter or digit; use only letters, digits, dot, dash, underscore) and content. Use encoding utf8 for text or base64 for bytes. For HTML, create one standalone responsive file with inline CSS and no scripts. Use attachToChat to attach the result and name it in your reply. Use the exact ID and version for changes. Change, attach, detach, or delete existing files only when asked. Never save scratch work or overwrite silently.",
+    "List or read saved files. Save only requested deliverables, not scratch work. Create with filename and content; attachToChat defaults to true. Change or delete existing files only when asked. Update replaces content on the same file: pass id, expectedVersion, and content, not filename or attachToChat. Use rename, attach, or detach for those changes. Use the exact ID and version for changes. Use utf8 for text or base64 for bytes. For HTML, use one responsive page with inline CSS and no scripts. Name attached files in your reply.",
   parameters: ProtectedFileActionSchema,
 };
 

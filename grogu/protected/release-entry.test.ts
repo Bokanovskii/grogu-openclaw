@@ -391,6 +391,7 @@ void test("stable status survives runtime shutdown and clears only on verified r
   assert.equal(refused.status, 503);
   assert.equal((await refused.json()).error.code, "service_maintenance");
   assert.equal((await entry.fetch(request("/api/protected/v1/chats/chat/feedback"))).status, 503);
+  assert.equal((await entry.fetch(request("/api/protected/v1/chats/chat"))).status, 200);
   assert.equal((await entry.fetch(request("/api/protected/v1/chats", "POST"))).status, 503);
   assert.equal(writes, 0);
   assert.equal((await entry.fetch(request("/api/protected/v1/logout", "POST"))).status, 200);
@@ -405,6 +406,10 @@ void test("stable status survives runtime shutdown and clears only on verified r
   await entry.control("ready");
   assert.deepEqual(await status(), { status: "ready" });
   assert.equal((await entry.fetch(request("/api/protected/v1/chats", "POST"))).status, 200);
+  entry.stop();
+  const stopped = await entry.fetch(request("/api/protected/v1/chats/chat"));
+  assert.equal(stopped.status, 503);
+  assert.equal((await stopped.json()).error.code, "service_maintenance");
 });
 
 void test("a cold entry reopens Sends only after public readiness and owner custody both clear", async (t) => {

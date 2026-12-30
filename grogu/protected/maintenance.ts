@@ -68,10 +68,7 @@ export function isProtectedMemberApi(pathname: string) {
 }
 
 export function refusesProtectedMaintenanceRequest(request: Request, pathname: string) {
-  return (
-    (isProtectedMemberApi(pathname) || isProtectedUserMutation(request, pathname)) &&
-    !isProtectedMaintenanceControl(request)
-  );
+  return isProtectedUserMutation(request, pathname) && !isProtectedMaintenanceControl(request);
 }
 
 export async function normalizeProtectedMaintenanceFailure(pathname: string, response: Response) {

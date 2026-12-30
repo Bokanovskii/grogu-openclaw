@@ -74,16 +74,16 @@ Poll every three seconds while the app is visible, with one request in flight.
 Only verified `ready` clears a maintenance banner. A network or sign-in error
 does not establish or clear maintenance.
 
-Maintenance rejects new member API requests with HTTP 503, `Retry-After: 3`, and
+Maintenance rejects new API mutations with HTTP 503, `Retry-After: 3`, and
 `{"error":{"code":"service_maintenance","message":"The service is updating. Try again shortly."}}`.
-During the drain, accepted requests can finish and open streams can continue.
-If a pending member request returns an access or server error before it sends
-response headers, the client receives the maintenance response instead.
+During the drain, reads and accepted streams remain available.
+If a member request returns HTTP 401, 403, or 5xx during maintenance, the client
+receives the maintenance response instead. This does not change access checks.
 Only `POST /api/protected/v1/logout` and
-`POST /api/protected/v1/chats/:chatId/runs/:runId/stop` can start during the drain.
-Their existing authentication and live run checks still apply.
-When the runtime starts shutdown, these requests also receive the maintenance
-response.
+`POST /api/protected/v1/chats/:chatId/runs/:runId/stop` pass through the mutation
+gate. Their existing authentication and live run checks still apply.
+When the runtime starts shutdown, all new member API requests receive the
+maintenance response.
 The release controller puts the entry in maintenance before it stops the runtime.
 If the runtime goes offline without that signal, the entry reports it as
 unavailable, not as a planned update.

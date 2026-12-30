@@ -892,7 +892,7 @@ void test("protected chunks publish without remote access work and stop at local
       hold.resolve();
     }
   });
-  await t.test("maintenance closes member admission but lets an accepted turn settle", async () => {
+  await t.test("maintenance blocks writes but allows reads and accepted turns", async () => {
     const active = await setup("maintenance");
     const accepted = Promise.withResolvers<void>();
     const hold = Promise.withResolvers<void>();
@@ -915,12 +915,23 @@ void test("protected chunks publish without remote access work and stop at local
     assert.equal(rejected.status, 503);
     assert.equal(rejected.headers.get("retry-after"), "3");
     assert.equal((await rejected.json()).error.code, "service_maintenance");
-    assert.equal((await call("maintenance", active.route)).status, 503);
+    assert.equal((await call("maintenance", active.route)).status, 200);
+    expired.add("maintenance");
+    try {
+      const revoked = await call("maintenance", active.route);
+      assert.equal(revoked.status, 503);
+      assert.equal((await revoked.json()).error.code, "service_maintenance");
+    } finally {
+      expired.delete("maintenance");
+    }
     deadline.abort();
     assert.equal((await drain).drained, false);
     hold.resolve();
     assert.match(await acceptedResponse.text(), /accepted response/u);
     assert.deepEqual(await app.drainUserRequests(), { drained: true, remainingUserRequests: 0 });
+    const savedReply = await call("maintenance", active.route);
+    assert.equal(savedReply.status, 200);
+    assert.equal((await savedReply.json()).chat.messages.at(-1)?.text, "accepted response");
   });
   await t.test(
     "shutdown refuses new member requests and masks an in-flight authority failure",
@@ -954,6 +965,7 @@ void test("protected chunks publish without remote access work and stop at local
       holdIdentity = undefined;
       const closing = reader.shutdown();
       try {
+        await verifyMaintenance(await read(smooth.route));
         await verifyMaintenance(await read(feedback));
         await verifyMaintenance(await read("/chats", { method: "POST", body: "{}" }));
         await verifyMaintenance(await read("/logout", { method: "POST" }));

@@ -2378,9 +2378,14 @@ void test("a release drain saves the interruption and waits for admitted automat
     drained = true;
     return result;
   });
+  let runId: string;
   try {
     await execution;
-    assert.equal((await call("admin", `${item}/run-history`)).status, 503);
+    const history: unknown = await ok(await call("admin", `${item}/run-history`));
+    assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, history));
+    const [run] = history.runs;
+    assert.equal(run?.status, "failed");
+    runId = run.id;
     assert.equal(drained, false, "The release still owns an admitted native write.");
   } finally {
     nativeWrite.resolve();
@@ -2392,20 +2397,21 @@ void test("a release drain saves the interruption and waits for admitted automat
   await restart();
   const history: unknown = await ok(await call("admin", `${item}/run-history`));
   assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, history));
-  const [run] = history.runs;
-  assert.ok(run);
-  assert.partialDeepStrictEqual(run, {
-    status: "failed",
-    errorCode: "interrupted",
-    diagnostics: {
-      runId: run.id,
-      outcome: "failed",
-      issue: {
-        reason: "interrupted",
-        summary: "Stopped by an Alcove update before the automation could finish.",
+  assert.partialDeepStrictEqual(
+    history.runs.find(({ id }) => id === runId),
+    {
+      status: "failed",
+      errorCode: "interrupted",
+      diagnostics: {
+        runId,
+        outcome: "failed",
+        issue: {
+          reason: "interrupted",
+          summary: "Stopped by an Alcove update before the automation could finish.",
+        },
       },
     },
-  });
+  );
   const db = new DatabaseSync(databasePath, { readOnly: true });
   try {
     const check = db
@@ -2418,7 +2424,7 @@ void test("a release drain saves the interruption and waits for admitted automat
       "The interrupted run retries now, not at the hourly slot.",
     );
     assert.equal(
-      db.prepare("SELECT error_code FROM protected_feedback_runs WHERE id = ?").get(run.id)
+      db.prepare("SELECT error_code FROM protected_feedback_runs WHERE id = ?").get(runId)
         ?.error_code,
       "release",
     );
@@ -8138,7 +8144,7 @@ void test("automation Main posts settle intent and get one corrective step after
   let corrections = 0;
   let firstTurn: { chatId: string; runId: string } | undefined;
   const correctionEntered = Promise.withResolvers<void>();
-  const { app, call, ok, restart } = await createSharingFixture(t, async (turn) => {
+  const { app, call, ok } = await createSharingFixture(t, async (turn) => {
     await withHostSessionAccess(turn.sessionAccess, async () => {
       const send = createSessionsSendTool({ signal: turn.signal });
       if (turn.input.text.startsWith("You chose to notify")) {
@@ -8335,7 +8341,6 @@ void test("automation Main posts settle intent and get one corrective step after
   const draining = app.drainUserRequests(undefined, "release");
   await execution;
   assert.deepEqual(await draining, { drained: true, remainingUserRequests: 0 });
-  await restart();
   const interrupted: unknown = await ok(await call("owner", `${route}/run-history`));
   assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, interrupted));
   assert.partialDeepStrictEqual(interrupted.runs[0], {

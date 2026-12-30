@@ -578,6 +578,11 @@ import { sdkJournalImageFilename } from "./sdk-journal-projection.js";
 import { protectedStreamProbeHeader, type OnProtectedResponseSettled } from "./server.js";
 import { protectedConnectorGrantTimeoutMs, subjectPattern } from "./settings.js";
 import {
+  protectedShareCardImagePath,
+  protectedShareCardImageResponse,
+  protectedShareCardResponse,
+} from "./share-card.js";
+import {
   createMainMessagesConsent,
   projectProtectedChatShare,
   runProtectedSharing,
@@ -3082,11 +3087,8 @@ export function createProtectedHttp(options: {
   };
   let publicSubmissionWindow = 0;
   let publicSubmissionCount = 0;
-  let publicApiWindow = 0;
-  let publicApiCount = 0;
   const rateKey = randomBytes(32);
   const publicSources = new Map<string, { startedAt: number; count: number }>();
-  const publicApiSources = new Map<string, { startedAt: number; count: number }>();
   const sourceKey = (request: Request) => {
     const address = request.headers.get("cf-connecting-ip")?.trim() ?? "";
     const version = isIP(address);
@@ -3125,16 +3127,23 @@ export function createProtectedHttp(options: {
       throw new ProtectedError(429, "request_limit", "Try again later.");
     }
   };
-  const limitPublicApi = (request: Request) => {
-    const now = Date.now();
-    if (now - publicApiWindow >= 60_000) {
-      publicApiWindow = now;
-      publicApiCount = 0;
-    }
-    if (++publicApiCount > 600 || incrementSource(publicApiSources, request, now, 60_000) > 60) {
-      throw new ProtectedError(429, "request_limit", "Try again later.");
-    }
+  const createPublicApiLimiter = () => {
+    let windowStart = 0;
+    let count = 0;
+    const sources = new Map<string, { startedAt: number; count: number }>();
+    return (request: Request) => {
+      const now = Date.now();
+      if (now - windowStart >= 60_000) {
+        windowStart = now;
+        count = 0;
+      }
+      if (++count > 600 || incrementSource(sources, request, now, 60_000) > 60) {
+        throw new ProtectedError(429, "request_limit", "Try again later.");
+      }
+    };
   };
+  const limitPublicApi = createPublicApiLimiter();
+  const limitShareCard = createPublicApiLimiter();
 
   const track = <T>(work: Promise<T>, settlements?: Set<Promise<unknown>>): Promise<T> => {
     pending.add(work);
@@ -10802,7 +10811,8 @@ export function createProtectedHttp(options: {
     let automationCatalog = catalogFor();
     const requestStartedAt = performance.now();
     const timing = createProtectedTurnTiming(requestStartedAt);
-    const path = new URL(request.url).pathname;
+    const requestUrl = new URL(request.url);
+    const path = requestUrl.pathname;
     const filePage = isFilePage(path);
     const isChatWarm = path === `${base}${protectedChatWarmPath}` && request.method === "POST";
     let warmChatId: string | null = null;
@@ -10869,6 +10879,13 @@ export function createProtectedHttp(options: {
       }
       if (shutdown.signal.aborted) {
         throw new ProtectedError(503, "unavailable", "The service is stopping.");
+      }
+      if (path === protectedShareCardImagePath) {
+        return await protectedShareCardImageResponse(request);
+      }
+      const shareCard = protectedShareCardResponse(request, requestUrl, options, limitShareCard);
+      if (shareCard) {
+        return shareCard;
       }
       const publicBase = "/request-access/api";
       if (
@@ -14074,7 +14091,10 @@ export function createProtectedHttp(options: {
             ...(usesNativeChatWarm && { chatWarm: true as const }),
             files: true,
             artifactRetention: true,
-            ...(identity.kind !== "development" && { artifactSharing: true as const }),
+            ...(identity.kind !== "development" && {
+              artifactSharing: true as const,
+              shareCards: true as const,
+            }),
             ...(readPersonalConnectionsStatus || hasObservedForegroundStatus || gmailStatus
               ? { personalConnectionsStatusV2: true }
               : {}),

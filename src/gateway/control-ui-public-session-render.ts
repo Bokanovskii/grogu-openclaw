@@ -1,6 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import MarkdownIt from "markdown-it";
 import { isHeartbeatOkResponse, isHeartbeatUserMessage } from "../auto-reply/heartbeat-filter.js";
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
 import { stripInternalMetadataForDisplay } from "../auto-reply/reply/display-text-sanitize.js";
@@ -14,6 +13,7 @@ import {
   DEVICE_AUTH_STORAGE_KEY_PREFIX,
 } from "../shared/control-ui-storage.js";
 import { escapeHtml } from "../shared/html-escape.js";
+import { renderSafeMarkdown } from "../shared/render-safe-markdown.js";
 import { sanitizeAssistantVisibleTextWithProfile } from "../shared/text/assistant-visible-text.js";
 import { stripSuppressedControlReplyToken } from "./control-reply-text.js";
 
@@ -84,23 +84,6 @@ export const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
 const MAX_MESSAGES = 100;
 const MAX_MESSAGE_CHARS = 32_768;
 const MAX_DOCUMENT_CHARS = 262_144;
-
-const markdown = new MarkdownIt({ html: false, linkify: false, breaks: true });
-markdown.validateLink = (value) => {
-  const url = URL.parse(value);
-  return Boolean(
-    url &&
-    (url.protocol === "https:" || url.protocol === "http:") &&
-    !url.username &&
-    !url.password,
-  );
-};
-// Images must not contact third parties or load authenticated session media.
-markdown.renderer.rules.image = () => '<span class="omitted">[Image omitted]</span>';
-markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => {
-  tokens[index]?.attrSet("rel", "noreferrer noopener nofollow");
-  return renderer.renderToken(tokens, index, options);
-};
 
 function publicMessageText(
   message: unknown,
@@ -212,7 +195,7 @@ export function renderPublicSessionDocument(params: {
     truncated ||= clipped;
     remaining -= text.length;
     rows.push(
-      `<article class="message ${message.role}" aria-label="${message.role === "user" ? "User" : "Assistant"} message"><h2>${message.role === "user" ? "User" : "OpenClaw"}</h2><div class="content">${markdown.render(text)}${clipped ? '<p class="omitted">Message shortened for this public view.</p>' : ""}</div></article>`,
+      `<article class="message ${message.role}" aria-label="${message.role === "user" ? "User" : "Assistant"} message"><h2>${message.role === "user" ? "User" : "OpenClaw"}</h2><div class="content">${renderSafeMarkdown(text)}${clipped ? '<p class="omitted">Message shortened for this public view.</p>' : ""}</div></article>`,
     );
   }
   const description = params.unavailable

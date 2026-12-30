@@ -163,6 +163,139 @@ import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
 
 const test = shardTests(nodeTest, parseTestShard(process.env.GROGU_TEST_SHARD));
 
+void test("text file navigation renders a readable page without changing downloads", async (t) => {
+  const { app, call, ok } = await createSharingFixture(t);
+  const { chat } = await ok(
+    await call("owner", "/chats", { method: "POST", body: { title: "Reader source" } }),
+  );
+  const script = '<script>alert("file")</script>';
+  const content = `## Section\n\n${script}`;
+  const share = async (filename: string, value: string) => {
+    const { artifact } = await ok(
+      await call("owner", `/chats/${chat.id}/files`, {
+        method: "POST",
+        body: { action: "create", filename, encoding: "utf8", content: value },
+      }),
+    );
+    return (await ok(await call("owner", `/artifacts/${artifact.id}/share`, { method: "PUT" })))
+      .path;
+  };
+  const markdown = await share("notes.md", content);
+  const plain = await share("notes.txt", script);
+  const navigation = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+  const open = (pathname: string, headers: Record<string, string>, method = "GET") =>
+    app.fetch(
+      new Request(`https://alcove.example${pathname}`, {
+        method,
+        headers: { "x-test-subject": subjects.recipient, ...headers },
+      }),
+    );
+  const preview = await open(markdown, navigation);
+  assert.equal(preview.status, 200);
+  assert.equal(preview.headers.get("content-type"), "text/html; charset=utf-8");
+  assert.equal(preview.headers.get("cache-control"), "private, no-store");
+  assert.match(preview.headers.get("content-security-policy") ?? "", /default-src 'none'/u);
+  const html = await preview.text();
+  assert.match(html, /width=device-width/u);
+  assert.match(html, /<title>notes\.md<\/title>/u);
+  assert.match(html, /<h2>Section<\/h2>/u);
+  assert.match(html, /<a href="\?download=1">Download<\/a>/u);
+  const textPage = await open(plain, navigation);
+  assert.equal(textPage.headers.get("content-type"), "text/html; charset=utf-8");
+  for (const body of [html, await textPage.text()]) {
+    assert.match(body, /&lt;script&gt;.*&lt;\/script&gt;/u);
+    assert.doesNotMatch(body, /<script/u);
+  }
+  const raw = await open(markdown, { "sec-fetch-mode": "cors", accept: "text/html" });
+  assert.equal(raw.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(await raw.text(), content);
+  const download = await open(`${markdown}?download=1`, navigation);
+  assert.match(download.headers.get("content-disposition") ?? "", /^attachment;/u);
+  assert.equal(await download.text(), content);
+  const head = await open(markdown, navigation, "HEAD");
+  assert.equal(head.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(head.body, null);
+  const partial = await open(markdown, { ...navigation, range: "bytes=0-9" });
+  assert.equal(partial.status, 206);
+  assert.equal(partial.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(await partial.text(), content.slice(0, 10));
+});
+
+void test("public share cards reveal no item data and leave browser opens unthrottled", async (t) => {
+  const { app, call, ok } = await createSharingFixture(t, undefined, undefined, {
+    filesOrigin: "https://files.example",
+  });
+  const origin = "https://alcove.example";
+  const title = '<img src="private-title">';
+  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: { title } }));
+  const settings = `/chats/${chat.id}/share`;
+  const { share } = await ok(await call("owner", settings, { method: "POST" }));
+  const artifact = JSON.stringify({ id: '<img src="private-query">' });
+  const query = `?${new URLSearchParams({ artifact, other: "ignored" })}`;
+  const chatCard = `/request-access/s/${share.id}${query}`;
+  const fileId = `artifact-${randomUUID()}`;
+  const fileCard = `/request-access/f/${fileId}`;
+  const previewAgent = "Mozilla/5.0 Safari/601.2.4 facebookexternalhit/1.1 Facebot Twitterbot/1.0";
+  const open = (pathname: string, agent: string, method = "GET", ip = "192.0.2.1") =>
+    app.fetch(
+      new Request(`${origin}${pathname}`, {
+        method,
+        headers: { "user-agent": agent, "cf-connecting-ip": ip, "sec-fetch-site": "cross-site" },
+      }),
+    );
+  assert.equal((await ok(await call("owner", "/me"))).capabilities.shareCards, true);
+  const response = await open(chatCard, previewAgent);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("x-robots-tag"), "noindex, nofollow");
+  assert.equal(response.headers.get("set-cookie"), null);
+  const html = await response.text();
+  assert.match(html, /<title>Shared on Alcove<\/title>/u);
+  assert.match(html, /content="Shared with you on Alcove\. Sign in to open\."/u);
+  assert.match(html, /content="https:\/\/alcove\.example\/request-access\/share-card-v1\.png"/u);
+  assert.doesNotMatch(html, /private-title|private-query|<script/u);
+  const image = await open("/request-access/share-card-v1.png", "Mozilla/5.0");
+  assert.equal(image.status, 200);
+  assert.equal(image.headers.get("content-type"), "image/png");
+  const imageBytes = Buffer.from(await image.arrayBuffer());
+  assert.equal(imageBytes.subarray(1, 4).toString("ascii"), "PNG");
+  assert.equal(imageBytes.readUInt32BE(16), 1200);
+  assert.equal(imageBytes.readUInt32BE(20), 630);
+
+  await ok(await call("owner", settings, { method: "DELETE" }), 204);
+  for (const [pathname, agent] of [
+    [chatCard, previewAgent],
+    ["/request-access/s/unknown", "Slackbot-LinkExpanding 1.0"],
+    [fileCard, "WhatsApp/2.23.20.0 A"],
+  ] as const) {
+    const preview = await open(pathname, agent);
+    assert.equal(preview.status, 200);
+    assert.equal(await preview.text(), html);
+  }
+  const head = await open(fileCard, previewAgent, "HEAD");
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("content-type"), response.headers.get("content-type"));
+  assert.equal(head.body, null);
+
+  const floodIp = "192.0.2.2";
+  for (let i = 0; i < 60; i++) {
+    const preview = await open(chatCard, previewAgent, "HEAD", floodIp);
+    assert.equal(preview.status, 200);
+  }
+  const limited = await open(chatCard, previewAgent, "HEAD", floodIp);
+  assert.equal(limited.status, 429);
+  await limited.body?.cancel();
+  const chatRedirect = await open(chatCard, "Mozilla/5.0 Safari/601.2.4", "GET", floodIp);
+  assert.equal(chatRedirect.status, 302);
+  assert.equal(
+    chatRedirect.headers.get("location"),
+    `${origin}/s/${share.id}?${new URLSearchParams({ artifact })}`,
+  );
+  const fileRedirect = await open(fileCard, "Mozilla/5.0", "HEAD");
+  assert.equal(fileRedirect.status, 302);
+  assert.equal(fileRedirect.headers.get("location"), `https://files.example/files/${fileId}`);
+});
+
 void test("file links grant only the selected file and follow its lifetime", async (t) => {
   const { app, call, ok, id, removeMember, stateDir } = await createSharingFixture(t);
   const { chat } = await ok(

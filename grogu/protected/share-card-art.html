@@ -1,0 +1,90 @@
+<!doctype html>
+<!--
+  To redraw the share card, copy this file and the Alcove app font at
+  src/fonts/literata-latin-opsz-normal.woff2 to the same directory.
+  Serve that directory on localhost and capture the card at 1200 by 630 pixels.
+  Some apps crop the card to a square, so keep the main elements in the center.
+  Save a new image under a new versioned name and update share-card.ts.
+-->
+<html lang="en">
+  <meta charset="utf-8" />
+  <style>
+    @font-face {
+      font-family: Literata;
+      font-weight: 200 900;
+      src: url("./literata-latin-opsz-normal.woff2") format("woff2");
+    }
+    body {
+      margin: 0;
+      width: 1200px;
+      height: 630px;
+      overflow: hidden;
+      background: #f5eee3;
+    }
+    svg {
+      display: block;
+    }
+    text {
+      font:
+        560 104px Literata,
+        serif;
+      font-variation-settings: "opsz" 72;
+      letter-spacing: -0.025em;
+      fill: #251c16;
+      text-anchor: middle;
+    }
+  </style>
+  <svg viewBox="0 0 1200 630" width="1200" height="630">
+    <path d="M70 630V236a530 530 0 0 1 1060 0V630z" fill="#f1e8da" />
+    <path d="M200 630V236a400 400 0 0 1 800 0V630z" fill="#ede2d1" />
+    <path d="M320 630V236a280 280 0 0 1 560 0V630z" fill="#e8dbc7" />
+    <clipPath id="niche"><path d="M430 442V236a170 170 0 0 1 340 0V442z" /></clipPath>
+    <g clip-path="url(#niche)">
+      <path d="M430 66h340v376H430z" fill="#1d4c41" />
+      <g id="grogu" shape-rendering="crispEdges"></g>
+      <path d="M430 397c56-26 113-26 170 0s114 26 170 0v60H430z" fill="#8bc6af" />
+    </g>
+    <text x="600" y="558">Alcove</text>
+  </svg>
+  <script type="module">
+    // The same pixels as the avatar in the Alcove app.
+    const colors = {
+      A: "#6c8b58",
+      B: "#b8d59c",
+      C: "#95b978",
+      D: "#f1f6ec",
+      E: "#1d211c",
+      F: "#d4c8aa",
+      G: "#ad9f7e",
+      H: "#7d7157",
+    };
+    const rows = [
+      ".......ABBCCA.......",
+      "......ABBBCCCA......",
+      "......ABCCCCCA......",
+      ".AB...ABCCCCCA...BA.",
+      "ABBBBBCDECCEDCBBBBBA",
+      ".AAABBCEECCEECBBAAA.",
+      "...ABBACCAACCABBA...",
+      ".......ACCCCA.......",
+      "........ACCA........",
+      "......FFGGGGFF......",
+      ".....FFGGGGGGFF.....",
+      "....FFGGGGGGGGFF....",
+      "....FGGGGGGGGGGF....",
+      "....HHHHHHHHHHHH....",
+    ];
+    const cell = 15;
+    const left = 600 - 10 * cell;
+    const top = 211;
+    document.querySelector("#grogu").innerHTML = rows
+      .flatMap((row, y) =>
+        [...row].map((color, x) =>
+          color === "."
+            ? ""
+            : `<rect x="${left + x * cell}" y="${top + y * cell}" width="${cell}" height="${cell}" fill="${colors[color]}"/>`,
+        ),
+      )
+      .join("");
+  </script>
+</html>

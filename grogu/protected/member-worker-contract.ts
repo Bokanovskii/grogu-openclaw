@@ -768,6 +768,19 @@ const nativeEvent = Type.Union([
             admit_wait_ms: profileCount,
             startup_wait_ms: Type.Optional(profileCount),
             backend_ms: Type.Optional(profileCount),
+            script: Type.Optional(
+              Type.Object(
+                {
+                  navigation_ms: profileCount,
+                  sleep_ms: profileCount,
+                  wait_ms: profileCount,
+                  read_ms: profileCount,
+                  screenshot_ms: profileCount,
+                  tab_count: profileCount,
+                },
+                { additionalProperties: false },
+              ),
+            ),
           },
           { additionalProperties: false },
         ),

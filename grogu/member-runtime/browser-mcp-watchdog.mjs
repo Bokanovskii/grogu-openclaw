@@ -11,6 +11,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import mcp from "playwright-core/lib/utilsBundle";
+import { browserScriptPhaseKey, readBrowserScriptPhases } from "./browser-page-setup.mjs";
 import catalog from "./browser-tool-catalog.json" with { type: "json" };
 
 export const pageProbeAfterMs = 15_000;
@@ -450,6 +451,14 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
       if (request?.admission && request.sentAt !== undefined) {
         request.admission.timing.backend_ms = Math.round(performance.now() - request.sentAt);
       }
+      if (packet.result?._meta && Object.hasOwn(packet.result._meta, browserScriptPhaseKey)) {
+        const { [browserScriptPhaseKey]: raw, ...meta } = packet.result._meta;
+        const script = readBrowserScriptPhases(raw);
+        if (script && request?.admission && request.name === "browser_run_code_unsafe") {
+          request.admission.timing.script = script;
+        }
+        packet.result = { ...packet.result, _meta: meta };
+      }
       clearRequest(packet.id);
     }
     void transport.send({ jsonrpc: "2.0", ...packet }, { relatedRequestId }).catch(() => {
@@ -667,7 +676,15 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
       if (token !== undefined) {
         progress.set(token, id);
       }
-      waiting.set(id, line);
+      waiting.set(
+        id,
+        admission && params.name === "browser_run_code_unsafe"
+          ? JSON.stringify({
+              ...request,
+              params: { ...params, _meta: { ...params._meta, [browserScriptPhaseKey]: true } },
+            })
+          : line,
+      );
       pump();
     } else if (method === "notifications/cancelled") {
       const requestId = params?.requestId;

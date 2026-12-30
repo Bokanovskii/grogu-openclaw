@@ -186,7 +186,13 @@ wait for the previous browser action. If the relay waits for the browser to
 start, `startup_wait_ms` measures that wait through MCP and Chromium readiness.
 `backend_ms` measures Playwright dispatch through the relay result. It includes
 tab creation, network work, page readiness, and result construction, but does
-not separate those stages. Calls without this receipt omit `browser_timing`.
+not separate those stages. For script calls, `browser_timing.script` records
+elapsed time in navigation, explicit `waitForTimeout` sleep, state waits, page
+reads, and screenshots. It also records the highest observed open tab count.
+The times measure Playwright operations, not network time alone. They exclude
+unrecognized operations and can overlap across categories. Calls without script
+measurements omit `browser_timing.script`. System telemetry reads these numbers from
+`tool.call`; the receipt contains no URLs, arguments, or page data.
 The phases do not add up to the full SDK call duration. Install a host that
 accepts this optional receipt before you update the guest image.
 Failed admin SQL results also use `host_failure_code` to distinguish unavailable

@@ -534,13 +534,13 @@ test("automation results keep split messages and explicit continuations in the f
       const turnId = `model-${index}`;
       return [
         { type: "assistant.turn_start", id: `${turnId}-start`, data: { turnId } },
-        ...parts.map((content, part) => ({
+        parts.map((content, part) => ({
           type: "assistant.message",
           id: `${turnId}-${part}`,
           data: { turnId, originatingMessageId: "request", content },
         })),
         { type: "assistant.turn_end", id: `${turnId}-end`, data: { turnId } },
-      ];
+      ].flat();
     }),
   ];
   for (const recovery of [false, true]) {

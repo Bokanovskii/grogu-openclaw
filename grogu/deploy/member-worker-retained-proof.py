@@ -792,7 +792,8 @@ def host_send_fixture(node, checkout, revision, backend, backend_pin):
             cwd=checkout, timeout=120, check=False, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             env={"HOME": home, "PATH": f"{node.parent}:/usr/bin:/bin:/usr/sbin:/sbin",
-                 "ALCOVE_DISPOSABLE_CONTROL_SOCKET": socket_path},
+                 "ALCOVE_DISPOSABLE_CONTROL_SOCKET": socket_path,
+                 "ALCOVE_DISPOSABLE_HOST_STATE": str(Path.cwd() / "host-send-state")},
         )
     receipts = [
         json.loads(line[2:]) for line in result.stdout.splitlines()
@@ -810,6 +811,14 @@ def host_send_fixture(node, checkout, revision, backend, backend_pin):
             "The real chat did not save its added message.")
     require(receipt.get("workspaceFileWritten") is True,
             "The real chat did not open a saved file into the workspace.")
+    require(receipt.get("pdfAnswerSaved") is True,
+            "The chat did not save the answer read from its attached PDF.")
+    require(receipt.get("reopenedAnswerSaved") is True
+            and type(receipt.get("restoredBytes")) is int
+            and receipt["restoredBytes"] > 8_355_840
+            and type(receipt.get("restoredChunks")) is int
+            and receipt["restoredChunks"] >= 2,
+            "The reopened chat did not restore more than one frame of journal data.")
     return {"host": revision, "backendArchiveSHA256": backend_pin, **receipt}
 
 
@@ -929,7 +938,7 @@ def run_boot(stage, launcher, phase, native_mode=None, measurements=None, disk_i
             if disk_identity is not None:
                 args.extend(["--retained-disk", *map(str, disk_identity)])
             if mount_member_files and phase == "next":
-                args.append("--member-files")
+                args.append("--host-send-member-files" if host_send not in (None, SERVE) else "--member-files")
             child = subprocess.Popen(
                 args,
                 pass_fds=(listener.fileno(), *qualification.inherited_lease(Path(stage))),
@@ -1056,9 +1065,13 @@ def main(stage, inputs, pin, native_mode=None, host_send=None, serve_member_file
     run = Path("run")
     disk = run / "disk.img"
     run.mkdir(mode=0o700)
-    mount_member_files = serve_member_files or native_mode in ("member-files", "protected-process")
+    host_send_files = host_send not in (None, SERVE)
+    mount_member_files = host_send_files or serve_member_files or native_mode in ("member-files", "protected-process")
     if mount_member_files:
-        share = Path("member-files")
+        files_state = Path("host-send-state") if host_send_files else Path(".")
+        if host_send_files:
+            files_state.mkdir(mode=0o700)
+        share = files_state / "member-files"
         share.mkdir(mode=0o700)
         share.chmod(0o750)
     run_boot(stage, launcher, "old", native_mode, host_send=host_send)

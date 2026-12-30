@@ -43,7 +43,8 @@ export const MEMBER_WORKER_VERSION = "member-worker-private-v1";
 export const MEMBER_WORKER_ORCHESTRATION_PROOF_MS = 60_000;
 export const NATIVE_FRESH_WARM_BUDGET_MS = 15_000;
 export const MEMBER_WORKER_CHUNK_BYTES = 49152;
-export const NATIVE_JOURNAL_RESTORE_CHUNK_BYTES = MEMBER_WORKER_CHUNK_BYTES * 32;
+// Restore batches contain a whole number of journal read chunks.
+export const NATIVE_JOURNAL_RESTORE_CHUNK_BYTES = MEMBER_WORKER_CHUNK_BYTES * 170;
 export const MEMBER_WORKER_HISTORY_RECORD_BYTES = 8 * 1024 * 1024;
 export const MEMBER_WORKER_PUBLICATION_BYTES = 8 * 1024 * 1024;
 export const NATIVE_WORKSPACE_PUBLICATION_TOOL = "publish_workspace_file";
@@ -54,8 +55,6 @@ export const MEMBER_WORKER_FRAME_BYTES = 96 * 1024;
 // Six JSON bytes per UTF-16 unit for the bounded automation fields, plus room
 // for the existing turn envelope, topic context and tool catalog.
 export const NATIVE_TURN_FRAME_BYTES = 512 * 1024;
-export const NATIVE_JOURNAL_RESTORE_FRAME_BYTES =
-  (NATIVE_JOURNAL_RESTORE_CHUNK_BYTES * 4) / 3 + MEMBER_WORKER_FRAME_BYTES;
 export const MEMBER_WORKER_ACCEPTANCE_OUTPUT_BYTES = 2048;
 
 export const guestNativeClaimRefusalSchema = Type.Enum([
@@ -140,7 +139,7 @@ type MemberWorkerJournalRead = {
 };
 type MemberWorkerJournalRestore = Omit<MemberWorkerJournalRead, "op" | "limit"> & {
   op: "native.journal.restore";
-  chunk: Static<TObject<typeof readFields>>;
+  chunk: Omit<Static<TObject<typeof readFields>>, "data"> & { data: Uint8Array };
 };
 
 export type NativeSessionCredential =

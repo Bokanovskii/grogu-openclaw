@@ -233,7 +233,15 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
       const frame = Buffer.concat(chunks, bytes);
       writes++;
       if (reply) {
-        const request: MemberWorkerRequest = JSON.parse(frame.subarray(4).toString("utf8"));
+        const end = frame[4] === 0 ? frame.indexOf(0, 5) : -1;
+        const request: MemberWorkerRequest = JSON.parse(
+          frame.subarray(end === -1 ? 4 : 5, end === -1 ? undefined : end).toString("utf8"),
+        );
+        if (end !== -1) {
+          assert.equal(request.op, "native.journal.restore");
+          assert.equal(Object.hasOwn(request.chunk, "data"), false);
+          request.chunk.data = frame.subarray(end + 1);
+        }
         requests.push(request);
         response = Buffer.from(JSON.stringify(reply(request)));
       }
@@ -353,7 +361,7 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
       name: "events.jsonl",
       offset: 0,
       chunk: {
-        data: Buffer.alloc(nextOffset, 0xff).toString("base64"),
+        data: Buffer.alloc(nextOffset, 0xff),
         totalBytes: nextOffset,
         eof: true,
       },

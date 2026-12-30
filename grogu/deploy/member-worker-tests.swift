@@ -1677,8 +1677,11 @@ expectRefusal {
 var journalRestore = journalRead
 journalRestore["op"] = "native.journal.restore"
 journalRestore.removeValue(forKey: "limit")
-journalRestore["chunk"] = ["data": "YWJj", "totalBytes": 3, "eof": true]
-let restoreJournal = try ControlRequest(json(journalRestore))
+journalRestore["chunk"] = ["totalBytes": 3, "eof": true]
+func restoreFrame(_ header: [String: Any], _ data: Data) throws -> Data {
+  try Data([0]) + json(header) + Data([0]) + data
+}
+let restoreJournal = try ControlRequest(restoreFrame(journalRestore, Data([0, 255, 0])))
 let restoredJournal = journalReply.filter { ["version", "requestId", "workspaceId", "jobId"].contains($0.key) }
 try restoreJournal.validateResponse(json(restoredJournal.merging([
   "op": "native.journal.restore", "nextOffset": 3, "complete": true,
@@ -1691,31 +1694,34 @@ expectRefusal {
 var largeRestore = journalRestore
 largeRestore["expectedBootGeneration"] = jobID
 largeRestore["chunk"] = [
-  "data": Data(repeating: 0x61, count: journalRestoreChunkLimit).base64EncodedString(),
   "totalBytes": journalRestoreChunkLimit + 3,
   "eof": false,
 ]
-let largeRestoreBytes = try json(largeRestore)
+let largeRestoreBytes = try restoreFrame(largeRestore, Data(repeating: 0x61, count: journalRestoreChunkLimit))
 precondition(largeRestoreBytes.count > nativeTurnFrameLimit)
 let firstRestoreFrame = try ControlRequest(largeRestoreBytes)
 precondition(firstRestoreFrame.expectedBootGeneration == jobID && firstRestoreFrame.bytes == largeRestoreBytes)
 try firstRestoreFrame.validateResponse(json(restoredJournal.merging([
   "op": "native.journal.restore", "nextOffset": journalRestoreChunkLimit, "complete": false,
 ]) { _, new in new }))
-for (exact, alias, count) in [("Zg==", "Zh==", 1), ("Zm8=", "Zm9=", 2)] {
-  var padded = journalRestore
-  padded["chunk"] = ["data": exact, "totalBytes": count, "eof": true]
-  _ = try ControlRequest(json(padded))
+for length in [0, 2, 4] {
   expectRefusal {
-    padded["chunk"] = ["data": alias, "totalBytes": count, "eof": true]
-    _ = try ControlRequest(json(padded))
+    _ = try ControlRequest(restoreFrame(journalRestore, Data(repeating: 0, count: length)))
   }
+}
+expectRefusal {
+  var legacy = journalRestore
+  legacy["chunk"] = ["data": "YWJj", "totalBytes": 3, "eof": true]
+  _ = try ControlRequest(json(legacy))
+}
+expectRefusal {
+  _ = try ControlRequest(restoreFrame(journalRead, Data([1])))
 }
 expectRefusal {
   var oldOffset = journalRestore
   oldOffset["offset"] = chunkLimit
-  oldOffset["chunk"] = ["data": "YWJj", "totalBytes": chunkLimit + 3, "eof": true]
-  _ = try ControlRequest(json(oldOffset))
+  oldOffset["chunk"] = ["totalBytes": chunkLimit + 3, "eof": true]
+  _ = try ControlRequest(restoreFrame(oldOffset, Data([1, 2, 3])))
 }
 expectRefusal {
   let largerRead = try json(journalRead)

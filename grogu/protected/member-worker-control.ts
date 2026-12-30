@@ -10,7 +10,7 @@ import { hasErrnoCode } from "../../src/infra/errno.js";
 import {
   MEMBER_WORKER_FRAME_BYTES,
   MEMBER_WORKER_VERSION,
-  NATIVE_JOURNAL_RESTORE_FRAME_BYTES,
+  NATIVE_JOURNAL_RESTORE_CHUNK_BYTES,
   NATIVE_TURN_FRAME_BYTES,
   MemberWorkerConnectionLost,
   MemberWorkerControlTimeout,
@@ -44,6 +44,38 @@ const phaseMilliseconds = 5000;
 const ordinaryResponseMilliseconds = 3 * phaseMilliseconds;
 // Includes VZ connect, boot proof, workspace setup/rollback, and the host reply.
 const workspaceOpenResponseMilliseconds = 30_000;
+
+// Restore is the only binary request: NUL, bounded JSON, NUL, then exact journal bytes.
+export function encodeMemberWorkerRequest(request: MemberWorkerRequest): Buffer | undefined {
+  const restore = request.op === "native.journal.restore" ? request : undefined;
+  const data = restore?.chunk.data;
+  const metadata = restore
+    ? { ...restore, chunk: { totalBytes: restore.chunk.totalBytes, eof: restore.chunk.eof } }
+    : request;
+  const json = Buffer.from(JSON.stringify(metadata), "utf8");
+  const limit =
+    request.op === "native.exchange" && request.frame?.type === "turn"
+      ? NATIVE_TURN_FRAME_BYTES
+      : MEMBER_WORKER_FRAME_BYTES;
+  if (
+    !json.length ||
+    json.length > limit ||
+    (data && data.length > NATIVE_JOURNAL_RESTORE_CHUNK_BYTES)
+  ) {
+    return undefined;
+  }
+  const size = json.length + (data ? 2 + data.length : 0);
+  const frame = Buffer.allocUnsafe(4 + size);
+  frame.writeUInt32BE(size);
+  if (data) {
+    frame[4] = 0;
+    frame[5 + json.length] = 0;
+    frame.set(data, 6 + json.length);
+  }
+  frame.set(json, data ? 5 : 4);
+  return frame;
+}
+
 const legacyControlRefusal = Type.Object(
   { version: Type.Literal(MEMBER_WORKER_VERSION), error: Type.Literal("invalid-request") },
   { additionalProperties: false },
@@ -463,19 +495,10 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
       try {
         const before = await inspectEndpoint(uid, gid, admitted, privateEndpoint, refuse);
         admitted();
-        const body = Buffer.from(JSON.stringify(request), "utf8");
-        const requestLimit =
-          request.op === "native.journal.restore"
-            ? NATIVE_JOURNAL_RESTORE_FRAME_BYTES
-            : request.op === "native.exchange" && request.frame?.type === "turn"
-              ? NATIVE_TURN_FRAME_BYTES
-              : MEMBER_WORKER_FRAME_BYTES;
-        if (!body.length || body.length > requestLimit) {
+        const frame = encodeMemberWorkerRequest(request);
+        if (!frame) {
           throw refuse("request-size", "The script request is too large.");
         }
-        const frame = Buffer.allocUnsafe(4 + body.length);
-        frame.writeUInt32BE(body.length);
-        body.copy(frame, 4);
         const reply = await new Promise<unknown>((resolve, reject) => {
           const socket = createConnection({ path: endpoint });
           if (!healthProbe) {

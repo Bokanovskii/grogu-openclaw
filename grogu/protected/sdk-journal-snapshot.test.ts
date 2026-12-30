@@ -63,7 +63,7 @@ test("worker journal restore advances only after the exact chunk acknowledgement
         assert.equal(request.workspaceId, lease.workspaceId);
         assert.equal(request.jobId, lease.jobId);
         assert.equal(request.leaseId, lease.leaseId);
-        const bytes = Buffer.from(request.chunk.data, "base64");
+        const bytes = Buffer.from(request.chunk.data);
         received.push(request.offset);
         assert.deepEqual(bytes, payload.subarray(request.offset, request.offset + bytes.length));
         return {

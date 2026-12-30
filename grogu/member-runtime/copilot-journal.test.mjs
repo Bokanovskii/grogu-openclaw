@@ -377,6 +377,206 @@ test(
   },
 );
 
+for (const { when, answer, reasoning } of [
+  { when: "before text", answer: "" },
+  { when: "during text", answer: "Lisbon is bright." },
+  { when: "during a tool", answer: "", reasoning: "I check." },
+]) {
+  for (const first of [true, false]) {
+    test(
+      `Stop ${when} of a ${first ? "first" : "later"} reply keeps the turn for the next one`,
+      { timeout: 15_000 },
+      async () => {
+        const root = await mkdtemp(join(tmpdir(), "alcove-sdk-stop-"));
+        const working = Promise.withResolvers();
+        const releaseTool = Promise.withResolvers();
+        const requests = [];
+        const server = createServer(async (request, response) => {
+          const chunks = [];
+          for await (const chunk of request) {
+            chunks.push(chunk);
+          }
+          requests.push(JSON.parse(Buffer.concat(chunks)).messages);
+          const next = requests.length > 1;
+          if (!next && when === "before text") {
+            working.resolve();
+            return;
+          }
+          response.setHeader("Content-Type", "text/event-stream");
+          const write = (delta, finish_reason = null) =>
+            response.write(
+              `data: ${JSON.stringify({
+                id: "fixture",
+                object: "chat.completion.chunk",
+                created: 1,
+                model: "fixture-model",
+                choices: [{ index: 0, delta, finish_reason }],
+              })}\n\n`,
+            );
+          if (!next && when === "during text") {
+            write({ role: "assistant", content: "Lisbon is " });
+            write({ content: "bright. " });
+            return;
+          }
+          write({ role: "assistant", content: next ? "Next answer." : "I check." });
+          if (!next) {
+            write({
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call-1",
+                  type: "function",
+                  function: { name: "blocked_tool", arguments: "{}" },
+                },
+              ],
+            });
+          }
+          write({}, next ? "stop" : "tool_calls");
+          response.end("data: [DONE]\n\n");
+        });
+        server.listen(0, "127.0.0.1");
+        await once(server, "listening");
+        const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
+        const client = new CopilotClient({
+          mode: "empty",
+          runtime: RuntimeConnection.forInProcess({ baseDirectory: root }),
+          github: { useLoggedInUser: false },
+        });
+        try {
+          const bound = Promise.withResolvers();
+          let streamed = "";
+          let stopped = false;
+          const running = runCopilotTurn({
+            directory: root,
+            model: "fixture-model",
+            baseUrl,
+            tools: [
+              {
+                name: "blocked_tool",
+                description: "Wait.",
+                parameters: { type: "object", properties: {}, additionalProperties: false },
+                handler: async () => {
+                  working.resolve();
+                  await releaseTool.promise;
+                  return { textResultForLlm: "Too late.", resultType: "success" };
+                },
+              },
+            ],
+            prompt: "Tell me about Lisbon.",
+            clientTurnId: "request",
+            native: true,
+            signal: new AbortController().signal,
+            ...(first && { commitFirstMessage: async () => {} }),
+            onDelta(text) {
+              streamed += text;
+              if (streamed.includes("bright.")) {
+                working.resolve();
+              }
+            },
+            bindSteering(dispatch) {
+              bound.resolve(dispatch);
+              return () => {};
+            },
+            onSteeringStopped() {
+              stopped = true;
+            },
+          });
+          void running.catch(working.reject);
+          await working.promise;
+          const control = await bound.promise;
+          assert.equal(await control({ type: "stopSteeringTurn" }), true);
+          assert.equal(await running, answer);
+          assert.ok(stopped);
+
+          const readJournal = async () => {
+            const path = (await readdir(root, { recursive: true })).find(
+              (file) => basename(file) === "events.jsonl",
+            );
+            return (await readFile(join(root, path), "utf8"))
+              .trim()
+              .split("\n")
+              .map((line) => JSON.parse(line));
+          };
+          const project = async (events) => {
+            const user = events.find((event) => event.type === "user.message");
+            const checkpoint = events.find((event) => event.data.errorType === "max_tool_turns");
+            return await projectSdkJournal(
+              "fixture-chat",
+              events.map((event) => ({ event })),
+              checkpoint &&
+                new Map([
+                  [
+                    user.id,
+                    {
+                      id: user.data.messageId,
+                      role: "user",
+                      native: true,
+                      nativeFirstMessage: true,
+                      firstMessageCheckpointErrorId: checkpoint.id,
+                    },
+                  ],
+                ]),
+            );
+          };
+          const events = await readJournal();
+          const saved = (await project(events)).messages;
+          assert.deepEqual(
+            saved.map(({ role, text, status, reasoning: work }) => [
+              role,
+              text,
+              status,
+              work?.trim(),
+            ]),
+            [
+              ["user", "Tell me about Lisbon.", undefined, undefined],
+              ["assistant", answer, "interrupted", reasoning],
+            ],
+          );
+
+          const session = await client.resumeSession(events[0].data.sessionId, {
+            workingDirectory: root,
+            enableConfigDiscovery: false,
+            model: "fixture-model",
+            github: { capi: { enabled: false }, telemetryEnabled: false },
+            inference: {
+              defaultProvider: "fixture",
+              providers: [{ name: "fixture", type: "openai", baseUrl, wireApi: "completions" }],
+            },
+            events: { streaming: true },
+            tools: { availableTools: [] },
+            state: { enableCrossSessionStore: false, skipEmbeddingRetrieval: true },
+          });
+          await session.sendAndWait({ prompt: "Go on.", clientTurnId: "next" }, 10_000);
+          await session.disconnect();
+          const seen = JSON.stringify(requests.at(-1));
+          assert.match(seen, /Tell me about Lisbon\./);
+          assert.match(seen, /Go on\./);
+          if (answer) {
+            assert.ok(seen.includes(answer));
+          }
+          const later = (await project(await readJournal())).messages;
+          assert.deepEqual(later.slice(0, 2), saved);
+          assert.deepEqual(
+            later.slice(2).map(({ role, text, status }) => [role, text, status]),
+            [
+              ["user", "Go on.", undefined],
+              ["assistant", "Next answer.", "complete"],
+            ],
+          );
+        } finally {
+          releaseTool.resolve();
+          await client.stop();
+          server.closeAllConnections();
+          await new Promise((resolve) => {
+            server.close(resolve);
+          });
+          await rm(root, { recursive: true, force: true, maxRetries: 3 });
+        }
+      },
+    );
+  }
+}
+
 test("SDK imports Main history and truncates the exact inclusive native boundary", async () => {
   const root = await mkdtemp(join(tmpdir(), "alcove-main-history-"));
   const sessionId = randomUUID();

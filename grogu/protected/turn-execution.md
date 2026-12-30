@@ -34,6 +34,8 @@ On `done.stopped: true`, return remaining additions to the draft instead.
 
 A confirmed Stop always saves the turn: the question, the delivered additions, the finished tool work, and the partial answer.
 The saved reply has the status `interrupted`. Its text is empty if Stop came before the first word.
+The SDK journals a message only when it ends, so an abort drops the text streamed so far.
+The guest therefore appends that text with `history.importConversation` after the abort.
 The projection adds a message without a turn that follows an `abort` to the stopped reply.
 The next turn continues from this journal. The SDK itself marks a tool call that Stop cut off.
 If the guest does not confirm Stop, or the member presses Stop again, the host cancels the run and saves nothing.

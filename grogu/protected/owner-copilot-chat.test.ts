@@ -505,6 +505,7 @@ async function prepareNativeTurns(
   let scheduledWorkspace: string | undefined;
   let scheduledWorkspaceClosed = false;
   let scheduleMessagesRead = false;
+  let finalAnswerOnlyAvailable = false;
   let interactiveMessagesRead = false;
   let interactiveCalendarRead = false;
   let scheduledMessagesRead = false;
@@ -965,8 +966,82 @@ async function prepareNativeTurns(
                 ? "automation"
                 : "chat";
               if (!relayValidatedLanes.has(lane)) {
+                assert.equal(received.finalAnswerOnly, lane === "automation" ? true : undefined);
                 // Swift consumes this field before forwarding the envelope to the relay.
                 const { expectedBootGeneration: _bootGeneration, ...relayRequest } = request;
+                type OpenFrame = Extract<NativeSessionFrame, { type: "open" }>;
+                const github = { kind: "member-oauth", token: "gho_fixture" } as const;
+                const turnFields = {
+                  reasoningEffort: "medium",
+                  reasoningSummary: "concise",
+                  streamReasoning: true,
+                  recordModelCalls: true,
+                  compactAutomation: true,
+                  finalAnswerOnly: true,
+                  traceWarmSdk: true,
+                  contextSize: 100_000,
+                  contextTier: "default",
+                  imageCount: 1,
+                  clientTurnId: received.turnId,
+                  commitFirstMessage: true,
+                  resumeFirstMessage: true,
+                  promptContext: "Fixture context",
+                  preloadSkill: "automations",
+                  loadedPlugins: [{ plugin: "travel", skill: "award-flights" }],
+                  seatsAero: true,
+                  displayPrompt: "Fixture prompt",
+                  github,
+                } satisfies Required<
+                  Omit<WorkerTurn, "type" | "turnId" | "model" | "prompt" | "tools">
+                >;
+                const openFields = {
+                  alternateGithub: { kind: "delegated-copilot", token: "github_pat_fixture" },
+                  prepareSdk: true,
+                  historyOnly: true,
+                  githubSearchStartup: "bounded",
+                } satisfies Required<
+                  Omit<OpenFrame, "type" | "sessionId" | "model" | "github" | "sparky">
+                >;
+                const { contextTier, resumeFirstMessage, ...firstTurn } = turnFields;
+                const open = {
+                  type: "open",
+                  sessionId: received.turnId,
+                  model: "fixture",
+                  github,
+                  sparky: null,
+                } satisfies OpenFrame;
+                const frames: NativeSessionFrame[] = [
+                  received,
+                  {
+                    type: "turn",
+                    turnId: received.turnId,
+                    model: "sparky/fixture",
+                    prompt: "Fixture prompt",
+                    tools: [],
+                    ...firstTurn,
+                  },
+                  {
+                    type: "turn",
+                    turnId: received.turnId,
+                    model: "fixture",
+                    prompt: "Fixture prompt",
+                    tools: [],
+                    clientTurnId: received.turnId,
+                    contextTier,
+                    resumeFirstMessage,
+                  },
+                  {
+                    ...open,
+                    prepareSdk: openFields.prepareSdk,
+                    alternateGithub: openFields.alternateGithub,
+                  },
+                  { ...open, github: null, historyOnly: openFields.historyOnly },
+                  { ...open, githubSearchStartup: openFields.githubSearchStartup },
+                ];
+                const requests = [];
+                for (const frame of frames) {
+                  requests.push({ ...relayRequest, frame });
+                }
                 childProcess.execFileSync(
                   "python3",
                   [
@@ -975,22 +1050,21 @@ async function prepareNativeTurns(
                     `import json, sys
 from member_worker_relay_protocol import Refused, validate_request
 
-request = json.load(sys.stdin)
-assert request["frame"]["type"] == "turn"
-validate_request(request)
-request["frame"]["unlistedRegressionField"] = True
-try:
+for request in json.load(sys.stdin):
     validate_request(request)
-except Refused as error:
-    if error.code != "invalid-request":
-        raise
-else:
-    raise AssertionError("Relay accepted an unlisted turn field")
+    request["frame"]["unlistedRegressionField"] = True
+    try:
+        validate_request(request)
+    except Refused as error:
+        if error.code != "invalid-request":
+            raise
+    else:
+        raise AssertionError("Relay accepted an unlisted frame field")
 `,
                   ],
                   {
                     cwd: new URL("../deploy/", import.meta.url),
-                    input: JSON.stringify(relayRequest),
+                    input: JSON.stringify(requests),
                   },
                 );
                 relayValidatedLanes.add(lane);
@@ -1679,6 +1753,7 @@ else:
                     reasoningSummaries: true,
                     streamReasoning: true,
                     contextTiers: true,
+                    ...(finalAnswerOnlyAvailable && { finalAnswerOnly: true }),
                     retainedState: true,
                   },
                 };
@@ -2246,6 +2321,11 @@ else:
                   };
                 }
                 if (scheduleMessagesRead) {
+                  assert.equal(
+                    frame.finalAnswerOnly,
+                    undefined,
+                    "Older guests do not accept the flag.",
+                  );
                   const researchTool = frame.tools.find(({ name }) => name === "research_topics");
                   assert.ok(researchTool);
                   const { parameters } = researchTool;
@@ -5300,6 +5380,7 @@ else:
     assert.equal(researchActivity?.status, "failed");
 
     scheduleMessagesRead = false;
+    finalAnswerOnlyAvailable = true;
     await ok(
       await call("admin", `/automations/${isolated.id}`, {
         method: "PATCH",

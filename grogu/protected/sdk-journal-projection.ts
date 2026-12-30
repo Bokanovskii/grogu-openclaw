@@ -212,6 +212,7 @@ function publicImportedMessage(
     native: _native,
     nativeFirstMessage: _nativeFirstMessage,
     continuationOfRequestId: _continuationOfRequestId,
+    finalAnswerOnlyRequestId: _finalAnswerOnlyRequestId,
     preservedAnswerEventId: _preservedAnswerEventId,
     loadedPlugins: _loadedPlugins,
     firstMessageCheckpointErrorId: _firstMessageCheckpointErrorId,
@@ -316,15 +317,25 @@ export async function projectSdkJournal(
   options?: {
     observeReplyRequestId?: string;
     finalAnswerOnly?: true;
+    finalAnswerOnlyRequestId?: string;
     preservedAnswerEventId?: string;
   },
 ): Promise<SdkJournalProjection> {
   const { observeReplyRequestId, finalAnswerOnly } = options ?? {};
   const preservedEvents = new Set<string>();
+  const finalAnswerRequests = new Set<string>();
+  const finalAnswerUsers = new Set<string>();
+  if (options?.finalAnswerOnlyRequestId) {
+    finalAnswerRequests.add(options.finalAnswerOnlyRequestId);
+  }
+  const usesFinalAnswer = (userId: string) => finalAnswerOnly || finalAnswerUsers.has(userId);
   if (options?.preservedAnswerEventId) {
     preservedEvents.add(options.preservedAnswerEventId);
   }
   for (const identity of imported?.values() ?? []) {
+    if (identity.finalAnswerOnlyRequestId) {
+      finalAnswerRequests.add(identity.finalAnswerOnlyRequestId);
+    }
     if (identity.preservedAnswerEventId) {
       preservedEvents.add(identity.preservedAnswerEventId);
     }
@@ -452,6 +463,9 @@ export async function projectSdkJournal(
     }
     reply.status ??= "complete";
     steeringOriginId ??= currentUserId;
+    if (usesFinalAnswer(currentUserId)) {
+      finalAnswerUsers.add(steeringBoundaryId);
+    }
     currentUserId = steeringBoundaryId;
     if (activeTurn) {
       activeTurn.userId = currentUserId;
@@ -572,7 +586,7 @@ export async function projectSdkJournal(
       (event.type === "session.resume" && !resumesFirstMessage) ||
       event.type === "session.shutdown"
     ) {
-      if (finalAnswerOnly && currentUserId) {
+      if (currentUserId && usesFinalAnswer(currentUserId)) {
         provisionalText.delete(currentUserId);
       }
       currentUserId = undefined;
@@ -632,6 +646,12 @@ export async function projectSdkJournal(
         continue;
       }
       userEventByMessageId.set(id, event.id);
+      if (
+        finalAnswerRequests.has(data.clientTurnId) ||
+        (queuedReply && currentUserId && usesFinalAnswer(currentUserId))
+      ) {
+        finalAnswerUsers.add(id);
+      }
       if (queuedReply) {
         // The SDK promotes late steering to a queued turn but keeps the original reply origin.
         // The first reply of a new chat has no origin, so its later answers stay unbound too.
@@ -873,7 +893,7 @@ export async function projectSdkJournal(
           prior.text = joinCopilotAssistantText(
             prior.text,
             data.content,
-            finalAnswerOnly && pending?.turnEnded,
+            usesFinalAnswer(userId) && pending?.turnEnded,
           );
         } else {
           if (superseded !== -1) {
@@ -908,19 +928,20 @@ export async function projectSdkJournal(
       if (data.turnId === activeTurn?.turnId) {
         const pending = provisionalText.get(activeTurn.userId);
         const answerEventId = pending?.eventId;
-        if (!finalAnswerOnly) {
+        const finalIterationOnly = usesFinalAnswer(activeTurn.userId);
+        if (!finalIterationOnly) {
           provisionalText.delete(activeTurn.userId);
         }
         const reply = replyByUserId.get(activeTurn.userId);
         if (reply?.text && !reply.status) {
           reply.status = "complete";
         }
-        if (finalAnswerOnly && pending && reply?.status === "complete") {
+        if (finalIterationOnly && pending && reply?.status === "complete") {
           pending.turnEnded = true;
         }
         if (answerEventId) {
           if (
-            !finalAnswerOnly &&
+            !finalIterationOnly &&
             preservedEvents.has(answerEventId) &&
             reply?.status === "complete"
           ) {

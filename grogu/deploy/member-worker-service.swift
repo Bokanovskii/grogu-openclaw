@@ -763,6 +763,10 @@ struct ControlRequest {
             keys.insert("recordModelCalls")
             try require(try boolean(recordModelCalls), "Invalid native SDK model timing flag.")
           }
+          if let finalAnswerOnly = frame["finalAnswerOnly"] {
+            keys.insert("finalAnswerOnly")
+            try require(try boolean(finalAnswerOnly), "Invalid native SDK final answer flag.")
+          }
           if let compactAutomation = frame["compactAutomation"] {
             keys.insert("compactAutomation")
             try require(try boolean(compactAutomation)

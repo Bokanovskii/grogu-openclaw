@@ -1677,6 +1677,7 @@ export async function runNativeCopilotSocket(
           streamReasoning: true,
           contextTiers: true,
           steering: true,
+          finalAnswerOnly: true,
           ...(process.platform === "linux" && {
             workspacePublication: true,
             workspaceFileOpen: true,

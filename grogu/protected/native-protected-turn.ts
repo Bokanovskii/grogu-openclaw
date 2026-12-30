@@ -2396,6 +2396,7 @@ export async function runNativeProtectedTurn(options: {
       ...(streamReasoning && { streamReasoning: true }),
       ...((turn.modelCallTiming || turn.modelRequestObservation) && { recordModelCalls: true }),
       ...(sparky && turn.automationTrigger === "scheduled" && { compactAutomation: true }),
+      ...(turn.automationTrigger && { finalAnswerOnly: true }),
       ...(contextTier && { contextTier }),
       ...(seatsAero && { seatsAero: true }),
       ...(turn.loadedPlugins?.length && { loadedPlugins: turn.loadedPlugins }),
@@ -2924,6 +2925,10 @@ export async function runNativeProtectedTurn(options: {
       turn.markStep("journalPublishStarted");
       const publication = admittedJournal.publish(sealed.manifest, sealed.source.read, {
         requestId: journalRequestId,
+        ...(input.turn.finalAnswerOnly &&
+          session.finalAnswerOnlyAvailable && {
+            finalAnswerOnly: true,
+          }),
         runId: turn.runId,
         mainPostSequence: deliveredPostSequence,
         ...(turn.loadedPlugins || loadedPlugins.size

@@ -333,6 +333,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   let firstOutputAttempt: number | null = null;
   let sessionMode: TurnTimingFacts["session_mode"] = null;
   let warmOrigin: NativeWarmOrigin | undefined;
+  let joinedWarmPhases: NativeWorkerTiming | undefined;
   let warmHintAt: number | undefined;
   let completedAt: number | undefined;
   const entryOffset = (now: number) => Math.round(now - startedAt);
@@ -877,6 +878,9 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       warmOrigin = origin;
       warmHintAt = hintAt;
     },
+    joinedWarmPhases(durations: NativeWorkerTiming) {
+      joinedWarmPhases = durations;
+    },
     turnTiming(ending: TurnTimingFacts["ending"], clientVisible: boolean): TurnTimingFacts {
       const warm = protectedWorkerOutcome(marks);
       const lookup = marks.nativeHotLookupStarted !== undefined;
@@ -900,7 +904,13 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           marks.nativeHotLookupStarted ?? marks.nativePromptReady,
           marks.nativeHotClaimed ?? marks.nativeWorkerReady,
         ),
-        ...nativeWorkerPhaseTimings(marks),
+        ...(warm === "joined"
+          ? {
+              ...joinedWarmPhases,
+              native_warm_lookup_ms: marks.nativeHotLookupStarted,
+              native_warm_claim_ms: marks.nativeHotClaimed,
+            }
+          : nativeWorkerPhaseTimings(marks)),
         first_model_output_ms: entryMarks.firstProviderOutputMs ?? null,
         first_output_attempt: firstOutputAttempt,
         first_visible_output_ms: clientVisible

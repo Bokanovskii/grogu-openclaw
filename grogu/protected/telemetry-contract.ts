@@ -223,6 +223,8 @@ const turnTimingFacts = z.strictObject({
   admission_ms: time.nullable(),
   provider_start_host_ms: time.nullable(),
   worker_queue_wait_ms: time.optional(),
+  native_warm_lookup_ms: time.optional(),
+  native_warm_claim_ms: time.optional(),
   ...nativeWorkerTiming.shape,
   first_model_output_ms: time.nullable(),
   first_output_attempt: z.int().positive().nullable(),

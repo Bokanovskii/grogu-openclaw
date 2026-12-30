@@ -248,6 +248,9 @@ the host queue.
 `native_worker_admission_ms`, and `native_sdk_open_ms` separate workspace
 provisioning, journal transfer, worker admission, and SDK open. These
 intervals do not cover all host work before the first send.
+On a warm join, these four durations cover the full refresh attempt that supplied
+the worker, including work that started before Send. `native_warm_lookup_ms`
+and `native_warm_claim_ms` mark lookup and successful claim relative to Send.
 `first_output_attempt` identifies which attempt first sent text or reasoning.
 An unobserved mark is null. A background turn has no client-visible output.
 `first_reasoning_host_ms` and `first_text_host_ms` mark the stream at the

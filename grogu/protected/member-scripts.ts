@@ -252,6 +252,7 @@ type HotLease = {
   ): void;
   session?: NativeSession;
   setupNotes?: WarmSetupNote[];
+  setupPhases?: NativeWorkerTiming;
   workerFailure?: ProtectedWorkerStartFailure;
 };
 
@@ -2359,10 +2360,10 @@ export function createProtectedScriptBroker(options: {
       noteMiss(existing ? "replaced" : "not-ready");
       const started = lease.startedAt;
       const setupNotes: WarmSetupNote[] = [];
-      const openingMarks = new Set<string>();
+      let openingMarks: Partial<Record<ProtectedTurnMark, number>> = {};
       const startupFailure = (error: unknown) => {
         const diagnostic = nativeWorkerStartFailure(error, {
-          step: workerStartupOperation((mark) => openingMarks.has(mark)),
+          step: workerStartupOperation((mark) => openingMarks[mark] !== undefined),
         });
         // A readiness probe can ask a spare to wait without attempting an exchange.
         return diagnostic?.errorClass === "worker_refusal" &&
@@ -2373,7 +2374,7 @@ export function createProtectedScriptBroker(options: {
       };
       const { prepareChatWorkspace: prepareWarmChatWorkspace, ...warmInvocation } = invocation;
       const openSpare = (prepareJournal?: PrepareNativeJournal) => {
-        openingMarks.clear();
+        openingMarks = {};
         return broker.openNativeCopilot(
           {
             ...warmInvocation,
@@ -2397,7 +2398,7 @@ export function createProtectedScriptBroker(options: {
           },
           sparky,
           (step, at = performance.now()) => {
-            openingMarks.add(step);
+            openingMarks[step] ??= at;
             if (step === "nativeWorkspaceReady") {
               setupNotes.push(["nativeWarmStartToWorkspaceMs", performance.now() - started]);
             } else if (step === "nativeStartAccepted") {
@@ -2507,6 +2508,7 @@ export function createProtectedScriptBroker(options: {
             setupNotes.push(["nativeWarmStartToReadyMs", readyMs]);
             setupNotes.push(["nativeWarmPreparationMs", readyMs]);
             lease.setupNotes = setupNotes;
+            lease.setupPhases = nativeWorkerPhaseTimings(openingMarks);
             lease.session = session;
             armExpiry();
             if (session.probeWarmWorkspace) {
@@ -2571,6 +2573,7 @@ export function createProtectedScriptBroker(options: {
       noteSetup?: ProtectedTurnTimer["note"],
       markLookup?: ProtectedTurnTimer["at"],
       noteOrigin?: ProtectedTurnTimer["warmOrigin"],
+      noteJoinedWarmPhases?: ProtectedTurnTimer["joinedWarmPhases"],
     ): Promise<
       | { outcome: "no-lease"; reason: HotMissReason; workerFailure?: ProtectedWorkerStartFailure }
       | { outcome: "binding-mismatch"; mismatch: HotMismatch }
@@ -2605,6 +2608,7 @@ export function createProtectedScriptBroker(options: {
         } as const;
       };
       let lease = hotLeases.get(target);
+      let joined = false;
       const queued = deferredHot.get(target);
       if (
         !lease &&
@@ -2623,6 +2627,7 @@ export function createProtectedScriptBroker(options: {
           retiring.push(opening);
         }
         if (retiring.length) {
+          joined = true;
           markLookup?.("nativeHotLookupPending");
           const waitStarted = performance.now();
           const leaveWarmup = joinWarmup(target);
@@ -2672,6 +2677,7 @@ export function createProtectedScriptBroker(options: {
       const preparation = warming.get(target);
       noteSetup?.("nativeWarmStartToLookupMs", performance.now() - lease.startedAt);
       if (!lease.session && preparation) {
+        joined = true;
         markLookup?.("nativeHotLookupPending");
         const waitStarted = performance.now();
         // Join the existing open; see "fresh and reopened Sends claim separate workers".
@@ -2745,6 +2751,9 @@ export function createProtectedScriptBroker(options: {
               hotMisses.set(target, { key, reason: "after-claim", origin: "after-claim" });
             }
             if (claimed) {
+              if (joined && lease.setupPhases) {
+                noteJoinedWarmPhases?.(lease.setupPhases);
+              }
               drainDeferredHot();
             }
             // Refill at handoff; see "fresh and reopened Sends claim separate workers".

@@ -2733,6 +2733,7 @@ export async function runNativeProtectedTurn(options: {
           turn.noteTiming,
           turn.markStep,
           turn.noteWarmOrigin,
+          turn.noteJoinedWarmPhases,
         )
       : undefined;
     if (hot && "workerFailure" in hot && hot.workerFailure) {

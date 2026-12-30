@@ -41,6 +41,8 @@ class NativeJournalTransfer:
             os.chown(path, UID, GID)
         self.restored = {}
         self.sealed = {}
+        self.admitted_sizes = {}
+        self.prefixes = {}
         self.session_id = handle(journal["sessionId"])
         path = state / self.session_id
         path.mkdir(mode=0o700)
@@ -109,6 +111,7 @@ class NativeJournalTransfer:
 
     def begin(self):
         if self.ready():
+            self.admitted_sizes = {name: total for name, (_, total) in self.restored.items()}
             self.phase = "running"
             return
         raise Refused("not-ready")
@@ -140,6 +143,7 @@ class NativeJournalTransfer:
 
     def _seal(self):
         sealed = {}
+        prefixes = {}
         for name in self.names:
             fd, info = self._file(name, os.O_RDONLY)
             try:
@@ -149,25 +153,43 @@ class NativeJournalTransfer:
                     self.storage_full = True
                     raise Refused("storage-full")
                 digest = hashlib.sha256()
+                prior = self.admitted_sizes.get(name, 0)
+                split = prior if 0 < prior < info.st_size else 0
+                tail = hashlib.sha256() if split else None
+                prefix = None
                 remaining = info.st_size
                 while remaining:
-                    data = os.read(fd, min(remaining, CHUNK_BYTES))
+                    offset = info.st_size - remaining
+                    count = min(remaining, CHUNK_BYTES)
+                    if offset < split:
+                        count = min(count, split - offset)
+                    data = os.read(fd, count)
                     if not data:
                         raise Refused("conflict")
                     digest.update(data)
                     remaining -= len(data)
+                    if tail is not None:
+                        if offset >= split:
+                            tail.update(data)
+                        elif offset + len(data) == split:
+                            prefix = {"bytes": split, "sha256": digest.hexdigest(),
+                                      "recordBoundary": data[-1] == 10}
                 identity = file_identity(info)
                 if identity != file_identity(os.fstat(fd)):
                     raise Refused("conflict")
                 sealed[name] = identity, info.st_size, digest.hexdigest()
+                if prefix is not None:
+                    prefixes[name] = {**prefix, "tailSha256": tail.hexdigest()}
             finally:
                 os.close(fd)
         self.sealed = sealed
+        self.prefixes = prefixes
         self.phase = "sealed"
 
     def resume_after_admission(self):
         if self.phase != "sealed":
             raise Refused("not-ready")
+        self.admitted_sizes = {name: size for name, (_, size, _) in self.sealed.items()}
         self.sealed = {}
         self.phase = "running"
 
@@ -175,13 +197,15 @@ class NativeJournalTransfer:
         session_id = handle(session_id)
         if self.phase != "running" or session_id == self.session_id:
             raise Refused("not-ready")
+        self.admitted_sizes = {}
         self.session_id = session_id
 
     def manifest(self, request):
         if self.phase != "sealed" or request["leaseId"] != self.lease_id:
             raise Refused("not-ready")
         return {"leaseId": self.lease_id, "sdkSessionId": self.session_id,
-                "files": [{"name": name, "bytes": size, "sha256": sha}
+                "files": [{"name": name, "bytes": size, "sha256": sha,
+                           **({"prefix": self.prefixes[name]} if name in self.prefixes else {})}
                           for name, (_, size, sha) in sorted(self.sealed.items())]}
 
     def read(self, request):

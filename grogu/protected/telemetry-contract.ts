@@ -408,6 +408,15 @@ const browserFailure = ProtectedBrowserFailureEvidenceSchema.properties;
 export const telemetryEvent = z.discriminatedUnion("type", [
   z.strictObject({
     ...eventIdentity,
+    type: z.literal("journal.integrity_failed").describe("A saved journal failed verification."),
+    schema_version: z.literal(1),
+    phase: z.null(),
+    reason: z.literal("journal_damaged"),
+    http_status: z.literal(500),
+    facts: z.strictObject({ chat_id: z.uuid() }),
+  }),
+  z.strictObject({
+    ...eventIdentity,
     type: z
       .literal("chat.run_stream")
       .describe(

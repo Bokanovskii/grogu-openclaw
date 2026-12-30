@@ -1252,10 +1252,25 @@ struct ControlRequest {
         var extent = 0
         for file in files {
           let digest = file["sha256"] as? String ?? ""
-          try require(Set(file.keys) == ["name", "bytes", "sha256"] && digest.utf8.count == 64
+          let fields = Set(file.keys)
+          try require((fields == ["name", "bytes", "sha256"]
+            || fields == ["name", "bytes", "sha256", "prefix"]) && digest.utf8.count == 64
             && digest.allSatisfy({ "0123456789abcdef".contains($0) }),
             "Invalid SDK journal file manifest.")
-          extent += try boundedInteger(file["bytes"], maximum: maxNativeJournalBytes, minimum: 1)
+          let bytes = try boundedInteger(file["bytes"], maximum: maxNativeJournalBytes, minimum: 1)
+          if fields.contains("prefix") {
+            guard let prefix = file["prefix"] as? [String: Any],
+              Set(prefix.keys) == ["bytes", "sha256", "tailSha256", "recordBoundary"]
+            else { throw WorkerError.refused("Invalid SDK journal prefix manifest.") }
+            _ = try boolean(prefix["recordBoundary"])
+            _ = try boundedInteger(prefix["bytes"], maximum: bytes - 1, minimum: 1)
+            for key in ["sha256", "tailSha256"] {
+              let seal = prefix[key] as? String ?? ""
+              try require(seal.utf8.count == 64 && seal.allSatisfy({ "0123456789abcdef".contains($0) }),
+                "Invalid SDK journal prefix checksum.")
+            }
+          }
+          extent += bytes
         }
         try require(extent <= maxNativeJournalBytes, "SDK journal manifest exceeds scratch capacity.")
       case "native.journal.restore":

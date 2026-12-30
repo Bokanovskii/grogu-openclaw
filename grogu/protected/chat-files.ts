@@ -9,7 +9,52 @@ export function chatSdkJournalDirectory(chatId: string) {
   return `${chatFilesDirectory(chatId)}/sdk-journal`;
 }
 
+type JournalRemovalFiles = Pick<AuthorizedUserFiles, "list" | "remove" | "removeFile">;
+
+export async function removeChatSdkJournalGeneration(
+  files: JournalRemovalFiles,
+  directory: string,
+) {
+  try {
+    await files.remove(directory);
+    return;
+  } catch (error) {
+    if (error instanceof FsSafeError && error.code === "not-found") {
+      return;
+    }
+    if (!(error instanceof FsSafeError && error.code === "too-large")) {
+      throw error;
+    }
+  }
+  for (const name of ["events.jsonl", "workspace.yaml", "pages"]) {
+    const chunkDirectory = `${directory}/${name}`;
+    try {
+      for (const chunk of await files.list(chunkDirectory)) {
+        await files.removeFile(`${chunkDirectory}/${chunk}`);
+      }
+    } catch (error) {
+      if (!(error instanceof FsSafeError && error.code === "not-found")) {
+        throw error;
+      }
+    }
+  }
+  await files.remove(directory);
+}
+
 export async function removeChatFilesDirectory(files: AuthorizedUserFiles, chatId: string) {
+  const journal = chatSdkJournalDirectory(chatId);
+  let generations: string[];
+  try {
+    generations = await files.list(journal);
+  } catch (error) {
+    if (!(error instanceof FsSafeError && error.code === "not-found")) {
+      throw error;
+    }
+    generations = [];
+  }
+  for (const generation of generations) {
+    await removeChatSdkJournalGeneration(files, `${journal}/${generation}`);
+  }
   try {
     await files.remove(chatFilesDirectory(chatId));
   } catch (error) {

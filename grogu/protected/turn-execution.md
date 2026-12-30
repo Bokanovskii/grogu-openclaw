@@ -206,13 +206,34 @@ journal generation for the chat version. It does not read the full journal
 again to confirm the reply. A reconnect still reads the committed journal.
 For a new text turn, publication can project only the new records. The staged
 journal must start with the exact bytes of the committed history and end that
-prefix at a record boundary. The host checks the new records and compares the
-stored ciphertext for the old prefix with what it wrote. It does not decrypt
-the old prefix again for verification. Storage admission passes through the
-write receipt and lets the journal flush the staged files together.
-Rewrites, continuations, images in the new
-turn, and records that refer to older replies use full verification. Staging
-still copies the old bytes into the new generation.
+prefix at a record boundary. The guest seals that prefix and the new tail
+while it computes the whole-file checksum. The host compares the prefix seal
+with the previous checksum, checks the boundary byte, and verifies the new tail
+before commit. For a journal with a chunk map, reads verify the host's chunk
+checksums. A guest's whole-file checksum cannot replace them.
+
+The host keeps complete encrypted chunks in place. It writes only the new tail
+and the previous partial chunk, if there is one. The database commits a chunk
+map, which names the physical file and checksum at each byte position.
+That map allows reads by byte position without reading earlier chunks.
+The host flushes new files before it switches the journal pointer. The encrypted
+agent database syncs the pointer commit to storage. On macOS it requests a full
+hardware sync. The host waits for active readers before it removes old files.
+Startup makes a durable checkpoint before cleanup. If cleanup finds a missing
+or damaged committed chunk, it keeps all versions of that chat's files.
+If a chat read fails this check, Alcove returns `journal_damaged`. The
+`journal.integrity_failed` telemetry event records the chat ID and error code,
+not the history. An existing chat reaches the model without an agent database
+write. A new chat commits its first-message checkpoint before inference.
+Members can still report a failed Send without the damaged history. The
+report marks that history as unavailable, not deleted.
+The committed map is the only authority for a generation. Files without a map
+cannot be promoted as a replacement. Forks store their own chunks. Deleting a
+chat removes its journal generation by generation.
+
+A journal without a chunk map or a guest prefix seal uses the full save path.
+Rewrites use the full save path. Continuations, images in the new turn, and
+records that refer to older replies can still require full projection.
 For a retried Send, the host checks the request IDs stored with the committed
 journal. It does not open the journal unless the generation predates those IDs.
 The next verified publication saves a complete list for that chat. Turn

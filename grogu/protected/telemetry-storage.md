@@ -261,14 +261,15 @@ any journal read needed for a generation without saved request IDs.
 `journal_bytes` counts plaintext bytes in the sealed snapshot. `written_bytes`
 counts plaintext bytes staged on the host, including discarded copies from
 retries. It excludes encryption overhead and does not measure guest transfer.
-The host always writes a complete generation. With `verification: append`,
-the host projects only the new records and checks the stored prefix.
+When the guest seals an unchanged prefix and the previous journal has a chunk
+map, the host writes only the new tail and any previous partial chunk.
+With `verification: append`, the host projects only the new records.
 With `verification: whole`, `reason` names the condition that required full
 projection. The event records no journal content.
 `seal_check_ms` counts checksum work after staging. The staging interval
 already includes the initial seal check.
 `stored_prefix_check_ms` counts the encrypted prefix read and hash on the
-append path. `record_read_ms` counts reads that supply records to projection.
+legacy full-copy path. `record_read_ms` counts reads that supply records to projection.
 `projection_ms` covers decoding, projection, and reply checks, excluding those
 reads and hashes. `access_check_ms` counts access revalidation before commit.
 If a save fails before access revalidation starts, it has no save facts.
@@ -281,7 +282,7 @@ rules. Compare the guest's `copilot-turn.mjs` with `sdk-journal-projection.ts`.
 The first message has no saved prefix. Its reply and any continuation use
 full projection to match the saved message or the continued reply.
 For a later Send, the append path needs a growing event file with an unchanged
-prefix, a complete last record, and a stored-byte check for each prefix chunk.
+prefix and a complete last record. Shared chunks pass a stored-byte check on read.
 An unsupported suffix can include attachments or references to old events.
 Unsupported suffixes can use append verification only after the projection
 can prove that they leave old messages unchanged.
@@ -332,6 +333,9 @@ and the warm origin when known. The event has no member, chat, or request ID.
 It does not store error messages, frame payloads, or journal contents.
 An exchange stopped by the broker's own replacement signal records retirement,
 not failure. An unrelated exchange abort still records a failure.
+`journal.integrity_failed` records a saved journal that failed verification.
+It records the chat ID and the fixed `journal_damaged` code. It does not store
+history or count as a Health run.
 For a warm preparation failure, `preparation` measures that attempt alone.
 It stops the current phase at the failure and keeps completed intervals.
 The later Send has separate intervals, even if it opens a new worker.

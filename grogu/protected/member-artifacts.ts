@@ -27,7 +27,9 @@ import {
   generatedFileDisplayName,
   listProtectedArtifacts,
   listProtectedChatFileCandidates,
+  listProtectedChatUploads,
   pageProtectedArtifacts,
+  uploadLibraryName,
   type Artifact,
 } from "./artifacts.js";
 import { chatWidgetsDirectory, isChatAttachmentFilename } from "./chat-files.js";
@@ -509,6 +511,7 @@ export function createProtectedMemberArtifacts(options: {
     forceChatId?: string,
     widgetId?: string,
     retainAttachments = false,
+    uploadNames?: ReadonlyMap<string, string>,
   ) {
     await recover(scope);
     if (scope.isolated && !widgetId) {
@@ -617,7 +620,12 @@ export function createProtectedMemberArtifacts(options: {
           const record: ProtectedArtifactRecord = {
             artifact:
               item.kind === "file"
-                ? { ...common, kind: "file", name: candidate!.name, size: item.size }
+                ? {
+                    ...common,
+                    kind: "file",
+                    name: uploadLibraryName(uploadNames?.get(item.id) ?? "") ?? candidate!.name,
+                    size: item.size,
+                  }
                 : { ...common, kind: "widget", title: item.title, widgetId: item.id },
             location,
             layout: item.kind === "widget" ? "widget" : "legacy",
@@ -692,6 +700,14 @@ export function createProtectedMemberArtifacts(options: {
       migrationReceipts.delete(scope.profileId);
       migratedProfiles.add(scope.profileId);
     }
+  }
+  /** Uploads live in one chat's own directory until it is deleted, so no other chat can hold them. */
+  async function countUploads(scope: Scope, chatIds: Iterable<string>) {
+    let count = 0;
+    for (const chatId of chatIds) {
+      count += (await listProtectedChatUploads(scope.files, chatId)).length;
+    }
+    return count;
   }
   function legacyAlias(record: ProtectedArtifactRecord, chatId: string) {
     return record.artifact.kind === "widget"
@@ -1257,9 +1273,9 @@ export function createProtectedMemberArtifacts(options: {
         return {
           version: createHash("sha256").update(JSON.stringify({ chats, artifacts })).digest("hex"),
           chats: [...chats],
-          exclusiveArtifacts: linked.filter((artifact) =>
-            artifact.chatIds.every((id) => selected.has(id)),
-          ).length,
+          exclusiveArtifacts:
+            linked.filter((artifact) => artifact.chatIds.every((id) => selected.has(id))).length +
+            (await countUploads(scope, selected)),
           sharedArtifacts: linked.filter((artifact) =>
             artifact.chatIds.some((id) => !selected.has(id)),
           ).length,
@@ -1275,12 +1291,13 @@ export function createProtectedMemberArtifacts(options: {
         chats: readonly { id: string; version: string }[];
         expectedPreviewVersion?: string;
       },
+      uploadNames?: ReadonlyMap<string, string>,
     ) {
       return exclusive(scope, async () => {
         await migrate(scope);
         if (retention === "retain") {
           for (const chatId of chatIds) {
-            await migrate(scope, chatId, undefined, true);
+            await migrate(scope, chatId, undefined, true, uploadNames);
           }
         }
         const selected = new Set(chatIds);
@@ -1298,7 +1315,9 @@ export function createProtectedMemberArtifacts(options: {
             );
           }
         }
-        let deletedArtifacts = 0;
+        // Uploads still in the chat are removed with its directory; only the kept ones have rows.
+        let deletedArtifacts =
+          retention === "delete-exclusive" ? await countUploads(scope, selected) : 0;
         let retainedArtifacts = 0;
         for (const row of inventory) {
           const record = row.current;

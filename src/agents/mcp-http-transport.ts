@@ -37,7 +37,7 @@ export function isMcpHttpResponseTooLargeError(error: unknown): boolean {
   );
 }
 
-type ObserveBodyEnd = (fact: "empty-body" | "stream-ended") => void;
+type ObserveBodyEnd = (fact: "empty-body" | "stream-ended" | "body-read-failed") => void;
 
 function isEventStreamResponse(response: Response): boolean {
   const contentType = response.headers.get("content-type");
@@ -81,6 +81,7 @@ function limitMcpResponseStream<Chunk extends Uint8Array>(
       try {
         readResult = await reader.read();
       } catch (err) {
+        observeBodyEnd?.("body-read-failed");
         controller.error(err);
         return;
       }

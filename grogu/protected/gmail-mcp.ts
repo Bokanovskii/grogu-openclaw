@@ -298,7 +298,7 @@ async function postGmailTool(
 ): Promise<unknown> {
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const signal = AbortSignal.any([operationSignal, timeout]);
-  const body: { end?: "empty-body" | "stream-ended" } = {};
+  const body: { end?: "empty-body" | "stream-ended" | "body-read-failed" } = {};
   const transport = new OpenClawStreamableHTTPClientTransport(new URL(ENDPOINT), {
     observeBodyEnd(end) {
       body.end = end;
@@ -320,6 +320,8 @@ async function postGmailTool(
     } else {
       if ("error" in reply && (!("id" in reply) || reply.id === undefined || reply.id === rpcId)) {
         diagnostics?.parsed("provider-error");
+      } else {
+        diagnostics?.parsed("invalid-reply");
       }
       response.reject(new Error("Invalid Gmail MCP RPC response."));
     }
@@ -337,7 +339,7 @@ async function postGmailTool(
   } catch (error) {
     if (timeout.aborted && signal.reason === timeout.reason) {
       // The SDK silently waits past a clean SSE close without a matching result.
-      if (body.end) {
+      if (body.end === "empty-body" || body.end === "stream-ended") {
         diagnostics?.parsed(body.end);
       } else {
         diagnostics?.timedOut("provider");
@@ -345,13 +347,15 @@ async function postGmailTool(
     } else if (!signal.aborted) {
       if (isMcpHttpResponseTooLargeError(error)) {
         diagnostics?.parsed("too-large");
-      } else if (body.end === "empty-body") {
-        diagnostics?.parsed("empty-body");
+      } else if (body.end === "empty-body" || body.end === "body-read-failed") {
+        diagnostics?.parsed(body.end);
       } else if (
         error instanceof SyntaxError ||
         (error instanceof StreamableHTTPError && error.code === -1)
       ) {
         diagnostics?.parsed("not-json");
+      } else if (error instanceof z.ZodError) {
+        diagnostics?.parsed("invalid-reply");
       }
     }
     throw error;

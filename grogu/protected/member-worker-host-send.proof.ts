@@ -276,7 +276,7 @@ test("the protected host saves a chat reply and a scheduled result through the d
   assert.ok(response.body);
   const frames = [];
   for await (const line of createInterface({
-    input: Readable.fromWeb(response.body),
+    input: Readable.from(response.body),
     crlfDelay: Infinity,
   })) {
     if (!line) {

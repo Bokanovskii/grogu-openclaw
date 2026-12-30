@@ -45,9 +45,12 @@ import { createSessionTranscriptHeader } from "../../src/config/sessions/transcr
 import type { InternalSessionEntry, SessionEntry } from "../../src/config/sessions/types.js";
 import { SessionWorkStartChangedError } from "../../src/config/sessions/work-start-error.js";
 import {
+  authorizedUserFilesDirectory,
   createAuthorizedUserFiles,
+  forEachAuthorizedUserFiles,
   type AuthorizedUserFiles,
 } from "../../src/infra/authorized-user-files.js";
+import { FsSafeError } from "../../src/infra/fs-safe.js";
 import {
   isSessionLifecycleMutationActive,
   runExclusiveSessionLifecycle,
@@ -64,7 +67,7 @@ import type {
   createProtectedChatDisclosures,
   ProtectedChatWriteAdmission,
 } from "./chat-disclosures.js";
-import { removeChatFilesDirectory } from "./chat-files.js";
+import { chatSdkJournalDirectory, removeChatFilesDirectory } from "./chat-files.js";
 import { createProtectedChatSearch } from "./chat-search.js";
 import {
   protectedChatSessionStore,
@@ -93,7 +96,9 @@ import {
   publishSdkJournalSnapshot,
   readCommittedSdkJournalImage,
   readCommittedSdkJournalRecords,
-  retireSdkJournalGeneration,
+  recoverSdkJournalFiles,
+  retireSupersededSdkJournal,
+  type SdkJournalRetirement,
   type VerifySdkJournal,
 } from "./sdk-journal-storage.js";
 import { composeSideReturnText } from "./side-return.js";
@@ -457,7 +462,7 @@ export function createProtectedChats(options: {
   stateDir: string;
   maxChatsPerUser: number;
   agentCatalog: ProtectedAgentCatalog;
-  usersRoot: Parameters<typeof createAuthorizedUserFiles>[0]["usersRoot"];
+  usersRoot: Parameters<typeof forEachAuthorizedUserFiles>[0]["usersRoot"];
   encryption?: Parameters<typeof createAuthorizedUserFiles>[0]["encryption"];
   assertStorageHostCurrent?: () => void;
   onTitleChanged?: (authority: ProtectedChatAuthority, id: string, title: string) => Promise<void>;
@@ -777,18 +782,21 @@ export function createProtectedChats(options: {
       ...(previous &&
         read && {
           snapshot: previous.files,
-          async read(...args: Parameters<typeof read>) {
-            if (publishing) {
-              throw new Error("The SDK journal custody already attempted publication.");
-            }
-            assertCurrent();
-            const chunk = await read(...args);
-            assertCurrent();
-            if (publishing) {
-              throw new Error("The SDK journal custody already attempted publication.");
-            }
-            return chunk;
-          },
+          read: Object.assign(
+            async (...args: Parameters<typeof read>) => {
+              if (publishing) {
+                throw new Error("The SDK journal custody already attempted publication.");
+              }
+              assertCurrent();
+              const chunk = await read(...args);
+              assertCurrent();
+              if (publishing) {
+                throw new Error("The SDK journal custody already attempted publication.");
+              }
+              return chunk;
+            },
+            { withReadScope: read.withReadScope },
+          ),
         }),
       async publish(
         manifest: unknown,
@@ -2519,9 +2527,9 @@ export function createProtectedChats(options: {
       authority: ProtectedChatAuthority;
       chatId: string;
       lifecycleRevision: string;
-      previous: SdkJournalGeneration | null;
-      staged: SdkJournalGeneration;
-      files: Pick<AuthorizedUserFiles, "assertCurrent" | "remove">;
+      previous: SdkJournalRetirement | null;
+      staged: SdkJournalRetirement;
+      files: Pick<AuthorizedUserFiles, "assertCurrent" | "remove" | "removeFile">;
       assertWriterSettled(): void;
     }) {
       const { authority, chatId, lifecycleRevision, previous, staged, files } = input;
@@ -2542,7 +2550,7 @@ export function createProtectedChats(options: {
       ) {
         throw new Error("Invalid SDK journal recovery candidates.");
       }
-      let winner: SdkJournalGeneration | null | undefined;
+      let winner: StoredSdkJournal | null | undefined;
       // A read-only worker could return the old pointer while a retained writer is settling.
       await patchSessionEntryCore(
         scope(authority, chatId),
@@ -2573,7 +2581,7 @@ export function createProtectedChats(options: {
       }
       if (obsolete !== null) {
         assertCurrent();
-        await retireSdkJournalGeneration(files, chatId, obsolete);
+        await retireSupersededSdkJournal(files, chatId, obsolete, winner);
       }
       assertCurrent();
       return winner;
@@ -2692,7 +2700,9 @@ export function createProtectedChats(options: {
       }
       const journal = entry.protectedSdkJournal;
       const retirement = entry.protectedMainAlertJournalRetirement;
-      const generation = retirement ?? journal?.generation;
+      const generation =
+        (typeof retirement === "string" ? retirement : retirement?.generation) ??
+        journal?.generation;
       if (!generation) {
         return undefined;
       }
@@ -2714,7 +2724,7 @@ export function createProtectedChats(options: {
     async resetMainAlertJournal(
       authority: ProtectedChatAuthority & { revalidate(): Promise<void> },
       input: { chatId: string; lifecycleRevision: string; generation: string },
-      files: Pick<AuthorizedUserFiles, "remove">,
+      files: Pick<AuthorizedUserFiles, "remove" | "removeFile">,
     ) {
       const { chatId, lifecycleRevision, generation } = input;
       const target = scope(authority, chatId);
@@ -2741,9 +2751,13 @@ export function createProtectedChats(options: {
           }
           const journal = entry.protectedSdkJournal;
           const retirement = entry.protectedMainAlertJournalRetirement;
+          const retired =
+            typeof retirement === "string"
+              ? { generation: retirement, sdkSessionId: "" }
+              : retirement;
           let detached = false;
           if (retirement !== undefined) {
-            if (retirement !== generation || journal?.generation === generation) {
+            if (retired?.generation !== generation || journal?.generation === generation) {
               throw conflict();
             }
           } else if (journal) {
@@ -2769,7 +2783,12 @@ export function createProtectedChats(options: {
                 return {
                   protectedSdkJournal: undefined,
                   protectedSdkJournalPending: true,
-                  protectedMainAlertJournalRetirement: generation,
+                  protectedMainAlertJournalRetirement: {
+                    generation,
+                    sdkSessionId: journal.sdkSessionId,
+                    files: journal.files,
+                    ...(journal.chunks && { chunks: journal.chunks }),
+                  },
                   protectedLatestTurn: undefined,
                   updatedAt: Math.max(Date.now(), current.updatedAt + 1),
                 };
@@ -2813,7 +2832,16 @@ export function createProtectedChats(options: {
             );
             await authority.revalidate();
           }
-          await retireSdkJournalGeneration(files, chatId, { generation });
+          const obsolete = detached ? journal : retired;
+          if (!obsolete) {
+            throw conflict();
+          }
+          await retireSupersededSdkJournal(
+            files,
+            chatId,
+            obsolete,
+            detached ? null : (journal ?? null),
+          );
           authority.assertCurrent();
           await patchSessionEntryCore(
             target,
@@ -2822,7 +2850,9 @@ export function createProtectedChats(options: {
               if (
                 current.lifecycleRevision !== lifecycleRevision ||
                 current.protectedSdkJournal?.generation === generation ||
-                current.protectedMainAlertJournalRetirement !== generation
+                (typeof current.protectedMainAlertJournalRetirement === "string"
+                  ? current.protectedMainAlertJournalRetirement
+                  : current.protectedMainAlertJournalRetirement?.generation) !== generation
               ) {
                 throw conflict();
               }
@@ -3053,6 +3083,79 @@ export function createProtectedChats(options: {
           removeFiles(lifetime.profileId, sessionId, assertRecoveryCurrent),
         owns: ownsTransient,
       });
+    },
+    async recoverSdkJournals(assertCurrent: () => void) {
+      const rows = await readSessionEntrySummariesInWorker({ agentId, env, storePath });
+      const persistedIds = new Set(rows.map(({ entry }) => entry.sessionId));
+      const known = new Map<string, string>();
+      for (const { sessionKey, entry } of rows) {
+        const profileId = sessionCreatorProfileId(entry.createdActor);
+        if (profileId && sessionKey === `${prefix(profileId)}${entry.sessionId}`) {
+          known.set(`${authorizedUserFilesDirectory(profileId)}/${entry.sessionId}`, sessionKey);
+        }
+      }
+      let removed = 0;
+      await forEachAuthorizedUserFiles(
+        {
+          usersRoot: options.usersRoot,
+          assertCurrent,
+          maxBytes: options.maxFileBytes,
+          encryption: options.encryption,
+        },
+        async (files, directory) => {
+          let ids: string[];
+          try {
+            ids = await files.list("chats");
+          } catch (error) {
+            if (error instanceof FsSafeError && error.code === "not-found") {
+              return;
+            }
+            throw error;
+          }
+          for (const id of ids.filter(validId)) {
+            try {
+              const root = await files.stat(chatSdkJournalDirectory(id));
+              if (!root.isDirectory) {
+                throw new Error("The SDK journal storage root is not a directory.");
+              }
+            } catch (error) {
+              if (error instanceof FsSafeError && error.code === "not-found") {
+                continue;
+              }
+              throw error;
+            }
+            const sessionKey = known.get(`${directory}/${id}`);
+            if (!sessionKey && persistedIds.has(id)) {
+              throw new Error("Cannot recover SDK journal files with ambiguous chat ownership.");
+            }
+            const entry =
+              sessionKey &&
+              (await withSessionEntryReadOnlyInWorker(
+                { agentId, env, storePath, sessionKey },
+                assertCurrent,
+                async (result) => {
+                  if (!result.ok) {
+                    throw result.error;
+                  }
+                  if (!result.value || result.value.sessionId !== id) {
+                    throw new Error("The SDK journal chat changed during startup recovery.");
+                  }
+                  return result.value;
+                },
+              ));
+            const retirement = entry ? entry.protectedMainAlertJournalRetirement : undefined;
+            removed += await recoverSdkJournalFiles(
+              files,
+              id,
+              (entry && entry.protectedSdkJournal) || null,
+              typeof retirement === "string"
+                ? { generation: retirement, sdkSessionId: "" }
+                : (retirement ?? null),
+            );
+          }
+        },
+      );
+      return removed;
     },
     async transcriptBytes(sessionId: string, sessionKey: string) {
       const stats = await readTranscriptStatsAsync({

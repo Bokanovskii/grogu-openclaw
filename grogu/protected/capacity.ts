@@ -1075,9 +1075,16 @@ export function createStorageAdmission(
             },
             removeFile(name) {
               return withMutation(async () => {
-                const bytes = createdChatFiles.has(name) ? await size(name) : 0;
+                const [kind, chatId, folder] = name.split("/");
+                const journalChunk = kind === "chats" && chatId && folder === "sdk-journal";
+                const created = createdChatFiles.has(name);
+                const bytes = created || (journalChunk && account.reusable) ? await size(name) : 0;
                 await files.removeFile(name);
-                creditCreatedFile(name, bytes);
+                if (created) {
+                  creditCreatedFile(name, bytes);
+                } else if (journalChunk && bytes && account.reusable) {
+                  refund(-accountChatFileDelta(chatId, -bytes));
+                }
               });
             },
             async removeFileIfBytesMatch(name, expected, revalidate) {

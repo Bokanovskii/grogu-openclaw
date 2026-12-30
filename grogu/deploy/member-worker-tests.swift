@@ -1705,6 +1705,14 @@ let sealedReply = manifestRequest.merging([
   "sdkSessionId": jobID, "files": journalFiles,
 ]) { _, new in new }
 try sealedJournal.validateResponse(json(sealedReply))
+var filesWithPrefix = journalFiles
+filesWithPrefix[0]["prefix"] = [
+  "bytes": 1, "sha256": String(repeating: "b", count: 64),
+  "tailSha256": String(repeating: "c", count: 64), "recordBoundary": true,
+]
+try sealedJournal.validateResponse(json(sealedReply.merging([
+  "files": filesWithPrefix,
+]) { _, new in new }))
 expectRefusal {
   try sealedJournal.validateResponse(json(sealedReply.merging([
     "leaseId": jobID,

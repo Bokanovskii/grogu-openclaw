@@ -11,6 +11,7 @@ import {
   type AuthorizedUserFiles,
 } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
+import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
 import { chatSdkJournalDirectory } from "./chat-files.js";
 import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
 import {
@@ -22,6 +23,7 @@ import type { StoredSdkJournal } from "./sdk-journal-snapshot.js";
 import {
   openCommittedSdkJournal,
   publishSdkJournalSnapshot,
+  recoverSdkJournalFiles,
   SDK_JOURNAL_STORED_CHUNK_BYTES,
   sdkJournalStoredChunkBytes,
 } from "./sdk-journal-storage.js";
@@ -59,6 +61,16 @@ function memoryFiles() {
         assert.ok(data, `missing ${name}`);
         return data;
       },
+      async list(directory: string) {
+        const prefix = `${directory}/`;
+        return [
+          ...new Set(
+            [...stored.keys()]
+              .filter((key) => key.startsWith(prefix))
+              .map((key) => key.slice(prefix.length).split("/")[0]!),
+          ),
+        ];
+      },
       async removeFile(name: string) {
         assert.ok(stored.delete(name), `missing ${name}`);
       },
@@ -91,6 +103,155 @@ const workspace = Buffer.from("fixture: true\n");
 const manifestFiles = (["events.jsonl", "workspace.yaml"] as const).map((name) => {
   const data = name === "events.jsonl" ? events : workspace;
   return { name, bytes: data.length, sha256: createHash("sha256").update(data).digest("hex") };
+});
+
+test("sealed append shares chunks, preserves an active reader, and detects a swapped chunk", async () => {
+  const { files, stored } = memoryFiles();
+  const chatId = randomUUID();
+  const sdkSessionId = randomUUID();
+  const size = MEMBER_WORKER_CHUNK_BYTES;
+  const before = Buffer.concat([
+    Buffer.alloc(size, 97),
+    Buffer.alloc(size, 98),
+    Buffer.from("old\n"),
+  ]);
+  const appended = Buffer.concat([before, Buffer.from("new\n")]);
+  const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+  let current: StoredSdkJournal | null = null;
+  let writes = 0;
+  const create = files.create;
+  files.create = async (name, data, opts) => {
+    writes += Buffer.byteLength(data);
+    await create(name, data, opts);
+  };
+  const publish = async (
+    content: Buffer,
+    cut?: number,
+    afterCommit?: () => void,
+    rejectCommit?: Error,
+  ) => {
+    const leaseId = randomUUID();
+    const sources = { "events.jsonl": content, "workspace.yaml": workspace };
+    const prefix =
+      cut === undefined
+        ? undefined
+        : {
+            bytes: cut,
+            sha256: digest(content.subarray(0, cut)),
+            tailSha256: digest(content.subarray(cut)),
+            recordBoundary: content[cut - 1] === 10,
+          };
+    return publishSdkJournalSnapshot({
+      files,
+      lease: {
+        leaseId,
+        profileId: "fixture",
+        chatId,
+        lifecycleRevision: randomUUID(),
+        bootGeneration: randomUUID(),
+        workspaceId: randomUUID(),
+        jobId: randomUUID(),
+        expected: current,
+      },
+      manifest: {
+        leaseId,
+        sdkSessionId,
+        files: Object.entries(sources).map(([name, data]) => {
+          const file = { name, bytes: data.length, sha256: digest(data) };
+          return name === "events.jsonl" && prefix ? Object.assign(file, { prefix }) : file;
+        }),
+      },
+      committed: current ?? undefined,
+      source: {
+        assertCurrent,
+        async read(name, offset, limit) {
+          const all = sources[name];
+          const data = all.subarray(offset, offset + limit);
+          return { data, totalBytes: all.length, eof: offset + data.length === all.length };
+        },
+      },
+      maxFileBytes: size,
+      async commit(next, ack) {
+        if (rejectCommit) {
+          throw rejectCommit;
+        }
+        current = next;
+        ack();
+        afterCommit?.();
+      },
+      retainForRecovery: (_generation, error) =>
+        assert.match(String(error), /lost reply|unknown commit/u),
+    });
+  };
+  const prior = await publish(before);
+  const old = openCommittedSdkJournal({ chatId, journal: prior, files });
+  const readGate = Promise.withResolvers<void>();
+  const published = Promise.withResolvers<void>();
+  const oldRead = old.withReadScope(async () => {
+    await readGate.promise;
+    assert.deepEqual(await readAll(old, before.length), before);
+  });
+  writes = 0;
+  const save = publish(appended, before.length, () => published.resolve());
+  await published.promise;
+  assert.equal(writes, 8);
+  assert.equal(stored.size, 5);
+  readGate.resolve();
+  await oldRead;
+  const next = await save;
+  assert.equal(stored.size, 4);
+  const nextRead = openCommittedSdkJournal({ chatId, journal: next, files });
+  assert.deepEqual(await readAll(nextRead, appended.length), appended);
+
+  const later = Buffer.concat([appended, Buffer.from("later\n")]);
+  await assert.rejects(
+    publish(later, appended.length, undefined, new Error("chat deleted before commit")),
+    /chat deleted/u,
+  );
+  assert.equal(stored.size, 4);
+  await assert.rejects(
+    publish(
+      later,
+      appended.length,
+      undefined,
+      new SqliteWorkerError("unknown commit", "outcome-unknown"),
+    ),
+    /unknown commit/u,
+  );
+  assert.equal(stored.size, 5);
+  assert.equal(await recoverSdkJournalFiles(files, chatId, next), 1);
+
+  const directory = `${chatSdkJournalDirectory(chatId)}/${prior.generation}/events.jsonl`;
+  stored.set(`${directory}/0`, stored.get(`${directory}/1`)!);
+  await assert.rejects(
+    openCommittedSdkJournal({ chatId, journal: next, files })("events.jsonl", 0, size),
+    /failed checksum/u,
+  );
+
+  const abandoned = `${chatSdkJournalDirectory(chatId)}/${randomUUID()}/events.jsonl/0`;
+  const obsolete = `${directory}/2`;
+  await files.create(abandoned, "staged before commit");
+  await files.create(obsolete, "crash after commit");
+  assert.equal(await recoverSdkJournalFiles(files, chatId, next), 2);
+  assert.equal(stored.size, 4);
+  const rewrite = Buffer.concat([appended, Buffer.from("compact\n")]);
+  rewrite[0] = 122;
+  writes = 0;
+  await assert.rejects(
+    publish(rewrite, appended.length, () => {
+      throw new Error("lost reply");
+    }),
+    /lost reply/u,
+  );
+  assert.equal(writes, rewrite.length + workspace.length);
+  assert.equal(stored.size, 4);
+  assert.ok(current);
+  assert.deepEqual(
+    await readAll(openCommittedSdkJournal({ chatId, journal: current, files }), rewrite.length),
+    rewrite,
+  );
+  assert.equal(await recoverSdkJournalFiles(files, chatId, null), 1);
+  assert.equal(stored.size, 0);
 });
 
 test("a published journal stores few large files and reads back in worker chunks", async () => {

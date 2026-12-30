@@ -19633,6 +19633,10 @@ export function createProtectedHttp(options: {
       return chats.recoverTransient(assertCurrent);
     },
     async recoverFirstTurnFiles(assertCurrent: () => void) {
+      const removedJournalEntries = await chats.recoverSdkJournals(assertCurrent);
+      if (removedJournalEntries) {
+        console.info("[protected-journal-recovery]", JSON.stringify({ removedJournalEntries }));
+      }
       return recoverFirstTurnFiles(
         {
           usersRoot: await getMemberFilesRoot(),

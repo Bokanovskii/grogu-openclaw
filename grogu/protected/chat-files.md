@@ -384,11 +384,11 @@ Each committed chat deletion releases its recorded charge before native worker c
 When a metered file replacement shrinks measured storage, the ledger releases
 the freed bytes without waiting for another scan. Later chat deletion credits
 only the remaining charge.
-Main charges both SDK journal generations while staging a replacement. It
-credits the old generation after removal, or the staged generation after a
-failed publication and confirmed cleanup. An uncertain commit or failed
-cleanup leaves its bytes charged. The listener still checks actual free disk
-space on each admission and charge.
+SDK journals charge physical files. An append already owns its shared chunks,
+so it only charges new files. A rewrite charges both copies until cleanup.
+An uncertain commit or failed cleanup leaves its files charged. The next
+startup uses the committed chunk map to remove journal files that no version
+uses. The listener still measures actual free disk space on admission and charge.
 
 Chat deletion and scheduled expiry credit report and run evidence only after
 the database commits the cleanup. The background measurement reconciles

@@ -554,7 +554,12 @@ type SessionEntryCore = SessionRestartRecoveryState &
     /** Request nonce committed with the first saved message of a new protected chat. */
     protectedFirstTurnRequestId?: string;
     /** Exact old generation awaiting physical retirement after offline Main reset. */
-    protectedMainAlertJournalRetirement?: string;
+    protectedMainAlertJournalRetirement?:
+      | string
+      | Pick<
+          NonNullable<SessionEntry["protectedSdkJournal"]>,
+          "generation" | "sdkSessionId" | "files" | "chunks"
+        >;
     /** Committed SDK journal generation for this exact protected chat lifecycle. */
     protectedSdkJournal?: {
       generation: string;
@@ -562,6 +567,7 @@ type SessionEntryCore = SessionRestartRecoveryState &
       lifecycleRevision: string;
       files: { name: "events.jsonl" | "workspace.yaml"; bytes: number; sha256: string }[];
       chunkBytes?: number;
+      chunks?: Record<"events.jsonl" | "workspace.yaml", { generation: string; sha256: string }[]>;
       importedIdentities?: readonly (readonly [string, ProtectedSdkJournalMessage])[];
       /** Complete request IDs for messages visible in this generation. Absent for older journals. */
       visibleRequestIds?: readonly string[];

@@ -206,13 +206,22 @@ journal generation for the chat version. It does not read the full journal
 again to confirm the reply. A reconnect still reads the committed journal.
 For a new text turn, publication can project only the new records. The staged
 journal must start with the exact bytes of the committed history and end that
-prefix at a record boundary. The host checks the new records and compares the
-stored ciphertext for the old prefix with what it wrote. It does not decrypt
-the old prefix again for verification. Storage admission passes through the
-write receipt and lets the journal flush the staged files together.
-Rewrites, continuations, images in the new
-turn, and records that refer to older replies use full verification. Staging
-still copies the old bytes into the new generation.
+prefix at a record boundary. The guest seals that prefix and the new tail
+while it computes the whole-file checksum. The host compares the prefix seal
+with the previous checksum and verifies the new tail before commit.
+
+The host keeps complete encrypted chunks in place. It writes only the new tail
+and the previous partial chunk, if there is one. The database commits a chunk
+map, which names the physical file and checksum at each byte position.
+That map allows reads by byte position without reading earlier chunks.
+The host flushes new files before it switches the journal pointer. It waits
+for active readers before it removes old files that the new map does not use.
+Startup removes unreferenced chunks left by interruptions. Forks store their
+own chunks. Deleting a chat removes its entire journal.
+
+A journal without a chunk map or a guest prefix seal uses the full save path.
+Rewrites use the full save path. Continuations, images in the new turn, and
+records that refer to older replies can still require full projection.
 For a retried Send, the host checks the request IDs stored with the committed
 journal. It does not open the journal unless the generation predates those IDs.
 The next verified publication saves a complete list for that chat. Turn

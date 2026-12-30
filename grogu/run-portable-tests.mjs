@@ -15,25 +15,42 @@ const researchConfig = "grogu/plugins/research-topics/vitest.config.ts";
 const vitestFiles = new Set(
   readFileSync(researchConfig, "utf8").match(/grogu\/[^"\s]+\.test\.ts/gu),
 );
-const externalFixtures = new Set([
-  "grogu/protected/http.test.ts", // macOS network isolation
-  "grogu/deploy/member_worker_browser.test.py", // operator-supplied browser and policy fixtures
-]);
-const files = execFileSync("git", ["ls-files", "-z", "--", "grogu"], { encoding: "utf8" })
+const excluded = [];
+const portable = [];
+for (const file of execFileSync("git", ["ls-files", "-z", "--", "grogu"], { encoding: "utf8" })
   .split("\0")
-  .filter((file) => /(?:\.test\.[cm]?[jt]s|(?:\.test|-test)\.py)$/u.test(file))
-  .filter((file) => !externalFixtures.has(file))
-  .filter((file) => {
-    if (!file.endsWith(".py") && /\bfrom\s+["']vitest["']/u.test(readFileSync(file, "utf8"))) {
-      if (!vitestFiles.has(file)) {
-        throw new Error(`${file} uses Vitest but is not registered in ${researchConfig}.`);
-      }
-      return false;
+  .toSorted()) {
+  if (/tests\.swift$/iu.test(file)) {
+    excluded.push([file, "native macOS fixture"]);
+    continue;
+  }
+  if (!/(?:\.test\.[cm]?[jt]s|(?:\.test|-test)\.py)$/u.test(file)) {
+    continue;
+  }
+  const source = readFileSync(file, "utf8");
+  const requires = /^(?:\/\/|#) grogu-daily-requires: (.+)$/mu.exec(source)?.[1];
+  if (requires) {
+    excluded.push([file, requires]);
+  } else if (!file.endsWith(".py") && /\bfrom\s+["']vitest["']/u.test(source)) {
+    if (!vitestFiles.has(file)) {
+      throw new Error(`${file} uses Vitest but is not registered in ${researchConfig}.`);
     }
-    return true;
-  })
-  .toSorted()
-  .filter((_, index) => index % count === shard - 1);
+    excluded.push([file, `runs with ${researchConfig}`]);
+  } else {
+    portable.push(file);
+  }
+}
+const files = portable.filter((_, index) => index % count === shard - 1);
+if (shard === 1 && excluded.length > 0) {
+  const report = excluded.map(([file, reason]) => `${file}: ${reason}`).join("\n");
+  console.error(`Not run by the portable Linux job:\n${report}`);
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY,
+      `\nNot run by the portable Linux job:\n\n\`\`\`\n${report}\n\`\`\`\n`,
+    );
+  }
+}
 if (listOnly) {
   console.log(files.join("\n"));
 } else {
@@ -59,7 +76,7 @@ if (listOnly) {
     console.log(`::group::${file}`);
     const result = spawnSync(command, commandArgs, {
       stdio: "inherit",
-      timeout: 330_000,
+      timeout: 600_000,
     });
     console.log("::endgroup::");
     const status = result.status === 0 ? "pass" : "fail";

@@ -1,3 +1,4 @@
+# grogu-daily-requires: operator-supplied browser module and ordinary policy fixtures
 """Real private source composition; portable custody, no Docker/VM/browser execution."""
 
 import base64

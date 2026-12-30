@@ -7,7 +7,7 @@ import type {
   ProtectedMemberArtifacts,
   ProtectedChatSummary,
 } from "@openclaw/gateway-protocol/protected";
-import { isProtectedFileAction } from "@openclaw/gateway-protocol/protected";
+import { Value } from "typebox/value";
 import { readCanvasDocumentHtmlSource } from "../../src/canvas/documents.js";
 import {
   measureAuthorizedUserFileTree,
@@ -33,8 +33,16 @@ import {
 import { chatWidgetsDirectory, isChatAttachmentFilename } from "./chat-files.js";
 import type { ProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
-import { AlcoveFileError } from "./files/contract.js";
+import {
+  AlcoveFileError,
+  alcoveFileDefinition,
+  fileUpdateArgumentRepair,
+  type AlcoveFileAction,
+  type AlcoveFileBindings,
+} from "./files/contract.js";
+import { unreadableHtmlFileMessage } from "./files/html-readable.js";
 import { retainedMemberAttachmentPath } from "./member-files.js";
+import { MEMBER_WORKER_PUBLICATION_BYTES } from "./member-worker-contract.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
 const chunkBytes = 1024 * 1024;
@@ -793,6 +801,21 @@ export function createProtectedMemberArtifacts(options: {
     if (offset > file.size) {
       throw new ProtectedError(416, "invalid_range", "The byte offset is beyond the file.");
     }
+    const bytes = await readFileBytes(scope, record, offset, length);
+    return {
+      file: { id: file.id, name: file.name, version: file.version, size: file.size },
+      encoding: "base64",
+      content: bytes.toString("base64"),
+      offset,
+      ...(offset + length < file.size ? { nextOffset: offset + length } : {}),
+    };
+  }
+  async function readFileBytes(
+    scope: Pick<Scope, "files" | "revalidate">,
+    record: ProtectedArtifactRecord,
+    offset: number,
+    length: number,
+  ): Promise<Buffer> {
     let bytes: Buffer;
     if (record.layout === "chunks") {
       const parts: Buffer[] = [];
@@ -815,28 +838,42 @@ export function createProtectedMemberArtifacts(options: {
       bytes = (await scope.files.read(record.location)).subarray(offset, offset + length);
     }
     await scope.revalidate();
-    return {
-      file: { id: file.id, name: file.name, version: file.version, size: file.size },
-      encoding: "base64",
-      content: bytes.toString("base64"),
-      offset,
-      ...(offset + length < file.size ? { nextOffset: offset + length } : {}),
-    };
+    return bytes;
   }
-  async function replace(
-    scope: Scope,
-    input: Extract<ProtectedFileAction, { action: "create" | "update" }>,
-  ) {
-    const bytes = contentBytes(input);
-    const previous =
-      input.action === "update" ? await target(scope, input.id, input.expectedVersion) : undefined;
-    if (previous?.record.artifact.kind === "widget") {
+  type FileUpdate = Extract<AlcoveFileAction, { action: "update" }>;
+  async function updateTarget(scope: Scope, input: Omit<FileUpdate, "encoding" | "content">) {
+    const previous = await target(scope, input.id, input.expectedVersion);
+    const { artifact } = previous.record;
+    if (artifact.kind !== "file") {
       throw new ProtectedError(
         409,
         "widget_immutable",
         "Raw file tools cannot edit widget documents.",
       );
     }
+    const changedFields = {
+      action: "update",
+      ...(input.filename !== undefined && input.filename !== artifact.name && { filename: true }),
+      ...(input.attachToChat !== undefined &&
+        !(
+          input.attachToChat === true &&
+          scope.chatId &&
+          artifact.chatIds.includes(scope.chatId)
+        ) && { attachToChat: true }),
+    };
+    const repair = fileUpdateArgumentRepair(changedFields);
+    if (repair) {
+      throw new AlcoveFileError("invalid_file_action", `No changes were made. ${repair}`);
+    }
+    return { ...previous, name: artifact.name };
+  }
+  async function replace(
+    scope: Scope,
+    bytes: Buffer,
+    filename: string,
+    attachToChat?: boolean,
+    previous?: Awaited<ReturnType<typeof updateTarget>>,
+  ) {
     const id = previous?.record.artifact.id ?? `artifact-${randomUUID()}`;
     const version = randomUUID();
     const record: ProtectedArtifactRecord = {
@@ -844,19 +881,12 @@ export function createProtectedMemberArtifacts(options: {
         id,
         version,
         kind: "file",
-        name:
-          input.action === "create"
-            ? input.filename
-            : previous!.record.artifact.kind === "file"
-              ? previous!.record.artifact.name
-              : "",
+        name: filename,
         size: bytes.length,
         updatedAt: Date.now(),
         chatIds:
           previous?.record.artifact.chatIds ??
-          (input.action === "create" && input.attachToChat !== false && scope.chatId
-            ? [scope.chatId]
-            : []),
+          (attachToChat !== false && scope.chatId ? [scope.chatId] : []),
         ...(previous?.record.artifact.source
           ? { source: previous.record.artifact.source }
           : scope.chatId
@@ -879,7 +909,7 @@ export function createProtectedMemberArtifacts(options: {
     let committed = false;
     try {
       let row = await commit(scope, id, previous?.row, previous?.record ?? null, {
-        kind: input.action === "create" ? "create" : "replace",
+        kind: previous ? "replace" : "create",
         next: record,
         removeLocation: record.location,
         stagingBytes: record.payloadBytes,
@@ -940,8 +970,98 @@ export function createProtectedMemberArtifacts(options: {
       throw error;
     }
   }
+  function assertWritable(scope: Scope) {
+    if (scope.shared) {
+      throw new ProtectedError(403, "artifact_read_only", "Shared files are read-only.");
+    }
+  }
+  async function publishWorkspace(
+    scope: Scope,
+    input: Parameters<AlcoveFileBindings["publishWorkspace"]>[0],
+    load: Parameters<AlcoveFileBindings["publishWorkspace"]>[1],
+  ) {
+    assertWritable(scope);
+    const { id, expectedVersion, filename, attachToChat } = input;
+    if ((id === undefined) !== (expectedVersion === undefined)) {
+      throw new AlcoveFileError(
+        "invalid_file_action",
+        "Pass both id and expectedVersion to update a saved file. No changes were made.",
+      );
+    }
+    return await exclusive(scope, async () => {
+      await migrate(scope);
+      const previous =
+        id !== undefined && expectedVersion !== undefined
+          ? await updateTarget(scope, {
+              action: "update",
+              id,
+              expectedVersion,
+              filename,
+              attachToChat,
+            })
+          : undefined;
+      const { chatId } = scope;
+      if (!previous && chatId) {
+        const existing = (await rows(scope))
+          .flatMap(({ current }) =>
+            current &&
+            permitted(scope, current) &&
+            current.artifact.kind === "file" &&
+            current.artifact.name === filename &&
+            current.artifact.chatIds.includes(chatId)
+              ? [current.artifact]
+              : [],
+          )
+          .toSorted((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))[0];
+        if (existing) {
+          throw new AlcoveFileError(
+            "workspace_file_exists",
+            `This chat already has that file. Pass id "${existing.id}" and expectedVersion "${existing.version}" to update it, or use another name for a separate file.`,
+          );
+        }
+      }
+      const { bytes, release } = await load();
+      try {
+        const unreadable = unreadableHtmlFileMessage({
+          action: previous ? "update" : "create",
+          filename,
+          encoding: "utf8",
+          content: bytes.toString("utf8"),
+        });
+        if (unreadable) {
+          throw new AlcoveFileError("file_html_unreadable", unreadable);
+        }
+        await scope.revalidate();
+        return await replace(scope, bytes, filename, attachToChat, previous);
+      } finally {
+        release();
+      }
+    });
+  }
+  async function readWorkspace(scope: Scope, id: string) {
+    return await exclusive(scope, async () => {
+      await migrate(scope);
+      const { record } = await target(scope, id);
+      const { artifact } = record;
+      if (artifact.kind !== "file" || artifact.size > MEMBER_WORKER_PUBLICATION_BYTES) {
+        throw new AlcoveFileError(
+          "workspace_file_unavailable",
+          "Open a saved file of at most 8 MiB in the workspace.",
+        );
+      }
+      const { name, version, size } = artifact;
+      const bytes = await readFileBytes(scope, record, 0, size);
+      if (bytes.length !== size) {
+        throw new AlcoveFileError(
+          "artifact_content_inconsistent",
+          "Saved file content is incomplete.",
+        );
+      }
+      return { file: { id: artifact.id, name, version, size }, bytes };
+    });
+  }
   async function execute(scope: Scope, value: unknown) {
-    if (!isProtectedFileAction(value)) {
+    if (!Value.Check(alcoveFileDefinition.parameters, value)) {
       throw new ProtectedError(
         400,
         "invalid_request",
@@ -949,8 +1069,8 @@ export function createProtectedMemberArtifacts(options: {
       );
     }
     const input = value;
-    if (scope.shared && input.action !== "list" && input.action !== "read") {
-      throw new ProtectedError(403, "artifact_read_only", "Shared files are read-only.");
+    if (input.action !== "list" && input.action !== "read") {
+      assertWritable(scope);
     }
     return exclusive(scope, async () => {
       await migrate(scope);
@@ -960,8 +1080,12 @@ export function createProtectedMemberArtifacts(options: {
       if (input.action === "read") {
         return await read(scope, input);
       }
-      if (input.action === "create" || input.action === "update") {
-        return await replace(scope, input);
+      if (input.action === "create") {
+        return await replace(scope, contentBytes(input), input.filename, input.attachToChat);
+      }
+      if (input.action === "update") {
+        const previous = await updateTarget(scope, input);
+        return await replace(scope, contentBytes(input), previous.name, undefined, previous);
       }
       const { row, record } = await target(scope, input.id, input.expectedVersion);
       if (input.action === "delete") {
@@ -1008,6 +1132,8 @@ export function createProtectedMemberArtifacts(options: {
   }
   return {
     execute,
+    publishWorkspace,
+    readWorkspace,
     sharedView(artifact: ProtectedMemberArtifact, chatId: string): ProtectedMemberArtifact {
       const { source, ...rest } = artifact;
       return {

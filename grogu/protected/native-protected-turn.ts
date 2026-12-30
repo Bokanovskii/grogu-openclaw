@@ -10,7 +10,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type, type TSchema } from "typebox";
 import { Guard } from "typebox/guard";
 import { Value } from "typebox/value";
-import { ProtectedFilenameSchema } from "../../packages/gateway-protocol/src/protected-files.js";
 import {
   ProtectedToolValidationRuleSchema,
   type ProtectedToolFailureEvidence,
@@ -75,7 +74,10 @@ import { ProtectedError, publicError } from "./errors.js";
 import {
   alcoveFileDefinition,
   alcoveFileFailureCode,
+  fileToolRefusal,
   fileUpdateArgumentRepair,
+  workspaceFileOpenSchema,
+  workspaceFilePublicationSchema,
 } from "./files/contract.js";
 import {
   connectorTopicSelectionProblem,
@@ -98,6 +100,7 @@ import {
   nativeSessionCredential,
   NATIVE_TURN_FRAME_BYTES,
   NATIVE_WORKSPACE_PUBLICATION_TOOL,
+  NATIVE_WORKSPACE_OPEN_TOOL,
   type NativeBrowserFailure,
 } from "./member-worker-contract.js";
 import {
@@ -172,15 +175,14 @@ const seatsDiscoveryReason = {
 const workspacePublication = {
   name: NATIVE_WORKSPACE_PUBLICATION_TOOL,
   description:
-    "Publish a requested final deliverable created in this turn's SDK workspace. Pass its relative path and a filename with an extension. The original bytes are saved and attached to this chat by default; do not read or encode them into the conversation. Use file to manage a saved deliverable.",
-  parameters: Type.Object(
-    {
-      path: Type.String({ minLength: 1, maxLength: 1024 }),
-      filename: ProtectedFilenameSchema,
-      attachToChat: Type.Optional(Type.Boolean()),
-    },
-    { additionalProperties: false },
-  ),
+    "To change a saved file, edit it in the workspace, then publish its path, filename, id, and expectedVersion. Create a new file only when the member asks for a separate one. Do not copy the bytes into tool arguments.",
+  parameters: workspaceFilePublicationSchema,
+};
+const workspaceOpen = {
+  name: NATIVE_WORKSPACE_OPEN_TOOL,
+  description:
+    "Copy a saved file by id into this workspace. Returns its path, filename, and version for editing, not its contents.",
+  parameters: workspaceFileOpenSchema,
 };
 type NativeSendEvent = Parameters<NonNullable<Send["onFrame"]>>[0];
 type Selection = Pick<
@@ -422,6 +424,9 @@ export function recoveredPostRefusalFailure(postFailureCode: string): ProtectedT
 }
 
 function safeNativeToolFailureDetail(tool: string | undefined, error: unknown) {
+  if (tool === "file") {
+    return fileToolRefusal(error);
+  }
   if (tool === "sessions_history") {
     return error instanceof Error &&
       isTrustedToolInputError(error) &&
@@ -1066,7 +1071,7 @@ export async function runNativeProtectedTurn(options: {
     });
   }
   const definitions = projectNativeToolDefinitions(
-    [...tools.values(), ...(tools.has("file") ? [workspacePublication] : [])],
+    [...tools.values(), ...(tools.has("file") ? [workspacePublication, workspaceOpen] : [])],
     turn.researchTopics?.producer,
   );
   let usage = makeZeroUsageSnapshot();
@@ -1321,7 +1326,13 @@ export async function runNativeProtectedTurn(options: {
     });
     hostFailureReasons.set(event.callId, toolFailure.reason);
   };
-  const dispatchHost: Send["onTool"] = async (event, signal, _custody, readWorkspaceFile) => {
+  const dispatchHost: Send["onTool"] = async (
+    event,
+    signal,
+    _custody,
+    readWorkspaceFile,
+    writeWorkspaceFile,
+  ) => {
     const evidenceId = `${event.turnId}:${event.callId}`;
     const toolEvidence = turn.toolCalls;
     const resultPost = event.name === "sessions_send";
@@ -1449,10 +1460,21 @@ export async function runNativeProtectedTurn(options: {
       }
       return { type: "reply" as const, text };
     };
-    const toolName = readWorkspaceFile ? "file" : event.name;
+    const workspaceTool = readWorkspaceFile
+      ? workspacePublication
+      : writeWorkspaceFile
+        ? workspaceOpen
+        : undefined;
+    const toolName = workspaceTool ? "file" : event.name;
     const tool = tools.get(toolName);
-    const parameters = readWorkspaceFile ? workspacePublication.parameters : tool?.parameters;
-    let operation = readWorkspaceFile ? "publish" : resultPost ? "post" : event.name;
+    const parameters = workspaceTool?.parameters ?? tool?.parameters;
+    let operation = readWorkspaceFile
+      ? "publish"
+      : writeWorkspaceFile
+        ? "open"
+        : resultPost
+          ? "post"
+          : event.name;
     let researchReadAction: "due" | "list" | "lookup" | undefined;
     let result: Awaited<ReturnType<AnyAgentTool["execute"]>>;
     // The worker transport fences tool dispatch and result delivery; individual
@@ -1461,7 +1483,7 @@ export async function runNativeProtectedTurn(options: {
     turn.assertCurrent();
     try {
       const toolInput =
-        !readWorkspaceFile && tool?.prepareArguments
+        !workspaceTool && tool?.prepareArguments
           ? tool.prepareArguments(event.arguments)
           : event.arguments;
       const proposalParameters =
@@ -1470,7 +1492,7 @@ export async function runNativeProtectedTurn(options: {
           : undefined;
       const validationParameters =
         proposalParameters ??
-        (toolName === "file" && !readWorkspaceFile ? alcoveFileDefinition.parameters : parameters);
+        (toolName === "file" && !workspaceTool ? alcoveFileDefinition.parameters : parameters);
       const admittedArguments =
         validationParameters && Value.Check(validationParameters, toolInput);
       if (toolName === "search_messages" && admittedArguments && isRecord(toolInput)) {
@@ -1595,50 +1617,67 @@ export async function runNativeProtectedTurn(options: {
             ? hostToolArgumentRejection(
                 validation,
                 unsupportedFields,
-                toolName === "file" && !readWorkspaceFile
+                toolName === "file" && !workspaceTool
                   ? fileUpdateArgumentRepair(toolInput)
                   : undefined,
               )
             : "Invalid arguments for this tool.",
         };
       }
-      if (readWorkspaceFile && Value.Check(workspacePublication.parameters, toolInput)) {
-        const { filename, attachToChat } = toolInput;
-        const first = await readWorkspaceFile(0);
-        const reservation = await nativePublicationBuffers.reservePublication(first.totalBytes, {
-          memberKey: turn.profileId,
-          signal,
-          assertCurrent: () => turn.assertCurrent(),
-          revalidate: () => turn.revalidate(),
-        });
-        try {
-          const bytes = Buffer.alloc(first.totalBytes);
-          first.bytes.copy(bytes);
-          for (let offset = first.bytes.length; offset < bytes.length;) {
-            const next = await readWorkspaceFile(offset);
-            if (next.totalBytes !== bytes.length) {
-              throw new MemberWorkerFailure("invalid-request");
-            }
-            next.bytes.copy(bytes, offset);
-            offset += next.bytes.length;
-          }
-          await turn.revalidate();
-          signal.throwIfAborted();
-          turn.assertCurrent();
-          result = await tool.execute(
-            event.callId,
-            {
-              action: "create",
-              filename,
-              encoding: "base64",
-              content: bytes.toString("base64"),
-              ...(attachToChat !== undefined && { attachToChat }),
-            },
+      if (
+        readWorkspaceFile &&
+        turn.fileActions &&
+        Value.Check(workspaceFilePublicationSchema, toolInput)
+      ) {
+        const published = await turn.fileActions.publishWorkspace(toolInput, async () => {
+          const first = await readWorkspaceFile(0);
+          const reservation = await nativePublicationBuffers.reservePublication(first.totalBytes, {
+            memberKey: turn.profileId,
             signal,
-          );
-        } finally {
-          reservation.release();
-        }
+            assertCurrent: () => turn.assertCurrent(),
+            revalidate: () => turn.revalidate(),
+          });
+          try {
+            const bytes = Buffer.alloc(first.totalBytes);
+            first.bytes.copy(bytes);
+            for (let offset = first.bytes.length; offset < bytes.length;) {
+              const next = await readWorkspaceFile(offset);
+              if (next.totalBytes !== bytes.length) {
+                throw new MemberWorkerFailure("invalid-request");
+              }
+              next.bytes.copy(bytes, offset);
+              offset += next.bytes.length;
+            }
+            await turn.revalidate();
+            signal.throwIfAborted();
+            turn.assertCurrent();
+            return { bytes, release: () => reservation.release() };
+          } catch (error) {
+            reservation.release();
+            throw error;
+          }
+        });
+        result = {
+          content: [{ type: "text", text: JSON.stringify(published) }],
+          details: published,
+        };
+      } else if (
+        writeWorkspaceFile &&
+        turn.fileActions &&
+        Value.Check(workspaceFileOpenSchema, toolInput)
+      ) {
+        const { file, bytes } = await turn.fileActions.readWorkspace(toolInput.id);
+        const path = `saved-${randomUUID()}-${file.name}`;
+        await turn.revalidate();
+        await writeWorkspaceFile(path, bytes);
+        const opened = { path, id: file.id, filename: file.name, expectedVersion: file.version };
+        result = { content: [{ type: "text", text: JSON.stringify(opened) }], details: opened };
+      } else if (workspaceTool) {
+        throw new ProtectedError(
+          422,
+          "workspace_file_unavailable",
+          "This workspace file operation is unavailable.",
+        );
       } else if (toolName === "memory_search" && researchForMemory) {
         result = await searchMemoryAndResearch(
           tool,
@@ -1660,7 +1699,7 @@ export async function runNativeProtectedTurn(options: {
     } catch (error) {
       if (
         error instanceof MemberWorkerConnectionLost ||
-        (readWorkspaceFile && error instanceof MemberWorkerFailure)
+        (workspaceTool && error instanceof MemberWorkerFailure)
       ) {
         throw error;
       }
@@ -1675,7 +1714,7 @@ export async function runNativeProtectedTurn(options: {
       const researchRefusal = research ? researchToolRefusal(error) : undefined;
       const refusal =
         postRefusal?.message ??
-        (research ? researchRefusal?.message : safeNativeToolFailureDetail(event.name, error));
+        (research ? researchRefusal?.message : safeNativeToolFailureDetail(toolName, error));
       const diagnostic = describeNativeHostToolError(toolName, error);
       const { errorClass, frames } = diagnostic;
       const failureReason = nativeHostToolFailureReason(
@@ -1718,12 +1757,8 @@ export async function runNativeProtectedTurn(options: {
         activity.detail = fileDetail;
         hostActivity.set(event.callId, activity);
       }
-      if (
-        readWorkspaceFile &&
-        error instanceof ProtectedError &&
-        error.code === "workspace_file_unreadable"
-      ) {
-        return { type: "reply", text: error.message };
+      if (toolName === "file" && refusal) {
+        return { type: "reply", text: refusal };
       }
       if (automation) {
         const issue = publicError(error);

@@ -645,6 +645,7 @@ struct ControlRequest {
             "withdrawSteer": ["turnId", "steeringId"],
             "stopSteeringTurn": ["turnId"],
             "workspaceFileRead": ["turnId", "callId", "offset"],
+            "workspaceFileWrite": ["turnId", "callId", "path", "offset", "totalBytes", "data"],
             "historyImport": ["turnId", "text", "message"],
             "historyImportChunk": ["turnId", "data", "last"],
             "historyCompact": ["turnId"],
@@ -845,6 +846,18 @@ struct ControlRequest {
           try require(canonicalUUID(frame["turnId"]) && nativeCallID(frame["callId"]),
             "Invalid native workspace file binding.")
           _ = try boundedInteger(frame["offset"], maximum: 8 * 1024 * 1024 - 1)
+        }
+        if type == "workspaceFileWrite" {
+          try require(canonicalUUID(frame["turnId"]) && nativeCallID(frame["callId"]),
+            "Invalid native workspace file binding.")
+          let total = try boundedInteger(frame["totalBytes"], maximum: 8 * 1024 * 1024)
+          let offset = try boundedInteger(frame["offset"], maximum: total)
+          let data = try chunk(frame["data"])
+          let path = frame["path"] as? String ?? ""
+          try require(path.range(of: #"^saved-[a-f0-9-]{36}-[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"#,
+            options: .regularExpression) != nil
+            && data.count == min(chunkLimit, total - offset) && (offset < total || total == 0),
+            "Invalid native workspace file data.")
         }
         if type == "historyTruncate" {
           try require(canonicalUUID(frame["turnId"]) && canonicalUUID(frame["eventId"]),

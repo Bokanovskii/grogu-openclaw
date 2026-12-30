@@ -391,7 +391,13 @@ import type {
   ExistingChatPrivacyAuthority,
   WithClosedProtectedChatAdmission,
 } from "./deployment-control.js";
-import { ProtectedError, ProtectedRequestFieldError, publicError, unavailable } from "./errors.js";
+import {
+  ProtectedError,
+  ProtectedJournalDamagedError,
+  ProtectedRequestFieldError,
+  publicError,
+  unavailable,
+} from "./errors.js";
 import {
   expireProtectedReportEvidence,
   findProtectedFeedbackSubmission,
@@ -11856,7 +11862,10 @@ export function createProtectedHttp(options: {
             try {
               return await read();
             } catch (error) {
-              if (!(error instanceof ProtectedError && error.status === 404)) {
+              if (
+                !(error instanceof ProtectedJournalDamagedError) &&
+                !(error instanceof ProtectedError && error.status === 404)
+              ) {
                 throw error;
               }
               return null;
@@ -12679,13 +12688,17 @@ export function createProtectedHttp(options: {
           }
           return json({ chat });
         } catch (error) {
-          if (!(error instanceof ProtectedError && error.status === 404)) {
+          const damaged = error instanceof ProtectedJournalDamagedError;
+          if (!damaged && !(error instanceof ProtectedError && error.status === 404)) {
             throw error;
           }
           const current = await readProtectedFeedbackReport(options.stateDir, reportId);
           await revalidate();
           if (!current) {
             return notFound();
+          }
+          if (damaged && current.evidence === "available") {
+            return json({ chat: { state: "unavailable", reason: "not_retained" } });
           }
           return json({
             chat: {
@@ -12728,10 +12741,11 @@ export function createProtectedHttp(options: {
           return json({ report: feedbackReportSummary(updated) });
         }
         await revalidate();
-        const report = await readReportForDisclosure(reportId);
-        if (!report) {
+        const disclosedReport = await readReportForDisclosure(reportId);
+        if (!disclosedReport) {
           return json({ error: "not_found" }, 404);
         }
+        let report = disclosedReport;
         let evidence:
           | {
               state: "available";
@@ -12750,6 +12764,24 @@ export function createProtectedHttp(options: {
           | { state: "deleted" | "member_removed" | "expired" };
         let evidenceState = report.evidence;
         let automation = report.automation;
+        const readUnavailableEvidence = async (error: unknown): Promise<typeof evidence> => {
+          const damaged = error instanceof ProtectedJournalDamagedError;
+          if (!damaged && !(error instanceof ProtectedError && error.status === 404)) {
+            throw error;
+          }
+          const current = await readProtectedFeedbackReport(options.stateDir, reportId);
+          await revalidate();
+          if (!current) {
+            return notFound();
+          }
+          report = current;
+          automation = current.automation;
+          evidenceState =
+            !damaged && current.evidence === "available" ? "deleted" : current.evidence;
+          return evidenceState === "available"
+            ? { state: "available", prompt: "", response: "", sources: [], widgets: [], files: [] }
+            : { state: evidenceState };
+        };
         if (report.evidence === "available" && !report.responseId) {
           try {
             const retained =
@@ -12778,12 +12810,7 @@ export function createProtectedHttp(options: {
               files: [],
             };
           } catch (error) {
-            if (!(error instanceof ProtectedError && error.status === 404)) {
-              throw error;
-            }
-            await revalidate();
-            evidenceState = "deleted";
-            evidence = { state: "deleted" };
+            evidence = await readUnavailableEvidence(error);
           }
         } else if (report.evidence === "available" && report.responseId) {
           try {
@@ -12867,12 +12894,7 @@ export function createProtectedHttp(options: {
               };
             }
           } catch (error) {
-            if (!(error instanceof ProtectedError && error.status === 404)) {
-              throw error;
-            }
-            await revalidate();
-            evidenceState = "deleted";
-            evidence = { state: "deleted" };
+            evidence = await readUnavailableEvidence(error);
           }
         } else if (report.evidence !== "available") {
           evidence = { state: report.evidence };
@@ -17608,7 +17630,10 @@ export function createProtectedHttp(options: {
               const { code, status } = publicError(error);
               if (
                 !requestId ||
-                (status !== 404 && code !== "chat_conflict" && code !== "operation_failed")
+                (status !== 404 &&
+                  code !== "chat_conflict" &&
+                  code !== "operation_failed" &&
+                  !(error instanceof ProtectedJournalDamagedError))
               ) {
                 throw error;
               }

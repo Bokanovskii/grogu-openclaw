@@ -225,6 +225,8 @@ If a chat read fails this check, Alcove returns `journal_damaged`. The
 `journal.integrity_failed` telemetry event records the chat ID and error code,
 not the history. An existing chat reaches the model without an agent database
 write. A new chat commits its first-message checkpoint before inference.
+Members can still report a failed Send without the damaged history. The
+report marks that history as unavailable, not deleted.
 The committed map is the only authority for a generation. Files without a map
 cannot be promoted as a replacement. Forks store their own chunks. Deleting a
 chat removes its journal generation by generation.

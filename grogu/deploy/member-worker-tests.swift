@@ -2297,6 +2297,16 @@ for status in [
 }
 let failedBootReply = bootReadyReply.merging(
   ["failure": ["phase": "image-import", "reason": "no-space"]]) { _, new in new }
+for phase in ["root", "media", "layout", "containerd", "network", "dockerd"] {
+  let reply = bootReadyReply.merging(
+    ["failure": ["phase": phase, "reason": "refused"]]) { _, new in new }
+  do {
+    _ = try readyExchange.validate(json(reply), sent: readySent, received: readyReceived)
+    fatalError("A failed guest was admitted.")
+  } catch WorkerError.refused(let reason) {
+    precondition(reason == "Guest initialization failed in \(phase) (refused).")
+  }
+}
 do {
   _ = try readyExchange.validate(json(failedBootReply), sent: readySent, received: readyReceived)
   fatalError("A terminal failure was admitted.")

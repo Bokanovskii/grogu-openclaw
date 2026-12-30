@@ -1547,6 +1547,25 @@ source and build new media against the installed predecessor. Prove the forward
 transition on a disposable disk before installing the new media. After the
 worker starts, check native readiness and one authorized live turn.
 
+If the worker does not start after a paired release, leave maintenance active.
+Read the installed worker status and its bounded boot diagnostics first:
+
+```sh
+sudo -n /usr/bin/python3 -B -I -S \
+  /Library/PrivilegedHelperTools/ai.grogu.member-worker-install.py status
+/usr/bin/log show --last 15m --predicate 'subsystem == "ai.grogu.member-worker"'
+```
+
+The protected runtime probes again two seconds after a failed sample. When
+the previous process exits, the next socket connection can start a fresh
+boot. A filesystem fence still blocks VM startup.
+The native log names the failed phase, such as `root`, `layout`, or `dockerd`.
+Do not clear a disk fence or change retained media to force a boot.
+
+If a transient fault is gone and the same packet still owns the release,
+run `sudo -n /usr/bin/python3 -B -I -S "$CONTROLLER" resume`.
+If the failure persists, use the [forward recovery procedure](release-recovery.md#resume-an-already-promoted-backend).
+
 The warm admission repair changes the relay in the seed and control media.
 It keeps the same qualified OCI archive. The OCI archive contains the guest
 runtime image, not the relay. Prove the new media with the installed

@@ -1480,7 +1480,7 @@ export const toolDescription =
   "No archives, source fetches, or per-topic jobs are created.";
 
 const memberEditingDescription =
-  "Look up summaries by ids or matches by queries (zero-based indexes). For full detail, send one id with full:true. Pass nextFinding fields for older findings. " +
+  "Lookup: queries returns match indexes from 0; ids reads summaries; id with full:true reads one topic. Do not mix forms. Pass nextFinding for older findings. " +
   "For add, give a title and a deadline or completion rule. The host sets the ID. " +
   "Read before editing or closing; the host can reuse the revision read this turn. Reread on conflict. " +
   "Batch update with updates [{id, changes}], merge with merges [{id, sourceId, changes}], and complete with completions [{id, reason}]. Check each receipt. " +

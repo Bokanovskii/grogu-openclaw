@@ -9,6 +9,7 @@ import tempfile
 
 import numpy as np
 import pandas as pd
+from pypdfium2 import PdfDocument
 from openpyxl import Workbook, load_workbook
 from PIL import Image
 from pillow_heif import register_heif_opener
@@ -20,6 +21,30 @@ if os.getuid() == 0:
 pins = Path("/opt/member-runtime/requirements.txt").read_text()
 for name, version in re.findall(r"^([\w-]+)==([\w.]+)", pins, re.MULTILINE):
     assert importlib.metadata.version(name) == version, name
+
+
+def text_pdf():
+    """Build a small PDF with text only on its second page."""
+    stream = b"BT /F1 12 Tf 16 32 Td (PDF page two) Tj ET"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 96 64] >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 96 64] "
+        b"/Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream",
+    ]
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = [b"0000000000 65535 f \n"]
+    for number, obj in enumerate(objects, 1):
+        offsets.append(f"{len(pdf):010} 00000 n \n".encode())
+        pdf.extend(f"{number} 0 obj\n".encode() + obj + b"\nendobj\n")
+    xref = len(pdf)
+    pdf.extend(f"xref\n0 {len(offsets)}\n".encode() + b"".join(offsets))
+    pdf.extend(f"trailer\n<< /Root 1 0 R /Size {len(offsets)} >>\nstartxref\n{xref}\n%%EOF\n".encode())
+    return bytes(pdf)
+
 
 with tempfile.TemporaryDirectory(prefix="python-smoke-", dir="/work") as directory:
     root = Path(directory)
@@ -70,5 +95,24 @@ with tempfile.TemporaryDirectory(prefix="python-smoke-", dir="/work") as directo
         with upright.crop((8, 8, 24, 24)) as crop:
             red, _, blue = crop.convert("RGB").getpixel((8, 8))
             assert red > 200 and blue < 60
+
+    document = root / "text.pdf"
+    document.write_bytes(text_pdf())
+    with PdfDocument(document) as pdf:
+        assert len(pdf) == 2
+        page = pdf[1]
+        assert page.get_textpage().get_text_bounded() == "PDF page two"
+
+    scan = root / "scan.pdf"
+    with Image.new("RGB", (40, 20), "white") as source:
+        source.paste("black", (0, 0, 20, 20))
+        source.save(scan, format="PDF")
+    with PdfDocument(scan) as pdf:
+        page = pdf[0]
+        assert not page.get_textpage().get_text_bounded().strip()
+        bitmap = page.render(scale=2)
+        with bitmap.to_pil() as rendered:
+            assert rendered.size == (80, 40)
+            assert rendered.getpixel((20, 20)) == (0, 0, 0)
 
 print(json.dumps({"stage": "python-image-content", "ok": True}))

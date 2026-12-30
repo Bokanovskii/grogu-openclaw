@@ -1340,13 +1340,17 @@ python3 -B member-worker-retained-proof.py /private/stage /reviewed/inputs INPUT
 ```
 
 The protected host builds the full tool catalog for a synthetic automation setup
-chat. The host sends it through the disposable worker and parses the real reply.
+chat. It sends the chat, an added message, a workspace file write, and one
+scheduled automation through the real worker service. The proof checks the
+write receipt and reads the saved chat and scheduled result back from the host.
 The model replies from a local fixture. The socket adapter removes only the
 synthetic GitHub credential from SDK startup, so the worker does not contact
 GitHub. It sends the host's turn frame unchanged. The proof loads the compiled
 host code and verifies its bytes and the gateway protocol against the release archive.
-Before installation, make sure that `nativeHostSend.realHostSend` and `diskRemoved`
-are `true`. Match the receipt's host commit, backend archive hash, and worker media
+Before installation, make sure that `nativeHostSend.realHostSend`,
+`nativeHostSend.steeringSaved`, `nativeHostSend.workspaceFileWritten`,
+`nativeHostSend.scheduledResultSaved`, and `diskRemoved` are `true`.
+Match the receipt's host commit, backend archive hash, and worker media
 seal to the planned release. A readiness receipt or a Python-built request is not enough.
 
 For the candidate proof lane, append `--serve` instead. After the replacement
@@ -1542,6 +1546,25 @@ If a release fails, preserve the disk and the bounded failure receipt. Fix the
 source and build new media against the installed predecessor. Prove the forward
 transition on a disposable disk before installing the new media. After the
 worker starts, check native readiness and one authorized live turn.
+
+If the worker does not start after a paired release, leave maintenance active.
+Read the installed worker status and its bounded boot diagnostics first:
+
+```sh
+sudo -n /usr/bin/python3 -B -I -S \
+  /Library/PrivilegedHelperTools/ai.grogu.member-worker-install.py status
+/usr/bin/log show --last 15m --predicate 'subsystem == "ai.grogu.member-worker"'
+```
+
+The protected runtime probes again two seconds after a failed sample. When
+the previous process exits, the next socket connection can start a fresh
+boot. A filesystem fence still blocks VM startup.
+The native log names the failed phase, such as `root`, `layout`, or `dockerd`.
+Do not clear a disk fence or change retained media to force a boot.
+
+If a transient fault is gone and the same packet still owns the release,
+run `sudo -n /usr/bin/python3 -B -I -S "$CONTROLLER" resume`.
+If the failure persists, use the [forward recovery procedure](release-recovery.md#resume-an-already-promoted-backend).
 
 The warm admission repair changes the relay in the seed and control media.
 It keeps the same qualified OCI archive. The OCI archive contains the guest

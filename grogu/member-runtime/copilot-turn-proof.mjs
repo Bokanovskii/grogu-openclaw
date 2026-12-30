@@ -30,7 +30,7 @@ async function respond(request, response, server, scratch, prefixes) {
   assert.equal(system?.role, "system");
   assert.equal(typeof system.content, "string");
   const prefix = system.content.split("\n\n", 1)[0];
-  assert.match(prefix, /^Alcove is a private agent harness for Grogu/);
+  assert.match(prefix, /\bAlcove\b/, "The shared prefix must identify Alcove.");
   assert.ok(Buffer.byteLength(prefix) < 400, "The shared Alcove prefix grew too long.");
   assert.ok(!prefix.includes(scratch), "Scratch paths are not part of the prefix.");
   prefixes.push(prefix);

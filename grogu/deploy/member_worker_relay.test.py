@@ -1694,7 +1694,12 @@ class FramingTest(unittest.TestCase):
         response = {**request, "ready": False, "sampledUnixTimeNs": 1, "readbackUnixTimeNs": 2,
                     "failure": {"phase": "image-import", "reason": "no-space"}}
         self.assertEqual(protocol.validate_boot_response(request, response), response)
+        for phase in ("root", "media", "layout", "containerd", "network", "dockerd"):
+            with self.subTest(phase=phase):
+                refused = {**response, "failure": {"phase": phase, "reason": "refused"}}
+                self.assertEqual(protocol.validate_boot_response(request, refused), refused)
         for fields in ({"ready": True}, {"bootId": WORKSPACE_ID},
+                       {"failure": {"phase": "private details", "reason": "refused"}},
                        {"failure": {"phase": "image-import", "reason": "private details"}}):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_boot_response(request, {**response, **fields})

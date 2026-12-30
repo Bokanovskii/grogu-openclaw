@@ -579,7 +579,7 @@ def install_native_job_network():
     return NATIVE_JOB_NETWORK
 
 
-def bootstrap():
+def bootstrap(report_phase=lambda _phase: None):
     require(os.geteuid() == 0, "Only the trusted guest bootstrap runs as root.")
     production = globals().get("OPERATION") == "service"
     if production:
@@ -599,8 +599,10 @@ def bootstrap():
     require(device_bytes * 7 // 8 < EVIDENCE["filesystemBytes"] <= device_bytes,
             "ext4 did not fill the admitted root device.")
     require(Path("/sys/fs/cgroup/cgroup.controllers").is_file(), "Unified cgroup v2 is required.")
+    report_phase("media")
     live_image = verify_media()
     EVIDENCE["mediaManifestSHA256"] = MANIFEST_SHA
+    report_phase("layout")
     ROOT.mkdir(mode=0o700, exist_ok=production)
     if production:
         require_root_path(ROOT, directory=True, mode=0o700)
@@ -626,14 +628,17 @@ def bootstrap():
     extract(MEDIA / "docker.tgz", ROOT / "docker", limit=512 * 1024**2, reuse=production)
     extract(MEDIA / "buildkit.tgz", ROOT / "buildkit", limit=512 * 1024**2, reuse=production)
     Path("/run/grogu").mkdir(mode=0o700)
+    report_phase("containerd")
     launch(["containerd", "--root", str(ROOT / "containerd"), "--state", "/run/grogu/containerd",
             "--address", "/run/grogu/containerd.sock"], ctr("version"))
+    report_phase("network")
     networked = native_network_requested()
     if networked:
         require({p.name for p in Path("/sys/class/net").iterdir()} == {"lo", "eth0"},
                 "Native networking requires the admitted NAT device.")
         execute(["/lib/systemd/systemd-networkd-wait-online", "--interface=eth0:routable",
                  "--ipv4", "--timeout=30"], seconds=35)
+    report_phase("dockerd")
     launch(["dockerd", "--host=unix:///run/grogu/docker.sock",
             "--data-root=" + str(ROOT / "docker-state"), "--exec-root=/run/grogu/docker",
             "--pidfile=/run/grogu/docker.pid", "--containerd=/run/grogu/containerd.sock",
@@ -654,6 +659,7 @@ def bootstrap():
         command: execute([command, "--version"])[1].decode().strip()
         for command in ("docker", "containerd", "runc", "buildkitd", "buildctl")
     }
+    report_phase("layout")
     device = install_aggregate()
     EVIDENCE["aggregate"] = {name: (CGROUP / name).read_text().strip()
                              for name in ("cpu.max", "memory.max", "memory.swap.max", "io.max")}
@@ -1515,12 +1521,17 @@ class GuestBoot:
 
             relay_type = ObservedRelay
         engine = None
-        phase = "bootstrap"
+        phase = "root"
+
+        def report_phase(value):
+            nonlocal phase
+            phase = value
+
         try:
             END = self.deadline
             execute(["systemctl", "restart", "systemd-journald.service"], seconds=10)
             execute(["systemd-tmpfiles", "--remove", SERVICE_TMPFILES], seconds=10)
-            live_image = bootstrap()
+            live_image = bootstrap(report_phase)
             phase = "media"
             require(IMAGE_DIGEST == self.pins["image"].split("@", 1)[1]
                     and EVIDENCE["seccompSHA256"] == self.pins["seccompSha256"],
@@ -1534,7 +1545,7 @@ class GuestBoot:
             if member_files:
                 phase = "member-files"
                 mount_member_files()
-                phase = "media"
+            phase = "image-import"
             archive = MEDIA / "inputs.tar"
             inspect_service_oci(archive, IMAGE_DIGEST)
             require(self.initializing(), "Guest initialization lost its boot authority.")

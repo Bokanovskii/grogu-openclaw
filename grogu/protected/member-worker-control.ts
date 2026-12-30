@@ -592,7 +592,10 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
                 if (headerBytes === 4) {
                   const size = header.readUInt32BE();
                   if (!size || size > MEMBER_WORKER_FRAME_BYTES) {
-                    throw new Error("The script worker returned an invalid frame size.");
+                    const message = "The script worker returned an invalid frame size.";
+                    throw request.op === "native.exchange"
+                      ? refuse("invalid-frame-size", message)
+                      : new Error(message);
                   }
                   response = Buffer.alloc(size);
                 }
@@ -600,7 +603,10 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
               if (response) {
                 const length = chunk.length - offset;
                 if (length > response.length - responseBytes) {
-                  throw new Error("The script worker returned trailing frame bytes.");
+                  const message = "The script worker returned trailing frame bytes.";
+                  throw request.op === "native.exchange"
+                    ? refuse("trailing-frame-bytes", message)
+                    : new Error(message);
                 }
                 chunk.copy(response, responseBytes, offset);
                 responseBytes += length;
@@ -621,9 +627,23 @@ export function createMemberWorkerControl(privateEndpoint?: string): MemberWorke
                   "The script worker closed before confirming the operation.",
                 );
               }
-              const result = parseFrame(response);
+              let result: unknown;
+              try {
+                result = parseFrame(response);
+              } catch (error) {
+                if (request.op !== "native.exchange") {
+                  throw error;
+                }
+                throw refuse(
+                  "invalid-frame-encoding",
+                  "The script worker returned an invalid response frame.",
+                );
+              }
               // This socket can report admission failure, but never acknowledge an unbound operation.
               if (Value.Check(controlDepthRefusal, result)) {
+                if (request.op === "native.exchange") {
+                  throw refuse("request-too-deep", "The script request is too deeply nested.");
+                }
                 throw new ControlDepthRefusal(result.path);
               }
               if (

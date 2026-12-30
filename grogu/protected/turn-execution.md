@@ -161,6 +161,13 @@ Send. If the host disappears, the guest resumes cleanup at its idle timeout.
 Cleanup failures stay visible and the old workspace stays charged until
 retirement succeeds.
 
+After a reply, a journal refresh prepares a worker for the next Send. A
+temporary startup failure gets one immediate attempt in a new workspace after
+the failed workspace settles. The retry requires current authority and uses
+the same saved generation. Invalid replies, access refusals, and unconfirmed
+cleanup do not qualify. The native exchange records its failure even if the
+retry succeeds or the member never sends another message.
+
 Once the journal commits, Send uses the verified reply and checks the saved
 journal generation for the chat version. It does not read the full journal
 again to confirm the reply. A reconnect still reads the committed journal.

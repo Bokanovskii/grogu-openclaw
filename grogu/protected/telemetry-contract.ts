@@ -192,6 +192,14 @@ const journalSaveFacts = z.discriminatedUnion("verification", [
   }),
 ]);
 export type JournalSaveFacts = z.infer<typeof journalSaveFacts>;
+const nativeWorkerTiming = z.strictObject({
+  native_workspace_fifo_ms: time.optional(),
+  native_workspace_open_ms: time.optional(),
+  native_journal_restore_ms: time.optional(),
+  native_worker_admission_ms: time.optional(),
+  native_sdk_open_ms: time.optional(),
+});
+export type NativeWorkerTiming = z.infer<typeof nativeWorkerTiming>;
 const turnTimingFacts = z.strictObject({
   ending: z.enum(["complete", "failed", "stopped", "refused"]),
   test_traffic: z.boolean().optional(),
@@ -207,6 +215,8 @@ const turnTimingFacts = z.strictObject({
     .optional(),
   admission_ms: time.nullable(),
   provider_start_host_ms: time.nullable(),
+  worker_queue_wait_ms: time.optional(),
+  ...nativeWorkerTiming.shape,
   first_model_output_ms: time.nullable(),
   first_output_attempt: z.int().positive().nullable(),
   first_visible_output_ms: time.nullable(),
@@ -455,6 +465,26 @@ export const telemetryEvent = z.discriminatedUnion("type", [
   z.strictObject({
     ...eventIdentity,
     type: z
+      .literal("worker.native_exchange_failed")
+      .describe("A native exchange failed during worker admission, SDK open, or session work."),
+    schema_version: z.literal(1),
+    phase: z.enum(["admission", "sdk-open", "session"]),
+    reason: z.null(),
+    http_status: z.null(),
+    facts: z.strictObject({
+      failure: z.custom<ProtectedWorkerStartFailure>(
+        (value) =>
+          Value.Check(protectedWorkerStartFailureSchema, value) &&
+          value.operation === "native.exchange" &&
+          value.refusalReason !== "unknown",
+      ),
+      warm_origin: z.enum(nativeWarmOrigins).optional(),
+      preparation: nativeWorkerTiming.optional(),
+    }),
+  }),
+  z.strictObject({
+    ...eventIdentity,
+    type: z
       .literal("turn.timing")
       .describe(
         "Host, guest streaming, and finish timing, test traffic, and warm worker facts. journal_first_message_save and journal_reply_save report journal_bytes, written_bytes (staged plaintext, including retries), verification (append or whole, with a fixed reason for whole), seal_check_ms, stored_prefix_check_ms, record_read_ms, projection_ms, and access_check_ms.",
@@ -470,7 +500,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     type: z
       .literal("turn.diagnostics")
       .describe(
-        `Additional bounded failure evidence for a turn. worker_start and warm_worker_start name the startup stage by operation (${WorkerStartupOperationSchema.anyOf.map((op) => op.const).join(", ")}) and refusalReason (unknown when unclassified). A prior workspace close can block startup with workspace-scratch-retained or workspace-close-unconfirmed. Transport refusals include ${WorkerStartupTransportReasonSchema.anyOf.map((reason) => reason.const).join(", ")}. Control timeouts include controlPhase (${WorkerStartupControlPhaseSchema.anyOf.map((phase) => phase.const).join(", ")}).`,
+        `Additional bounded failure evidence for a turn. worker_start and warm_worker_start name the startup stage by operation (${WorkerStartupOperationSchema.anyOf.map((op) => op.const).join(", ")}) and refusalReason. A prior workspace close can block startup with workspace-scratch-retained or workspace-close-unconfirmed. Transport refusals include ${WorkerStartupTransportReasonSchema.anyOf.map((reason) => reason.const).join(", ")}. Control timeouts include controlPhase (${WorkerStartupControlPhaseSchema.anyOf.map((phase) => phase.const).join(", ")}).`,
       ),
     schema_version: z.literal(1),
     phase: issuePhase.nullable(),

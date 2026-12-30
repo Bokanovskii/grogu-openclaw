@@ -963,6 +963,160 @@ test("reopened Send joins an idle refresh queued behind a stale history open", a
   assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 1);
 });
 
+for (const scenario of ["recovers", "still unavailable", "authorization refused"] as const) {
+  test(`journal refresh reports SDK open failures immediately and ${scenario}`, async (t) => {
+    const { scope } = invocation();
+    const bootGeneration = randomUUID();
+    const sdkSessionId = randomUUID();
+    const generation = randomUUID();
+    const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
+    const attempts: string[] = [];
+    const observations: {
+      phase: string;
+      failure: unknown;
+      origin: string | undefined;
+      preparation: unknown;
+    }[] = [];
+    const permanent = scenario === "authorization refused";
+    const { broker, calls } = fixture(
+      async (request) => {
+        switch (request.op) {
+          case "readiness.native":
+            return { ready: true, bootGeneration, warmAdmission: true };
+          case "readiness.nativeJournal":
+            return { ready: true, bootGeneration, journalRouting: true };
+          case "native.start":
+            return { accepted: true };
+          case "native.journal.restore":
+            return { nextOffset: 1, complete: true };
+          case "native.exchange":
+            if (request.frame === null) {
+              return { admitted: true, frame: null };
+            }
+            assert.equal(request.frame.type, "open");
+            assert.equal(request.frame.sessionId, sdkSessionId);
+            if (attempts.length) {
+              assert.ok(
+                calls.some(
+                  (call) => call.op === "workspace.close" && call.workspaceId === attempts[0],
+                ),
+                "The first worker must settle before retry.",
+              );
+            }
+            attempts.push(request.workspaceId);
+            return {
+              admitted: true,
+              frame:
+                scenario === "recovers" && attempts.length === 2
+                  ? { type: "ready", prepareSdk: true, retainedState: true }
+                  : {
+                      type: "journalOpenFailed",
+                      phase: "resume",
+                      reason: "github_identity",
+                      identityFailure: permanent
+                        ? { endpoint: "copilot_user", kind: "http", httpStatus: 403, bodyBytes: 0 }
+                        : { endpoint: "copilot_user", kind: "network" },
+                    },
+            };
+          default:
+            return undefined;
+        }
+      },
+      (options) =>
+        createProtectedScriptBroker({
+          ...options,
+          onNativeExchangeFailed: (phase, failure, origin, preparation) =>
+            observations.push({ phase, failure, origin, preparation }),
+        }),
+    );
+    t.after(() => broker.shutdown());
+    await broker.requestHot(
+      { ...scope, warmOrigin: "journal-refresh" },
+      "binding",
+      "fixture",
+      github,
+      undefined,
+      undefined,
+      {
+        generation,
+        withRestore: (open) =>
+          open(async (worker) => {
+            const leaseId = randomUUID();
+            return {
+              sdkSessionId,
+              leaseId,
+              lease: {
+                ...worker,
+                leaseId,
+                profileId: scope.memberId,
+                chatId: scope.sessionId,
+                lifecycleRevision: randomUUID(),
+                expected: { generation, sdkSessionId },
+              },
+              restore: {
+                files: [
+                  {
+                    name: "events.jsonl",
+                    bytes: 1,
+                    sha256: createHash("sha256").update("x").digest("hex"),
+                  },
+                ],
+                read: async () => ({ data: Buffer.from("x"), totalBytes: 1, eof: true }),
+              },
+            };
+          }),
+      },
+      "idle",
+    );
+    const failure = {
+      operation: "native.exchange",
+      refusalReason: "github_identity",
+      errorClass: "native_exchange_failed",
+      identityKind: permanent ? "http" : "network",
+      httpStatus: permanent ? 403 : undefined,
+    };
+    assert.equal(attempts.length, permanent ? 1 : 2);
+    assert.equal(new Set(attempts).size, attempts.length);
+    assert.deepEqual(
+      observations.map((seen) => ({
+        phase: seen.phase,
+        failure: seen.failure,
+        origin: seen.origin,
+      })),
+      Array.from({ length: scenario === "still unavailable" ? 2 : 1 }, () => ({
+        phase: "sdk-open",
+        failure,
+        origin: "journal-refresh",
+      })),
+    );
+    for (const { preparation } of observations) {
+      assert.ok(preparation && typeof preparation === "object");
+      for (const phase of [
+        "native_workspace_open_ms",
+        "native_journal_restore_ms",
+        "native_worker_admission_ms",
+        "native_sdk_open_ms",
+      ]) {
+        assert.equal(typeof Reflect.get(preparation, phase), "number", phase);
+      }
+    }
+    const result = await broker.takeReadyHot(
+      scope,
+      "binding",
+      "fixture",
+      github,
+      undefined,
+      generation,
+    );
+    assert.ok(result.outcome !== "binding-mismatch");
+    assert.equal(result.outcome, scenario === "recovers" ? "ready" : "no-lease");
+    assert.deepEqual(result.workerFailure, failure);
+    if (result.outcome === "ready") {
+      await result.session.close();
+    }
+  });
+}
+
 test("warm renewal preserves ready workspace custody past the original idle deadline", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const scenario of ["saved-chat", "active-draft", "refused", "inactive-draft"] as const) {

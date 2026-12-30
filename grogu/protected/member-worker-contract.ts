@@ -16,6 +16,9 @@ import {
   ProtectedWorkerRefusalSchema,
   ProtectedWorkerTerminationSchema,
   WorkerStartupOperationSchema,
+  NativeExchangeFailureReasonSchema,
+  NativeJournalOpenReasonSchema,
+  NativeSparePreparationPhaseSchema,
   WorkerWorkspaceCloseRefusalSchema,
   type WorkerStartupControlPhaseSchema,
   type WorkerStartupTransportReasonSchema,
@@ -918,13 +921,7 @@ const nativeEvent = Type.Union([
       ),
       httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
       identityFailure: Type.Optional(ProtectedSdkIdentityFailureSchema),
-      reason: Type.Union([
-        Type.Literal("provider_registry"),
-        Type.Literal("github_identity"),
-        Type.Literal("model_admission"),
-        Type.Literal("journal_state"),
-        Type.Literal("unexpected"),
-      ]),
+      reason: NativeJournalOpenReasonSchema,
     },
     { additionalProperties: false },
   ),
@@ -939,13 +936,7 @@ const nativeEvent = Type.Union([
   Type.Object(
     {
       type: Type.Literal("prepareFailed"),
-      phase: Type.Union([
-        Type.Literal("session"),
-        Type.Literal("model-catalog"),
-        Type.Literal("github-catalog"),
-        Type.Literal("github-auth"),
-        Type.Literal("github-tools"),
-      ]),
+      phase: NativeSparePreparationPhaseSchema,
     },
     { additionalProperties: false },
   ),
@@ -1336,6 +1327,19 @@ export class MemberWorkerConnectionLost extends Error {
 
 export class MemberWorkerNativeAdmissionDisconnected extends MemberWorkerConnectionLost {}
 
+export class MemberWorkerNativeExchangeFailure extends ProtectedError {
+  constructor(
+    readonly exchangeReason: Static<typeof NativeExchangeFailureReasonSchema>,
+    issue: ProtectedError,
+    readonly evidence?: {
+      identityKind?: "network" | "timeout" | "http";
+      httpStatus?: number;
+    },
+  ) {
+    super(issue.status, issue.code, issue.message);
+  }
+}
+
 export class MemberWorkerTransportFailure extends ProtectedError {
   constructor(
     readonly operation: MemberWorkerRequest["op"],
@@ -1444,12 +1448,20 @@ export function nativeWorkerStartFailure(
     error instanceof MemberWorkerNativeAdmissionDisconnected ||
     error instanceof MemberWorkerNativeAdmissionRefusal
       ? "native.exchange"
-      : (reportedOperation !== "native.exchange" || step !== undefined) &&
+      : (reportedOperation !== "native.exchange" || telemetry !== undefined) &&
           Value.Check(WorkerStartupOperationSchema, reportedOperation)
         ? reportedOperation
         : step;
   if (!operation) {
     return undefined;
+  }
+  if (operation === "native.exchange" && error instanceof MemberWorkerNativeExchangeFailure) {
+    return {
+      operation,
+      refusalReason: error.exchangeReason,
+      errorClass: "native_exchange_failed",
+      ...error.evidence,
+    };
   }
   if (error instanceof MemberWorkerTransportFailure) {
     return { operation, refusalReason: error.transportReason, errorClass: "transport_refusal" };
@@ -1487,12 +1499,29 @@ export function nativeWorkerStartFailure(
       };
     }
   }
-  return error instanceof MemberWorkerFailure &&
+  if (
+    error instanceof MemberWorkerFailure &&
     Value.Check(ProtectedWorkerRefusalSchema, error.reason)
-    ? { operation, refusalReason: error.reason, errorClass: "worker_refusal" }
-    : telemetry
-      ? { operation, refusalReason: "unknown", errorClass: "unclassified" }
-      : undefined;
+  ) {
+    return { operation, refusalReason: error.reason, errorClass: "worker_refusal" };
+  }
+  if (operation === "native.exchange") {
+    return {
+      operation,
+      refusalReason:
+        error instanceof MemberWorkerFailure && error.reason === "invalid-native-reply"
+          ? "invalid-native-reply"
+          : error instanceof Error && error.name === "AbortError"
+            ? "operation-cancelled"
+            : error instanceof Error && error.name === "TimeoutError"
+              ? "exchange-deadline"
+              : "exchange-exception",
+      errorClass: "native_exchange_failed",
+    };
+  }
+  return telemetry
+    ? { operation, refusalReason: "unknown", errorClass: "unclassified" }
+    : undefined;
 }
 
 export function workerStartupOperation(
@@ -1502,11 +1531,16 @@ export function workerStartupOperation(
       | "nativeReadinessReady"
       | "nativeWorkspaceReady"
       | "nativeStartAccepted"
+      | "nativeJournalRestoreStarted"
+      | "nativeJournalRestoreSettled"
       | "nativeSdkReady",
   ) => boolean,
 ): WorkerStartupOperation | undefined {
   if (!has("nativeReadinessStarted") || has("nativeSdkReady")) {
     return undefined;
+  }
+  if (has("nativeJournalRestoreStarted") && !has("nativeJournalRestoreSettled")) {
+    return "native.journal.restore";
   }
   return has("nativeStartAccepted")
     ? "native.exchange"
@@ -1597,6 +1631,9 @@ export function parseMemberWorkerResponse<T extends TProperties>(
   value: unknown,
 ): Static<TObject<T>> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    if (operation.op === "native.exchange") {
+      throw new MemberWorkerNativeFrameFailure("invalid-native-reply");
+    }
     throw new Error("The script worker returned an invalid response.");
   }
   const envelope = Type.Object(
@@ -1671,6 +1708,9 @@ export function parseMemberWorkerResponse<T extends TProperties>(
         result,
       )
     ) {
+      if (operation.op === "native.exchange") {
+        throw new MemberWorkerNativeFrameFailure("invalid-native-reply");
+      }
       throw new Error("The script worker returned an invalid error.");
     }
     const termination = Value.Check(ProtectedWorkerTerminationSchema, result.termination)
@@ -1703,6 +1743,9 @@ export function parseMemberWorkerResponse<T extends TProperties>(
     );
   }
   if (!Value.Check(Type.Object(fields, { additionalProperties: false }), result)) {
+    if (operation.op === "native.exchange") {
+      throw new MemberWorkerNativeFrameFailure("invalid-native-reply");
+    }
     throw new Error("The script worker returned an invalid operation result.");
   }
   return result;

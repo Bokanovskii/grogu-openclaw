@@ -232,6 +232,17 @@ test("System telemetry separates retry lookup, guest reasoning, host text, and f
     "github-copilot",
     "claude-sonnet-5.6",
   );
+  timing.at("nativeHotLookupStarted", startedAt + 5);
+  timing.at("nativeWorkspaceQueued", startedAt + 10);
+  timing.at("nativeWorkspaceDequeued", startedAt + 12);
+  timing.at("nativeWorkspaceOpenDispatched", startedAt + 16);
+  timing.at("nativeWorkspaceReady", startedAt + 30);
+  timing.at("nativeStartAccepted", startedAt + 35);
+  timing.at("nativeJournalRestoreStarted", startedAt + 38);
+  timing.at("nativeJournalRestoreSettled", startedAt + 60);
+  timing.at("nativeWorkerReady", startedAt + 64);
+  timing.at("nativeSdkOpenExchangeStarted", startedAt + 65);
+  timing.at("nativeSdkReady", startedAt + 83);
   timing.at("firstReasoning", startedAt + 130);
   timing.at("firstReplyDelta", startedAt + 160);
   timing.at("replyLastDelta", startedAt + 200);
@@ -281,6 +292,12 @@ test("System telemetry separates retry lookup, guest reasoning, host text, and f
     facts: timing.turnTiming("complete", true),
   });
   const expected = {
+    worker_queue_wait_ms: 59,
+    native_workspace_fifo_ms: 2,
+    native_workspace_open_ms: 14,
+    native_journal_restore_ms: 22,
+    native_worker_admission_ms: 4,
+    native_sdk_open_ms: 18,
     first_reasoning_host_ms: 130,
     first_text_host_ms: 160,
     first_reasoning_guest_ms: 50,

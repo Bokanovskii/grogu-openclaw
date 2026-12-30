@@ -45,6 +45,7 @@ import {
 import type {
   ChatSearchFacts,
   JournalSaveFacts,
+  NativeWorkerTiming,
   MessagesReadFacts,
   MessagesReadPhase,
   TelemetryWrite,
@@ -122,6 +123,8 @@ export const protectedTurnMarks = [
   "nativeWorkspaceOpenDispatched",
   "nativeWorkspaceReady",
   "nativeStartAccepted",
+  "nativeJournalRestoreStarted",
+  "nativeJournalRestoreSettled",
   "nativeWorkerReady",
   "nativeSdkOpenExchangeStarted",
   "nativeSdkOpenDispatched",
@@ -177,6 +180,32 @@ export const protectedTurnMarks = [
   "sdkCompactionSettled",
 ] as const;
 export type ProtectedTurnMark = (typeof protectedTurnMarks)[number];
+export function nativeWorkerPhaseTimings(
+  marks: Partial<Record<ProtectedTurnMark, number>>,
+  incomplete?: { phase: "admission" | "sdk-open"; at: number },
+): NativeWorkerTiming {
+  const duration = (start?: number, end?: number) =>
+    start !== undefined && end !== undefined && end >= start ? Math.round(end - start) : undefined;
+  return {
+    native_workspace_fifo_ms: duration(marks.nativeWorkspaceQueued, marks.nativeWorkspaceDequeued),
+    native_workspace_open_ms: duration(
+      marks.nativeWorkspaceOpenDispatched,
+      marks.nativeWorkspaceReady,
+    ),
+    native_journal_restore_ms: duration(
+      marks.nativeJournalRestoreStarted,
+      marks.nativeJournalRestoreSettled,
+    ),
+    native_worker_admission_ms: duration(
+      marks.nativeJournalRestoreSettled ?? marks.nativeStartAccepted,
+      marks.nativeWorkerReady ?? (incomplete?.phase === "admission" ? incomplete.at : undefined),
+    ),
+    native_sdk_open_ms: duration(
+      marks.nativeSdkOpenExchangeStarted,
+      marks.nativeSdkReady ?? (incomplete?.phase === "sdk-open" ? incomplete.at : undefined),
+    ),
+  };
+}
 export const protectedAdmissionSteps = [
   "identity",
   "profile",
@@ -864,6 +893,11 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         ending,
         admission_ms: entryMarks.admissionMs ?? null,
         provider_start_host_ms: entryMarks.providerRequestStartMs ?? null,
+        worker_queue_wait_ms: duration(
+          marks.nativeHotLookupStarted ?? marks.nativePromptReady,
+          marks.nativeHotClaimed ?? marks.nativeWorkerReady,
+        ),
+        ...nativeWorkerPhaseTimings(marks),
         first_model_output_ms: entryMarks.firstProviderOutputMs ?? null,
         first_output_attempt: firstOutputAttempt,
         first_visible_output_ms: clientVisible

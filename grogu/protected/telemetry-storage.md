@@ -228,6 +228,13 @@ reason, not the message text.
 Each observed turn ending adds one `turn.timing` event. Its offsets count
 from listener entry for a Send and from turn entry for a background run.
 `provider_start_host_ms` marks the first host send, not a network request.
+`worker_queue_wait_ms` matches the worker wait shown in Health. It includes
+startup work. `native_workspace_fifo_ms` counts only the wait for a place in
+the host queue.
+`native_workspace_open_ms`, `native_journal_restore_ms`,
+`native_worker_admission_ms`, and `native_sdk_open_ms` separate workspace
+provisioning, journal transfer, worker admission, and SDK open. These
+intervals do not cover all host work before the first send.
 `first_output_attempt` identifies which attempt first sent text or reasoning.
 An unobserved mark is null. A background turn has no client-visible output.
 `first_reasoning_host_ms` and `first_text_host_ms` mark the stream at the
@@ -306,6 +313,13 @@ known. If another preparation replaced it, the event also records that origin
 when known. A `taken` event means Send took the slot, not that the guest
 accepted the claim. Older rows record only `workspace_missing` without a slot.
 These events contain no member or chat IDs and do not count as Health runs.
+`worker.native_exchange_failed` records a failed exchange even if no Send
+uses that worker. System telemetry shows the phase, the fixed failure code,
+and the warm origin when known. The event has no member, chat, or request ID.
+It does not store error messages, frame payloads, or journal contents.
+For a warm preparation failure, `preparation` measures that attempt alone.
+It stops the current phase at the failure and keeps completed intervals.
+The later Send has separate intervals, even if it opens a new worker.
 The SQLite writer assigns `turn_ordinal` to recorded turns within the trace, so a
 resumed run keeps that order across restarts. If the host exits before it sees
 the turn end, there is no timing event for that turn. The run lifecycle still
@@ -315,8 +329,9 @@ timing event. It keeps fixed worker, SDK, journal, and run error codes, plus
 HTTP status where known. `unlisted_code` means a code was present but not
 approved for storage; `reason_unavailable` means there was no usable code.
 Worker startup evidence names the attempted operation and
-bounded reason even when startup produced no receipt. An unclassified failure
-records `unknown`. A control timeout also names its control phase.
+bounded reason even when startup produced no receipt. An exchange with no
+recognized exception records `exchange-exception` and its phase. Older rows
+can show `unknown`. A control timeout also names its control phase.
 It does not copy messages, stacks, or journal contents. `native_worker_failure`
 names the operation, refusal code, and source. A host rejection names the known
 frame type and, for `complete`, the guard that rejected it. A relay refusal

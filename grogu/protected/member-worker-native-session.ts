@@ -22,11 +22,13 @@ import {
   MemberWorkerNativeAdmissionDisconnected,
   MemberWorkerNativeAdmissionRefusal,
   MemberWorkerNativeAdmissionTimeout,
+  MemberWorkerNativeExchangeFailure,
   MemberWorkerNativeFrameFailure,
   MemberWorkerRetirementError,
   NATIVE_WORKSPACE_PUBLICATION_TOOL,
   guestNativeClaimRefusalSchema,
   memberWorkerJournalStorageFull,
+  nativeWorkerStartFailure,
   parseMemberWorkerResponse,
   parseNativeSessionExchange,
   statusFields,
@@ -312,12 +314,12 @@ export class NativeGithubSearchStartupTimeout extends Error {
   }
 }
 
-export class NativeSparePreparationFailure extends MemberWorkerFailure {
+export class NativeSparePreparationFailure extends MemberWorkerNativeExchangeFailure {
   constructor(
     readonly phase: Extract<NativeSessionEvent, { type: "prepareFailed" }>["phase"],
     readonly openElapsedMs: number,
   ) {
-    super("execution-failed", "native.exchange");
+    super(phase, new MemberWorkerFailure("execution-failed", "native.exchange"));
   }
 }
 
@@ -330,7 +332,7 @@ export class NativeWorkerRequestFailure extends Error {
   }
 }
 
-export class NativeJournalOpenFailure extends ProtectedError {
+export class NativeJournalOpenFailure extends MemberWorkerNativeExchangeFailure {
   constructor(
     readonly sdkFailure: Extract<NativeSessionEvent, { type: "journalOpenFailed" }>,
     readonly sdkSummary: string,
@@ -339,16 +341,28 @@ export class NativeJournalOpenFailure extends ProtectedError {
     const identity = sdkFailure.identityFailure;
     const auth = identity?.kind === "http" && [401, 403].includes(identity.httpStatus);
     super(
-      503,
-      resuming ? "main_journal_resume_failed" : "main_journal_open_failed",
-      auth
-        ? "GitHub did not authorize the Copilot connection. Reconnect GitHub Copilot or ask the account owner to check its permissions. No model request was sent."
-        : `The SDK could not ${resuming ? "reopen" : "create"} Main history. ${sdkSummary} No model request was sent.`,
+      sdkFailure.reason,
+      new ProtectedError(
+        503,
+        resuming ? "main_journal_resume_failed" : "main_journal_open_failed",
+        auth
+          ? "GitHub did not authorize the Copilot connection. Reconnect GitHub Copilot or ask the account owner to check its permissions. No model request was sent."
+          : `The SDK could not ${resuming ? "reopen" : "create"} Main history. ${sdkSummary} No model request was sent.`,
+      ),
+      {
+        identityKind: identity?.kind,
+        httpStatus: identity?.kind === "http" ? identity.httpStatus : sdkFailure.httpStatus,
+      },
     );
   }
 }
 
 const unexpected = () => new MemberWorkerFailure("invalid-request");
+
+export type NativeExchangeFailureObserver = (
+  phase: "admission" | "sdk-open" | "session",
+  failure: NonNullable<ReturnType<typeof nativeWorkerStartFailure>>,
+) => void;
 
 export async function openMemberWorkerNativeSession(options: {
   control: MemberWorkerControl;
@@ -366,6 +380,7 @@ export async function openMemberWorkerNativeSession(options: {
   authority: Authority;
   markSetup?: ProtectedTurnTimer["at"];
   onStartAccepted?: () => void;
+  onExchangeFailure?: NativeExchangeFailureObserver;
   noteSetup?: ProtectedTurnTimer["note"];
   settleWorkspace(): Promise<void>;
   onCleanupError(error: unknown): void;
@@ -401,6 +416,22 @@ export async function openMemberWorkerNativeSession(options: {
   let contextTiersAvailable = false;
   let workspacePublicationAvailable = false;
   let canPark: boolean;
+  let exchangePhase: Parameters<NativeExchangeFailureObserver>[0] | undefined;
+  function recordExchangeFailure(phase: NonNullable<typeof exchangePhase>, error: unknown) {
+    if (!options.onExchangeFailure) {
+      return;
+    }
+    const diagnostic =
+      error instanceof NativeGithubSearchStartupTimeout
+        ? new MemberWorkerNativeExchangeFailure("github-search-startup-timeout", publicError(error))
+        : error instanceof NativeGithubToolsUnavailable
+          ? new MemberWorkerNativeExchangeFailure("github-tools-unavailable", publicError(error))
+          : error;
+    const failure = nativeWorkerStartFailure(diagnostic, { step: "native.exchange" });
+    if (failure?.operation === "native.exchange") {
+      options.onExchangeFailure(phase, failure);
+    }
+  }
   let guestCloseObserver:
     | { turnId: string; note: NonNullable<TurnInput["onSparkyGuestClose"]> }
     | undefined;
@@ -463,6 +494,18 @@ export async function openMemberWorkerNativeSession(options: {
       jobId,
     }) as const;
   async function exchange(
+    ...args: Parameters<typeof exchangeFrame>
+  ): Promise<Awaited<ReturnType<typeof exchangeFrame>>> {
+    try {
+      return await exchangeFrame(...args);
+    } catch (error) {
+      if (exchangePhase === "session") {
+        recordExchangeFailure("session", error);
+      }
+      throw error;
+    }
+  }
+  async function exchangeFrame(
     frame: NativeSessionFrame | null,
     current: Authority,
     signal: AbortSignal,
@@ -723,9 +766,12 @@ export async function openMemberWorkerNativeSession(options: {
       });
       await transfer.restore(admitted.restore.files, admitted.restore.read);
     };
-    if (journal) {
+    if (journal?.restore) {
+      options.markSetup?.("nativeJournalRestoreStarted");
       await restoreJournal(journal);
+      options.markSetup?.("nativeJournalRestoreSettled");
     }
+    exchangePhase = "admission";
     try {
       for (;;) {
         const { admitted, frame } = await exchange(null, authority, startSignal, null);
@@ -753,6 +799,7 @@ export async function openMemberWorkerNativeSession(options: {
       throw error;
     }
     options.markSetup?.("nativeWorkerReady");
+    exchangePhase = "sdk-open";
     const openStartedAt = performance.now();
     options.markSetup?.("nativeSdkOpenExchangeStarted", openStartedAt);
     const dispatchOpen = (
@@ -863,10 +910,13 @@ export async function openMemberWorkerNativeSession(options: {
       throw new NativeJournalOpenFailure(event, message);
     }
     if (event.type === "resumeMiss" && journal?.restore) {
-      throw new ProtectedError(
-        503,
-        "main_journal_resume_failed",
-        "The SDK could not reopen Main history. No reply was requested or saved.",
+      throw new MemberWorkerNativeExchangeFailure(
+        "resume-miss",
+        new ProtectedError(
+          503,
+          "main_journal_resume_failed",
+          "The SDK could not reopen Main history. No reply was requested or saved.",
+        ),
       );
     }
     if (
@@ -897,7 +947,7 @@ export async function openMemberWorkerNativeSession(options: {
       event.traceSdk !== traceSdk ||
       (journal && !event.retainedState)
     ) {
-      throw unexpected();
+      throw new MemberWorkerNativeFrameFailure("invalid-native-reply", { eventType: event.type });
     }
     if (sdkCache && sdkCache !== "seed" && !event.retainedState) {
       throw new NativeSdkCacheMiss();
@@ -945,8 +995,18 @@ export async function openMemberWorkerNativeSession(options: {
       }
     }
     options.markSetup?.("nativeSdkReady");
+    exchangePhase = "session";
   } catch (error) {
-    return retireAfterError(error);
+    const failure =
+      exchangePhase === "sdk-open" &&
+      startupDeadline.aborted &&
+      startSignal.reason === startupDeadline.reason
+        ? new MemberWorkerNativeAdmissionTimeout("admission")
+        : error;
+    if (exchangePhase && !(failure instanceof NativeSdkCacheMiss)) {
+      recordExchangeFailure(exchangePhase, failure);
+    }
+    return retireAfterError(failure);
   }
   async function parkTurn(resident?: true) {
     const turnId = completedTurnId;

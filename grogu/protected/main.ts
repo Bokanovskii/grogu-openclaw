@@ -426,6 +426,8 @@ async function startProtectedRuntimeWithEntries({
     enabled: settings.memberScripts === true,
     control: createMemberWorkerControl(settings.memberWorkerEndpoint),
     onWarmRetired: (event): void => app.recordWarmRetired(event),
+    onNativeExchangeFailed: (phase, failure, warmOrigin, preparation): void =>
+      app.recordNativeExchangeFailed(phase, failure, warmOrigin, preparation),
     onWorkerMemoryTelemetry: (samples) => {
       void app.recordWorkerMemory(samples).catch((error: unknown) => {
         console.warn("[protected-telemetry] worker memory write failed:", publicError(error).code);
@@ -454,7 +456,7 @@ async function startProtectedRuntimeWithEntries({
           `${JSON.stringify({
             event: "protected-native-spare-prepare-failed",
             phase: error.phase,
-            reason: error.reason,
+            reason: error.exchangeReason,
             openElapsedMs: error.openElapsedMs,
           })}\n`,
         );

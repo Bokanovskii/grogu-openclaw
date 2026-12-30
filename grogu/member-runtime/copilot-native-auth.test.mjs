@@ -598,6 +598,34 @@ test("native fetch routes unreadable and refused pages to Playwright", async (t)
   }
 });
 
+test("native view gives a workspace recovery path without echoing a rejected path", async (t) => {
+  const start = t.mock.method(CopilotClient.prototype, "createSession", async () => ({}));
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
+  const session = await createNativeCopilotSession({
+    directory: process.cwd(),
+    sessionId: randomUUID(),
+    model: "claude-haiku-5.5",
+    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+    signal: new AbortController().signal,
+  });
+  try {
+    const { onPostToolUseFailure } = start.mock.calls[0].arguments[0].hooks;
+    for (const error of [
+      "Path does not exist",
+      "Path does not exist or cannot be accessed: /synthetic-private/report.txt",
+    ]) {
+      const { additionalContext } = onPostToolUseFailure({ toolName: "view", error });
+      assert.match(additionalContext, /path "\." to list the workspace/u);
+      assert.match(additionalContext, /exact relative path returned.*open_workspace_file/u);
+      assert.doesNotMatch(additionalContext, /synthetic-private/u);
+    }
+    assert.equal(onPostToolUseFailure({ toolName: "view", error: "File too large" }), undefined);
+  } finally {
+    await session.close();
+  }
+});
+
 test("the native SDK guides a model to retry empty or malformed Research arguments", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "native-research-retry-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

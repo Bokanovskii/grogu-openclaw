@@ -42,6 +42,9 @@ by default. If this chat already has a file with that name, the tool returns
 the current ID and version without reading the workspace file. Use those values
 to update it, or use another name for a separate file. Workspace transfers
 accept files up to 8 MiB. Publication accepts unchanged regular files, not links.
+If publication cannot read a file, it says why. If a workspace path is missing
+or invalid, use `view` on `.` to find the correct relative path. For a saved
+file, use the path returned by `open_workspace_file`.
 The bytes do not pass through the model. The transfer does not lock other chats.
 After the transfer, the publisher checks the name and version again before it saves.
 

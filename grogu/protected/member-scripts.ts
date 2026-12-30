@@ -49,11 +49,11 @@ import {
 } from "./member-worker-contract.js";
 import { isLegacyMemberWorkerControlRefusal } from "./member-worker-control.js";
 import {
-  isNativeWarmPreparationSuperseded,
+  isNativeWarmPreparationRetired,
   isRevokedNativeWarmAuthority,
   NativeJournalOpenFailure,
   NativeSdkCacheMiss,
-  NativeWarmPreparationSuperseded,
+  NativeWarmPreparationRetired,
   openMemberWorkerNativeSession,
   retryNativeWorkerCapacity,
   type NativeExchangeFailureObserver,
@@ -2222,11 +2222,10 @@ export function createProtectedScriptBroker(options: {
           clearTimeout(statusTimer);
           clearTimeout(draftRenewTimer);
           statusLifetime.abort();
-          const replacedPreparation =
-            reason === "superseded" && cancelPreparation && !lease.session;
+          const retiringPreparation = cancelPreparation && !lease.session;
           if (hotLeases.get(target) === lease) {
             hotLeases.delete(target);
-            if ((lease.session || replacedPreparation) && !closed) {
+            if ((lease.session || retiringPreparation) && !closed) {
               options.onWarmRetired?.({
                 reason,
                 facts: {
@@ -2239,7 +2238,7 @@ export function createProtectedScriptBroker(options: {
           }
           // Replace a worker only after the old workspace confirms settlement.
           if (reason !== "taken" && (lease.session || cancelPreparation)) {
-            lifetime.abort(replacedPreparation ? new NativeWarmPreparationSuperseded() : undefined);
+            lifetime.abort(retiringPreparation ? new NativeWarmPreparationRetired() : undefined);
           }
         },
       };
@@ -2247,13 +2246,13 @@ export function createProtectedScriptBroker(options: {
       if (workspaceId && invocation.prepareChatWorkspace) {
         lease.chatWorkspaceId = workspaceId;
       }
-      // Shutdown or a revoked account ends the spare; that is not a cleanup fault.
+      // A retired spare, shutdown, or revoked account is not a cleanup fault.
       const ownerEnded = (error: unknown) => {
         const shutdownSignal = invocation.shutdownSignal;
         return (
           (shutdownSignal?.aborted && error === shutdownSignal.reason) ||
           (lifetime.signal.aborted && error === lifetime.signal.reason) ||
-          isNativeWarmPreparationSuperseded(error) ||
+          isNativeWarmPreparationRetired(error) ||
           isRevokedNativeWarmAuthority(error)
         );
       };

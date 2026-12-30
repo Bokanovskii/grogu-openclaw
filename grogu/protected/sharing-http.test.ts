@@ -3980,6 +3980,17 @@ void test("Stop saves the question and the partial answer without an addition", 
       .map(({ outcome }) => outcome),
     ["stopped", "stopped", "complete"],
   );
+  assert.deepEqual(
+    db
+      .prepare(
+        `SELECT json_extract(e.facts_json, '$.run_error_code') AS code
+         FROM traces t JOIN events e ON e.trace_id = t.trace_id
+         WHERE t.feature = 'chat' AND t.outcome = 'stopped' AND e.type = 'turn.diagnostics'`,
+      )
+      .all()
+      .map(({ code }) => code),
+    ["interrupted", "interrupted"],
+  );
 });
 
 void test("Main sends only new ledger posts plus an explicitly quoted older post", async (t) => {

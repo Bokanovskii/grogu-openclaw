@@ -4349,7 +4349,12 @@ export function createProtectedHttp(options: {
             {
               ...diagnosticFacts,
               ...(observedError && {
-                run_error_code: telemetryTurnErrorCode(runErrorCode),
+                run_error_code: telemetryTurnErrorCode(
+                  turnTiming.ending === "stopped" &&
+                    turnTiming.interruption_reason === "member_stop"
+                    ? "interrupted"
+                    : runErrorCode,
+                ),
               }),
               ...(degradedIssue && { degraded: true }),
             },

@@ -11,6 +11,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import mcp from "playwright-core/lib/utilsBundle";
+import { browserScriptPhaseKey, readBrowserScriptPhases } from "./browser-page-setup.mjs";
 import catalog from "./browser-tool-catalog.json" with { type: "json" };
 
 export const pageProbeAfterMs = 15_000;
@@ -37,13 +38,19 @@ export const pageProbeCode = probeCode(pageAnswerMs);
 // A healthy navigation can spend several seconds running synchronous page scripts.
 const navigationProbeCode = probeCode(navigationAnswerMs);
 
-export function unresponsivePageText(detectedAfterMs) {
+export function unresponsivePageText(detectedAfterMs, step) {
   const seconds = Math.round(detectedAfterMs / 1000);
+  if (navigationTools.has(step)) {
+    return `### Error\nError: The page stopped responding for ${seconds} s while it was opening, so Alcove closed it. The site did not answer. Use another source instead of opening it again.`;
+  }
   return `### Error\nError: The page stopped responding for ${seconds} s while this step ran, so Alcove closed it. Navigate to the page again to continue.`;
 }
 
-export function restartedServerText(detectedAfterMs) {
+export function restartedServerText(detectedAfterMs, step) {
   const seconds = Math.round(detectedAfterMs / 1000);
+  if (navigationTools.has(step)) {
+    return `### Error\nError: The browser stopped responding for ${seconds} s while opening the page, so Alcove stopped it. The site did not answer. Use another source instead of opening it again.`;
+  }
   return `### Error\nError: The browser stopped responding for ${seconds} s while this step ran, so Alcove stopped it. Navigate to the page again to start a new browser.`;
 }
 
@@ -52,12 +59,12 @@ export function forcedCloseText(detectedAfterMs) {
   return `### Result\nThe browser did not close within ${seconds} s, so Alcove stopped it. Navigate to a page to open a new browser.`;
 }
 
-function unresponsiveReply(message, detectedAfterMs) {
+function unresponsiveReply(message, detectedAfterMs, step) {
   return {
     ...message,
     result: {
       ...message.result,
-      content: [{ type: "text", text: unresponsivePageText(detectedAfterMs) }],
+      content: [{ type: "text", text: unresponsivePageText(detectedAfterMs, step) }],
     },
   };
 }
@@ -169,13 +176,13 @@ export function createPageWatchdog({
     for (const { reply } of held?.values() ?? []) {
       toClient(JSON.stringify(reply));
     }
-    for (const [id, { started, method }] of stuck) {
+    for (const [id, { started, method, name }] of stuck) {
       if (id === closedId) {
         const content = [{ type: "text", text: forcedCloseText(now() - started) }];
         toClient(JSON.stringify({ jsonrpc: "2.0", id, result: { content } }));
         continue;
       }
-      const text = describe(now() - started);
+      const text = describe(now() - started, name);
       toClient(
         JSON.stringify(
           method === "tools/call"
@@ -243,8 +250,8 @@ export function createPageWatchdog({
           recovered.set(id, now() - call.started);
         }
       }
-      for (const [id, { reply, detectedAfterMs }] of held) {
-        toClient(JSON.stringify(unresponsiveReply(reply, detectedAfterMs)));
+      for (const [id, { unresponsive }] of held) {
+        toClient(JSON.stringify(unresponsive));
         recovered.delete(id);
       }
     } else {
@@ -362,7 +369,7 @@ export function createPageWatchdog({
           probe.held.set(message.id, {
             reply: message,
             recovery,
-            detectedAfterMs: now() - call.started,
+            unresponsive: unresponsiveReply(message, now() - call.started, call.name),
           });
           return;
         }
@@ -370,7 +377,7 @@ export function createPageWatchdog({
         recovered.delete(message.id);
         arm();
         if (detectedAfterMs !== undefined && message.result?.isError) {
-          toClient(JSON.stringify(unresponsiveReply(message, detectedAfterMs)));
+          toClient(JSON.stringify(unresponsiveReply(message, detectedAfterMs, call.name)));
           return;
         }
       }
@@ -449,6 +456,14 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
       const request = requests.get(packet.id);
       if (request?.admission && request.sentAt !== undefined) {
         request.admission.timing.backend_ms = Math.round(performance.now() - request.sentAt);
+      }
+      if (packet.result?._meta && Object.hasOwn(packet.result._meta, browserScriptPhaseKey)) {
+        const { [browserScriptPhaseKey]: raw, ...meta } = packet.result._meta;
+        const script = readBrowserScriptPhases(raw);
+        if (script && request?.admission && request.name === "browser_run_code_unsafe") {
+          request.admission.timing.script = script;
+        }
+        packet.result = { ...packet.result, _meta: meta };
       }
       clearRequest(packet.id);
     }
@@ -667,7 +682,15 @@ export async function openBrowserEndpoint({ command, args, env, workingDirectory
       if (token !== undefined) {
         progress.set(token, id);
       }
-      waiting.set(id, line);
+      waiting.set(
+        id,
+        admission && params.name === "browser_run_code_unsafe"
+          ? JSON.stringify({
+              ...request,
+              params: { ...params, _meta: { ...params._meta, [browserScriptPhaseKey]: true } },
+            })
+          : line,
+      );
       pump();
     } else if (method === "notifications/cancelled") {
       const requestId = params?.requestId;

@@ -413,9 +413,21 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
     reason: null,
     http_status: null,
     facts: {
-      tool: "recent_messages",
+      tool: "browser",
       status: "done",
       duration_ms: 2,
+      browser_timing: {
+        admit_wait_ms: 0,
+        backend_ms: 2,
+        script: {
+          navigation_ms: 0,
+          sleep_ms: 0,
+          wait_ms: 1,
+          read_ms: 1,
+          screenshot_ms: 0,
+          tab_count: 2,
+        },
+      },
       input_bytes: null,
       output_bytes: null,
       full_output_bytes: null,
@@ -570,6 +582,20 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
         .map(({ event_id }) => event_id),
       ["blocked-continuation", "valid-model-receipt", "valid-tool-receipt"],
     );
+    const savedBrowser = reader
+      .prepare(
+        `SELECT json_extract(facts_json, '$.browser_timing.script') AS script
+         FROM events WHERE event_id = ?`,
+      )
+      .get(toolReceipt.event_id);
+    assert.deepEqual(
+      JSON.parse(String(savedBrowser?.script)),
+      toolReceipt.facts.browser_timing.script,
+    );
+    const toolCatalog = telemetryCatalog.find(
+      ([kind, name]) => kind === "event" && name === "tool.call",
+    );
+    assert.match(toolCatalog?.[2] ?? "", /browser_timing\.script/u);
     const savedModel = reader
       .prepare("SELECT http_status, facts_json FROM events WHERE event_id = ?")
       .get(modelReceipt.event_id);

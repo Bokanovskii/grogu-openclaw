@@ -75,7 +75,7 @@ COPY travel/ /opt/member-runtime/travel/
 COPY automations/ /opt/member-runtime/automations/
 COPY shopping/ /opt/member-runtime/shopping/
 COPY system-admin/ /opt/member-runtime/system-admin/
-COPY --chmod=0644 browser-window-manager.py browser-mcp-watchdog.mjs browser-page-setup.mjs /opt/member-runtime/
+COPY --chmod=0644 browser-window-manager.py browser-mcp-watchdog.mjs browser-script-telemetry.mjs browser-page-setup.mjs /opt/member-runtime/
 RUN ! command -v python \
     && ln -s /usr/bin/python3 /usr/local/bin/python \
     && python --version \

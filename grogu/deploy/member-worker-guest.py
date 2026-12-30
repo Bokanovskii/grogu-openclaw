@@ -781,8 +781,8 @@ def import_oci(archive, name):
 def prepare_runtime_base(context, recipe_files):
     require(recipe_files == {
         ".dockerignore", "Dockerfile", "README.md", "apt-releases.sha256", "artifacts.sha256", "attachment-image-limits.mjs", "automations",
-        "browser-mcp-watchdog.mjs", "browser-mcp-watchdog.test.mjs", "browser-page-setup.mjs",
-        "browser-process.mjs", "browser-process.test.mjs", "browser-tool-catalog.json",
+        "browser-mcp-watchdog.mjs", "browser-mcp-watchdog.test.mjs", "browser-page-setup.mjs", "browser-page-setup.test.mjs",
+        "browser-process.mjs", "browser-process.test.mjs", "browser-script-telemetry.mjs", "browser-tool-catalog.json",
         "browser-window-manager.py", "copilot-control-proof.mjs",
         "copilot-assistant-text.mjs", "copilot-base-tools.mjs", "copilot-journal.test.mjs",
         "copilot-native-auth.test.mjs", "copilot-native-seats.mjs", "copilot-native-session.mjs", "copilot-native-sparky.mjs",

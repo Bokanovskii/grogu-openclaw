@@ -1346,7 +1346,7 @@ test("an existing empty chat joins its worker without taking the fresh chat spar
   assert.equal(calls.filter(({ op }) => op === "native.start").length, 2);
 });
 
-test("a newer saved-chat warm request retires an in-flight SDK open without hiding another abort", async (t) => {
+async function checkWarmRetirement(t: TestContext, retirement: "superseded" | "chat_closed") {
   const invocationScope = { ...invocation().scope, exactChat: true as const };
   const reachedOpen = Promise.withResolvers<void>();
   const replacedOpen = Promise.withResolvers<void>();
@@ -1414,38 +1414,44 @@ test("a newer saved-chat warm request retires an in-flight SDK open without hidi
     reachedOpen.promise,
     first.then(() => assert.fail(`Initial SDK open did not start: ${exchanges.join(", ")}`)),
   ]);
-  broker.requestHot(
-    { ...invocationScope, warmOrigin: "chat-open" },
-    "replacement-binding",
-    "fixture-b",
-    null,
-    true,
-  );
+  if (retirement === "chat_closed") {
+    broker.retireChatHot(invocationScope.memberId, invocationScope.sessionId);
+  } else {
+    broker.requestHot(
+      { ...invocationScope, warmOrigin: "chat-open" },
+      "replacement-binding",
+      "fixture-b",
+      null,
+      true,
+    );
+  }
   assert.deepEqual(retirements, [
     {
-      reason: "superseded",
+      reason: retirement,
       facts: {
         scope: "saved_chat",
         warm_origin: "journal-refresh",
-        replacement_origin: "chat-open",
+        replacement_origin: retirement === "superseded" ? "chat-open" : undefined,
       },
     },
   ]);
   assert.equal(
     await Promise.race([replacedOpen.promise.then(() => true), setImmediate(false)]),
     true,
-    "The pending exchange must receive the replacement abort.",
+    "The pending exchange must receive the retirement abort.",
   );
   await first;
-  const ready = await broker.takeReadyHot(
-    invocationScope,
-    "replacement-binding",
-    "fixture-b",
-    null,
-    true,
-  );
-  assert.equal(ready.outcome, "ready");
-  await ready.session.close();
+  if (retirement === "superseded") {
+    const ready = await broker.takeReadyHot(
+      invocationScope,
+      "replacement-binding",
+      "fixture-b",
+      null,
+      true,
+    );
+    assert.equal(ready.outcome, "ready");
+    await ready.session.close();
+  }
   assert.deepEqual(exchanges, []);
   await broker.requestHot(
     { ...invocationScope, sessionId: randomUUID(), warmOrigin: "journal-refresh" },
@@ -1455,7 +1461,11 @@ test("a newer saved-chat warm request retires an in-flight SDK open without hidi
   );
   assert.deepEqual(exchanges, ["sdk-open:operation-cancelled"]);
   assert.equal(errors.length, 1);
-});
+}
+for (const retirement of ["superseded", "chat_closed"] as const) {
+  test(`saved-chat warm retirement (${retirement}) does not hide an independent SDK abort`, (t) =>
+    checkWarmRetirement(t, retirement));
+}
 
 for (const mode of ["draft", "claimed", "saved"] as const) {
   const claimDuringProbe = mode === "claimed";

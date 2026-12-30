@@ -13,6 +13,7 @@
 !browser-window-manager.py
 !browser-mcp-watchdog.mjs
 !browser-page-setup.mjs
+!browser-script-telemetry.mjs
 !browser-tool-catalog.json
 !generate-browser-tool-catalog.mjs
 !copilot-control-proof.mjs

@@ -14,6 +14,7 @@ import {
   serverAnswerMs,
   unresponsivePageText,
 } from "./browser-mcp-watchdog.mjs";
+import { browserScriptPhaseKey } from "./browser-page-setup.mjs";
 
 function harness(restart) {
   mock.timers.enable({ apis: ["setTimeout"] });
@@ -69,7 +70,10 @@ test("a hung page step is closed and fails with a specific reason", (t) => {
       },
     },
   ]);
-  assert.match(toClient[0].result.content[0].text, /stopped responding for 18 s/u);
+  assert.match(
+    toClient[0].result.content[0].text,
+    /stopped responding for 18 s.*Navigate to the page again to continue/u,
+  );
   watchdog.close();
 });
 
@@ -123,7 +127,10 @@ test("a hung navigation closes the page and gives the next navigation a clean st
     content: [{ type: "text", text: "### Error\nTarget page, context or browser has been closed" }],
   });
   reply(probe.id, probeResult(false));
-  assert.match(toClient[0].result.content[0].text, /The page stopped responding/u);
+  assert.match(
+    toClient[0].result.content[0].text,
+    /stopped responding for 21 s while it was opening.*The site did not answer\. Use another source instead of opening it again\./u,
+  );
 
   call(2, "browser_navigate");
   const recovered = { content: [{ type: "text", text: "### Page\n- Page Title: Recovery" }] };
@@ -227,11 +234,19 @@ test("a server that stops answering is retired and its stuck calls fail", (t) =>
       id: 4,
       result: {
         isError: true,
-        content: [{ type: "text", text: restartedServerText(pageProbeAfterMs + serverAnswerMs) }],
+        content: [
+          {
+            type: "text",
+            text: restartedServerText(pageProbeAfterMs + serverAnswerMs, "browser_navigate"),
+          },
+        ],
       },
     },
   ]);
-  assert.match(toClient[0].result.content[0].text, /browser stopped responding for 35 s/u);
+  assert.match(
+    toClient[0].result.content[0].text,
+    /browser stopped responding for 35 s while opening the page.*Use another source instead of opening it again\./u,
+  );
   watchdog.close();
 });
 
@@ -535,6 +550,16 @@ test("the browser endpoint stays lazy and recovers from exit or page crash witho
           send({ id, result: { isError: true, content: [{ type: "text", text: "### Error\\nError: browserBackend.callTool: Target crashed " }] } });
           return;
         }
+        if (params.name === "browser_run_code_unsafe") {
+          if (!params._meta?.[${JSON.stringify(browserScriptPhaseKey)}]) process.exit(5);
+          send({ id, result: { content: [{ type: "text", text: "script result" }], _meta: {
+            [${JSON.stringify(browserScriptPhaseKey)}]: {
+              navigation_ms: 31, sleep_ms: 12, wait_ms: 9, read_ms: 3, screenshot_ms: 16, tab_count: 2,
+            },
+            unrelated: true,
+          } } });
+          return;
+        }
         if (params.name !== "browser_snapshot") process.exit(3);
         if (params._meta?.progressToken !== undefined) {
           send({method:"notifications/progress", params:{progressToken:params._meta.progressToken, progress:1}});
@@ -626,6 +651,22 @@ test("the browser endpoint stays lazy and recovers from exit or page crash witho
   const warmTiming = proxy.finishToolCall("sdk-warm");
   assert.equal(warmTiming?.startup_wait_ms, undefined);
   assert.ok(warmTiming.backend_ms >= 0);
+  await proxy.admitToolCall("sdk-script");
+  const script = await client.callTool({
+    name: "browser_run_code_unsafe",
+    arguments: { code: "async () => 1" },
+    _meta: { "com.github.copilot/toolCallId": "sdk-script" },
+  });
+  assert.equal(script.content[0].text, "script result");
+  assert.deepEqual(script._meta, { unrelated: true });
+  assert.deepEqual(proxy.finishToolCall("sdk-script")?.script, {
+    navigation_ms: 31,
+    sleep_ms: 12,
+    wait_ms: 9,
+    read_ms: 3,
+    screenshot_ms: 16,
+    tab_count: 2,
+  });
   const failure = await client.callTool({ name: "browser_close" });
   assert.match(failure.content[0].text, /Playwright exited before answering \(exit 3\)/u);
   const startupFailure = await client.callTool({ name: "browser_snapshot" });

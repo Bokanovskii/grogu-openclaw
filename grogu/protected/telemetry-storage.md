@@ -186,7 +186,13 @@ wait for the previous browser action. If the relay waits for the browser to
 start, `startup_wait_ms` measures that wait through MCP and Chromium readiness.
 `backend_ms` measures Playwright dispatch through the relay result. It includes
 tab creation, network work, page readiness, and result construction, but does
-not separate those stages. Calls without this receipt omit `browser_timing`.
+not separate those stages. For script calls, `browser_timing.script` records
+elapsed time in navigation, explicit `waitForTimeout` sleep, state waits, page
+reads, and screenshots. It also records the highest observed open tab count.
+The times measure Playwright operations, not network time alone. They exclude
+unrecognized operations and can overlap across categories. Calls without script
+measurements omit `browser_timing.script`. System telemetry reads these numbers from
+`tool.call`; the receipt contains no URLs, arguments, or page data.
 The phases do not add up to the full SDK call duration. Install a host that
 accepts this optional receipt before you update the guest image.
 Failed admin SQL results also use `host_failure_code` to distinguish unavailable
@@ -330,8 +336,8 @@ When the broker records a matching app hint, `warm_hint_timing` compares
 its listener arrival with the Send. An earlier hint does not guarantee a ready worker.
 `warm_capacity_phase` groups known workspace refusals into pressure, custody,
 or maintenance. It records `unrecorded` when the refusal gives no known phase.
-`worker.warm_retired` records why a ready worker left its slot and when a newer
-request cancelled an unfinished preparation. It identifies
+`worker.warm_retired` records why a ready worker left its slot or why the broker
+cancelled an unfinished preparation. It identifies
 the slot as `draft` or `saved_chat` and records the preparation origin when
 known. If another preparation replaced it, the event also records that origin
 when known. A `taken` event means Send took the slot, not that the guest
@@ -341,7 +347,7 @@ These events contain no member or chat IDs and do not count as Health runs.
 uses that worker. System telemetry shows the phase, the fixed failure code,
 and the warm origin when known. The event has no member, chat, or request ID.
 It does not store error messages, frame payloads, or journal contents.
-An exchange stopped by the broker's own replacement signal records retirement,
+An exchange stopped by the broker's own retirement signal records retirement,
 not failure. An unrelated exchange abort still records a failure.
 
 `journal.page_fallback` counts chat page requests that use the full journal.
@@ -365,6 +371,8 @@ If a turn has additional failure evidence, `turn.diagnostics` links to its
 timing event. It keeps fixed worker, SDK, journal, and run error codes, plus
 HTTP status where known. `unlisted_code` means a code was present but not
 approved for storage; `reason_unavailable` means there was no usable code.
+A confirmed member Stop records `interrupted` even when it saves a partial
+reply without a request error.
 Worker startup evidence names the attempted operation and
 bounded reason even when startup produced no receipt. An exchange with no
 recognized exception records `exchange-exception` and its phase. Older rows

@@ -16579,18 +16579,13 @@ export function createProtectedHttp(options: {
           console.warn("[protected-copilot-catalog-warm]", publicError(error).code);
         });
       }
-      function warmSavedJournalProjection(
-        chatId: string,
-        generation: string,
-        assert = assertGrant,
-        parentSignal = shutdown.signal,
-      ) {
+      function warmSavedJournalProjection(chatId: string, generation: string) {
         const controller = new AbortController();
         const read = { profileId: profile.id, sessionHash: identity.sessionId, controller };
-        const signal = AbortSignal.any([parentSignal, controller.signal]);
+        const signal = AbortSignal.any([shutdown.signal, controller.signal]);
         const assertWarm = () => {
           signal.throwIfAborted();
-          assert();
+          assertGrant();
         };
         journalWarmReads.add(read);
         void track(
@@ -16758,7 +16753,7 @@ export function createProtectedHttp(options: {
               ? {
                   generation,
                   withRestore: (open, signal) => {
-                    warmSavedJournalProjection(exactChatId, generation, assertWarmCurrent, signal);
+                    warmSavedJournalProjection(exactChatId, generation);
                     return files(
                       (owned) =>
                         open((worker) =>

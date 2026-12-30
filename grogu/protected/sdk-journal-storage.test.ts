@@ -22,9 +22,11 @@ import { publicError } from "./errors.js";
 import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
 import { buildSdkJournalPageIndex, projectSdkJournalExchange } from "./sdk-journal-page-index.js";
 import {
+  extendSdkJournalProjection,
   projectSdkJournal,
   projectSdkJournalReplyAppend,
   type SdkJournalImportedMessage,
+  type SdkJournalProjection,
 } from "./sdk-journal-projection.js";
 import { stageSdkJournalSnapshotFile, type StoredSdkJournal } from "./sdk-journal-snapshot.js";
 import {
@@ -39,7 +41,7 @@ import {
 
 const assertCurrent = () => {};
 
-test("indexed exchange pages match the full journal projection", async () => {
+test("indexed exchange pages match the full journal projection", async (t) => {
   const { files } = memoryFiles();
   const chatId = randomUUID();
   const sdkSessionId = randomUUID();
@@ -159,7 +161,11 @@ test("indexed exchange pages match the full journal projection", async () => {
     }
     replyIds.push(id);
   }
-  const publish = async (history: object[], previous?: StoredSdkJournal) => {
+  const publish = async (
+    history: object[],
+    previous?: StoredSdkJournal,
+    onProjection?: Parameters<typeof buildSdkJournalPageIndex>[0]["onProjection"],
+  ) => {
     const leaseId = randomUUID();
     const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex");
     const data = {
@@ -226,6 +232,7 @@ test("indexed exchange pages match the full journal projection", async () => {
         : undefined,
       maxFileBytes: null,
       indexPages: true,
+      onProjection,
       async commit(_journal, ack) {
         ack();
       },
@@ -347,6 +354,93 @@ test("indexed exchange pages match the full journal projection", async () => {
     exchange: importedIndex.exchanges.at(-1)!,
   });
   assert.equal(indexedTail.messages.at(-1)?.id, imported);
+
+  const turns = (requestId: string, contents: string[], stopped = false) => {
+    const userId = randomUUID();
+    return [
+      event("user.message", { clientTurnId: requestId, content: "Check the service" }, userId),
+      ...contents.flatMap((content, index) => {
+        const turnId = randomUUID();
+        return [
+          event("assistant.turn_start", { turnId }),
+          event("assistant.message", { turnId, originatingMessageId: userId, content }),
+          ...(stopped && index === contents.length - 1 ? [event("abort", {})] : []),
+          event("assistant.turn_end", { turnId }),
+        ];
+      }),
+    ];
+  };
+  const readFull = (snapshot: StoredSdkJournal) =>
+    projectSdkJournal(
+      chatId,
+      readCommittedSdkJournalRecords({ chatId, journal: snapshot, files }),
+      new Map(snapshot.importedIdentities),
+    );
+  const checkAppend = async (
+    prefix: StoredSdkJournal,
+    history: object[],
+    verify: (projection: SdkJournalProjection) => void,
+  ) => {
+    const previous = await readFull(prefix);
+    let extended: SdkJournalProjection | undefined;
+    const snapshot = await publish(history, prefix, (delta, append) => {
+      assert.equal(append, true);
+      extended = extendSdkJournalProjection(previous, delta);
+    });
+    const full = await readFull(snapshot);
+    verify(full);
+    assert.deepEqual(extended, full);
+    const { pageIndex } = snapshot;
+    assert.ok(pageIndex && !pageIndex.unsupported);
+    const newest = pageIndex.exchanges.at(-1)!;
+    const previousPage = pageIndex.exchanges.at(-2)!;
+    const source = openCommittedSdkJournalWindows({ chatId, journal: snapshot, files });
+    const indexed = [];
+    for (const exchange of [previousPage, newest]) {
+      const projected = await projectSdkJournalExchange({
+        chatId,
+        identities: new Map(snapshot.importedIdentities),
+        source,
+        photos: pageIndex.photos,
+        exchange,
+      });
+      indexed.push(...projected.messages);
+    }
+    for (const query of [{ limit: 1 }, { limit: 1, before: newest.anchors[0]!.id }]) {
+      assert.deepEqual(
+        pageChatMessages(indexed, query).messages,
+        pageChatMessages(full.messages, query).messages,
+      );
+    }
+  };
+  await t.test("a partial stopped answer survives indexing and the next Send", async () => {
+    const stopped = turns("stopped", ["Partial answer before Stop"], true);
+    const prefix = await publish(stopped);
+    await checkAppend(prefix, [...stopped, ...turns("next", ["New answer"])], (full) => {
+      assert.equal(full.messages[1]?.text, "Partial answer before Stop");
+      assert.equal(full.messages[1]?.status, "interrupted");
+      assert.equal(full.messages.at(-1)?.text, "New answer");
+    });
+  });
+  await t.test("an automation page and append keep only the final model iteration", async () => {
+    const before = turns("regular", ["Previous answer"]);
+    const prefix = await publish(before);
+    const automation = turns("automation", ["Still checking.", "The service is ready."]);
+    const reply = automation.find(({ type }) => type === "assistant.message")!;
+    identities.push([
+      reply.id,
+      {
+        id: reply.id,
+        role: "assistant",
+        native: true,
+        finalAnswerOnlyRequestId: "automation",
+      },
+    ]);
+    await checkAppend(prefix, [...before, ...automation], (full) => {
+      assert.equal(full.messages.at(-1)?.text, "The service is ready.");
+      assert.equal(full.messages.at(-1)?.status, "complete");
+    });
+  });
 });
 
 test("the protected agent writer syncs a pointer commit before reporting success", async () => {

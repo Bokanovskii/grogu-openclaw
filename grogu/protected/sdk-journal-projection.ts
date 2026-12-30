@@ -247,10 +247,12 @@ type ProjectionScope = {
 
 export function createSdkJournalProjectionCache() {
   type Entry = { projection: SdkJournalProjection; bytes: number };
+  const maxBytes = 16 * 1024 * 1024;
   const cache = new LruCache<Entry>(32, {
-    maxBytes: 16 * 1024 * 1024,
+    maxBytes,
     sizeOf: (entry) => entry.bytes,
   });
+  const oversized = new LruCache<true>(32);
   const fills = new Map<string, Promise<Entry>>();
   const keyFor = (scope: ProjectionScope, generation: string) =>
     JSON.stringify([
@@ -270,12 +272,22 @@ export function createSdkJournalProjectionCache() {
       }),
     ),
   });
+  const remember = (key: string, entry: Entry) => {
+    if (entry.bytes > maxBytes) {
+      cache.delete(key);
+      oversized.set(key, true);
+    } else {
+      oversized.delete(key);
+      cache.set(key, entry);
+    }
+  };
   return {
-    has(scope: ProjectionScope, generation: string) {
-      return cache.get(keyFor(scope, generation)) !== undefined;
+    needsWarmup(scope: ProjectionScope, generation: string) {
+      const key = keyFor(scope, generation);
+      return !cache.get(key) && !oversized.get(key) && !fills.has(key);
     },
     set(scope: ProjectionScope, generation: string, projection: SdkJournalProjection) {
-      cache.set(keyFor(scope, generation), entryFor(projection));
+      remember(keyFor(scope, generation), entryFor(projection));
     },
     async read(
       scope: ProjectionScope,
@@ -314,7 +326,7 @@ export function createSdkJournalProjectionCache() {
             assertCurrent();
             const result = entryFor(projection);
             if (fills.get(key) === fill) {
-              cache.set(key, result);
+              remember(key, result);
             }
             return result;
           })
@@ -343,14 +355,11 @@ export function createSdkJournalProjectionCache() {
       const parts =
         scope.chatId === undefined ? [scope.profileId] : [scope.profileId, scope.chatId];
       const prefix = `${JSON.stringify(parts).slice(0, -1)},`;
-      for (const key of cache.keys()) {
-        if (key.startsWith(prefix)) {
-          cache.delete(key);
-        }
-      }
-      for (const key of fills.keys()) {
-        if (key.startsWith(prefix)) {
-          fills.delete(key);
+      for (const entries of [cache, oversized, fills]) {
+        for (const key of entries.keys()) {
+          if (key.startsWith(prefix)) {
+            entries.delete(key);
+          }
         }
       }
     },

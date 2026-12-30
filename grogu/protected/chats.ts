@@ -1383,10 +1383,14 @@ export function createProtectedChats(options: {
       const source = openCommittedSdkJournalWindows({ chatId: id, journal, files });
       let index = currentSdkJournalPageIndex(journal);
       if (!index) {
+        let projection: SdkJournalProjection | undefined;
         const rebuilt = await buildSdkJournalPageIndex({
           chatId: id,
           journal,
           source,
+          onProjection(value) {
+            projection = value;
+          },
         });
         if (!rebuilt) {
           options.noteJournalPageFallback?.("unsupported_history");
@@ -1417,6 +1421,19 @@ export function createProtectedChats(options: {
           await authority.revalidate();
           await assertGeneration();
           console.warn("[protected-journal-index]", { code: publicError(error).code });
+        }
+        if (projection) {
+          await assertGeneration();
+          files.assertCurrent();
+          sdkProjection.set(
+            {
+              profileId: authority.profileId,
+              chatId: id,
+              lifecycleRevision: journal.lifecycleRevision,
+            },
+            journal.generation,
+            projection,
+          );
         }
         index = rebuilt;
       }
@@ -1956,7 +1973,7 @@ export function createProtectedChats(options: {
       if (
         entry.archivedAt === undefined &&
         journal?.generation === generation &&
-        !sdkProjection.has(
+        sdkProjection.needsWarmup(
           { profileId: authority.profileId, chatId, lifecycleRevision: journal.lifecycleRevision },
           generation,
         )

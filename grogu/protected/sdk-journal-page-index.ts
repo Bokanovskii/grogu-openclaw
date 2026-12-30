@@ -202,10 +202,12 @@ export async function buildSdkJournalPageIndex(options: {
       notePhotoReference: (filename, { assetId, metadata }) =>
         photoReferences.push([filename, assetId, metadata.mimeType, metadata.size]),
     });
+    if (!previous || (!unsupported && hasUser)) {
+      options.onProjection?.(scanned, previous !== undefined);
+    }
     if (unsupported || (previous && !hasUser)) {
       return unavailable();
     }
-    options.onProjection?.(scanned, previous !== undefined);
     const exchanges = previous?.exchanges.slice() ?? [];
     let through = -1;
     const starts = boundaries.filter((_, index) => {

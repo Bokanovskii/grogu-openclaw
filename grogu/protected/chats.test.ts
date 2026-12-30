@@ -929,6 +929,17 @@ test("publishes an SDK journal only under the current chat and worker lease", as
     ?.pageIndex;
   assert.equal(indexed?.generation, journal.generation);
   assert.equal(indexed?.photos.length, 1);
+  let reopenedReads = 0;
+  const probe = {
+    assertCurrent: files.assertCurrent,
+    read(name: string) {
+      reopenedReads++;
+      return files.read(name);
+    },
+  };
+  await restarted.warmSdkJournalProjection(authority, chat.id, journal.generation, probe);
+  assert.deepEqual(await restarted.readSdkJournalProjection(authority, chat.id, probe), projected);
+  assert.equal(reopenedReads, 0, "the first page already projected the full journal");
   const hotJournal = (await restarted.readEntry(authority, chat.id)).protectedSdkJournal;
   assert.equal(hotJournal?.pageIndex, undefined);
   assert.ok(hotJournal?.pageIndexBytes);

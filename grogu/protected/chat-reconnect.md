@@ -123,6 +123,10 @@ page of an active chat from the member's own account can load that history in th
 background. The page does not wait for this work, and the load does not start a
 model worker. If Send arrives during the load, it can wait for the same read.
 Signing out stops the load for that login. Send checks its own access.
+Changing the model does not stop the host load. If opening a page rebuilds
+its index, Alcove reuses the full history from that rebuild.
+If the history does not fit in memory, Alcove skips warmup for that journal
+version without evicting other chats.
 If no load is in progress and the history is not in memory, Send reads the full
 journal.
 

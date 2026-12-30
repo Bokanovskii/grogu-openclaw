@@ -49,9 +49,11 @@ import {
 } from "./member-worker-contract.js";
 import { isLegacyMemberWorkerControlRefusal } from "./member-worker-control.js";
 import {
+  isNativeWarmPreparationSuperseded,
   isRevokedNativeWarmAuthority,
   NativeJournalOpenFailure,
   NativeSdkCacheMiss,
+  NativeWarmPreparationSuperseded,
   openMemberWorkerNativeSession,
   retryNativeWorkerCapacity,
   type NativeExchangeFailureObserver,
@@ -2219,9 +2221,11 @@ export function createProtectedScriptBroker(options: {
           clearTimeout(statusTimer);
           clearTimeout(draftRenewTimer);
           statusLifetime.abort();
+          const replacedPreparation =
+            reason === "superseded" && cancelPreparation && !lease.session;
           if (hotLeases.get(target) === lease) {
             hotLeases.delete(target);
-            if (lease.session && !closed) {
+            if ((lease.session || replacedPreparation) && !closed) {
               options.onWarmRetired?.({
                 reason,
                 facts: {
@@ -2234,7 +2238,7 @@ export function createProtectedScriptBroker(options: {
           }
           // Replace a worker only after the old workspace confirms settlement.
           if (reason !== "taken" && (lease.session || cancelPreparation)) {
-            lifetime.abort();
+            lifetime.abort(replacedPreparation ? new NativeWarmPreparationSuperseded() : undefined);
           }
         },
       };
@@ -2248,6 +2252,7 @@ export function createProtectedScriptBroker(options: {
         return (
           (shutdownSignal?.aborted && error === shutdownSignal.reason) ||
           (lifetime.signal.aborted && error === lifetime.signal.reason) ||
+          isNativeWarmPreparationSuperseded(error) ||
           isRevokedNativeWarmAuthority(error)
         );
       };

@@ -32,6 +32,7 @@ function fixture(
   reply?: (
     request: MemberWorkerRequest,
     warmLease?: Parameters<MemberWorkerControl["exchange"]>[4],
+    signal?: AbortSignal,
   ) => Promise<object | undefined>,
   makeBroker = createProtectedScriptBroker,
   supportsNetworklessExecution?: MemberWorkerControl["supportsNetworklessExecution"],
@@ -53,7 +54,7 @@ function fixture(
             )
           : undefined;
       try {
-        return await dispatch(request, assertCurrent, onDispatch, warmLease);
+        return await dispatch(request, assertCurrent, onDispatch, warmLease, signal);
       } finally {
         release?.();
       }
@@ -64,6 +65,7 @@ function fixture(
     assertCurrent: () => void,
     onDispatch: (() => void) | undefined,
     warmLease: Parameters<MemberWorkerControl["exchange"]>[4],
+    signal: AbortSignal | undefined,
   ) {
     assertCurrent();
     if (beforeDispatch) {
@@ -73,7 +75,7 @@ function fixture(
     onDispatch?.();
     calls.push(request);
     let result: object;
-    const override = await reply?.(request, warmLease);
+    const override = await reply?.(request, warmLease, signal);
     if (override !== undefined) {
       result = override;
     } else {
@@ -1303,6 +1305,117 @@ test("an existing empty chat joins its worker without taking the fresh chat spar
   assert.equal(fresh.outcome, "ready");
   await fresh.session.close();
   assert.equal(calls.filter(({ op }) => op === "native.start").length, 2);
+});
+
+test("a newer saved-chat warm request retires an in-flight SDK open without hiding another abort", async (t) => {
+  const invocationScope = { ...invocation().scope, exactChat: true as const };
+  const reachedOpen = Promise.withResolvers<void>();
+  const replacedOpen = Promise.withResolvers<void>();
+  const exchanges: string[] = [];
+  const retirements: unknown[] = [];
+  let opens = 0;
+  const { broker, errors } = fixture(
+    async (request, _lease, signal) => {
+      switch (request.op) {
+        case "readiness.native":
+          return { ready: true, warmAdmission: true };
+        case "native.start":
+          return { accepted: true };
+        case "native.exchange":
+          if (request.frame?.type !== "open") {
+            return { admitted: true, frame: null };
+          }
+          if (++opens === 1) {
+            assert.ok(signal);
+            reachedOpen.resolve();
+            await new Promise<void>((_resolve, reject) => {
+              signal.addEventListener(
+                "abort",
+                () => {
+                  replacedOpen.resolve();
+                  reject(
+                    Object.assign(
+                      new Error("The operation was aborted.", { cause: signal.reason }),
+                      {
+                        name: "AbortError",
+                      },
+                    ),
+                  );
+                },
+                { once: true },
+              );
+            });
+          }
+          if (request.frame.model === "fixture-b") {
+            return { admitted: true, frame: { type: "ready", prepareSdk: true, traceSdk: true } };
+          }
+          throw new DOMException("The exchange independently aborted.", "AbortError");
+      }
+      return undefined;
+    },
+    (options) =>
+      createProtectedScriptBroker({
+        ...options,
+        onWarmRetired: (event) => retirements.push(event),
+        onNativeExchangeFailed: (phase, failure) =>
+          exchanges.push(`${phase}:${failure.refusalReason}`),
+      }),
+  );
+  t.after(() => broker.shutdown());
+  await broker.start();
+  const first = broker.requestHot(
+    { ...invocationScope, warmOrigin: "journal-refresh" },
+    "binding",
+    "fixture-a",
+    null,
+    true,
+  );
+  assert.ok(first);
+  await Promise.race([
+    reachedOpen.promise,
+    first.then(() => assert.fail(`Initial SDK open did not start: ${exchanges.join(", ")}`)),
+  ]);
+  broker.requestHot(
+    { ...invocationScope, warmOrigin: "chat-open" },
+    "replacement-binding",
+    "fixture-b",
+    null,
+    true,
+  );
+  assert.deepEqual(retirements, [
+    {
+      reason: "superseded",
+      facts: {
+        scope: "saved_chat",
+        warm_origin: "journal-refresh",
+        replacement_origin: "chat-open",
+      },
+    },
+  ]);
+  assert.equal(
+    await Promise.race([replacedOpen.promise.then(() => true), setImmediate(false)]),
+    true,
+    "The pending exchange must receive the replacement abort.",
+  );
+  await first;
+  const ready = await broker.takeReadyHot(
+    invocationScope,
+    "replacement-binding",
+    "fixture-b",
+    null,
+    true,
+  );
+  assert.equal(ready.outcome, "ready");
+  await ready.session.close();
+  assert.deepEqual(exchanges, []);
+  await broker.requestHot(
+    { ...invocationScope, sessionId: randomUUID(), warmOrigin: "journal-refresh" },
+    "binding",
+    "fixture-c",
+    null,
+  );
+  assert.deepEqual(exchanges, ["sdk-open:operation-cancelled"]);
+  assert.equal(errors.length, 1);
 });
 
 for (const mode of ["draft", "claimed", "saved"] as const) {

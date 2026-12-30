@@ -32,6 +32,7 @@ import {
   withTranscriptWriteLock,
 } from "../../src/config/sessions/session-accessor.js";
 import { applySessionEntryOperation } from "../../src/config/sessions/session-accessor.sqlite-entry.js";
+import { withSqliteSessionPageReclamation } from "../../src/config/sessions/session-accessor.sqlite-page-reclamation.js";
 import { sessionCreatorProfileId } from "../../src/config/sessions/session-entry-provenance.js";
 import {
   readSessionEntrySummariesInWorker,
@@ -795,7 +796,7 @@ export function createProtectedChats(options: {
               }
               return chunk;
             },
-            { withReadScope: read.withReadScope },
+            { withReadScope: read.withReadScope, authenticatedChunks: read.authenticatedChunks },
           ),
         }),
       async publish(
@@ -2788,6 +2789,7 @@ export function createProtectedChats(options: {
                     sdkSessionId: journal.sdkSessionId,
                     files: journal.files,
                     ...(journal.chunks && { chunks: journal.chunks }),
+                    ...(journal.chunkBytes && { chunkBytes: journal.chunkBytes }),
                   },
                   protectedLatestTurn: undefined,
                   updatedAt: Math.max(Date.now(), current.updatedAt + 1),
@@ -3086,6 +3088,25 @@ export function createProtectedChats(options: {
     },
     async recoverSdkJournals(assertCurrent: () => void) {
       const rows = await readSessionEntrySummariesInWorker({ agentId, env, storePath });
+      if (rows.length) {
+        assertCurrent();
+        const durable = await withSqliteSessionPageReclamation(
+          { agentId, env, path: storePath },
+          async (checkpoint, assertDatabaseCurrent) => {
+            assertCurrent();
+            const result = await checkpoint(0);
+            assertDatabaseCurrent();
+            return result.checkpointCompleted;
+          },
+        );
+        assertCurrent();
+        if (!durable) {
+          console.error(
+            "[protected-journal-recovery] Retaining all files until a durable checkpoint.",
+          );
+          return 0;
+        }
+      }
       const persistedIds = new Set(rows.map(({ entry }) => entry.sessionId));
       const known = new Map<string, string>();
       for (const { sessionKey, entry } of rows) {

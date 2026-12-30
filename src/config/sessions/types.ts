@@ -558,7 +558,7 @@ type SessionEntryCore = SessionRestartRecoveryState &
       | string
       | Pick<
           NonNullable<SessionEntry["protectedSdkJournal"]>,
-          "generation" | "sdkSessionId" | "files" | "chunks"
+          "generation" | "sdkSessionId" | "files" | "chunks" | "chunkBytes"
         >;
     /** Committed SDK journal generation for this exact protected chat lifecycle. */
     protectedSdkJournal?: {

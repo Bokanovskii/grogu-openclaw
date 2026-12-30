@@ -208,16 +208,22 @@ For a new text turn, publication can project only the new records. The staged
 journal must start with the exact bytes of the committed history and end that
 prefix at a record boundary. The guest seals that prefix and the new tail
 while it computes the whole-file checksum. The host compares the prefix seal
-with the previous checksum and verifies the new tail before commit.
+with the previous checksum, checks the boundary byte, and verifies the new tail
+before commit. For a journal with a chunk map, reads verify the host's chunk
+checksums. A guest's whole-file checksum cannot replace them.
 
 The host keeps complete encrypted chunks in place. It writes only the new tail
 and the previous partial chunk, if there is one. The database commits a chunk
 map, which names the physical file and checksum at each byte position.
 That map allows reads by byte position without reading earlier chunks.
-The host flushes new files before it switches the journal pointer. It waits
-for active readers before it removes old files that the new map does not use.
-Startup removes unreferenced chunks left by interruptions. Forks store their
-own chunks. Deleting a chat removes its entire journal.
+The host flushes new files before it switches the journal pointer. The encrypted
+agent database syncs the pointer commit to storage. On macOS it requests a full
+hardware sync. The host waits for active readers before it removes old files.
+Startup makes a durable checkpoint before cleanup. If cleanup finds a missing
+or damaged committed chunk, it keeps all versions of that chat's files.
+The committed map is the only authority for a generation. Files without a map
+cannot be promoted as a replacement. Forks store their own chunks. Deleting a
+chat removes its journal generation by generation.
 
 A journal without a chunk map or a guest prefix seal uses the full save path.
 Rewrites use the full save path. Continuations, images in the new turn, and

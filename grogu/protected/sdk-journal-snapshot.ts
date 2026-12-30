@@ -124,9 +124,10 @@ export async function stageSdkJournalSnapshotFile(
     }>;
   },
   writePrivateChunk: (data: Uint8Array, offset: number, eof: boolean) => Promise<void>,
-  append?: { start: number; offset: number; sha256: string },
+  verification?: { start: number; offset: number; sha256: string } | "stored-chunks",
 ): Promise<void> {
-  const hash = createHash("sha256");
+  const append = verification === "stored-chunks" ? undefined : verification;
+  const hash = verification === "stored-chunks" ? undefined : createHash("sha256");
   for (let offset = append?.start ?? 0; offset < file.bytes;) {
     source.assertCurrent();
     const limit = Math.min(MEMBER_WORKER_CHUNK_BYTES, file.bytes - offset);
@@ -140,11 +141,11 @@ export async function stageSdkJournalSnapshotFile(
     ) {
       throw new Error("The SDK journal changed during snapshot transfer.");
     }
-    hash.update(chunk.data.subarray(append ? Math.max(0, append.offset - (offset - limit)) : 0));
+    hash?.update(chunk.data.subarray(append ? Math.max(0, append.offset - (offset - limit)) : 0));
     await writePrivateChunk(chunk.data, offset - limit, chunk.eof);
   }
   source.assertCurrent();
-  if (hash.digest("hex") !== (append?.sha256 ?? file.sha256)) {
+  if (hash && hash.digest("hex") !== (append?.sha256 ?? file.sha256)) {
     throw new SdkJournalChecksumMismatch("The SDK journal snapshot checksum did not match.");
   }
 }
@@ -183,7 +184,7 @@ export function bindSdkJournalWorkerTransfer(options: {
     async restore(
       files: SdkJournalSnapshotManifest["files"],
       read: Parameters<typeof stageSdkJournalSnapshotFile>[1]["read"] &
-        Partial<SdkJournalReadScope>,
+        Partial<SdkJournalReadScope> & { authenticatedChunks?: true },
     ) {
       const copy = async () => {
         for (const file of files) {
@@ -216,13 +217,18 @@ export function bindSdkJournalWorkerTransfer(options: {
             sent = nextOffset;
             buffered = 0;
           };
-          await stageSdkJournalSnapshotFile(file, { assertCurrent, read }, async (data, _, eof) => {
-            batch.set(data, buffered);
-            buffered += data.byteLength;
-            if (!eof && buffered === batch.byteLength) {
-              await flush(false);
-            }
-          });
+          await stageSdkJournalSnapshotFile(
+            file,
+            { assertCurrent, read },
+            async (data, _, eof) => {
+              batch.set(data, buffered);
+              buffered += data.byteLength;
+              if (!eof && buffered === batch.byteLength) {
+                await flush(false);
+              }
+            },
+            read.authenticatedChunks ? "stored-chunks" : undefined,
+          );
           // The guest can start the SDK after the final file arrives.
           await flush(true);
         }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -12,14 +12,18 @@ import {
 } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
-import { chatSdkJournalDirectory } from "./chat-files.js";
+import {
+  closeOpenClawAgentDatabaseByPath,
+  openOpenClawAgentDatabase,
+} from "../../src/state/openclaw-agent-db.js";
+import { chatSdkJournalDirectory, removeChatFilesDirectory } from "./chat-files.js";
 import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
 import {
   projectSdkJournal,
   projectSdkJournalReplyAppend,
   type SdkJournalImportedMessage,
 } from "./sdk-journal-projection.js";
-import type { StoredSdkJournal } from "./sdk-journal-snapshot.js";
+import { stageSdkJournalSnapshotFile, type StoredSdkJournal } from "./sdk-journal-snapshot.js";
 import {
   openCommittedSdkJournal,
   publishSdkJournalSnapshot,
@@ -29,6 +33,21 @@ import {
 } from "./sdk-journal-storage.js";
 
 const assertCurrent = () => {};
+
+test("the protected agent writer syncs a pointer commit before reporting success", async () => {
+  const stateDir = await mkdtemp(path.join(tmpdir(), "alcove-journal-writer-"));
+  const env = { OPENCLAW_STATE_DIR: stateDir };
+  const opened = openOpenClawAgentDatabase({ agentId: "protected", env });
+  try {
+    assert.equal(opened.db.prepare("PRAGMA synchronous").get()?.synchronous, 2);
+    if (process.platform === "darwin") {
+      assert.equal(opened.db.prepare("PRAGMA fullfsync").get()?.fullfsync, 1);
+    }
+  } finally {
+    closeOpenClawAgentDatabaseByPath(opened.path, "protected");
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
 
 function memoryFiles() {
   const stored = new Map<string, Buffer>();
@@ -129,6 +148,7 @@ test("sealed append shares chunks, preserves an active reader, and detects a swa
     cut?: number,
     afterCommit?: () => void,
     rejectCommit?: Error,
+    wholeDigest?: string,
   ) => {
     const leaseId = randomUUID();
     const sources = { "events.jsonl": content, "workspace.yaml": workspace };
@@ -157,7 +177,11 @@ test("sealed append shares chunks, preserves an active reader, and detects a swa
         leaseId,
         sdkSessionId,
         files: Object.entries(sources).map(([name, data]) => {
-          const file = { name, bytes: data.length, sha256: digest(data) };
+          const file = {
+            name,
+            bytes: data.length,
+            sha256: name === "events.jsonl" && wholeDigest ? wholeDigest : digest(data),
+          };
           return name === "events.jsonl" && prefix ? Object.assign(file, { prefix }) : file;
         }),
       },
@@ -219,9 +243,15 @@ test("sealed append shares chunks, preserves an active reader, and detects a swa
     /unknown commit/u,
   );
   assert.equal(stored.size, 5);
+  // Recovery sees the old pointer when an interrupted commit did not persist.
   assert.equal(await recoverSdkJournalFiles(files, chatId, next), 1);
+  assert.deepEqual(
+    await readAll(openCommittedSdkJournal({ chatId, journal: next, files }), appended.length),
+    appended,
+  );
 
   const directory = `${chatSdkJournalDirectory(chatId)}/${prior.generation}/events.jsonl`;
+  const original = stored.get(`${directory}/0`)!;
   stored.set(`${directory}/0`, stored.get(`${directory}/1`)!);
   await assert.rejects(
     openCommittedSdkJournal({ chatId, journal: next, files })("events.jsonl", 0, size),
@@ -232,6 +262,9 @@ test("sealed append shares chunks, preserves an active reader, and detects a swa
   const obsolete = `${directory}/2`;
   await files.create(abandoned, "staged before commit");
   await files.create(obsolete, "crash after commit");
+  assert.equal(await recoverSdkJournalFiles(files, chatId, next), 0);
+  assert.ok(stored.has(abandoned) && stored.has(obsolete));
+  stored.set(`${directory}/0`, original);
   assert.equal(await recoverSdkJournalFiles(files, chatId, next), 2);
   assert.equal(stored.size, 4);
   const rewrite = Buffer.concat([appended, Buffer.from("compact\n")]);
@@ -250,8 +283,57 @@ test("sealed append shares chunks, preserves an active reader, and detects a swa
     await readAll(openCommittedSdkJournal({ chatId, journal: current, files }), rewrite.length),
     rewrite,
   );
-  assert.equal(await recoverSdkJournalFiles(files, chatId, null), 1);
+  const poisoned = Buffer.concat([rewrite, Buffer.from("another turn\n")]);
+  const latest = await publish(poisoned, rewrite.length, undefined, undefined, "f".repeat(64));
+  const latestReader = openCommittedSdkJournal({ chatId, journal: latest, files });
+  const restored: Buffer[] = [];
+  await stageSdkJournalSnapshotFile(
+    latest.files[0]!,
+    { assertCurrent, read: latestReader },
+    async (data) => {
+      restored.push(Buffer.from(data));
+    },
+    latestReader.authenticatedChunks ? "stored-chunks" : undefined,
+  );
+  assert.deepEqual(Buffer.concat(restored), poisoned);
+  assert.equal(await recoverSdkJournalFiles(files, chatId, null), 2);
   assert.equal(stored.size, 0);
+});
+
+test("deleting a chat removes a journal larger than the protected removal entry budget", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "alcove-remove-large-journal-"));
+  const profileId = "synthetic";
+  try {
+    const files = await createAuthorizedUserFiles({
+      usersRoot: await root(directory),
+      profileId,
+      assertCurrent,
+      maxBytes: null,
+    });
+    try {
+      const [owner] = fs.readdirSync(directory);
+      assert.ok(owner);
+      const chatId = randomUUID();
+      for (let generation = 0; generation < 2; generation++) {
+        const relative = `${chatSdkJournalDirectory(chatId)}/${randomUUID()}/events.jsonl`;
+        const full = path.join(directory, owner, relative);
+        await mkdir(full, { recursive: true });
+        for (let offset = 0; offset < 5_001; offset += 64) {
+          await Promise.all(
+            Array.from({ length: Math.min(64, 5_001 - offset) }, (_, index) =>
+              writeFile(path.join(full, String(offset + index)), "fixture"),
+            ),
+          );
+        }
+      }
+      await removeChatFilesDirectory(files, chatId);
+      assert.deepEqual(await files.list("chats"), []);
+    } finally {
+      files.dispose();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("a published journal stores few large files and reads back in worker chunks", async () => {

@@ -4,7 +4,8 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
-import { chatSdkJournalDirectory } from "./chat-files.js";
+import { StorageValueCorruptionError } from "../../src/storage/encryption.js";
+import { chatSdkJournalDirectory, removeChatSdkJournalGeneration } from "./chat-files.js";
 import { validProtectedChatId } from "./chat-session-store.js";
 import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
 import {
@@ -45,7 +46,7 @@ export function sdkJournalStoredChunkBytes(maxFileBytes: number | null) {
 
 type JournalName = SdkJournalSnapshotManifest["files"][number]["name"];
 type Chunk = NonNullable<StoredSdkJournal["chunks"]>[JournalName][number];
-type JournalReader = SnapshotSource["read"] & SdkJournalReadScope;
+type JournalReader = SnapshotSource["read"] & SdkJournalReadScope & { authenticatedChunks?: true };
 type AppendUnavailable =
   | "no_prior_events"
   | "events_did_not_grow"
@@ -77,23 +78,17 @@ function journalDirectory(chatId: string, generation: string) {
   return `${chatSdkJournalDirectory(chatId)}/${generation}`;
 }
 
-export async function retireSdkJournalGeneration(
-  files: Pick<AuthorizedUserFiles, "remove">,
+function retireSdkJournalGeneration(
+  files: JournalFiles,
   chatId: string,
   generation: Pick<SdkJournalGeneration, "generation">,
 ) {
-  try {
-    await files.remove(journalDirectory(chatId, generation.generation));
-  } catch (error) {
-    if (!(error instanceof FsSafeError && error.code === "not-found")) {
-      throw error;
-    }
-  }
+  return removeChatSdkJournalGeneration(files, journalDirectory(chatId, generation.generation));
 }
 
-type JournalFiles = Pick<AuthorizedUserFiles, "remove" | "removeFile">;
+type JournalFiles = Pick<AuthorizedUserFiles, "list" | "remove" | "removeFile">;
 export type SdkJournalRetirement = SdkJournalGeneration &
-  Partial<Pick<StoredSdkJournal, "chunks" | "files">>;
+  Partial<Pick<StoredSdkJournal, "chunks" | "files" | "chunkBytes">>;
 
 function chunkPath(chatId: string, generation: string, name: JournalName, index: number) {
   return `${journalDirectory(chatId, generation)}/${name}/${index}`;
@@ -123,9 +118,9 @@ function referencedChunks(chatId: string, ...journals: (SdkJournalRetirement | n
   return generations;
 }
 
-/** Call before the listener admits readers or writers. Never inspect journal payloads. */
+/** Call before the listener admits readers or writers, after a durable checkpoint. */
 export async function recoverSdkJournalFiles(
-  files: JournalFiles & Pick<AuthorizedUserFiles, "list">,
+  files: JournalFiles & Pick<AuthorizedUserFiles, "assertCurrent" | "read">,
   chatId: string,
   ...live: (SdkJournalRetirement | null)[]
 ) {
@@ -140,28 +135,66 @@ export async function recoverSdkJournalFiles(
     }
   };
   const kept = referencedChunks(chatId, ...live);
-  let removed = 0;
+  const remove: (() => Promise<void>)[] = [];
   for (const generation of await list(chatSdkJournalDirectory(chatId))) {
     if (!validProtectedChatId(generation)) {
       continue;
     }
     const paths = kept.get(generation);
     if (paths === undefined) {
-      await retireSdkJournalGeneration(files, chatId, { generation });
-      removed++;
+      remove.push(() => retireSdkJournalGeneration(files, chatId, { generation }));
     } else if (paths !== null) {
       for (const name of ["events.jsonl", "workspace.yaml"] as const) {
         for (const index of await list(`${journalDirectory(chatId, generation)}/${name}`)) {
           const path = `${journalDirectory(chatId, generation)}/${name}/${index}`;
           if (/^(0|[1-9][0-9]*)$/u.test(index) && !paths.has(path)) {
-            await files.removeFile(path);
-            removed++;
+            remove.push(() => files.removeFile(path));
           }
         }
       }
     }
   }
-  return removed;
+  if (!remove.length) {
+    return 0;
+  }
+  for (const journal of live) {
+    if (!journal?.files) {
+      continue;
+    }
+    try {
+      const read = openCommittedSdkJournal({
+        chatId,
+        files,
+        journal: { ...journal, files: journal.files },
+      });
+      for (const file of journal.files) {
+        await stageSdkJournalSnapshotFile(
+          file,
+          { assertCurrent: files.assertCurrent, read },
+          async () => {},
+          read.authenticatedChunks ? "stored-chunks" : undefined,
+        );
+      }
+    } catch (error) {
+      if (
+        !(
+          error instanceof SdkJournalChecksumMismatch ||
+          error instanceof StorageValueCorruptionError
+        ) &&
+        !(error instanceof FsSafeError && error.code === "not-found")
+      ) {
+        throw error;
+      }
+      console.error(
+        "[protected-journal-recovery] Retaining all files for an invalid committed journal.",
+      );
+      return 0;
+    }
+  }
+  for (const cleanup of remove) {
+    await cleanup();
+  }
+  return remove.length;
 }
 
 // Pin only actual reads, not a prepared reader that might never run.
@@ -222,10 +255,7 @@ export async function publishSdkJournalSnapshot(options: {
   source: SnapshotSource;
   /** The lease's expected generation; its stored bytes stand in for an unchanged worker prefix. */
   committed?: StoredSdkJournal;
-  files: Pick<
-    AuthorizedUserFiles,
-    "assertCurrent" | "create" | "read" | "remove" | "removeFile" | "sync"
-  >;
+  files: JournalFiles & Pick<AuthorizedUserFiles, "assertCurrent" | "create" | "read" | "sync">;
   noteTransfer?(transfer: {
     reusedBytes: number;
     workerBytes: number;
@@ -366,7 +396,16 @@ export async function publishSdkJournalSnapshot(options: {
         );
         transfer.reusedBytes += start;
         if (file.name === "events.jsonl") {
-          if (prefix.recordBoundary) {
+          const lastOffset =
+            Math.floor((prefix.bytes - 1) / MEMBER_WORKER_CHUNK_BYTES) * MEMBER_WORKER_CHUNK_BYTES;
+          const oldTail =
+            readCommitted &&
+            (await readCommitted(file.name, lastOffset, MEMBER_WORKER_CHUNK_BYTES));
+          if (
+            prefix.recordBoundary &&
+            oldTail &&
+            oldTail.data[prefix.bytes - lastOffset - 1] === 10
+          ) {
             eventAppend = { offset: prefix.bytes, sha256: prefix.tailSha256, verifyPrefix: [] };
           } else {
             appendUnavailable = "not_record_boundary";
@@ -602,7 +641,9 @@ export function openCommittedSdkJournal(options: {
     if (cached?.name !== file.name || cached.index !== index) {
       const chunk = journal.chunks?.[file.name]?.[index];
       if (journal.chunks && !chunk) {
-        throw new Error("The committed SDK journal is missing a chunk reference.");
+        throw new SdkJournalChecksumMismatch(
+          "The committed SDK journal is missing a chunk reference.",
+        );
       }
       const bytes = await files.read(
         chunkPath(options.chatId, chunk?.generation ?? journal.generation, file.name, index),
@@ -612,7 +653,9 @@ export function openCommittedSdkJournal(options: {
         bytes.byteLength !== Math.min(storedBytes, file.bytes - index * storedBytes) ||
         (chunk && createHash("sha256").update(bytes).digest("hex") !== chunk.sha256)
       ) {
-        throw new Error("Stored SDK journal chunk failed checksum or size verification.");
+        throw new SdkJournalChecksumMismatch(
+          "Stored SDK journal chunk failed checksum or size verification.",
+        );
       }
       cached = { name: file.name, index, bytes };
     }
@@ -621,6 +664,7 @@ export function openCommittedSdkJournal(options: {
     return { data, totalBytes: file.bytes, eof: offset + chunkSize === file.bytes };
   };
   return Object.assign(read, {
+    ...(journal.chunks && { authenticatedChunks: true as const }),
     async withReadScope<T>(operation: () => Promise<T>): Promise<T> {
       const release = pinRead(options.chatId);
       try {
@@ -659,7 +703,7 @@ async function* readSdkJournalRecords(
     throw new Error("The committed SDK journal has no events file.");
   }
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  const hash = createHash("sha256");
+  const hash = append || !journal.chunks ? createHash("sha256") : undefined;
   let pending = "";
   let recordOffset = append?.offset ?? 0;
   for (
@@ -681,7 +725,7 @@ async function* readSdkJournalRecords(
     }
     const data = chunk.data.subarray(Math.max(0, (append?.offset ?? 0) - offset));
     const hashStart = checks && performance.now();
-    hash.update(data);
+    hash?.update(data);
     if (checks && hashStart !== undefined) {
       checks.sealMs += performance.now() - hashStart;
     }
@@ -702,11 +746,11 @@ async function* readSdkJournalRecords(
     yield { event, range: { offset: recordOffset, bytes: Buffer.byteLength(pending) } };
   }
   const digestStart = checks && performance.now();
-  const digest = hash.digest("hex");
+  const digest = hash?.digest("hex");
   if (checks && digestStart !== undefined) {
     checks.sealMs += performance.now() - digestStart;
   }
-  if (digest !== (append?.sha256 ?? file.sha256)) {
+  if (hash && digest !== (append?.sha256 ?? file.sha256)) {
     throw new Error("The committed SDK journal events failed checksum verification.");
   }
 }

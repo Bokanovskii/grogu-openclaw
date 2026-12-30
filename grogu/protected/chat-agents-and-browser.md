@@ -142,10 +142,12 @@ After the award-flights skill connects, the SDK exposes the fare tools in the
 next model request of that same turn, without a separate tool search.
 Later turns can reuse the discovery catalog from host memory after the relay
 checks the current turn authority and connection credential. The cache keeps
-the tool definitions and order. The relay starts a new provider session at the
-first real tool call. It does not reuse an old provider session.
-The host can refresh the catalog after a reply. Changed definitions apply to
-the next turn. If the credential changes during a turn, the relay stops using
+the tool definitions and order for up to 24 hours. The relay starts one new
+provider session at the first real tool call, even if several calls start at
+once. It does not reuse an old provider session.
+If the catalog is at least 60 seconds old, the host can refresh it after a
+reply. Changed definitions apply to the next turn. If the credential changes
+during a turn, the relay stops using
 that connection and asks for a new turn. If the provider rejects the
 connection, the relay drops the catalog and reports the failure at the call
 that needed the provider.

@@ -14,12 +14,17 @@ test("discovery replay keeps native definitions in order and opens a fresh sessi
   const protocolVersion = "2025-03-26";
   const sends: Array<{ method: string; session: string | null }> = [];
   let upstreamSession = 0;
+  let rejectNextOpen = false;
   const upstream = async (body: string | undefined, headers: Headers) => {
     const request = body ? JSON.parse(body) : { method: "DELETE" };
     const { id, method } = request;
     sends.push({ method, session: headers.get("mcp-session-id") });
     switch (method) {
       case "initialize":
+        if (rejectNextOpen) {
+          rejectNextOpen = false;
+          return new Response("Temporarily unavailable", { status: 503 });
+        }
         return Response.json(
           { jsonrpc: "2.0", id, result: { protocolVersion, capabilities: { tools: {} } } },
           { headers: { "mcp-session-id": `upstream-${++upstreamSession}` } },
@@ -40,14 +45,19 @@ test("discovery replay keeps native definitions in order and opens a fresh sessi
     const session = cache.open(member);
     const headers = new Headers({ authorization: `Bearer ${token}` });
     const request = async (method: string, id?: number, currentToken = token) => {
-      headers.set("authorization", `Bearer ${currentToken}`);
+      const requestHeaders = new Headers(headers);
+      requestHeaders.set("authorization", `Bearer ${currentToken}`);
       const body = JSON.stringify({
         jsonrpc: "2.0",
         method,
         id,
         ...(method === "initialize" && { params: { protocolVersion } }),
       });
-      const response = await session.request(body, headers, upstream);
+      const response = await session.request(
+        method === "DELETE" ? undefined : body,
+        requestHeaders,
+        upstream,
+      );
       const sessionId = response.headers.get("mcp-session-id");
       if (sessionId) {
         headers.set("mcp-session-id", sessionId);
@@ -69,7 +79,7 @@ test("discovery replay keeps native definitions in order and opens a fresh sessi
     ["initialize", "notifications/initialized", "tools/list"],
   );
   assert.equal((await sdk("other")("initialize", 1)).headers.get("mcp-session-id"), "upstream-2");
-  now += 60_000;
+  now += 23 * 60 * 60 * 1_000;
   const warm = sdk("member");
   assert.equal((await warm("initialize", 14)).headers.has("mcp-session-id"), false);
   await warm("notifications/initialized");
@@ -94,11 +104,23 @@ test("discovery replay keeps native definitions in order and opens a fresh sessi
     { method: "tools/list", session: "upstream-3" },
     { method: "DELETE", session: "upstream-3" },
   ]);
-  assert.equal((await warm("tools/call", 16)).status, 403);
+  rejectNextOpen = true;
+  const unavailable = await warm("tools/call", 16);
+  assert.equal(unavailable.status, 503);
+  assert.equal(await unavailable.text(), "Temporarily unavailable");
+  const parallel = await Promise.all([warm("tools/call", 17), warm("tools/call", 18)]);
+  assert.deepEqual(
+    parallel.map(({ status }) => status),
+    [403, 403],
+  );
+  assert.equal((await warm("DELETE")).status, 204);
   assert.deepEqual(sends.slice(8), [
+    { method: "initialize", session: null },
     { method: "initialize", session: null },
     { method: "notifications/initialized", session: "upstream-4" },
     { method: "tools/call", session: "upstream-4" },
+    { method: "tools/call", session: "upstream-4" },
+    { method: "DELETE", session: "upstream-4" },
   ]);
   const reopened = sdk("member");
   assert.equal((await reopened("initialize", 1)).headers.get("mcp-session-id"), "upstream-5");

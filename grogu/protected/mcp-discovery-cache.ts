@@ -19,7 +19,7 @@ type Snapshot = {
 const maxEntries = 64;
 const maxResponseBytes = 256 * 1024;
 const refreshAfterMs = 60_000;
-const expiresAfterMs = 5 * refreshAfterMs;
+const expiresAfterMs = 24 * 60 * 60 * 1_000;
 
 async function readResult(response: Response, field: string, authorization: string) {
   if (!response.ok || !response.headers.get("content-type")?.startsWith("application/json")) {
@@ -57,6 +57,10 @@ function reply(id: unknown, result: Record<string, unknown>) {
   return Response.json({ jsonrpc: "2.0", id, result });
 }
 
+function changedCredential() {
+  return new Response("The MCP connection changed credentials. Start a new turn.", { status: 409 });
+}
+
 export function createMcpDiscoveryCache() {
   const entries = new Map<string, { credential: string; snapshot: Snapshot }>();
   const refreshing = new Set<string>();
@@ -69,6 +73,8 @@ export function createMcpDiscoveryCache() {
       let cached: Snapshot | undefined;
       let live = false;
       let sessionId: string | null = null;
+      let liveProtocolVersion: string | undefined;
+      let opening: Promise<Response | undefined> | undefined;
       let refreshList: string | undefined;
       const drop = () => {
         if (!credential || entries.get(key)?.credential === credential) {
@@ -89,6 +95,66 @@ export function createMcpDiscoveryCache() {
         }
       }
 
+      async function openLive(
+        previous: Snapshot["initialize"],
+        headers: Headers,
+        authorization: string,
+        send: McpDiscoveryRequest,
+      ) {
+        const openingHeaders = new Headers(headers);
+        openingHeaders.delete("mcp-session-id");
+        openingHeaders.delete("mcp-protocol-version");
+        const response = await send(previous.request, openingHeaders);
+        if (!response.ok) {
+          drop();
+          return response;
+        }
+        const id = response.headers.get("mcp-session-id");
+        if (id) {
+          openingHeaders.set("mcp-session-id", id);
+        }
+        try {
+          const result = await readResult(response, "protocolVersion", authorization);
+          if (
+            typeof result?.protocolVersion !== "string" ||
+            result.protocolVersion !== previous.result.protocolVersion
+          ) {
+            drop();
+            return new Response("The MCP server changed its session protocol. Try a new turn.", {
+              status: 502,
+            });
+          }
+          openingHeaders.set("mcp-protocol-version", result.protocolVersion);
+          if (credentialChanged) {
+            return changedCredential();
+          }
+          const notice = await send(
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}',
+            openingHeaders,
+          );
+          if (!notice.ok) {
+            drop();
+            return notice;
+          }
+          await cancelUnreadResponseBody(notice);
+          if (credentialChanged) {
+            return changedCredential();
+          }
+          sessionId = id;
+          liveProtocolVersion = result.protocolVersion;
+          live = true;
+        } finally {
+          if (id && !live && !credentialChanged) {
+            try {
+              await cancelUnreadResponseBody(await send(undefined, openingHeaders, "DELETE"));
+            } catch {
+              console.warn("[protected-mcp-discovery] failed to close an incomplete session");
+            }
+          }
+        }
+        return undefined;
+      }
+
       return {
         async request(body: string | undefined, headers: Headers, upstream: McpDiscoveryRequest) {
           const send: McpDiscoveryRequest = async (...args) => {
@@ -104,12 +170,11 @@ export function createMcpDiscoveryCache() {
           if (credentialChanged || (credential && credential !== digest)) {
             credentialChanged = true;
             drop();
-            return new Response("The MCP connection changed credentials. Start a new turn.", {
-              status: 409,
-            });
+            return changedCredential();
           }
           credential = digest;
           if (!body) {
+            await opening;
             if (cached && !live && !sessionId) {
               return new Response(null, { status: 204 });
             }
@@ -180,42 +245,22 @@ export function createMcpDiscoveryCache() {
             return response;
           }
           if (cached && !live && initialize) {
-            const openingHeaders = new Headers(headers);
-            openingHeaders.delete("mcp-session-id");
-            openingHeaders.delete("mcp-protocol-version");
-            const opening = await send(initialize.request, openingHeaders);
-            if (!opening.ok) {
-              drop();
-              return opening;
+            opening ??= openLive(initialize, headers, authorization, send).finally(() => {
+              opening = undefined;
+            });
+            const failure = await opening;
+            if (failure) {
+              return failure.clone();
             }
-            const result = await readResult(opening, "protocolVersion", authorization);
-            if (
-              typeof result?.protocolVersion !== "string" ||
-              result.protocolVersion !== initialize.result.protocolVersion
-            ) {
-              drop();
-              return new Response("The MCP server changed its session protocol. Try a new turn.", {
-                status: 502,
-              });
-            }
-            sessionId = opening.headers.get("mcp-session-id");
-            if (sessionId) {
-              headers.set("mcp-session-id", sessionId);
-            }
-            headers.set("mcp-protocol-version", result.protocolVersion);
-            const notice = await send(
-              '{"jsonrpc":"2.0","method":"notifications/initialized"}',
-              headers,
-            );
-            if (!notice.ok) {
-              drop();
-              return notice;
-            }
-            await cancelUnreadResponseBody(notice);
-            live = true;
+          }
+          if (credentialChanged) {
+            return changedCredential();
           }
           if (sessionId) {
             headers.set("mcp-session-id", sessionId);
+          }
+          if (liveProtocolVersion) {
+            headers.set("mcp-protocol-version", liveProtocolVersion);
           }
           const response = await send(body, headers);
           if (

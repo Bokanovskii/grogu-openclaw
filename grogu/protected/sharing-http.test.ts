@@ -3894,6 +3894,9 @@ void test("quoted steering settles from the saved journal after Stop", (t) =>
 
 void test("Stop saves the question and the partial answer without an addition", async (t) => {
   const { app, call, ok, stateDir, useCanonicalTurns } = await createSharingFixture(t);
+  const steps = [
+    { id: "step", kind: "tool" as const, label: "Ran a command", status: "done" as const },
+  ];
   let started = createDeferredCore<void>();
   useCanonicalTurns({
     models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
@@ -3916,9 +3919,13 @@ void test("Stop saves the question and the partial answer without an addition", 
       started.resolve();
       try {
         await stop.promise;
-        await publish(turn.input.text === "Stop before text." ? "" : "Partial words", undefined, {
-          stopped: true,
-        });
+        await publish(
+          turn.input.text === "Stop before text." ? "" : "Partial words",
+          { activity: steps },
+          {
+            stopped: true,
+          },
+        );
       } finally {
         unbind();
       }
@@ -3956,6 +3963,11 @@ void test("Stop saves the question and the partial answer without an addition", 
       ["user", "Then go on.", undefined],
       ["assistant", "Went on.", "complete"],
     ],
+  );
+  assert.deepEqual(
+    [chat.messages[1].activity, chat.messages[3].activity],
+    [steps, steps],
+    "Finished steps stay, also when Stop came before the first word.",
   );
   await app.expireRetainedEvidence(Date.now());
   using db = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {

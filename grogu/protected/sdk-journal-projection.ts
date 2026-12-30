@@ -565,6 +565,7 @@ export async function projectSdkJournal(
     id: string,
     status: "failed" | "interrupted",
     timestamp: unknown,
+    saved?: SdkJournalImportedMessage,
   ) => {
     const reply = replyByUserId.get(userId);
     if (reply) {
@@ -572,7 +573,14 @@ export async function projectSdkJournal(
         reply.status = status;
       }
     } else {
-      const message: ProtectedMessage = { id, role: "assistant", text: "", status };
+      // A reply stopped before its first word has no message event, so its steps and files belong to the abort.
+      const message: ProtectedMessage = {
+        ...(saved?.native && publicImportedMessage(saved, "")),
+        id,
+        role: "assistant",
+        text: "",
+        status,
+      };
       append(message, timestamp);
       trailingProposalCount = 0;
       replyByUserId.set(userId, message);
@@ -868,7 +876,7 @@ export async function projectSdkJournal(
         : undefined;
     } else if (event.type === "abort" && activeTurn) {
       if (!retainsFinishedAnswer(activeTurn.userId)) {
-        markOutcome(activeTurn.userId, event.id, "interrupted", event.timestamp);
+        markOutcome(activeTurn.userId, event.id, "interrupted", event.timestamp, legacy);
         stoppedUserId = activeTurn.userId;
       }
       activeTurn = undefined;

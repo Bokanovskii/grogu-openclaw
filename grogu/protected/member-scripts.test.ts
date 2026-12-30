@@ -1078,7 +1078,11 @@ for (const scenario of ["recovers", "still unavailable", "authorization refused"
     assert.equal(attempts.length, permanent ? 1 : 2);
     assert.equal(new Set(attempts).size, attempts.length);
     assert.deepEqual(
-      observations.map(({ phase, failure, origin }) => ({ phase, failure, origin })),
+      observations.map((seen) => ({
+        phase: seen.phase,
+        failure: seen.failure,
+        origin: seen.origin,
+      })),
       Array.from({ length: scenario === "still unavailable" ? 2 : 1 }, () => ({
         phase: "sdk-open",
         failure,

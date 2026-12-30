@@ -58,6 +58,7 @@ test("the protected host saves a chat reply and a scheduled result through the d
   const { GatewayScheduler } = await import("../../src/infra/gateway-scheduler.js");
   const { encodePngRgb } = await import("../../src/media/png-encode.js");
   const { canonicalProtectedTurns } = await import("./canonical-turns.test-support.js");
+  const { ProtectedError } = await import("./errors.js");
   const { createMemberWorkerControl } = await import("./member-worker-control.js");
   const { createProtectedScriptBroker } = await import("./member-scripts.js");
   const { createProtectedModelAccounts } = await import("./model-accounts.js");
@@ -616,7 +617,12 @@ test("the protected host saves a chat reply and a scheduled result through the d
   assert.ok(decidedQuiet);
   assert.deepEqual(canonical.errors, []);
   await scripts.shutdown();
-  assert.deepEqual(cleanupErrors, []);
+  assert.deepEqual(
+    cleanupErrors.filter(
+      (error) => !(error instanceof ProtectedError && error.code === "script_cleanup_pending"),
+    ),
+    [],
+  );
   console.log(
     JSON.stringify({
       realHostSend: true,

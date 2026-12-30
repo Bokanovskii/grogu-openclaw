@@ -11,6 +11,7 @@ from pathlib import Path
 import socket
 import struct
 import os
+import re
 import selectors
 import shlex
 import signal
@@ -370,6 +371,92 @@ class BootstrapTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, error):
                     retained_proof.probe("next", child, "native")
                 self.assertEqual(control.call_args.args[0], last_operation)
+
+    def test_native_retained_proof_checks_answer_ready_and_timing(self):
+        for variant, error in (
+            ("boundaries", None),
+            ("recorded", None),
+            ("early", "invalid answerReady"),
+            ("duplicate", "invalid answerReady"),
+            ("foreign-turn", "invalid answerReady"),
+            ("extra-key", "invalid answerReady"),
+            ("unknown-timing", "SDK timing report did not match"),
+            ("out-of-range-timing", "SDK timing report did not match"),
+            ("nonzero-send-timing", "SDK timing report did not match"),
+        ):
+            with self.subTest(variant=variant):
+                pending = []
+                turn_id = None
+
+                def exchange(op, **fields):
+                    nonlocal turn_id
+                    if op == "workspace.open":
+                        return {"opened": True}
+                    if op == "native.start":
+                        return {"accepted": True}
+                    if op == "workspace.close":
+                        return {"closing": True, "settled": True}
+                    self.assertEqual(op, "native.exchange")
+                    frame = fields["frame"]
+                    reply = None
+                    if frame is None:
+                        reply = pending.pop(0) if pending else None
+                    elif frame["type"] == "open":
+                        reply = {"type": "ready"}
+                    elif frame["type"] == "turn":
+                        turn_id = frame["turnId"]
+                        body = {"model": retained_proof.FIXTURE_MODEL, "stream": True,
+                                "messages": [{"role": "user", "content": frame["prompt"]}]}
+                        reply = {"type": "sparkyRequest", "turnId": turn_id,
+                                 "requestId": "00112233-4455-6677-8899-aabbccddeeff",
+                                 "data": base64.b64encode(json.dumps(body).encode()).decode(),
+                                 "last": True}
+                    else:
+                        self.assertEqual(frame["type"], "sparkyResponse")
+                        if frame["phase"] == "data":
+                            chunk = base64.b64decode(frame["data"]).splitlines()[0]
+                            text = json.loads(chunk.removeprefix(b"data: "))["choices"][0]["delta"]["content"]
+                            ready = {"type": "answerReady", "turnId": turn_id}
+                            if variant == "foreign-turn":
+                                ready["turnId"] = "00112233-4455-6677-8899-aabbccddeeff"
+                            if variant == "extra-key":
+                                ready["text"] = text
+                            delta = {"type": "delta", "turnId": turn_id, "text": text}
+                            pending.extend((ready, delta) if variant == "early" else (delta, ready))
+                            if variant == "duplicate":
+                                pending.append(ready.copy())
+                            report = {"status": "boundaries", "sendMs": 0, "spans": [],
+                                      "modelSettingsMs": 3, "toolBindingMs": 4,
+                                      "firstPublicReasoningMs": 21}
+                            if variant in ("recorded", "nonzero-send-timing"):
+                                report["status"] = "recorded"
+                                report["spans"] = [{"phase": "session.first_turn",
+                                                    "startMs": 1, "durationMs": 2}]
+                            if variant == "nonzero-send-timing":
+                                report["sendMs"] = 5
+                            if variant == "unknown-timing":
+                                report["unknownDurationMs"] = 9
+                            if variant == "out-of-range-timing":
+                                report["toolBindingMs"] = 120_001
+                            pending.append({"type": "sdkTiming", "turnId": turn_id, "report": report})
+                            pending.append({"type": "complete", "turnId": turn_id, "text": text})
+                    return {"admitted": True, "frame": reply}
+
+                with (patch.object(retained_proof, "exchange", side_effect=exchange),
+                      redirect_stdout(io.StringIO())):
+                    if error is None:
+                        self.assertEqual(retained_proof.native_fixture(), 4)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, error):
+                            retained_proof.native_fixture()
+
+    def test_retained_proof_timing_fields_match_host_contract(self):
+        contract = Path(__file__).parents[1] / "protected" / "member-worker-contract.ts"
+        boundaries = re.search(r"^const nativeSdkBoundaries = \{\n(.*?)^\};",
+                               contract.read_text(), re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(boundaries)
+        self.assertEqual(retained_proof.SDK_TIMING_BOUNDARIES,
+                         set(re.findall(r"^\s+(\w+):", boundaries[1], re.MULTILINE)))
 
     def test_native_ready_receipt_preserves_launch_evidence_without_requiring_new_media(self):
         legacy = {"type": "ready", "reasoningSummaries": True, "streamReasoning": True}

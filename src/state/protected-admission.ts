@@ -16,6 +16,7 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
+import { removeProtectedArtifactShares } from "./protected-artifacts.js";
 import {
   hasProtectedAutomationMemberStorage,
   retireProtectedAutomationMemberDefinitions,
@@ -577,6 +578,7 @@ export function removeProtectedAdmission(
           ]
         : [];
       if (profileId) {
+        removeProtectedArtifactShares(db, profileId);
         removeProtectedAutomationMemberUsage(db, profileId);
       }
       let retiredAutomations: ProtectedAutomationStorageUsage["entries"] = [];

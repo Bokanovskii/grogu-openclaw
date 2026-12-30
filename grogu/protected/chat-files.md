@@ -71,7 +71,8 @@ replies stored in Main's SDK journal.
 Shared routes use `/shared/chats/:owner/:chat/artifacts/:id` with optional
 `/download` or `/widget`. They require a surviving chat grant and a current
 artifact reference to that chat. Shared metadata exposes no other chat references
-or private source identifiers. Standalone artifacts are owner-private.
+or private source identifiers. Standalone artifacts are private by default.
+Detaching a file or keeping it after chat deletion does not turn off its file link.
 Deleted-chat grants and aliases never authorize shared reads of retained content.
 
 `GET /chats/:id/delete-preview` returns the
@@ -126,8 +127,24 @@ Open `/files/` to browse saved files. A chat folder uses its chat ID and shows i
 title in the list. The `saved/` folder holds files without a chat, including files
 kept after chat deletion. Every listing links directly to `/files/<artifact-id>`.
 The link stays the same if you rename the file, attach it to another chat, or
-delete a chat and keep its files. To open the file, you must own it or have
-current access to a shared chat that contains it.
+delete a chat and keep its files. You can open a file if you own it, if its
+owner shares the file with members who have the link, or if you have access to
+a shared chat that contains the file.
+
+`/me` reports `capabilities.artifactSharing: true` when file sharing is
+available. Use `GET /api/protected/v1/artifacts/:id/share` to read the setting.
+Use `PUT` to turn it on and `DELETE` to turn it off. All three return
+`{ "shared": boolean, "path": "/files/<artifact-id>" }`. The owner must send
+`X-Grogu-Profile`. Requests for files that do not exist or belong to someone
+else return `404`. Widgets have no file page, so hide the file share action
+for widgets.
+
+The link gives signed-in members read-only access to that file. It gives no
+access to chat titles, chats, other files, listings, or owner API routes.
+It follows new versions of the same file. Turning sharing off, deleting the
+file, or removing its owner ends access through the file share setting.
+Separate shared-chat access stays in effect. Alcove does not keep a viewer list
+for these links.
 
 Set `filesOrigin` to `https://files.bokanovski.com` to open the same paths on
 a second host. `/me` advertises it as `capabilities.filesOrigin`. This host
@@ -135,6 +152,9 @@ serves only `/files/`, not the app or API. Use a proxied `files` CNAME pointing
 to the existing tunnel, route that exact hostname to the existing protected
 entry without rewriting `Host`, and add it to the existing Access app without
 changing the audience. An Access logout can still sign out both hosts.
+Cloudflare Access handles sign-in before the request reaches Alcove. It must
+return the browser to the original `/files/<artifact-id>` URL after sign-in.
+Alcove serves that path directly and does not redirect to the app home.
 
 File pages accept `GET` and `HEAD` after checking identity and file access.
 They do not require a particular Origin or browser navigation header. File

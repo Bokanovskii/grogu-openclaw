@@ -254,6 +254,7 @@ const protectedTemplates = [
   "/artifacts",
   "/artifacts/:artifact",
   "/artifacts/:artifact/download",
+  "/artifacts/:artifact/share",
   "/artifacts/:artifact/widget",
   "/automations",
   "/automations/catalog",

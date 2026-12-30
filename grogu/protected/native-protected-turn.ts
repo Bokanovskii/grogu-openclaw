@@ -108,6 +108,7 @@ import {
   NativeGithubToolsUnavailable,
   NativeJournalOpenFailure,
   NativeWorkerRequestFailure,
+  NativeWorkspaceFileRefusal,
   type NativeSession,
 } from "./member-worker-native-session.js";
 import { sdkFailureClasses, sdkFailureCodes } from "./native-diagnostic-codes.js";
@@ -315,6 +316,9 @@ export function nativeHostToolFailureReason(
   ) {
     return "invalid_arguments";
   }
+  if (tool === "file" && error instanceof NativeWorkspaceFileRefusal) {
+    return error.workspaceReason === "file_missing" ? "path_not_found" : "unavailable";
+  }
   const { code, errorClass, httpStatus } = failure;
   if (httpStatus === 401 || httpStatus === 403 || code === "EACCES" || code === "EPERM") {
     return "permission_denied";
@@ -386,6 +390,9 @@ function nativeHostToolFailureCode(
   const code: unknown =
     error instanceof Error ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
   return (
+    (tool === "file" && error instanceof NativeWorkspaceFileRefusal
+      ? error.workspaceReason
+      : undefined) ??
     (tool === "file" ? alcoveFileFailureCode(code) : undefined) ??
     (error instanceof AsyncWorkScopeClosedError ? "async_work_scope_closed" : undefined) ??
     (error instanceof MemberWorkerFailure

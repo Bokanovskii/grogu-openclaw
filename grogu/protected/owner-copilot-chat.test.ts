@@ -452,6 +452,7 @@ async function prepareNativeTurns(
 
   const prompts: string[] = [];
   const parityLanes = new Set<string>();
+  const relayValidatedLanes = new Set<string>();
   const setupFrames = new Map<string, { prefix: string; tools: string[] }>();
   const pending = new Map<
     string,
@@ -960,6 +961,40 @@ async function prepareNativeTurns(
             }
             let admittedFrame = received;
             if (received?.type === "turn") {
+              const lane = received.prompt.includes("Isolated native catalog proof")
+                ? "automation"
+                : "chat";
+              if (!relayValidatedLanes.has(lane)) {
+                // Swift consumes this field before forwarding the envelope to the relay.
+                const { expectedBootGeneration: _bootGeneration, ...relayRequest } = request;
+                childProcess.execFileSync(
+                  "python3",
+                  [
+                    "-B",
+                    "-c",
+                    `import json, sys
+from member_worker_relay_protocol import Refused, validate_request
+
+request = json.load(sys.stdin)
+assert request["frame"]["type"] == "turn"
+validate_request(request)
+request["frame"]["unlistedRegressionField"] = True
+try:
+    validate_request(request)
+except Refused as error:
+    if error.code != "invalid-request":
+        raise
+else:
+    raise AssertionError("Relay accepted an unlisted turn field")
+`,
+                  ],
+                  {
+                    cwd: new URL("../deploy/", import.meta.url),
+                    input: JSON.stringify(relayRequest),
+                  },
+                );
+                relayValidatedLanes.add(lane);
+              }
               assert.ok(received.clientTurnId);
               if (claimedJobs.has(request.jobId)) {
                 turnsOnClaimedJobs.set(received.clientTurnId, request.jobId);
@@ -5296,6 +5331,7 @@ async function prepareNativeTurns(
     assert.equal(sawIsolatedTurn, true);
     assert.equal(claimedJobs.size, beforeAutomationClaims, "Scheduled runs never claim a spare.");
     assert.deepEqual(parityLanes, new Set(["owner", "guest", "isolated"]));
+    assert.deepEqual(relayValidatedLanes, new Set(["chat", "automation"]));
     const nextIsolated = () => {
       const job = scheduled.get(`protected-automation:${isolated.id}`);
       assert.ok(job && "atMs" in job);

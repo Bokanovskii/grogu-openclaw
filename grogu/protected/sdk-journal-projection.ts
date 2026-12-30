@@ -482,6 +482,8 @@ export async function projectSdkJournal(
       }
     }
   };
+  // The guest writes the text that a Stop cut off straight after the abort, outside any turn.
+  let stoppedUserId: string | undefined;
   for await (const { event, range } of events) {
     if (
       range &&
@@ -582,6 +584,7 @@ export async function projectSdkJournal(
       continuationUserId = undefined;
       nativeFirstMessage = false;
       activeTurn = undefined;
+      stoppedUserId = undefined;
     }
     if (resumesFirstMessage) {
       activeTurn = undefined;
@@ -754,6 +757,7 @@ export async function projectSdkJournal(
     } else if (event.type === "abort" && activeTurn) {
       if (!retainsFinishedAnswer(activeTurn.userId)) {
         markOutcome(activeTurn.userId, event.id, "interrupted", event.timestamp);
+        stoppedUserId = activeTurn.userId;
       }
       activeTurn = undefined;
     } else if (
@@ -785,6 +789,12 @@ export async function projectSdkJournal(
       reasoning.set(data.turnId, blocks);
     } else if (event.type === "assistant.message" && typeof data.content === "string") {
       const turnId = typeof data.turnId === "string" ? data.turnId : undefined;
+      const stoppedReply = stoppedUserId && replyByUserId.get(stoppedUserId);
+      if (stoppedReply && !turnId && data.originatingMessageId === undefined) {
+        stoppedReply.text = joinCopilotAssistantText(stoppedReply.text, data.content);
+        stoppedUserId = undefined;
+        continue;
+      }
       const approvedContinuation =
         legacy?.native === true &&
         legacy.role === "assistant" &&

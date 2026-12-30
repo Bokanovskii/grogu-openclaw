@@ -80,11 +80,7 @@ export class ProtectedTurnSteering {
 
   async stop(assertCurrent: () => void): Promise<boolean> {
     const lane = this.#lane;
-    if (
-      this.#stopping ||
-      !lane ||
-      ![...this.#messages.values()].some((entry) => entry.lane && !entry.withdrawn)
-    ) {
+    if (this.#stopping || !lane) {
       return false;
     }
     assertCurrent();

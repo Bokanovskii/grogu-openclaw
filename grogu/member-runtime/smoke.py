@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 from openpyxl import Workbook, load_workbook
 from PIL import Image
+from pillow_heif import register_heif_opener
 
 
 if os.getuid() == 0:
@@ -57,5 +58,17 @@ with tempfile.TemporaryDirectory(prefix="python-smoke-", dir="/work") as directo
     with Image.open(image) as restored_image:
         assert restored_image.size == (8, 8)
         assert restored_image.getpixel((0, 0)) == (20, 40, 60)
+
+    register_heif_opener()
+    photo = root / "synthetic.heic"
+    with Image.new("RGB", (64, 32), "red") as source:
+        source.paste("blue", (32, 0, 64, 32))
+        source.getexif()[274] = 6
+        source.save(photo, format="HEIF", exif=source.getexif().tobytes())
+    with Image.open(photo) as upright:
+        assert upright.size == (32, 64)
+        with upright.crop((8, 8, 24, 24)) as crop:
+            red, _, blue = crop.convert("RGB").getpixel((8, 8))
+            assert red > 200 and blue < 60
 
 print(json.dumps({"stage": "python-image-content", "ok": True}))

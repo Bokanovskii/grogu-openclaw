@@ -21,6 +21,7 @@ The image recipe owner updates these inputs together in a reviewed rebuild:
 | Chromium                          | Matching Playwright revision `1255`, Chrome for Testing `159.0.8154.6`, Linux arm64 |
 | Python                            | Noble's Python 3.12 from the signed snapshot                                        |
 | Python packages                   | pandas `3.1.1`, NumPy `2.5.5`, openpyxl `3.1.5`, Pillow `13.0.0`                    |
+| HEIF decoder                      | pillow-heif `1.9.0`                                                                 |
 
 The Ubuntu manifest was selected from the published Noble index's Linux arm64
 descriptor, not its multi-platform index or mutable tag. `prepare-artifacts.py`
@@ -44,6 +45,11 @@ build stage; the final layer contains only the Node executable, Python packages,
 the Copilot SDK, MCP/Playwright, Chromium, their runtime system dependencies and
 content checks.
 No package installation is permitted during member runs.
+
+To open an original HEIC or HEIF photo, call
+`pillow_heif.register_heif_opener()` before `PIL.Image.open()`. The decoder
+applies the file's rotation and mirror transforms. Python does not load it at
+startup. The wheel contains GPL-licensed x265. Check the bundled licenses before publishing the image.
 
 The image contains the bundled Travel, Automations, and Shopping plugins. Native chats
 pass the exact `plugin/skill` ID from the catalog as `name` to `load_plugin`.
@@ -446,8 +452,9 @@ node /opt/member-runtime/smoke.mjs
 ```
 
 This exercises Python standard-library JSON/local files, a pandas comparison,
-NumPy arithmetic, an openpyxl XLSX round-trip, a bounded Pillow transformation,
-Node execution, installed package versions, and a non-root Chromium launch.
+NumPy arithmetic, an openpyxl XLSX round-trip, bounded Pillow transformations
+with a rotated HEIC crop, Node execution, installed package versions, and a
+non-root Chromium launch.
 Chromium uses `chromiumSandbox: true`, its full pinned executable and private
 `/dev/shm`. Acceptance inspects `chrome://sandbox` for PID/network namespaces
 and seccomp-BPF, checks that disabling flags are absent, and derives Chrome

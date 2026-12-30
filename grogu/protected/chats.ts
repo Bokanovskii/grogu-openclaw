@@ -864,7 +864,6 @@ export function createProtectedChats(options: {
         profileId: authority.profileId,
         chatId: id,
         lifecycleRevision: journal.lifecycleRevision,
-        ...(entry.protectedAutomationRunId && { finalAnswerOnly: true }),
       },
       journal.generation,
       assertCurrent,
@@ -2003,7 +2002,6 @@ export function createProtectedChats(options: {
               const continuationId = expected.continuation?.replyEventId;
               const projectionOptions = {
                 observeReplyRequestId: expected.noteReplyRepeat ? expected.requestId : undefined,
-                ...(entry.protectedAutomationRunId && { finalAnswerOnly: true as const }),
                 preservedAnswerEventId: expected.stopped
                   ? undefined
                   : expected.preservedAnswerEventId,

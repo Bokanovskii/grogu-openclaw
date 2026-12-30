@@ -2396,7 +2396,6 @@ export async function runNativeProtectedTurn(options: {
       ...(streamReasoning && { streamReasoning: true }),
       ...((turn.modelCallTiming || turn.modelRequestObservation) && { recordModelCalls: true }),
       ...(sparky && turn.automationTrigger === "scheduled" && { compactAutomation: true }),
-      ...(turn.automationTrigger && { finalAnswerOnly: true }),
       ...(contextTier && { contextTier }),
       ...(seatsAero && { seatsAero: true }),
       ...(turn.loadedPlugins?.length && { loadedPlugins: turn.loadedPlugins }),

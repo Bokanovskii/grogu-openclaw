@@ -415,9 +415,18 @@ test("indexed exchange pages match the full journal projection", async (t) => {
   };
   await t.test("a partial stopped answer survives indexing and the next Send", async () => {
     const stopped = turns("stopped", ["Partial answer before Stop"], true);
+    stopped.push(
+      event("assistant.message", {
+        messageId: randomUUID(),
+        content: "Last words saved after Stop",
+      }),
+    );
     const prefix = await publish(stopped);
     await checkAppend(prefix, [...stopped, ...turns("next", ["New answer"])], (full) => {
-      assert.equal(full.messages[1]?.text, "Partial answer before Stop");
+      assert.equal(
+        full.messages[1]?.text,
+        "Partial answer before Stop\n\nLast words saved after Stop",
+      );
       assert.equal(full.messages[1]?.status, "interrupted");
       assert.equal(full.messages.at(-1)?.text, "New answer");
     });

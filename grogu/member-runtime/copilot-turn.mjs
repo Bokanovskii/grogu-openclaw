@@ -631,6 +631,9 @@ async function sendTurn(
               stop();
               return true;
             }
+            if (finishWithCurrentHistory) {
+              return false;
+            }
             if (command.type === "steer") {
               const {
                 steeringId,
@@ -2472,7 +2475,6 @@ export async function createNativeCopilotSession({
                 onUsage: turn.onUsage,
                 onModelCall: turn.onModelCall,
                 bindSteering: turn.bindSteering,
-                onSteeringTaken: turn.onSteeringTaken,
                 onSteeringStopped: turn.onSteeringStopped,
               });
               completed = true;

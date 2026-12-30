@@ -327,7 +327,7 @@ export async function projectSdkJournal(
   const imageReferences = new Map<string, SdkJournalImageReference>();
   const imageRecords = new Map<string, SdkJournalImageRecord>();
   let currentUserId: string | undefined;
-  let currentUserRequestId: string | undefined;
+  let originalRequestId: string | undefined;
   let steeringOriginId: string | undefined;
   let steeringBoundaryId: string | undefined;
   let nativeFirstMessage = false;
@@ -520,7 +520,7 @@ export async function projectSdkJournal(
       event.type === "session.shutdown"
     ) {
       currentUserId = undefined;
-      currentUserRequestId = undefined;
+      originalRequestId = undefined;
       steeringOriginId = undefined;
       steeringBoundaryId = undefined;
       nativeFirstMessage = false;
@@ -580,13 +580,12 @@ export async function projectSdkJournal(
         steeringOriginId ??= currentUserId;
         steeringBoundaryId = undefined;
         currentUserId = id;
-        currentUserRequestId = data.clientTurnId;
         nativeFirstMessage = false;
         activeTurn = undefined;
         reasoning.clear();
       } else if (data.delivery !== "steering") {
         currentUserId = id;
-        currentUserRequestId = data.clientTurnId;
+        originalRequestId = data.clientTurnId;
         nativeFirstMessage = legacy?.native === true && legacy.nativeFirstMessage === true;
         reasoning.clear();
       } else {
@@ -723,7 +722,7 @@ export async function projectSdkJournal(
         legacy?.native === true &&
         legacy.role === "assistant" &&
         legacy.continuationOfRequestId !== undefined &&
-        legacy.continuationOfRequestId === currentUserRequestId &&
+        legacy.continuationOfRequestId === originalRequestId &&
         data.originatingMessageId === undefined &&
         activeTurn !== undefined &&
         activeTurn.userId === currentUserId &&

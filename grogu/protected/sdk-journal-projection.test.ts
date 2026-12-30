@@ -624,6 +624,84 @@ test("a model continuation binds only its approved SDK answer to the original re
   assert.deepEqual(wrongRequest.messages, pending.messages);
 });
 
+test("recovery after promoted steering still binds to the original request", async () => {
+  const records = [
+    {
+      type: "user.message",
+      id: "original",
+      data: { clientTurnId: "original-request", content: "Check opening hours." },
+    },
+    { type: "assistant.turn_start", id: "start", data: { turnId: "one" } },
+    {
+      type: "assistant.message",
+      id: "first-answer",
+      data: { turnId: "one", originatingMessageId: "original", content: "It opens at nine." },
+    },
+    { type: "assistant.turn_end", id: "end", data: { turnId: "one" } },
+    {
+      type: "user.message",
+      id: "steering",
+      data: { clientTurnId: "steering-request", content: "And closing time?", delivery: "queued" },
+    },
+    { type: "assistant.turn_start", id: "promoted", data: { turnId: "two" } },
+    {
+      type: "assistant.message",
+      id: "work",
+      data: {
+        turnId: "two",
+        originatingMessageId: "original",
+        content: "I will look it up.",
+        toolRequests: [{ toolCallId: "lookup" }],
+      },
+    },
+    {
+      type: "tool.execution_start",
+      id: "tool-start",
+      data: { turnId: "two", toolCallId: "lookup" },
+    },
+    {
+      type: "tool.execution_complete",
+      id: "tool-end",
+      data: { turnId: "two", toolCallId: "lookup", success: true },
+    },
+    { type: "assistant.turn_end", id: "promoted-end", data: { turnId: "two" } },
+    { type: "assistant.turn_start", id: "recovery", data: { turnId: "three" } },
+    {
+      type: "assistant.message",
+      id: "answer",
+      data: { turnId: "three", content: "It closes at six." },
+    },
+    { type: "assistant.turn_end", id: "done", data: { turnId: "three" } },
+  ].map((event) => ({ event }));
+  const projected = await projectSdkJournal(
+    chatId,
+    records,
+    new Map([
+      [
+        "answer",
+        {
+          id: "answer",
+          role: "assistant",
+          native: true,
+          continuationOfRequestId: "original-request",
+        },
+      ],
+    ]),
+  );
+  assert.deepEqual(
+    projected.messages.map(({ id, text }) => [id, text]),
+    [
+      ["original", "Check opening hours."],
+      ["first-answer", "It opens at nine."],
+      ["steering", "And closing time?"],
+      ["answer", "It closes at six."],
+    ],
+  );
+  assert.equal(projected.replyUserByMessageId.get("answer"), "steering");
+  assert.equal(projected.replyEventByMessageId.get("answer"), "answer");
+  assert.equal(projected.lastMessageId, "answer");
+});
+
 test("the approved continuation replaces a watchdog abort, but cannot hide a later abort", async () => {
   const events = [
     {

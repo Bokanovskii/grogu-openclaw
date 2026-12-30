@@ -33,6 +33,7 @@ On a successful reply, send the remaining additions in order as normal turns wit
 On `done.stopped: true`, return remaining additions to the draft instead.
 Stop saves the partial reply when the guest confirms Stop and the journal contains a delivered addition.
 If the guest does not confirm Stop, or the member presses Stop again, the host cancels the run normally.
+When the SDK recovers a reply from saved history, the guest honors Stop but does not take new additions.
 On error, disconnect, or reload, read the chat before restoring text. A saved user message with the same `requestId` settles that addition.
 If the run is still active, keep waiting. If the run ended without a confirmed successful result, restore unmatched additions as unsent.
 Do not resend unmatched additions automatically after an uncertain result. The SDK can take a message before the guest loses its unsaved journal.

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { test } from "node:test";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
+import { projectSdkJournal } from "../protected/sdk-journal-projection.ts";
 import { runCopilotTurn } from "./copilot-turn.mjs";
 
 test(
@@ -265,6 +266,108 @@ test(
       releaseTool.resolve();
       releaseFinalRequest.resolve();
       await client.stop();
+      server.closeAllConnections();
+      await new Promise((resolve) => {
+        server.close(resolve);
+      });
+      await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    }
+  },
+);
+
+test(
+  "an addition to the first reply of a new chat gives the guest and the host the same answer",
+  { timeout: 15_000 },
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "alcove-sdk-first-steering-"));
+    const requested = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    let requests = 0;
+    const server = createServer(async (request, response) => {
+      request.resume();
+      const content = ++requests === 1 ? "First answer." : "Second answer.";
+      if (requests === 1) {
+        requested.resolve();
+        await release.promise;
+      }
+      response.setHeader("Content-Type", "text/event-stream");
+      for (const [delta, finish] of [
+        [{ role: "assistant", content }, null],
+        [{}, "stop"],
+      ]) {
+        response.write(
+          `data: ${JSON.stringify({
+            id: "fixture",
+            object: "chat.completion.chunk",
+            created: 1,
+            model: "fixture-model",
+            choices: [{ index: 0, delta, finish_reason: finish }],
+          })}\n\n`,
+        );
+      }
+      response.end("data: [DONE]\n\n");
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const bound = Promise.withResolvers();
+      const running = runCopilotTurn({
+        directory: root,
+        model: "fixture-model",
+        baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+        prompt: "Line one",
+        clientTurnId: "first-request",
+        native: true,
+        signal: new AbortController().signal,
+        commitFirstMessage: async () => {},
+        bindSteering(dispatch) {
+          bound.resolve(dispatch);
+          return () => {};
+        },
+      });
+      void running.catch(requested.reject);
+      await requested.promise;
+      const steer = await bound.promise;
+      await steer({ type: "steer", steeringId: "addition", prompt: "Line two" });
+      release.resolve();
+      const answer = await running;
+      const journal = (await readdir(root, { recursive: true })).find(
+        (path) => basename(path) === "events.jsonl",
+      );
+      const events = (await readFile(join(root, journal), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const first = events.find((event) => event.type === "user.message");
+      const checkpoint = events.find((event) => event.data.errorType === "max_tool_turns");
+      const projected = await projectSdkJournal(
+        "fixture-chat",
+        events.map((event) => ({ event })),
+        new Map([
+          [
+            first.id,
+            {
+              id: first.data.messageId,
+              role: "user",
+              native: true,
+              nativeFirstMessage: true,
+              firstMessageCheckpointErrorId: checkpoint.id,
+            },
+          ],
+        ]),
+      );
+      assert.deepEqual(
+        projected.messages.map(({ role, text }) => [role, text]),
+        [
+          ["user", "Line one"],
+          ["assistant", "First answer."],
+          ["user", "Line two"],
+          ["assistant", answer],
+        ],
+      );
+      assert.equal(answer, "Second answer.");
+    } finally {
+      release.resolve();
       server.closeAllConnections();
       await new Promise((resolve) => {
         server.close(resolve);

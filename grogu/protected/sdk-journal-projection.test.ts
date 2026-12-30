@@ -814,6 +814,97 @@ test("a model continuation binds only its approved SDK answer to the original re
   assert.match(recovered.messages[1]?.reasoning ?? "", /Checking the helper\./u);
 });
 
+test("steering joins the first reply of a new chat, whose answers name no message", async () => {
+  // The SDK saves the first prompt, then continues it. It queues an addition that misses the model request.
+  const addition = (delivery: string) => ({
+    type: "user.message",
+    id: "addition",
+    data: { clientTurnId: "addition-request", content: "Line two", delivery },
+  });
+  const answer = (id: string, content: string) => ({
+    type: "assistant.message",
+    id,
+    data: { turnId: "0", content },
+  });
+  const start = (id: string) => ({ type: "assistant.turn_start", id, data: { turnId: "0" } });
+  const end = (id: string) => ({ type: "assistant.turn_end", id, data: { turnId: "0" } });
+  const first = [
+    {
+      type: "user.message",
+      id: "first",
+      data: { clientTurnId: "first-request", content: "Line one", delivery: "idle" },
+    },
+    {
+      type: "session.error",
+      id: "limit",
+      data: { originatingMessageId: "first", errorType: "max_tool_turns" },
+    },
+  ];
+  const identities = new Map([
+    [
+      "first",
+      {
+        id: "first",
+        role: "user" as const,
+        native: true as const,
+        nativeFirstMessage: true as const,
+        firstMessageCheckpointErrorId: "limit",
+      },
+    ],
+  ]);
+  for (const [records, messages, owner] of [
+    [
+      [
+        start("a"),
+        answer("one", "One."),
+        end("b"),
+        addition("queued"),
+        start("c"),
+        answer("two", "Two."),
+        end("d"),
+      ],
+      [
+        ["first", "Line one"],
+        ["one", "One."],
+        ["addition", "Line two"],
+        ["two", "Two."],
+      ],
+      "addition",
+    ],
+    [
+      [
+        start("a"),
+        addition("steering"),
+        answer("one", "One."),
+        end("b"),
+        start("c"),
+        answer("two", "Two."),
+        end("d"),
+      ],
+      [
+        ["first", "Line one"],
+        ["addition", "Line two"],
+        ["one", joinCopilotAssistantText("One.", "Two.")],
+      ],
+      "first",
+    ],
+  ] as const) {
+    const projected = await projectSdkJournal(
+      chatId,
+      [...first, ...records].map((event) => ({ event })),
+      identities,
+    );
+    assert.deepEqual(
+      projected.messages.map(({ id, text }) => [id, text]),
+      messages,
+    );
+    const reply = projected.messages.at(-1)!;
+    assert.equal(reply.status, "complete");
+    assert.equal(projected.lastMessageId, reply.id);
+    assert.equal(projected.replyUserByMessageId.get(reply.id), owner);
+  }
+});
+
 test("recovery after promoted steering still binds to the original request", async () => {
   const records = [
     {

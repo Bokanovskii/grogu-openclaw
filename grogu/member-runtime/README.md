@@ -19,7 +19,7 @@ The image recipe owner updates these inputs together in a reviewed rebuild:
 | MCP                               | `@playwright/mcp@0.0.86`                                                            |
 | Playwright + core                 | `1.66.0-alpha-2026-11-18`, the MCP release's exact dependencies                     |
 | Chromium                          | Matching Playwright revision `1255`, Chrome for Testing `159.0.8154.6`, Linux arm64 |
-| Python                            | Noble's Python 3.12 from the signed snapshot                                        |
+| Python                            | Noble's Python 3.12 from the signed snapshot (`python` also runs `python3`)         |
 | Python packages                   | pandas `3.1.1`, NumPy `2.5.5`, openpyxl `3.1.5`, Pillow `13.0.0`                    |
 | HEIF decoder                      | pillow-heif `1.9.0`                                                                 |
 | PDF reader and renderer           | pypdfium2 `5.16.1` with bundled PDFium                                              |

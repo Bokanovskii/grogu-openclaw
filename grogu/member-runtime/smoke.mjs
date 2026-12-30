@@ -38,7 +38,7 @@ try {
   await proveCopilotTurn(scratch);
   console.log(JSON.stringify({ stage: "copilot-sdk-turn-and-cancellation", ok: true }));
   process.stdout.write(
-    execFileSync("python3", ["/opt/member-runtime/smoke.py"], {
+    execFileSync("python", ["/opt/member-runtime/smoke.py"], {
       encoding: "utf8",
       timeout: 20_000,
       maxBuffer: 8192,

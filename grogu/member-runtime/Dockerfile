@@ -76,7 +76,9 @@ COPY automations/ /opt/member-runtime/automations/
 COPY shopping/ /opt/member-runtime/shopping/
 COPY system-admin/ /opt/member-runtime/system-admin/
 COPY --chmod=0644 browser-window-manager.py browser-mcp-watchdog.mjs browser-page-setup.mjs /opt/member-runtime/
-RUN groupadd --gid 10001 member \
+RUN ! command -v python \
+    && ln -s /usr/bin/python3 /usr/local/bin/python \
+    && groupadd --gid 10001 member \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /work/home --shell /bin/bash member \
     && mkdir /work \
     && chmod go-w /opt \

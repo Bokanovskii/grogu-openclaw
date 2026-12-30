@@ -33,9 +33,12 @@ defaults to a check every 24 hours. If it omits
 the alert rule, the card asks the automation to notify only for new, useful
 results. The member can change the schedule or remove How to check before
 saving. Edits to saved automations keep fields that the model does not change.
-Save uses `POST /automations` for
-a new paused automation or `PATCH /automations/:id` with the proposed version
-in `If-Match` for an edit. Enabled automations can be edited without pausing.
+A new automation has two choices: **Save and start** and **Save as paused**.
+Both use `POST /automations`, which always creates a paused automation. Save and
+start then sends `PATCH /automations/:id` with `enabled: true`. If that fails,
+the automation stays saved and paused, and the app offers Start. An edit uses
+`PATCH /automations/:id` with the proposed version in `If-Match` and keeps the
+on or off state. Enabled automations can be edited without pausing.
 If an isolated run is in progress, retry saving after it finishes; the proposal
 itself does not interrupt the run. Validation errors identify the fields to fix;
 a `412` means the member should reopen the automation before editing. Use

@@ -69,7 +69,11 @@ export function createForegroundGmailSearch(source: ForegroundGmailSearchSource)
       let ended = false;
       const write = (value: ProtectedForegroundGmailSearchFrame) =>
         output.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
-      const finish = (value?: ProtectedForegroundGmailSearchFrame, canceled = false) => {
+      const finish = (
+        value?: ProtectedForegroundGmailSearchFrame,
+        canceled = false,
+        authorizationLost = false,
+      ) => {
         if (ended) {
           return false;
         }
@@ -83,15 +87,16 @@ export function createForegroundGmailSearch(source: ForegroundGmailSearchSource)
           }
           output.close();
         }
-        diagnostic?.finish(value?.kind ?? "canceled");
+        diagnostic?.finish(value?.kind ?? "canceled", authorizationLost);
         return true;
       };
       const end = () => finish({ kind: "unavailable" });
+      const revoke = () => finish({ kind: "unavailable" }, false, true);
       const timeOut = () => {
         diagnostic?.progress.timedOut("settings");
         return end();
       };
-      const onAbort = () => (authority.signal.aborted ? finish() : end());
+      const onAbort = () => (authority.signal.aborted ? finish(undefined, false, true) : revoke());
       const assertCurrent = () => {
         lifetime.throwIfAborted();
         controller.signal.throwIfAborted();
@@ -108,7 +113,7 @@ export function createForegroundGmailSearch(source: ForegroundGmailSearchSource)
       const action = {
         ...login,
         id,
-        end,
+        end: revoke,
       };
       const read = prepareGmailForegroundRead({
         custody,
@@ -135,7 +140,7 @@ export function createForegroundGmailSearch(source: ForegroundGmailSearchSource)
           output = streamController;
         },
         cancel() {
-          finish(undefined, true);
+          finish(undefined, true, true);
         },
       });
       active = action;

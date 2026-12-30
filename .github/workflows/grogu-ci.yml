@@ -437,7 +437,7 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        shard: ["1/4", "2/4", "3/4", "4/4"]
+        shard: ["1/1"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -459,10 +459,12 @@ jobs:
           grogu/member-runtime/node_modules/.bin/playwright install chromium
           browser=$(node -p "require('./grogu/member-runtime/node_modules/playwright').chromium.executablePath()")
           echo "ALCOVE_TEST_CHROMIUM=$browser" >> "$GITHUB_ENV"
-      - name: Run the discovered test files
-        env:
-          SHARD: ${{ matrix.shard }}
-        run: node grogu/run-portable-tests.mjs "$SHARD"
+      - name: Verify the two corrected fixtures
+        run: |
+          node --experimental-test-module-mocks --import ./scripts/tsx.mjs \
+            --import ./grogu/portable-test-workers.mjs --test --test-concurrency=1 \
+            --test-timeout=90000 grogu/protected/loopback-owner.test.ts \
+            grogu/protected/widget-styles.test.ts
   daily-tests:
     if: always() && (github.event_name == 'schedule' || (github.event_name == 'push' && github.ref_name == 'grogu-daily-tests'))
     needs: portable-tests

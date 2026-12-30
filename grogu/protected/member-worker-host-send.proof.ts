@@ -101,24 +101,33 @@ test("the protected host saves a chat reply and a scheduled result through the d
           currentSocket.mode === initialSocket.mode,
       );
       if (request.op === "native.journal.restore") {
-        const reply = await productionControl.exchange(
-          request,
-          assertCurrent,
-          signal,
-          onDispatch,
-          context,
-          reporting,
-        );
-        if (caseName === "reopen" && request.name === "events.jsonl") {
-          assert.equal(request.offset, restoredBytes);
-          assert.ok(!restoredComplete);
-          assert.ok(request.chunk.data.length > 0);
-          restoredBytes += request.chunk.data.length;
-          restoredChunks++;
-          restoredComplete = request.chunk.eof;
-          assert.partialDeepEqual(reply, { nextOffset: restoredBytes, complete: restoredComplete });
+        try {
+          const reply = await productionControl.exchange(
+            request,
+            assertCurrent,
+            signal,
+            onDispatch,
+            context,
+            reporting,
+          );
+          if (caseName === "reopen" && request.name === "events.jsonl") {
+            assert.equal(request.offset, restoredBytes);
+            assert.ok(!restoredComplete);
+            assert.ok(request.chunk.data.length > 0);
+            const nextOffset = restoredBytes + request.chunk.data.length;
+            assert.partialDeepStrictEqual(reply, { nextOffset, complete: request.chunk.eof });
+            restoredBytes = nextOffset;
+            restoredChunks++;
+            restoredComplete = request.chunk.eof;
+          }
+          return reply;
+        } catch (error) {
+          console.error(
+            `Disposable restore failed for ${request.name} at ${request.offset}.`,
+            error,
+          );
+          throw error;
         }
-        return reply;
       }
       let outbound = request;
       if (request.op === "native.exchange" && request.frame?.type === "open") {

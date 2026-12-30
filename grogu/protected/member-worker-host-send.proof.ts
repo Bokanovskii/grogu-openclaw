@@ -5,6 +5,7 @@ import { createConnection } from "node:net";
 import path from "node:path";
 import { test } from "node:test";
 import type { MemberWorkerControl } from "./member-worker-contract.js";
+import { withoutProofGithub } from "./member-worker-host-send.proof-support.mjs";
 import { installProtectedRuntimeSourceArchive } from "./runtime-source-archive.mjs";
 
 const frameLimit = 96 * 1024;
@@ -52,8 +53,8 @@ test("the protected host sends its real automation tool catalog through the disp
       if (request.op === "native.exchange" && request.frame?.type === "open") {
         assert.ok(request.frame.sparky);
         assert.equal(request.frame.github?.token, fixtureToken);
-        // The disposable SDK can run Sparky offline only without GitHub telemetry.
-        outbound = { ...request, frame: { ...request.frame, github: null } };
+        // Offline Sparky cannot send GitHub telemetry or start GitHub search.
+        outbound = { ...request, frame: withoutProofGithub(request.frame) };
       }
       const bytes = Buffer.from(JSON.stringify(outbound));
       assert.ok(bytes.length > 0 && bytes.length <= frameLimit);

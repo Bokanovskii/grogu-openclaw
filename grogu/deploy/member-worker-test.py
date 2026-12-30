@@ -372,6 +372,31 @@ class BootstrapTests(unittest.TestCase):
                     retained_proof.probe("next", child, "native")
                 self.assertEqual(control.call_args.args[0], last_operation)
 
+    def test_offline_host_send_open_is_accepted_by_relay(self):
+        from member_worker_relay_protocol import VERSION, Refused, validate_request
+
+        support = (Path(__file__).resolve().parents[1] / "protected"
+                   / "member-worker-host-send.proof-support.mjs").as_uri()
+        identifier = "11111111-1111-4111-8111-111111111111"
+        frame = {"type": "open", "sessionId": identifier, "model": "sparky/owner-proof",
+                 "sparky": {"model": "owner-proof"}, "githubSearchStartup": "bounded",
+                 "github": {"kind": "member-oauth", "token": "gho_syntheticWorkerProof"}}
+        request = {"op": "native.exchange", "version": VERSION, "requestId": identifier,
+                   "workspaceId": identifier, "jobId": identifier, "frame": frame}
+        validate_request(request)
+        with self.assertRaisesRegex(Refused, "invalid-request"):
+            validate_request({**request, "frame": {**frame, "github": None}})
+        adapted = json.loads(subprocess.run(
+            ["node", "--input-type=module", "-e",
+             "import { readFileSync } from 'node:fs';"
+             "const { withoutProofGithub } = await import(process.argv[1]);"
+             "console.log(JSON.stringify(withoutProofGithub(JSON.parse(readFileSync(0)))));", support],
+            input=json.dumps(frame), text=True, capture_output=True, check=True, timeout=5,
+        ).stdout)
+        validate_request({**request, "frame": adapted})
+        self.assertEqual(adapted, {**{key: value for key, value in frame.items()
+                                      if key != "githubSearchStartup"}, "github": None})
+
     def test_native_retained_proof_checks_answer_ready_and_timing(self):
         for variant, error in (
             ("boundaries", None),

@@ -62,6 +62,21 @@ import {
 import type { SdkCompactionEvent } from "./telemetry-contract.js";
 import type { ProtectedTurnTimer } from "./turn-timing.js";
 
+export class NativeWarmPreparationSuperseded extends DOMException {
+  constructor() {
+    super("A newer warm request replaced this preparation.", "AbortError");
+  }
+}
+
+export function isNativeWarmPreparationSuperseded(error: unknown): boolean {
+  return (
+    error instanceof NativeWarmPreparationSuperseded ||
+    (error instanceof Error &&
+      error.name === "AbortError" &&
+      error.cause instanceof NativeWarmPreparationSuperseded)
+  );
+}
+
 export async function retryNativeWorkerCapacity<T>(
   operation: () => Promise<T>,
   signal: AbortSignal,
@@ -1031,7 +1046,11 @@ export async function openMemberWorkerNativeSession(options: {
       startSignal.reason === startupDeadline.reason
         ? new MemberWorkerNativeAdmissionTimeout("admission")
         : error;
-    if (exchangePhase && !(failure instanceof NativeSdkCacheMiss)) {
+    if (
+      exchangePhase &&
+      !(failure instanceof NativeSdkCacheMiss) &&
+      !isNativeWarmPreparationSuperseded(failure)
+    ) {
       recordExchangeFailure(exchangePhase, failure);
     }
     return retireAfterError(failure);

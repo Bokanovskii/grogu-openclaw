@@ -319,7 +319,8 @@ When the broker records a matching app hint, `warm_hint_timing` compares
 its listener arrival with the Send. An earlier hint does not guarantee a ready worker.
 `warm_capacity_phase` groups known workspace refusals into pressure, custody,
 or maintenance. It records `unrecorded` when the refusal gives no known phase.
-`worker.warm_retired` records why a ready worker left its slot. It identifies
+`worker.warm_retired` records why a ready worker left its slot and when a newer
+request cancelled an unfinished preparation. It identifies
 the slot as `draft` or `saved_chat` and records the preparation origin when
 known. If another preparation replaced it, the event also records that origin
 when known. A `taken` event means Send took the slot, not that the guest
@@ -329,6 +330,8 @@ These events contain no member or chat IDs and do not count as Health runs.
 uses that worker. System telemetry shows the phase, the fixed failure code,
 and the warm origin when known. The event has no member, chat, or request ID.
 It does not store error messages, frame payloads, or journal contents.
+An exchange stopped by the broker's own replacement signal records retirement,
+not failure. An unrelated exchange abort still records a failure.
 For a warm preparation failure, `preparation` measures that attempt alone.
 It stops the current phase at the failure and keeps completed intervals.
 The later Send has separate intervals, even if it opens a new worker.

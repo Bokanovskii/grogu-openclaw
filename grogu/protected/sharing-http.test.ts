@@ -8892,49 +8892,46 @@ void test("chat activity and controls follow the profile across Access sessions"
   const finishAutomation = Promise.withResolvers<void>();
   const automationSaved = Promise.withResolvers<void>();
   const steer = t.mock.fn(async (_input: { id: string; text: string }) => {});
-  const { call, ok, id, restart } = await createSharingFixture(
-    t,
-    async (turn) => {
-      if (turn.automationContextAccess !== undefined) {
-        automationReady.resolve();
-        await finishAutomation.promise;
-        turn.decideNotification?.(false);
-        const save = publishSyntheticReply(turn, "Private automation reply");
-        automationSaved.resolve(save);
-        await save;
-        return true;
-      }
-      if (turn.input.text === "Stop before the first save") {
-        firstStopping.resolve(turn.signal);
-        await finishFirstStop.promise;
-        turn.signal.throwIfAborted();
-      }
-      if (turn.input.text === "Stop this reply") {
-        stopping.resolve(turn.signal);
-        await finishStop.promise;
-        turn.signal.throwIfAborted();
-      }
-      assert.ok(turn.steering);
-      const unbind = turn.steering.bind({
-        send: steer,
-        async withdraw() {
-          return true;
-        },
-        async stop() {
-          return false;
-        },
-      });
-      try {
-        const publish = await admitSyntheticReply(turn);
-        ready.resolve();
-        await finish.promise;
-        await publish("Saved device reply");
-      } finally {
-        unbind();
-      }
+  const { call, ok, id, restart } = await createSharingFixture(t, async (turn) => {
+    if (turn.automationContextAccess !== undefined) {
+      automationReady.resolve();
+      await finishAutomation.promise;
+      turn.decideNotification?.(false);
+      const save = publishSyntheticReply(turn, "Private automation reply");
+      automationSaved.resolve(save);
+      await save;
       return true;
-    },
-  );
+    }
+    if (turn.input.text === "Stop before the first save") {
+      firstStopping.resolve(turn.signal);
+      await finishFirstStop.promise;
+      turn.signal.throwIfAborted();
+    }
+    if (turn.input.text === "Stop this reply") {
+      stopping.resolve(turn.signal);
+      await finishStop.promise;
+      turn.signal.throwIfAborted();
+    }
+    assert.ok(turn.steering);
+    const unbind = turn.steering.bind({
+      send: steer,
+      async withdraw() {
+        return true;
+      },
+      async stop() {
+        return false;
+      },
+    });
+    try {
+      const publish = await admitSyntheticReply(turn);
+      ready.resolve();
+      await finish.promise;
+      await publish("Saved device reply");
+    } finally {
+      unbind();
+    }
+    return true;
+  });
   const secondSession = { "x-test-login": "second-owner-device" };
   const otherDevice = (route: string, init?: Parameters<typeof call>[2]) =>
     call("owner", route, { ...init, headers: { ...secondSession, ...init?.headers } });

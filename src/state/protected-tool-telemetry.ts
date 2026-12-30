@@ -124,7 +124,7 @@ export function isGmailReadTool(tool: unknown) {
 export function isGmailReadFailureCode(value: unknown): value is string {
   return (
     typeof value === "string" &&
-    /^gmail-(?:(?:read|refresh)-http-[45][0-9]{2}|prepare-(?:admission|revalidate|grant|pin)|invalid-request|connection-unavailable|refresh-failed|reauthorization-required|read-(?:timeout|network|unusable|empty-body|not-json|unexpected-shape|provider-error|schema-mismatch|too-large|stream-ended|initial-tool-call|approval-replay|not-confirmed))$/u.test(
+    /^gmail-(?:(?:read|refresh)-http-[45][0-9]{2}|prepare-(?:admission|revalidate|grant|pin)|invalid-request|connection-unavailable|refresh-failed|reauthorization-required|read-(?:timeout|network|unusable|empty-body|body-read-failed|not-json|invalid-reply|unexpected-shape|provider-error|schema-mismatch|too-large|stream-ended|initial-tool-call|approval-replay|not-confirmed))$/u.test(
       value,
     )
   );

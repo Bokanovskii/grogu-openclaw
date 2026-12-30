@@ -43,11 +43,24 @@ class OperatorDiagnosticsTest(unittest.TestCase):
             policy.chmod(0o600)
             original_fstat, original_lstat = engine_module.os.fstat, engine_module.os.lstat
             original_stat = engine_module.os.stat
+            original_write = engine_module.os.write
 
             def root_metadata(info):
                 fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
                 fields["st_uid"] = 0
                 return SimpleNamespace(**fields)
+
+            def write_controller(fd, data):
+                count = original_write(fd, data)
+                if data == b"64\n":
+                    info = original_fstat(fd)
+                    for controller in root.glob("*/pids.max"):
+                        held = original_lstat(controller)
+                        if (info.st_dev, info.st_ino) == (held.st_dev, held.st_ino):
+                            # A cgroup write replaces the value; a regular file keeps its old tail.
+                            engine_module.os.ftruncate(fd, count)
+                            break
+                return count
 
             stack.enter_context(patch.object(engine_module, "GUEST_ROOT", root))
             stack.enter_context(patch("member_worker_resources.GUEST_ROOT", root))
@@ -61,6 +74,7 @@ class OperatorDiagnosticsTest(unittest.TestCase):
                                              side_effect=lambda *a, **k: root_metadata(original_lstat(*a, **k))))
             stack.enter_context(patch.object(engine_module.os, "stat",
                                              side_effect=lambda *a, **k: root_metadata(original_stat(*a, **k))))
+            stack.enter_context(patch.object(engine_module.os, "write", side_effect=write_controller))
             yield root, policy
 
     def profile_workspace(self, root, identity=IDENTITY, key=IDENTITY):
@@ -228,7 +242,7 @@ class OperatorDiagnosticsTest(unittest.TestCase):
                         if fault == "cleanup":
                             raise proof.Refused("not-ready")
                         if fault == "replaced-job":
-                            job.workspace.job = object()
+                            job.workspace.job = SimpleNamespace(status=lambda: {"settled": False})
                     return b""
 
                 with patch.object(engine_module.JobNetwork, "start"), \
@@ -241,15 +255,16 @@ class OperatorDiagnosticsTest(unittest.TestCase):
                     job.run()
                 self.assertEqual(foreign.read_text(), "37\n")
                 settled = fault in ("cancelled", "closing", "write", "short-write")
+                admission_fenced = fault in ("write", "short-write") or fault.startswith("controller-")
                 self.assertEqual(job.status()["settled"], settled)
-                self.assertEqual(job.engine.available, fault in ("cancelled", "closing"))
+                self.assertEqual(job.engine.available, not admission_fenced)
                 if settled:
                     self.assertEqual(controller.read_text().strip(), "64")
                 if fault in ("cancelled", "closing", "write", "short-write") or fault.startswith("controller-"):
                     self.assertEqual(created, [])
                 if fault == "controller-replaced-during-read":
                     self.assertEqual(controller.with_suffix(".retired").read_text().strip(), "64")
-                if not job.engine.available:
+                if admission_fenced or not settled:
                     relay = proof.Relay(job.engine)
                     relay.workspaces[IDENTITY] = job.workspace
                     reply = relay.dispatch({
@@ -257,7 +272,7 @@ class OperatorDiagnosticsTest(unittest.TestCase):
                         "workspaceId": IDENTITY, "jobId": "22222222-2222-4222-8222-222222222222",
                         "language": "node", "path": "ordinary.js",
                     })
-                    self.assertEqual(reply["error"], "not-ready")
+                    self.assertEqual(reply["error"], "not-ready" if admission_fenced else "conflict")
 
     def test_browser_binding_refuses_stale_identity_lifecycle_and_reuse(self):
         mutations = {

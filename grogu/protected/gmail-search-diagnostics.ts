@@ -9,7 +9,9 @@ type Stage =
 type HttpClass = "not-observed" | "1xx" | "2xx" | "3xx" | "4xx" | "5xx" | "other";
 type ParseFailure =
   | "empty-body"
+  | "body-read-failed"
   | "not-json"
+  | "invalid-reply"
   | "provider-error"
   | "schema-mismatch"
   | "unexpected-shape"

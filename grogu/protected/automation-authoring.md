@@ -59,6 +59,9 @@ fields above plus `id`, opaque `version`, `enabled`, `state: "active" | "paused"
 and `nextCheckAt: string | null`; records include the resolved effective
 `thinking` level. `nextCheckAt` is the scheduler's armed wakeup in ISO format.
 It is null when paused, when the scheduler is stopped, or while no wakeup is armed.
+`doneWhen` ends the automation for good, so a proposal sets it only if the member
+asks for an end. Models see this rule in the field's description in
+`automations_propose`; do not repeat it in the skill, which ordinary chats rarely load.
 Omitted patch fields are retained; `doneWhen: null` clears
 that rule and `thinking: null` resets to the catalog default.
 

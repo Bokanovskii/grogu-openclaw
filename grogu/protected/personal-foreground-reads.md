@@ -300,9 +300,10 @@ instead of a generic error. It records
 the furthest stage reached (`received` before authorization), the latest
 provider call (`initial-tool-call` or `approval-replay`), its observed HTTP
 class and parse outcome, and any server-side deadline that ended the attempt.
-A successful HTTP response can still contain a provider error or data in the
-wrong format. Those cases record `provider-error` and `schema-mismatch`,
-respectively. Neither code includes response content.
+A successful HTTP response can still contain a provider error (`provider-error`),
+result data in the wrong format (`schema-mismatch`), or an invalid RPC reply
+(`invalid-reply`). A response body that fails while Alcove reads it records
+`body-read-failed`. These codes do not include response content.
 If a successful HTTP response stops before Alcove can identify its body,
 the read keeps the `unexpected-shape` code unless a more specific code applies.
 A failed Main read includes the turn's `runId`. When a recognized network error

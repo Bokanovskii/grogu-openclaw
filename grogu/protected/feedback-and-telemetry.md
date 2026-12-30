@@ -203,6 +203,8 @@ The start is included and the end is excluded. `historyStartsAtMs` marks
 the oldest retained run, not a promise of complete coverage.
 `apiResponses` summarizes HTTP and app failures from the same SQLite snapshot.
 Its counts include coalesced occurrences, not just rows.
+Health records HTTP refusal codes from the fixed list in `api-response-outcomes.ts`.
+An unlisted code appears as `http_status`, not as raw error text.
 `sparkyHealth` reflects current inference health, not the time window.
 
 Use `/admin/health/breakdown?modelKey=` or `?area=` for hourly counts and

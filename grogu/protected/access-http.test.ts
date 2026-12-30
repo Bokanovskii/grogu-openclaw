@@ -569,6 +569,7 @@ void test("only the current owner can approve and the owner cannot be removed", 
     started.resolve();
     return result.promise;
   });
+  await prepareProtectedSharedState(stateDir, () => {});
   await migrateProtectedSubjects(stateDir, { issuer, subjects: [ownerSubject] });
   assert.equal((await listProtectedAdmissions(stateDir))[0]?.email, null);
   assert.equal(
@@ -669,6 +670,7 @@ void test("only the current owner can approve and the owner cannot be removed", 
     true,
   );
   const people = await call("/api/protected/v1/admin/people", "GET", ownerSubject);
+  assert.equal(people.status, 200, await people.clone().text());
   const { people: admitted } = await people.json();
   const owner = admitted.find((person: { subject?: string }) => person.subject === ownerSubject);
   assert.ok(owner);

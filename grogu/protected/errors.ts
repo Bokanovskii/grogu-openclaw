@@ -21,6 +21,16 @@ export class ProtectedRequestFieldError extends ProtectedError {
   }
 }
 
+export class ProtectedJournalDamagedError extends ProtectedError {
+  constructor() {
+    super(
+      500,
+      "journal_damaged",
+      "Alcove could not read this chat's saved history. It did not remove the saved files. Start a new chat to continue.",
+    );
+  }
+}
+
 export function unavailable(message: string): never {
   throw new ProtectedError(503, "unavailable", message);
 }

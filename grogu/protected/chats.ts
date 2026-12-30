@@ -74,7 +74,7 @@ import {
   protectedChatSessionStore,
   validProtectedChatId as validId,
 } from "./chat-session-store.js";
-import { ProtectedError, publicError } from "./errors.js";
+import { ProtectedError, ProtectedJournalDamagedError, publicError } from "./errors.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
 import {
   createSdkJournalProjectionCache,
@@ -468,6 +468,7 @@ export function createProtectedChats(options: {
   assertStorageHostCurrent?: () => void;
   onTitleChanged?: (authority: ProtectedChatAuthority, id: string, title: string) => Promise<void>;
   onChatChanged?: (profileId: string) => void;
+  noteDamagedJournal?: (chatId: string) => Promise<void>;
   maxFileBytes: number | null;
   chatDisclosures?: Pick<
     ReturnType<typeof createProtectedChatDisclosures>,
@@ -704,7 +705,7 @@ export function createProtectedChats(options: {
       readWorkerFence(): SdkJournalWorkerFence;
       files: Pick<
         AuthorizedUserFiles,
-        "assertCurrent" | "read" | "create" | "remove" | "removeFile" | "sync"
+        "assertCurrent" | "read" | "create" | "list" | "remove" | "removeFile" | "sync"
       >;
       retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
       preparedLeaseId?: string;
@@ -868,26 +869,37 @@ export function createProtectedChats(options: {
       authority.assertCurrent();
       files.assertCurrent();
     };
-    return sdkProjection.read(
-      {
-        profileId: authority.profileId,
-        chatId: id,
-        lifecycleRevision: journal.lifecycleRevision,
-      },
-      journal.generation,
-      assertCurrent,
-      async function* () {
-        yield* readCommittedSdkJournalRecords({ chatId: id, journal, files });
-        const current = await readEntry(authority, id);
-        if (
-          current.protectedSdkJournal?.generation !== journal.generation ||
-          current.lifecycleRevision !== journal.lifecycleRevision
-        ) {
-          throw new SessionWorkStartChangedError("The SDK journal changed during projection.");
-        }
-      },
-      journal.importedIdentities && new Map(journal.importedIdentities),
-    );
+    const assertGenerationCurrent = async () => {
+      const current = await readEntry(authority, id);
+      if (
+        current.protectedSdkJournal?.generation !== journal.generation ||
+        current.lifecycleRevision !== journal.lifecycleRevision
+      ) {
+        throw new SessionWorkStartChangedError("The SDK journal changed during projection.");
+      }
+    };
+    try {
+      return await sdkProjection.read(
+        {
+          profileId: authority.profileId,
+          chatId: id,
+          lifecycleRevision: journal.lifecycleRevision,
+        },
+        journal.generation,
+        assertCurrent,
+        async function* () {
+          yield* readCommittedSdkJournalRecords({ chatId: id, journal, files });
+          await assertGenerationCurrent();
+        },
+        journal.importedIdentities && new Map(journal.importedIdentities),
+      );
+    } catch (error) {
+      if (error instanceof ProtectedJournalDamagedError) {
+        await assertGenerationCurrent();
+        await options.noteDamagedJournal?.(id);
+      }
+      throw error;
+    }
   };
   const updateMetadata = async (
     authority: ProtectedChatAuthority,
@@ -2530,7 +2542,7 @@ export function createProtectedChats(options: {
       lifecycleRevision: string;
       previous: SdkJournalRetirement | null;
       staged: SdkJournalRetirement;
-      files: Pick<AuthorizedUserFiles, "assertCurrent" | "remove" | "removeFile">;
+      files: Pick<AuthorizedUserFiles, "assertCurrent" | "list" | "remove" | "removeFile">;
       assertWriterSettled(): void;
     }) {
       const { authority, chatId, lifecycleRevision, previous, staged, files } = input;
@@ -2725,7 +2737,7 @@ export function createProtectedChats(options: {
     async resetMainAlertJournal(
       authority: ProtectedChatAuthority & { revalidate(): Promise<void> },
       input: { chatId: string; lifecycleRevision: string; generation: string },
-      files: Pick<AuthorizedUserFiles, "remove" | "removeFile">,
+      files: Pick<AuthorizedUserFiles, "list" | "remove" | "removeFile">,
     ) {
       const { chatId, lifecycleRevision, generation } = input;
       const target = scope(authority, chatId);
@@ -3168,10 +3180,13 @@ export function createProtectedChats(options: {
             removed += await recoverSdkJournalFiles(
               files,
               id,
-              (entry && entry.protectedSdkJournal) || null,
-              typeof retirement === "string"
-                ? { generation: retirement, sdkSessionId: "" }
-                : (retirement ?? null),
+              [
+                (entry && entry.protectedSdkJournal) || null,
+                typeof retirement === "string"
+                  ? { generation: retirement, sdkSessionId: "" }
+                  : (retirement ?? null),
+              ],
+              options.noteDamagedJournal,
             );
           }
         },

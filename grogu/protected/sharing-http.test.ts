@@ -4035,6 +4035,7 @@ void test("Main sends only new ledger posts plus an explicitly quoted older post
   );
   await assert.rejects(
     chats.resetMainAlertJournal(authority, plan, {
+      ...files,
       async remove() {
         throw new Error("Synthetic interruption after pointer commit");
       },

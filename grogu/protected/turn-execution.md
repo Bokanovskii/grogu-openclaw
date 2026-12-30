@@ -221,6 +221,10 @@ agent database syncs the pointer commit to storage. On macOS it requests a full
 hardware sync. The host waits for active readers before it removes old files.
 Startup makes a durable checkpoint before cleanup. If cleanup finds a missing
 or damaged committed chunk, it keeps all versions of that chat's files.
+If a chat read fails this check, Alcove returns `journal_damaged`. The
+`journal.integrity_failed` telemetry event records the chat ID and error code,
+not the history. An existing chat reaches the model without an agent database
+write. A new chat commits its first-message checkpoint before inference.
 The committed map is the only authority for a generation. Files without a map
 cannot be promoted as a replacement. Forks store their own chunks. Deleting a
 chat removes its journal generation by generation.

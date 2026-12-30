@@ -1146,6 +1146,7 @@ export function createProtectedHttp(options: {
         authority.assertCurrent,
       );
     },
+    noteDamagedJournal: (chatId) => recordDamagedJournal(chatId),
   });
   const storageMeasurement = protectedStorageMeasurement({ ...options, chats });
   const assertStorageHostCurrent = options.assertStorageHostCurrent;
@@ -4033,6 +4034,40 @@ export function createProtectedHttp(options: {
       console.warn("[protected-telemetry]", publicError(error).code);
     }
   };
+  function recordDamagedJournal(chatId: string) {
+    const traceId = randomUUID();
+    const at = Date.now();
+    return writeTraceTelemetry(() => ({
+      traces: [
+        {
+          trace_id: traceId,
+          request_id: null,
+          feature: "journal.integrity",
+          trigger: null,
+          started_at_ms: at,
+          ended_at_ms: at,
+          outcome: "failed",
+        },
+      ],
+      spans: [],
+      events: [
+        {
+          event_id: randomUUID(),
+          trace_id: traceId,
+          span_id: null,
+          at_ms: at,
+          recorded_at_ms: at,
+          source: "host",
+          type: "journal.integrity_failed",
+          schema_version: 1,
+          phase: null,
+          reason: "journal_damaged",
+          http_status: 500,
+          facts: { chat_id: chatId },
+        },
+      ],
+    }));
+  }
   type AutomationTransition = Extract<
     TelemetryWrite["events"][number],
     { type: "automation.lifecycle" }

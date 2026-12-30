@@ -17,6 +17,7 @@ import {
   openOpenClawAgentDatabase,
 } from "../../src/state/openclaw-agent-db.js";
 import { chatSdkJournalDirectory, removeChatFilesDirectory } from "./chat-files.js";
+import { publicError } from "./errors.js";
 import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
 import {
   projectSdkJournal,
@@ -244,7 +245,7 @@ test("sealed append shares chunks, preserves an active reader, and detects a swa
   );
   assert.equal(stored.size, 5);
   // Recovery sees the old pointer when an interrupted commit did not persist.
-  assert.equal(await recoverSdkJournalFiles(files, chatId, next), 1);
+  assert.equal(await recoverSdkJournalFiles(files, chatId, [next]), 1);
   assert.deepEqual(
     await readAll(openCommittedSdkJournal({ chatId, journal: next, files }), appended.length),
     appended,
@@ -255,17 +256,28 @@ test("sealed append shares chunks, preserves an active reader, and detects a swa
   stored.set(`${directory}/0`, stored.get(`${directory}/1`)!);
   await assert.rejects(
     openCommittedSdkJournal({ chatId, journal: next, files })("events.jsonl", 0, size),
-    /failed checksum/u,
+    (error: unknown) => {
+      assert.equal(publicError(error).code, "journal_damaged");
+      assert.match(publicError(error).message, /It did not remove the saved files/u);
+      return true;
+    },
   );
 
   const abandoned = `${chatSdkJournalDirectory(chatId)}/${randomUUID()}/events.jsonl/0`;
   const obsolete = `${directory}/2`;
   await files.create(abandoned, "staged before commit");
   await files.create(obsolete, "crash after commit");
-  assert.equal(await recoverSdkJournalFiles(files, chatId, next), 0);
+  const damaged: string[] = [];
+  assert.equal(
+    await recoverSdkJournalFiles(files, chatId, [next], async (id) => {
+      damaged.push(id);
+    }),
+    0,
+  );
+  assert.deepEqual(damaged, [chatId]);
   assert.ok(stored.has(abandoned) && stored.has(obsolete));
   stored.set(`${directory}/0`, original);
-  assert.equal(await recoverSdkJournalFiles(files, chatId, next), 2);
+  assert.equal(await recoverSdkJournalFiles(files, chatId, [next]), 2);
   assert.equal(stored.size, 4);
   const rewrite = Buffer.concat([appended, Buffer.from("compact\n")]);
   rewrite[0] = 122;
@@ -296,7 +308,7 @@ test("sealed append shares chunks, preserves an active reader, and detects a swa
     latestReader.authenticatedChunks ? "stored-chunks" : undefined,
   );
   assert.deepEqual(Buffer.concat(restored), poisoned);
-  assert.equal(await recoverSdkJournalFiles(files, chatId, null), 2);
+  assert.equal(await recoverSdkJournalFiles(files, chatId, [null]), 2);
   assert.equal(stored.size, 0);
 });
 

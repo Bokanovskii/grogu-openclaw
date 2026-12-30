@@ -7,6 +7,7 @@ import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-con
 import { StorageValueCorruptionError } from "../../src/storage/encryption.js";
 import { chatSdkJournalDirectory, removeChatSdkJournalGeneration } from "./chat-files.js";
 import { validProtectedChatId } from "./chat-session-store.js";
+import { ProtectedJournalDamagedError } from "./errors.js";
 import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
 import {
   parseSdkJournalSnapshot,
@@ -122,7 +123,8 @@ function referencedChunks(chatId: string, ...journals: (SdkJournalRetirement | n
 export async function recoverSdkJournalFiles(
   files: JournalFiles & Pick<AuthorizedUserFiles, "assertCurrent" | "read">,
   chatId: string,
-  ...live: (SdkJournalRetirement | null)[]
+  live: (SdkJournalRetirement | null)[],
+  onDamaged?: (chatId: string) => Promise<void>,
 ) {
   const list = async (directory: string) => {
     try {
@@ -179,15 +181,13 @@ export async function recoverSdkJournalFiles(
       if (
         !(
           error instanceof SdkJournalChecksumMismatch ||
-          error instanceof StorageValueCorruptionError
+          error instanceof ProtectedJournalDamagedError
         ) &&
         !(error instanceof FsSafeError && error.code === "not-found")
       ) {
         throw error;
       }
-      console.error(
-        "[protected-journal-recovery] Retaining all files for an invalid committed journal.",
-      );
+      await onDamaged?.(chatId);
       return 0;
     }
   }
@@ -641,21 +641,28 @@ export function openCommittedSdkJournal(options: {
     if (cached?.name !== file.name || cached.index !== index) {
       const chunk = journal.chunks?.[file.name]?.[index];
       if (journal.chunks && !chunk) {
-        throw new SdkJournalChecksumMismatch(
-          "The committed SDK journal is missing a chunk reference.",
-        );
+        throw new ProtectedJournalDamagedError();
       }
-      const bytes = await files.read(
-        chunkPath(options.chatId, chunk?.generation ?? journal.generation, file.name, index),
-      );
+      let bytes: Buffer;
+      try {
+        bytes = await files.read(
+          chunkPath(options.chatId, chunk?.generation ?? journal.generation, file.name, index),
+        );
+      } catch (error) {
+        if (
+          error instanceof StorageValueCorruptionError ||
+          (error instanceof FsSafeError && error.code === "not-found")
+        ) {
+          throw new ProtectedJournalDamagedError();
+        }
+        throw error;
+      }
       files.assertCurrent();
       if (
         bytes.byteLength !== Math.min(storedBytes, file.bytes - index * storedBytes) ||
         (chunk && createHash("sha256").update(bytes).digest("hex") !== chunk.sha256)
       ) {
-        throw new SdkJournalChecksumMismatch(
-          "Stored SDK journal chunk failed checksum or size verification.",
-        );
+        throw new ProtectedJournalDamagedError();
       }
       cached = { name: file.name, index, bytes };
     }
@@ -751,6 +758,9 @@ async function* readSdkJournalRecords(
     checks.sealMs += performance.now() - digestStart;
   }
   if (hash && digest !== (append?.sha256 ?? file.sha256)) {
+    if (!append) {
+      throw new ProtectedJournalDamagedError();
+    }
     throw new Error("The committed SDK journal events failed checksum verification.");
   }
 }

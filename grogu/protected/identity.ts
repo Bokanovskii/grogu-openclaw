@@ -28,7 +28,10 @@ export type VerifiedProtectedIdentity = {
   revalidate: () => Promise<void>;
 };
 
-export type ProtectedIdentityVerifier = (request: Request) => Promise<VerifiedProtectedIdentity>;
+export type ProtectedIdentityVerifier = (
+  request: Request,
+  options?: { existingMemberOnly: true },
+) => Promise<VerifiedProtectedIdentity>;
 export type VerifiedProtectedSetupIdentity = VerifiedProtectedIdentity & {
   kind: "human";
   email: string;
@@ -235,7 +238,11 @@ export function createCloudflareAccessVerifier(options: {
       expiresAt: claims.exp * 1000,
     };
   };
-  const verifyRequest = async (request: Request, mode: "member" | "setup") => {
+  const verifyRequest = async (
+    request: Request,
+    mode: "member" | "setup",
+    existingMemberOnly = false,
+  ) => {
     try {
       let token = request.headers.get("cf-access-jwt-assertion");
       if (token === null) {
@@ -374,7 +381,7 @@ export function createCloudflareAccessVerifier(options: {
             denied();
           }
           remoteEmail = email;
-        } else if (email && options.bindVerifiedIdentity) {
+        } else if (email && options.bindVerifiedIdentity && !existingMemberOnly) {
           remoteEmail = email;
           const allowed = options.isAllowed({ issuer: issuer.origin, subject });
           if (!allowed) {
@@ -456,7 +463,8 @@ export function createCloudflareAccessVerifier(options: {
       return denied();
     }
   };
-  const verifier: ProtectedIdentityVerifier = (request) => verifyRequest(request, "member");
+  const verifier: ProtectedIdentityVerifier = (request, requestOptions) =>
+    verifyRequest(request, "member", requestOptions?.existingMemberOnly);
   return Object.assign(verifier, {
     async verifySetupIdentity(request: Request): Promise<VerifiedProtectedSetupIdentity> {
       const identity = await verifyRequest(request, "setup");

@@ -40,6 +40,7 @@ import {
 import {
   ProtectedAutomationCatalogSchema,
   ProtectedAutomationResponseSchema,
+  ProtectedChatActivitySchema,
   ProtectedChatResponseSchema,
   ProtectedChatTurnDiagnosticsResponseSchema,
 } from "../../packages/gateway-protocol/src/protected.js";
@@ -8808,6 +8809,231 @@ void test("chat downloads serve the original HEIC bytes with their detected imag
   assert.equal(download.status, 200);
   assert.equal(download.headers.get("content-type"), "image/heic");
   assert.deepEqual(Buffer.from(await download.arrayBuffer()), bytes);
+});
+
+void test("chat activity and controls follow the profile across Access sessions", async (t) => {
+  const ready = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const stopping = Promise.withResolvers<AbortSignal>();
+  const finishStop = Promise.withResolvers<void>();
+  const firstStopping = Promise.withResolvers<AbortSignal>();
+  const finishFirstStop = Promise.withResolvers<void>();
+  const automationReady = Promise.withResolvers<void>();
+  const finishAutomation = Promise.withResolvers<void>();
+  const automationSaved = Promise.withResolvers<void>();
+  const steer = t.mock.fn(async () => ({ queued: true }));
+  const { call, ok, id, restart } = await createSharingFixture(
+    t,
+    async (turn) => {
+      if (turn.automationContextAccess !== undefined) {
+        automationReady.resolve();
+        await finishAutomation.promise;
+        turn.decideNotification?.(false);
+        const save = publishSyntheticReply(turn, "Private automation reply");
+        automationSaved.resolve(save);
+        await save;
+        return true;
+      }
+      if (turn.input.text === "Stop before the first save") {
+        firstStopping.resolve(turn.signal);
+        await finishFirstStop.promise;
+        turn.signal.throwIfAborted();
+      }
+      if (turn.input.text === "Stop this reply") {
+        stopping.resolve(turn.signal);
+        await finishStop.promise;
+        turn.signal.throwIfAborted();
+      }
+      const publish = await admitSyntheticReply(turn);
+      ready.resolve();
+      await finish.promise;
+      await publish("Saved device reply");
+      return true;
+    },
+    undefined,
+    { steer },
+  );
+  const secondSession = { "x-test-login": "second-owner-device" };
+  const otherDevice = (route: string, init?: Parameters<typeof call>[2]) =>
+    call("owner", route, { ...init, headers: { ...secondSession, ...init?.headers } });
+  assert.equal((await otherDevice("/chat-activity")).status, 401);
+  assert.equal((await ok(await otherDevice("/me"))).capabilities.chatActivity, true);
+  const readActivity = async () => {
+    const body: unknown = await ok(await otherDevice("/chat-activity"));
+    assert.ok(Value.Check(ProtectedChatActivitySchema, body));
+    return body;
+  };
+  const idle = await readActivity();
+  assert.deepEqual(idle.running, []);
+  assert.deepEqual(await readActivity(), idle);
+  const outsider = await ok(await call("outsider", "/chat-activity"));
+  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  assert.notEqual((await readActivity()).revision, idle.revision);
+  const route = `/chats/${chat.id}`;
+  const { share } = await ok(await call("owner", `${route}/share`, { method: "POST" }));
+  await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
+  const start = (chatRoute: string, text: string, requestId = randomUUID()) =>
+    call("owner", `${chatRoute}/turns`, {
+      method: "POST",
+      body: { text, provider: "sparky", model: "synthetic", requestId },
+    });
+  const requestId = randomUUID();
+  const reply = await start(route, "Reply visible on laptop", requestId);
+  assert.equal(reply.status, 200);
+  const stream = reply.text();
+  let renameRevision: string;
+  try {
+    await Promise.race([ready.promise, stream.then((text) => assert.fail(text))]);
+    const active = await readActivity();
+    assert.equal(active.running.length, 1);
+    const run = active.running[0]!;
+    assert.equal(run.chatId, chat.id);
+    assert.deepEqual(run.message, {
+      text: "Reply visible on laptop",
+      createdAt: run.startedAt,
+      requestId,
+    });
+    assert.deepEqual((await ok(await otherDevice(route))).activeRun, { id: run.id });
+    assert.deepEqual(
+      (await ok(await otherDevice("/chats"))).chats.find(
+        (summary: { id: string }) => summary.id === chat.id,
+      ).activeRun,
+      { id: run.id },
+    );
+    assert.deepEqual(await ok(await call("outsider", "/chat-activity")), outsider);
+    assert.equal(
+      (await call("outsider", "/chat-activity", { headers: { "x-grogu-profile": id("owner") } }))
+        .status,
+      401,
+    );
+    assert.deepEqual((await ok(await call("recipient", "/chat-activity"))).running, []);
+    const control = `${route}/runs/${run.id}`;
+    const steerRequest = {
+      method: "POST",
+      body: { id: randomUUID(), text: "Steer from the laptop" },
+    };
+    assert.equal((await call("outsider", `${control}/steer`, steerRequest)).status, 404);
+    assert.equal((await call("recipient", `${control}/stop`, { method: "POST" })).status, 404);
+    assert.deepEqual(await ok(await otherDevice(`${control}/steer`, steerRequest)), {
+      queued: true,
+    });
+    assert.equal(steer.mock.callCount(), 1);
+    await ok(
+      await otherDevice(`${route}/title`, {
+        method: "PATCH",
+        headers: { "if-match": chat.version },
+        body: { title: "Title from laptop" },
+      }),
+    );
+    const renamed = await readActivity();
+    assert.notEqual(renamed.revision, active.revision);
+    assert.deepEqual(renamed.running, active.running);
+    renameRevision = renamed.revision;
+  } finally {
+    finish.resolve();
+  }
+  assert.match(await stream, /"type":"done"/u);
+  const saved = await readActivity();
+  assert.deepEqual(saved.running, []);
+  assert.notEqual(saved.revision, renameRevision);
+  const detail = await ok(await otherDevice(route));
+  assert.equal(detail.chat.title, "Title from laptop");
+  assert.equal(detail.chat.messages.at(-1)?.text, "Saved device reply");
+
+  const { chat: side } = await ok(
+    await call("owner", `${route}/side`, {
+      method: "POST",
+      body: { requestId: randomUUID() },
+    }),
+    201,
+  );
+  const sideRoute = `/chats/${side.id}`;
+  const sideResponse = await start(sideRoute, "Stop this reply");
+  assert.equal(sideResponse.status, 200);
+  const sideStream = sideResponse.text();
+  try {
+    const signal = await Promise.race([
+      stopping.promise,
+      sideStream.then((text) => assert.fail(text)),
+    ]);
+    const active = await readActivity();
+    assert.deepEqual(
+      active.running.map(({ chatId }) => chatId),
+      [side.id],
+    );
+    const control = `${sideRoute}/runs/${active.running[0]!.id}/stop`;
+    assert.deepEqual(await ok(await otherDevice(control, { method: "POST" })), { stopped: true });
+    assert.equal(signal.aborted, true);
+  } finally {
+    finishStop.resolve();
+  }
+  await sideStream;
+
+  const firstResponse = call("owner", "/first-turns", {
+    method: "POST",
+    body: {
+      text: "Stop before the first save",
+      provider: "sparky",
+      model: "synthetic",
+      requestId: randomUUID(),
+    },
+  });
+  let newChatId: string;
+  try {
+    const signal = await Promise.race([
+      firstStopping.promise,
+      firstResponse.then((response) =>
+        assert.fail(`First turn returned HTTP ${response.status} before reaching the fixture`),
+      ),
+    ]);
+    const first = (await readActivity()).running[0];
+    assert.ok(first);
+    newChatId = first.chatId;
+    assert.equal((await otherDevice(`/chats/${first.chatId}`)).status, 404);
+    assert.deepEqual(
+      await ok(
+        await otherDevice(`/chats/${first.chatId}/runs/${first.id}/stop`, { method: "POST" }),
+      ),
+      { stopped: true },
+    );
+    assert.equal(signal.aborted, true);
+  } finally {
+    finishFirstStop.resolve();
+  }
+  await (await firstResponse).text();
+  assert.equal((await otherDevice(`/chats/${newChatId}`)).status, 404);
+  const settled = await readActivity();
+  assert.deepEqual(settled.running, []);
+  await restart();
+  const restarted = await readActivity();
+  assert.notEqual(restarted.revision, settled.revision);
+  assert.deepEqual(restarted.running, []);
+  const { automation } = await ok(
+    await otherDevice("/automations", {
+      method: "POST",
+      body: {
+        name: "Private fixture",
+        instructions: "Keep the result in run history.",
+        whenToNotify: "Never notify.",
+        model: { provider: "sparky", id: "synthetic" },
+        schedule: { kind: "every", everyMs: 86_400_000 },
+      },
+    }),
+    201,
+  );
+  const beforeAutomation = await readActivity();
+  await ok(await otherDevice(`/automations/${automation.id}/run`, { method: "POST" }), 202);
+  try {
+    await automationReady.promise;
+    assert.deepEqual(await readActivity(), beforeAutomation);
+  } finally {
+    finishAutomation.resolve();
+  }
+  await automationSaved.promise;
+  assert.deepEqual(await readActivity(), beforeAutomation);
+  await ok(await otherDevice("/logout", { method: "POST" }), 204);
+  assert.equal((await otherDevice("/chat-activity")).status, 401);
+  assert.equal((await call("owner", "/chat-activity")).status, 200);
 });
 
 void test("chat links grant live read-only access until revoked", async (t) => {

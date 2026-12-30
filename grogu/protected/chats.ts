@@ -458,6 +458,7 @@ export function createProtectedChats(options: {
   usersRoot: Parameters<typeof createAuthorizedUserFiles>[0]["usersRoot"];
   encryption?: Parameters<typeof createAuthorizedUserFiles>[0]["encryption"];
   assertStorageHostCurrent?: () => void;
+  onChatChanged?: (profileId: string) => void;
   maxFileBytes: number | null;
   chatDisclosures?: Pick<
     ReturnType<typeof createProtectedChatDisclosures>,
@@ -473,6 +474,14 @@ export function createProtectedChats(options: {
     ownsTransient,
   } = protectedChatSessionStore(options.stateDir);
   const sdkProjection = createSdkJournalProjectionCache();
+  const notifyChatChanged = (
+    profileId: string,
+    entry: Pick<SessionEntry, "protectedAutomationRunId">,
+  ) => {
+    if (!entry.protectedAutomationRunId) {
+      options.onChatChanged?.(profileId);
+    }
+  };
   const chatSearch = createProtectedChatSearch(
     options.encryption
       ? async (profileId, assertCurrent, use) => {
@@ -623,7 +632,10 @@ export function createProtectedChats(options: {
         {
           requireWriteSuccess: true,
           commitGuard: assertCurrent,
-          onLifecycleCommitted: acknowledge,
+          onLifecycleCommitted: () => {
+            notifyChatChanged(authority.profileId, entry);
+            acknowledge();
+          },
         },
       );
       if (!result.ok) {
@@ -665,6 +677,7 @@ export function createProtectedChats(options: {
           committed = entry.protectedSdkJournal?.generation === next.generation;
           if (committed) {
             sdkProjection.clear({ profileId: authority.profileId, chatId: lease.chatId });
+            notifyChatChanged(authority.profileId, entry);
             acknowledge();
           }
         },
@@ -911,6 +924,7 @@ export function createProtectedChats(options: {
           requireWriteSuccess: true,
           onCommitted: () => {
             committed = true;
+            notifyChatChanged(authority.profileId, current);
           },
         },
       ),
@@ -2710,6 +2724,9 @@ export function createProtectedChats(options: {
                   committed =
                     current.protectedSdkJournal === undefined &&
                     current.protectedSdkJournalPending === true;
+                  if (committed) {
+                    options.onChatChanged?.(authority.profileId);
+                  }
                 },
               },
             );
@@ -3062,7 +3079,11 @@ export function createProtectedChats(options: {
             },
           };
         },
-        { requireWriteSuccess: true, commitGuard: authority.assertCurrent },
+        {
+          requireWriteSuccess: true,
+          commitGuard: authority.assertCurrent,
+          onLifecycleCommitted: (entry) => notifyChatChanged(authority.profileId, entry),
+        },
       );
       authority.assertCurrent();
       if (!result.ok) {
@@ -3277,6 +3298,7 @@ export function createProtectedChats(options: {
                 workerGuard: { assertCurrent: authority.assertCurrent },
                 requireWriteSuccess: true,
                 preserveActivity: true,
+                onCommitted: (entry) => notifyChatChanged(authority.profileId, entry),
               },
             ),
         }),
@@ -3307,6 +3329,7 @@ export function createProtectedChats(options: {
           workerGuard: { assertCurrent: authority.assertCurrent },
           requireWriteSuccess: true,
           preserveActivity: true,
+          onCommitted: (entry) => notifyChatChanged(authority.profileId, entry),
         },
       );
     },
@@ -3391,6 +3414,7 @@ export function createProtectedChats(options: {
                 throw conflict();
               }
               deletedIds.push(selected.id);
+              notifyChatChanged(authority.profileId, selected.entry);
               onDeleted?.(selected.id);
               sdkProjection.clear({ profileId: authority.profileId, chatId: selected.id });
               authority.assertCurrent();

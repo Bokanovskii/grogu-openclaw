@@ -50,6 +50,7 @@ import {
   type ProtectedAutomationPatchRequest,
   type ProtectedAutomationResponse,
   type ProtectedTopicChecker,
+  type ProtectedChatActivity,
   type ProtectedChatModelFallbackStatus,
   type ProtectedSharedChatModel,
   type ProtectedChatStorage,
@@ -122,6 +123,7 @@ import { buildSandboxHostDocument } from "../../src/agents/sandbox-host.js";
 import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-write-budget.js";
 import { CONVERSATION_TITLE_MAX_CHARS } from "../../src/auto-reply/reply/conversation-title.js";
 import { readCanvasDocumentHtmlSource } from "../../src/canvas/documents.js";
+import type { SessionEntry } from "../../src/config/sessions/types.js";
 import { SessionWorkStartChangedError } from "../../src/config/sessions/work-start-error.js";
 import { matchesHttpIfNoneMatch } from "../../src/gateway/http-conditional.js";
 import { isAbortError, racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
@@ -675,12 +677,28 @@ type Run = {
   requestId?: string;
   profileId: string;
   sessionHash?: string;
+  ownerTestSessionHash?: string;
+  firstEntry?: SessionEntry;
+  activity?: ProtectedChatActivity["running"][number];
   controller: AbortController;
   steering: Map<string, AbortController>;
   chatWrite?: ProtectedChatWriteAdmission;
   privatePersonalRead?: PrivatePersonalRead;
   releaseUserDrain: () => void;
 };
+function visibleChatRun(
+  run: Run | undefined,
+  profileId: string,
+  identity: { ownerTestLane?: boolean; sessionId: string },
+): run is Run & { activity: NonNullable<Run["activity"]> } {
+  return (
+    run?.activity !== undefined &&
+    run.profileId === profileId &&
+    (identity.ownerTestLane
+      ? run.ownerTestSessionHash === identity.sessionId
+      : run.ownerTestSessionHash === undefined)
+  );
+}
 const isQualifiedPrivateCopilotModel = (model: ProtectedCopilotModel | undefined, origin: string) =>
   model?.baseUrl === origin &&
   model.definition.id === PRIVATE_CONNECTOR_COPILOT_MODEL &&
@@ -1100,11 +1118,17 @@ export function createProtectedHttp(options: {
   const fetchProtectedCopilotModels = createProtectedCopilotModelLookup();
   const chatDisclosures = createProtectedChatDisclosures();
   const mainMessagesConsent = createMainMessagesConsent(options.stateDir);
+  const activityEpoch = randomUUID();
+  const activityRevisions = new Map<string, number>();
+  const chatChanged = (profileId: string) => {
+    activityRevisions.set(profileId, (activityRevisions.get(profileId) ?? 0) + 1);
+  };
   const chats = createProtectedChats({
     ...options,
     encryption,
     agentCatalog,
     chatDisclosures,
+    onChatChanged: chatChanged,
   });
   const storageMeasurement = protectedStorageMeasurement({ ...options, chats });
   const assertStorageHostCurrent = options.assertStorageHostCurrent;
@@ -2361,6 +2385,7 @@ export function createProtectedHttp(options: {
     if (saved.status !== "published" || !saved.post) {
       throw new ProtectedError(409, "delivery_pending", "The delivery receipt is not ready.");
     }
+    chatChanged(authority.profileId);
     return {
       messageId: saved.post.message.id,
       completedAtMs: saved.post.postedAt,
@@ -2525,6 +2550,7 @@ export function createProtectedHttp(options: {
             if (saved.status === "conflict") {
               throw new ProtectedError(409, "post_conflict", resultPostRefusals.post_conflict);
             }
+            chatChanged(authority.profileId);
             return { messageId: postId, completedAtMs: saved.postedAt, text: message.text };
           },
         );
@@ -4893,12 +4919,31 @@ export function createProtectedHttp(options: {
             throw error;
           }
         }
+        const startedAt = Date.now();
         const run: Run = {
           id: runId,
           released: Promise.withResolvers<void>(),
           ...(data.requestId ? { requestId: data.requestId } : {}),
           profileId: profile.id,
           ...(sessionHash === undefined ? {} : { sessionHash }),
+          ...(context.ownerTestSessionHash && {
+            ownerTestSessionHash: context.ownerTestSessionHash,
+          }),
+          ...(context.first && { firstEntry: currentEntry }),
+          ...(context.automationId === undefined && {
+            activity: {
+              chatId: id,
+              id: runId,
+              startedAt,
+              ...(input.text && {
+                message: {
+                  text: input.text,
+                  createdAt: startedAt,
+                  ...(data.requestId && { requestId: data.requestId }),
+                },
+              }),
+            },
+          }),
           controller: new AbortController(),
           steering: new Map(),
           chatWrite,
@@ -5422,6 +5467,7 @@ export function createProtectedHttp(options: {
               if (result.status === "conflict") {
                 throw new ProtectedError(409, "post_conflict", resultPostRefusals.post_conflict);
               }
+              chatChanged(profile.id);
               return { status: "posted" as const, messageId: postId, sessionKey: targetKey };
             },
           );
@@ -7526,6 +7572,9 @@ export function createProtectedHttp(options: {
             clearInterval(keepalive);
             storage?.release();
             clearInterval(liveCheck);
+            if (run.activity) {
+              chatChanged(run.profileId);
+            }
             runs.delete(id);
             run.released.resolve();
             run.releaseUserDrain();
@@ -11002,17 +11051,16 @@ export function createProtectedHttp(options: {
             })
           : notFound();
       }
+      const readChatActivity = pathname === "/chat-activity" && method === "GET";
       const identity = await timing.admissionStep("identity", () =>
-        options.verifyIdentity(request),
+        options.verifyIdentity(
+          request,
+          readChatActivity ? { existingMemberOnly: true } : undefined,
+        ),
       );
       timing.at("identityVerified");
       if (identity.issuer !== options.directory.issuer) {
         return unauthorized();
-      }
-      if (identity.ownerTestLane) {
-        process.stderr.write(
-          `${JSON.stringify({ event: "protected-request", testLane: identity.candidateLane ? "candidate" : "owner", testProfile: identity.storageSubject !== undefined, at: Date.now() })}\n`,
-        );
       }
       const rawCurrent = () => {
         identity.assertCurrent();
@@ -11021,6 +11069,48 @@ export function createProtectedHttp(options: {
         }
       };
       rawCurrent();
+      if (readChatActivity) {
+        // Polls use the admitted session binding, without touching last activity or chat storage.
+        const profileId = request.headers.get("x-grogu-profile");
+        const assertCurrent = () => {
+          request.signal.throwIfAborted();
+          shutdown.signal.throwIfAborted();
+          rawCurrent();
+          if (profileId && deniedProfiles.has(profileId)) {
+            unauthorized();
+          }
+        };
+        if (
+          !profileId ||
+          !(await updateCanonicalUserProfileAccess(
+            {
+              action: "validate",
+              profileId,
+              sessionHash: identity.sessionId,
+              expiresAt: identity.expiresAt,
+            },
+            { env: chats.env, assertCurrent },
+          ))
+        ) {
+          return unauthorized();
+        }
+        assertCurrent();
+        const running: ProtectedChatActivity["running"] = [];
+        for (const run of runs.values()) {
+          if (visibleChatRun(run, profileId, identity)) {
+            running.push(run.activity);
+          }
+        }
+        return json({
+          revision: `${activityEpoch}:${activityRevisions.get(profileId) ?? 0}`,
+          running,
+        } satisfies ProtectedChatActivity);
+      }
+      if (identity.ownerTestLane) {
+        process.stderr.write(
+          `${JSON.stringify({ event: "protected-request", testLane: identity.candidateLane ? "candidate" : "owner", testProfile: identity.storageSubject !== undefined, at: Date.now() })}\n`,
+        );
+      }
       const isOwner =
         identity.issuer === options.accessIssuer &&
         options.ownerSubject !== undefined &&
@@ -13950,6 +14040,7 @@ export function createProtectedHttp(options: {
             });
           }),
           capabilities: {
+            chatActivity: true,
             ...(options.filesOrigin && { filesOrigin: options.filesOrigin }),
             modelAccounts: {
               server: modelAccounts.available(),
@@ -16029,7 +16120,7 @@ export function createProtectedHttp(options: {
         for (const chat of result) {
           delete chat.authoring;
           const active = runs.get(chat.id);
-          if (active?.profileId === profile.id && active.sessionHash === identity.sessionId) {
+          if (visibleChatRun(active, profile.id, identity)) {
             chat.activeRun = { id: active.id };
           }
         }
@@ -17468,7 +17559,17 @@ export function createProtectedHttp(options: {
         return notFound();
       }
       const [, id, rest] = match;
-      const chatEntry = await chats.readEntry(authority, id);
+      const control = /^runs\/([^/]+)\/(steer|stop|private-connection-read)(?:\/([^/]+))?$/u.exec(
+        rest ?? "",
+      );
+      const candidateRun = control ? runs.get(id) : undefined;
+      const run =
+        visibleChatRun(candidateRun, profile.id, identity) && candidateRun.id === control?.[1]
+          ? candidateRun
+          : undefined;
+      // Stop and steer can address an admitted first turn before its chat is saved.
+      const firstEntry = control?.[2] !== "private-connection-read" ? run?.firstEntry : undefined;
+      const chatEntry = firstEntry ?? (await chats.readEntry(authority, id));
       timing.at("chatEntryRead");
       await revalidate();
       timing.at("routeGrantChecked");
@@ -17519,9 +17620,7 @@ export function createProtectedHttp(options: {
               : null,
           ...(page ? { page } : {}),
           ...(usage ? { usage } : {}),
-          ...(active?.profileId === profile.id && active.sessionHash === identity.sessionId
-            ? { activeRun: { id: active.id } }
-            : {}),
+          ...(visibleChatRun(active, profile.id, identity) ? { activeRun: { id: active.id } } : {}),
         });
       }
       if (rest === "turn-diagnostics" && method === "GET") {
@@ -18170,16 +18269,11 @@ export function createProtectedHttp(options: {
             : { requestId, state: "not-admitted" },
         );
       }
-      const control = /^runs\/([^/]+)\/(steer|stop|private-connection-read)(?:\/([^/]+))?$/u.exec(
-        rest ?? "",
-      );
-      const run = runs.get(id);
       if (
         !control ||
         !run ||
-        run.id !== control[1] ||
-        run.profileId !== profile.id ||
-        run.sessionHash !== identity.sessionId
+        runs.get(id) !== run ||
+        (control[2] === "private-connection-read" && run.sessionHash !== identity.sessionId)
       ) {
         return notFound();
       }
@@ -18289,6 +18383,10 @@ export function createProtectedHttp(options: {
         return json({ queued: true });
       }
       if (control[2] === "steer" && control[3] && method === "DELETE") {
+        await revalidate();
+        if (runs.get(id) !== run) {
+          return notFound();
+        }
         const queued = run.steering.get(control[3]);
         if (!queued) {
           return notFound();

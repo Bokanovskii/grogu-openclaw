@@ -62,10 +62,13 @@ export function withProtectedLoopbackOwner<V extends ProtectedIdentityVerifier>(
       denied();
     }
   };
-  const loopback = async (request: Request): Promise<VerifiedProtectedIdentity> => {
+  const loopback = async (
+    request: Request,
+    requestOptions?: Parameters<ProtectedIdentityVerifier>[1],
+  ): Promise<VerifiedProtectedIdentity> => {
     const authorization = request.headers.get("authorization");
     if (authorization === null || !authorization.startsWith(bearerPrefix)) {
-      return verifier(request);
+      return verifier(request, requestOptions);
     }
     const token = authorization.slice("Bearer ".length);
     if (

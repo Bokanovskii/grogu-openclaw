@@ -238,6 +238,7 @@ void test("member artifact lifecycle keeps exact bytes, stable identities, and i
     "workspace transfer leaves other chats unblocked and checks the version again",
     async () => {
       const original = await create("original");
+      assert.equal(original.artifact.kind, "file");
       const { id, version, name: filename } = original.artifact;
       const transferStarted = Promise.withResolvers<void>();
       const finishTransfer = Promise.withResolvers<void>();

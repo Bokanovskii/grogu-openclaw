@@ -287,6 +287,7 @@ async function prepareNativeTurns(
   const failedMessageQuery = "synthetic failed Messages query";
   const missingFileCallId = "synthetic-missing-file";
   const missingFileId = `artifact-${randomUUID()}`;
+  let encodingProofFile: { id: string; version: string } | undefined;
   let pendingMissingFile:
     | { jobId: string; turnId: string; phase: "dispatch" | "finish" }
     | undefined;
@@ -329,8 +330,6 @@ async function prepareNativeTurns(
       name: "file",
       arguments: {
         action: "update",
-        id: missingFileId,
-        expectedVersion: "fixture-version",
         content: "test",
         filename: "new-name.txt",
         attachToChat: false,
@@ -1057,7 +1056,7 @@ async function prepareNativeTurns(
                 };
               }
               if (frame?.type === "toolResult" && frame.callId === missingFileCallId) {
-                assert.match(frame.text, /The tool could not confirm success/u);
+                assert.equal(frame.text, "Saved file not found. List the files you can access.");
                 pendingMissingFile = {
                   jobId: request.jobId,
                   turnId: frame.turnId,
@@ -1091,10 +1090,18 @@ async function prepareNativeTurns(
                     if (previous.arguments.action === "update") {
                       assert.match(
                         frame.text,
-                        /Nothing was run\. To change the name, use rename\. To change the attachment, use attach or detach\./u,
+                        /^No changes were made\. To change the name, use rename\. To change the attachment, use attach or detach\.$/u,
                       );
                     } else if (previous.arguments.filename === "encoding-proof.txt") {
-                      assert.match(frame.text, /"name":"encoding-proof\.txt"/u);
+                      const {
+                        artifact,
+                      }: {
+                        artifact: { name: unknown; id: unknown; version: unknown };
+                      } = JSON.parse(frame.text);
+                      assert.equal(artifact.name, "encoding-proof.txt");
+                      assert.ok(typeof artifact.id === "string");
+                      assert.ok(typeof artifact.version === "string");
+                      encodingProofFile = { id: artifact.id, version: artifact.version };
                     } else if ("unsupportedFixtureField" in previous.arguments) {
                       assert.match(
                         frame.text,
@@ -1110,6 +1117,15 @@ async function prepareNativeTurns(
                   }
                 }
                 const next = invalidToolInputs[invalidToolIndex];
+                let args: unknown = next?.arguments;
+                if (next?.name === "file" && next.arguments.action === "update") {
+                  assert.ok(encodingProofFile);
+                  args = {
+                    ...next.arguments,
+                    id: encodingProofFile.id,
+                    expectedVersion: encodingProofFile.version,
+                  };
+                }
                 if (!next) {
                   pendingMissingFile = {
                     jobId: request.jobId,
@@ -1126,6 +1142,7 @@ async function prepareNativeTurns(
                         turnId: frame.turnId,
                         callId: `invalid-trace-tool-${invalidToolIndex}`,
                         ...next,
+                        arguments: args,
                       }
                     : {
                         type: "activity",

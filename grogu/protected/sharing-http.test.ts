@@ -3893,7 +3893,7 @@ void test("quoted steering settles from the saved journal after Stop", (t) =>
   assertQuotedSteeringSettlement(t, true));
 
 void test("Stop saves the question and the partial answer without an addition", async (t) => {
-  const { call, ok, useCanonicalTurns } = await createSharingFixture(t);
+  const { app, call, ok, stateDir, useCanonicalTurns } = await createSharingFixture(t);
   let started = createDeferredCore<void>();
   useCanonicalTurns({
     models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
@@ -3938,7 +3938,7 @@ void test("Stop saves the question and the partial answer without an addition", 
     await ok(await invoke(`${route}/runs/${activeRun.id}/stop`, {}));
     const stream = await response.text();
     assert.match(stream, /"type":"done"[^\n]*"stopped":true/u);
-    assert.doesNotMatch(stream, /"type":"error"/u);
+    assert.doesNotMatch(stream, /"type":"error"|"diagnostics"/u);
   }
   assert.match(await (await send("Then go on.")).text(), /"type":"done"/u);
   const { chat } = await ok(await invoke(route));
@@ -3956,6 +3956,17 @@ void test("Stop saves the question and the partial answer without an addition", 
       ["user", "Then go on.", undefined],
       ["assistant", "Went on.", "complete"],
     ],
+  );
+  await app.expireRetainedEvidence(Date.now());
+  using db = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"), {
+    readOnly: true,
+  });
+  assert.deepEqual(
+    db
+      .prepare("SELECT outcome FROM traces WHERE feature = 'chat' ORDER BY started_at_ms")
+      .all()
+      .map(({ outcome }) => outcome),
+    ["stopped", "stopped", "complete"],
   );
 });
 

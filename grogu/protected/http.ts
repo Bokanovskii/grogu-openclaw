@@ -5892,6 +5892,8 @@ export function createProtectedHttp(options: {
         let flightProofBytes = 0;
         const complete = async (): Promise<ProtectedTurnCompletion> => {
           let outcome: "complete" | "failed" | "interrupted" = "failed";
+          // A confirmed Stop saves the turn, so it does not abort the signal.
+          let stopSaved = false;
           let tokens: number | null = null;
           let contextTokens: number | undefined;
           let answeringModel: ProtectedMessage["answeringModel"];
@@ -7069,19 +7071,15 @@ export function createProtectedHttp(options: {
               timing.elapsedMs(),
               modelRequests,
               attemptIssues,
-              committedReply.stopped
-                ? turnErrorIssue(
-                    new ProtectedError(409, "interrupted", "The turn was interrupted."),
-                    phase,
-                  )
-                : undefined,
+              undefined,
               fallbackReason
                 ? providerTurnIssue({ reason: fallbackReason, status: null })
                 : degradedIssue,
               { missingTools: timing.missingNativeTools(), browserPreparationFailure },
             );
             run.terminal = true;
-            outcome = committedReply.stopped ? "interrupted" : "complete";
+            stopSaved = committedReply.stopped === true;
+            outcome = stopSaved ? "interrupted" : "complete";
             // The reply is committed. Close Stop before saving the outcome that done exposes.
             const outcomeSaveStartedAt = performance.now();
             await saveLatestOutcome();
@@ -7449,7 +7447,7 @@ export function createProtectedHttp(options: {
                   ),
                   ...(outcome === "interrupted" && {
                     interruption_reason:
-                      signal.reason === memberStop
+                      stopSaved || signal.reason === memberStop
                         ? "member_stop"
                         : signal.reason === releaseInterruption
                           ? "release_interrupted"

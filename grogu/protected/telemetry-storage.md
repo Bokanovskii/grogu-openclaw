@@ -324,6 +324,9 @@ These events contain no member or chat IDs and do not count as Health runs.
 uses that worker. System telemetry shows the phase, the fixed failure code,
 and the warm origin when known. The event has no member, chat, or request ID.
 It does not store error messages, frame payloads, or journal contents.
+`journal.integrity_failed` records a saved journal that failed verification.
+It records the chat ID and the fixed `journal_damaged` code. It does not store
+history or count as a Health run.
 For a warm preparation failure, `preparation` measures that attempt alone.
 It stops the current phase at the failure and keeps completed intervals.
 The later Send has separate intervals, even if it opens a new worker.

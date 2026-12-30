@@ -10,7 +10,10 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
-import { isProtectedAdmissionActive } from "./protected-admission-current.js";
+import {
+  isProtectedAdmissionActive,
+  selectActiveProtectedMember,
+} from "./protected-admission-current.js";
 import type { ProtectedStoredDataEntry } from "./protected-feedback.js";
 import {
   readMainMessagesConsentGeneration,
@@ -32,8 +35,6 @@ type ProtectedChatShareTarget = ChatRef & {
 
 type SharingDatabase = ShareCardLabelTables & {
   user_profiles: { id: string; display_name: string | null };
-  user_profile_access_denials: { profile_id: string };
-  protected_admissions: { profile_id: string | null; status: "approved" | "removed" };
   protected_chat_shares: {
     owner_profile_id: string;
     chat_id: string;
@@ -171,30 +172,9 @@ const grantEntry = (
 
 // Authority is the durable admission, not a link or grant: removed or denied members never read.
 export function isActiveMember(db: DatabaseSync, profileId: string): boolean {
-  if (!tableExists(db, "protected_admissions")) {
-    return false;
-  }
-  const admitted = executeSqliteQuerySync(
-    db,
-    queries(db)
-      .selectFrom("protected_admissions")
-      .select("profile_id")
-      .where("profile_id", "=", profileId)
-      .where("status", "=", "approved")
-      .limit(1),
-  ).rows[0];
-  if (!admitted) {
-    return false;
-  }
   return (
-    !tableExists(db, "user_profile_access_denials") ||
-    !executeSqliteQuerySync(
-      db,
-      queries(db)
-        .selectFrom("user_profile_access_denials")
-        .select("profile_id")
-        .where("profile_id", "=", profileId),
-    ).rows[0]
+    tableExists(db, "protected_admissions") &&
+    executeSqliteQuerySync(db, selectActiveProtectedMember(db, profileId).limit(1)).rows.length > 0
   );
 }
 

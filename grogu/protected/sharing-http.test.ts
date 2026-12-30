@@ -225,7 +225,7 @@ void test("text file navigation renders a readable page without changing downloa
 
 void test("public share cards publish only current opted-in names and leave browser opens unthrottled", async (t) => {
   let interruptRename: (() => void) | undefined;
-  const { app, call, ok, databasePath } = await createSharingFixture(t, undefined, undefined, {
+  const { app, call, id, ok, databasePath } = await createSharingFixture(t, undefined, undefined, {
     filesOrigin: "https://files.example",
     assertIdentityCurrent(request) {
       if (request.headers.has("x-synthetic-interrupt-card-rename")) {
@@ -288,6 +288,7 @@ void test("public share cards publish only current opted-in names and leave brow
   const fileHtml = await (await open(fileCard, previewAgent)).text();
   assert.match(fileHtml, /<title>shared\.txt<\/title>/u);
   assert.doesNotMatch(fileHtml, /private-body/u);
+
   assert.equal((await open("/request-access/share-card-v1.png", previewAgent)).status, 404);
   const image = await open("/request-access/share-card-v2.png", "Mozilla/5.0");
   assert.equal(image.status, 200);
@@ -411,6 +412,29 @@ void test("public share cards publish only current opted-in names and leave brow
   assert.ok(
     (await (await open(emptyCard, previewAgent)).text()).includes(`<title>${firstText}</title>`),
   );
+
+  await ok(await call("owner", fileSettings, { method: "PUT" }));
+  const cards = (agent: string) =>
+    Promise.all(
+      [emptyCard, fileCard].map(async (pathname) => snapshot(await open(pathname, agent))),
+    );
+  const browser = "Mozilla/5.0 Safari/601.2.4";
+  const redirects = await cards(browser);
+  const active = await cards(previewAgent);
+  assert.match(active[1].body, /<title>new\.txt<\/title>/u);
+  const ownerId = id("owner");
+  assert.equal(await app.revokeProfile(ownerId), true);
+  assert.deepEqual(await cards(previewAgent), [generic, generic]);
+  assert.deepEqual(await cards(browser), redirects);
+  // Restore access without reopening the owner's session or changing either share.
+  {
+    using db = new DatabaseSync(databasePath, { timeout: 1_000 });
+    const restored = db
+      .prepare("DELETE FROM user_profile_access_denials WHERE profile_id = ?")
+      .run(ownerId);
+    assert.equal(restored.changes, 1);
+  }
+  assert.deepEqual(await cards(previewAgent), active);
 });
 
 void test("file links grant only the selected file and follow its lifetime", async (t) => {

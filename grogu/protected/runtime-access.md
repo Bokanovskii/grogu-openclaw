@@ -42,7 +42,8 @@ public name. Preview readers can retain a card that they already fetched.
 
 The public preview reads only the short display label. It cannot read chat
 content, file contents, or member names. Unknown, revoked, and unlabeled links
-all get the same generic card. The backend
+all get the same generic card. Links from suspended owners also get the generic
+card. If the owner regains access, a still-shared name returns. The backend
 serves the versioned `/request-access/share-card-v2.png` with every release,
 even when the installed app bundle does not change. The drawing source is
 `grogu/protected/share-card-v2.html`. Use a new URL when the image changes

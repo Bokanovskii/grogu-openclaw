@@ -1,4 +1,7 @@
+import type { DatabaseSync } from "node:sqlite";
+import type { Expression } from "kysely";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
 import type { ProtectedAdmissionDatabase } from "./protected-admission.js";
 
@@ -9,6 +12,32 @@ export type ProtectedAdmissionIdentity = {
   subject: string;
   revision: number;
 };
+
+export function selectActiveProtectedMember(
+  db: DatabaseSync,
+  profileId: string | Expression<string>,
+) {
+  const membership = getNodeSqliteKysely<
+    Pick<ProtectedAdmissionDatabase, "protected_admissions"> & {
+      user_profile_access_denials: { profile_id: string };
+    }
+  >(db)
+    .selectFrom("protected_admissions as admission")
+    .select("admission.profile_id")
+    .where("admission.profile_id", "=", profileId)
+    .where("admission.status", "=", "approved");
+  return tableExists(db, "user_profile_access_denials")
+    ? membership.where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom("user_profile_access_denials as denial")
+              .select("denial.profile_id")
+              .whereRef("denial.profile_id", "=", "admission.profile_id"),
+          ),
+        ),
+      )
+    : membership;
+}
 
 export function selectCurrentProtectedAdmission(
   database: OpenClawStateDatabase,

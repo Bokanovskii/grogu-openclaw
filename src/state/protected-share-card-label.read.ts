@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
+import { selectActiveProtectedMember } from "./protected-admission-current.js";
 
 export type ShareCardLabelTables = {
   protected_chat_share_card_labels: { share_id: string; label: string };
@@ -25,6 +26,7 @@ export const shareCardLabelReadOperations = {
         : "protected_artifact_share_card_labels";
     const queries = getNodeSqliteKysely<
       ShareCardLabelTables & {
+        protected_chat_shares: { share_id: string; owner_profile_id: string };
         protected_artifact_shares: { artifact_id: string; owner_profile_id: string };
         protected_artifacts: { profile_id: string; id: string; current_json: string | null };
       }
@@ -32,9 +34,13 @@ export const shareCardLabelReadOperations = {
     const query =
       input.kind === "s"
         ? queries
-            .selectFrom("protected_chat_share_card_labels")
-            .select("label")
-            .where("share_id", "=", input.id)
+            .selectFrom("protected_chat_share_card_labels as card")
+            .innerJoin("protected_chat_shares as share", "share.share_id", "card.share_id")
+            .select("card.label")
+            .where("card.share_id", "=", input.id)
+            .where(({ exists, ref }) =>
+              exists(selectActiveProtectedMember(db, ref("share.owner_profile_id"))),
+            )
         : queries
             .selectFrom("protected_artifact_share_card_labels as card")
             .innerJoin(
@@ -49,12 +55,16 @@ export const shareCardLabelReadOperations = {
             )
             .select("card.label")
             .where("card.artifact_id", "=", input.id)
-            .where("file.current_json", "is not", null);
+            .where("file.current_json", "is not", null)
+            .where(({ exists, ref }) =>
+              exists(selectActiveProtectedMember(db, ref("share.owner_profile_id"))),
+            );
     return {
       type: "shareCardLabel.read" as const,
-      label: schema.tables.has(table)
-        ? executeSqliteQuerySync(db, query).rows[0]?.label
-        : undefined,
+      label:
+        schema.tables.has(table) && schema.tables.has("protected_admissions")
+          ? executeSqliteQuerySync(db, query).rows[0]?.label
+          : undefined,
     };
   },
 };

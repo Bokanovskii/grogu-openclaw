@@ -32,6 +32,14 @@ toolchain, shared config or tooling, or changes in several areas. Run one
 focused review after the change is complete. Review later fixes only for what
 they changed, and do not rerun checks when their inputs did not change.
 
+The daily Linux job on `main` discovers tracked Grogu Node and Python tests.
+It also runs files that PR jobs cover only in part. It does not change the
+PR gate. The Research Vitest job still owns its registered files. Native
+Swift and macOS-only cases still need their platform fixtures. Run
+`grogu/protected/http.test.ts` through `grogu/protected/test-http-isolated.sh`
+on macOS, where the launcher can isolate its network. If the daily job
+fails, read the failed shard summary for the file names.
+
 ## Repository history
 
 The repository retains the [OpenClaw history](agent-workflow.md#find-the-owner).

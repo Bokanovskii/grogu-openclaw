@@ -251,6 +251,9 @@ test("System telemetry separates retry lookup, guest reasoning, host text, and f
   timing.at("resultRead", startedAt + 250);
   timing.at("doneSent", startedAt + 275);
   timing.note("replyEndToDoneMs", 75);
+  timing.note("photoOriginalBytes", 12_000_000);
+  timing.note("photoModelBytes", 1_800_000);
+  timing.note("photoPrepareMs", 156);
   timing.note("journalBytes", 116_000_128);
   timing.note("journalScratchBytes", 268_435_456);
   timing.note("journalLimitBytes", 220_200_960);
@@ -305,6 +308,9 @@ test("System telemetry separates retry lookup, guest reasoning, host text, and f
     sdk_model_settings_ms: 12,
     sdk_tool_binding_ms: 3,
     last_text_to_done_ms: 75,
+    photo_original_bytes: 12_000_000,
+    photo_model_bytes: 1_800_000,
+    photo_prepare_ms: 156,
     journal_bytes: 116_000_128,
     journal_scratch_bytes: 268_435_456,
     journal_limit_bytes: 220_200_960,

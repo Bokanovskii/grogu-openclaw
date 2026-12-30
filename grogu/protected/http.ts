@@ -4885,6 +4885,11 @@ export function createProtectedHttp(options: {
             protectedAttachmentPolicy(options.maxFileBytes),
             model.attachments ?? protectedModelAttachments(model.provider),
             shutdown.signal,
+            ({ originalBytes, modelBytes, elapsedMs }) => {
+              timing.note("photoOriginalBytes", originalBytes);
+              timing.note("photoModelBytes", modelBytes);
+              timing.note("photoPrepareMs", elapsedMs);
+            },
           );
         }
         timing.at("turnEntryRead");

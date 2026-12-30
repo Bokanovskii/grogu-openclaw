@@ -8,10 +8,10 @@ import { promisify } from "node:util";
 import { crc32 } from "node:zlib";
 import { encodePngRgba, readImageProbeFromHeader } from "rastermill";
 import { createImageProcessor } from "../../src/media/image-processor.js";
-import { nativeAttachmentImageBatchBytes } from "../member-runtime/attachment-image-limits.mjs";
 import {
   attachmentPath,
   createAttachmentBindings,
+  mountedUploadLine,
   prepareProtectedAttachments,
   protectedAttachmentPolicy,
   protectedModelAttachments,
@@ -115,7 +115,7 @@ void test("a later admission error does not mask the first attachment refusal", 
 });
 
 void test(
-  "only an over-budget HEIC batch reduces the largest model copies",
+  "even one HEIC gets a smaller JPEG model copy while the upload stays HEIC",
   {
     skip: process.platform !== "darwin" && "Requires the host's HEIC encoder.",
   },
@@ -124,8 +124,8 @@ void test(
     try {
       const source = join(directory, "fixture.png");
       const output = join(directory, "fixture.heic");
-      const width = 3600;
-      const height = 2500;
+      const width = 2304;
+      const height = 480;
       const pixels = Buffer.allocUnsafe(width * height * 4);
       let noise = 42;
       for (let offset = 0; offset < pixels.length; offset += 4) {
@@ -148,46 +148,28 @@ void test(
         output,
       ]);
       const original = await readFile(output);
-      const uploads = Array.from(
-        { length: 10 },
-        (_, i) => new File([new Uint8Array(original)], `${i}.heic`, { type: "image/heic" }),
+      const [file] = await prepare([
+        new File([new Uint8Array(original)], "fixture.heic", { type: "image/heic" }),
+      ]);
+      assert.deepEqual(file?.bytes, original);
+      assert.equal(file?.modelImage?.mimeType, "image/jpeg");
+      const shown = readImageProbeFromHeader(file.modelImage.bytes);
+      assert.ok(shown);
+      assert.equal(shown.width, 2_048);
+      const path = `/work/uploads/${attachmentPath(file.metadata).split("/").at(-1)}`;
+      assert.equal(
+        mountedUploadLine(file, "00000000-0000-4000-8000-000000000001"),
+        `Upload "fixture.heic": Shown at ${shown.width}×${shown.height}. Original ${width}×${height}: ${path}. Crop the original with Pillow and pillow_heif for small details. Call pillow_heif.register_heif_opener() before Image.open().`,
       );
-      const [one] = await prepare(uploads.slice(0, 1));
-      assert.ok(one?.modelImage);
-      assert.equal(readImageProbeFromHeader(one.modelImage.bytes)?.width, width);
-      assert.ok(one.modelImage.bytes.length * uploads.length > nativeAttachmentImageBatchBytes);
-      const prepared = await prepare(uploads);
-      assert.equal(prepared.length, uploads.length);
-      assert.ok(
-        prepared.reduce((total, file) => total + (file.modelImage?.bytes.length ?? 0), 0) <=
-          nativeAttachmentImageBatchBytes,
-      );
-      const fullResolutionBytes = one.modelImage.bytes.length;
-      assert.ok(
-        (await createImageProcessor().encode(original, { format: "jpeg" })).data.length *
-          uploads.length >
-          nativeAttachmentImageBatchBytes,
-        "The previous full-resolution conversion must refuse this batch.",
-      );
-      assert.ok(
-        prepared.some(({ modelImage }) => (modelImage?.bytes.length ?? 0) < fullResolutionBytes),
-      );
-      for (const [index, file] of prepared.entries()) {
-        assert.equal(file.metadata.name, uploads[index]?.name);
-        assert.deepEqual(file.bytes, original);
-        assert.equal(file.modelImage?.mimeType, "image/jpeg");
-        const header = readImageProbeFromHeader(file.modelImage.bytes);
-        assert.ok(header && header.width >= 2_000 && header.width <= width);
-      }
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
   },
 );
 
-void test("model copies turn JPEGs upright at full size and leave other formats alone", async () => {
-  const width = 3600;
-  const height = 1000;
+void test("large JPEG model copies are upright and smaller without changing original files", async () => {
+  const width = 2304;
+  const height = 288;
   const pixels = Buffer.alloc(width * height * 4);
   for (let offset = 0; offset < pixels.length; offset += 4) {
     const value = (offset >>> 8) % 256;
@@ -197,7 +179,13 @@ void test("model copies turn JPEGs upright at full size and leave other formats 
     pixels[offset + 3] = offset < pixels.length / 2 ? 255 : 64;
   }
   const screenshot = encodePngRgba(pixels, width, height, 4);
-  const jpeg = await createImageProcessor().encode(screenshot, { format: "jpeg", quality: 100 });
+  const processor = createImageProcessor();
+  const jpeg = await processor.encode(screenshot, { format: "jpeg", quality: 100 });
+  const compressed = await processor.encode(screenshot, { format: "jpeg", quality: 5 });
+  const small = await processor.encode(screenshot, {
+    format: "jpeg",
+    resize: { maxSide: 768 },
+  });
   const exif = orientedGpsExif;
   const photo = Buffer.concat([jpeg.data.subarray(0, 2), exif, jpeg.data.subarray(2)]);
   assert.equal(readImageProbeFromHeader(photo)?.orientation, 6);
@@ -212,23 +200,32 @@ void test("model copies turn JPEGs upright at full size and leave other formats 
     "R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQQEAA7",
     "base64",
   );
-  const originals = [photo, screenshot, gif, jpeg.data, orientedPng];
-  const files = await prepare(
+  const originals = [photo, screenshot, gif, jpeg.data, orientedPng, compressed.data, small.data];
+  const facts: { originalBytes: number; modelBytes: number; elapsedMs: number }[] = [];
+  const files = await prepareProtectedAttachments(
+    "00000000-0000-4000-8000-000000000001",
     originals.map(
       (bytes, index) =>
         new File([new Uint8Array(bytes)], `synthetic-${index}`, {
-          type: ["image/jpeg", "image/png", "image/gif", "image/jpeg", "image/png"][index],
+          type: index === 1 || index === 4 ? "image/png" : index === 2 ? "image/gif" : "image/jpeg",
         }),
     ),
+    policy,
+    protectedModelAttachments("github-copilot", ["text", "image"]),
+    undefined,
+    (value) => facts.push(value),
   );
-  const [portrait, screen, animation, tiny, oriented] = files.map((file) => file.modelImage);
-  assert.ok(portrait && screen && animation && tiny && oriented);
+  const [portrait, screen, animation, landscape, oriented, smallerOriginal, tiny] = files.map(
+    (file) => file.modelImage,
+  );
+  assert.ok(portrait && screen && animation && landscape && oriented && smallerOriginal && tiny);
   const portraitHeader = readImageProbeFromHeader(portrait.bytes);
   assert.ok(portraitHeader && portraitHeader.width < portraitHeader.height);
   assert.equal(portraitHeader.orientation, null);
   assert.equal(portrait.bytes.includes("Exif\0\0"), false);
-  assert.equal(portraitHeader.height, width);
-  assert.equal(portraitHeader.width, height);
+  assert.equal(portraitHeader.height, 2_048);
+  assert.equal(portraitHeader.width, 256);
+  assert.ok(portrait.bytes.length < photo.length);
   const screenHeader = readImageProbeFromHeader(screen.bytes);
   assert.equal(screen.mimeType, "image/png");
   assert.equal(
@@ -240,10 +237,38 @@ void test("model copies turn JPEGs upright at full size and leave other formats 
   );
   assert.deepEqual(screen.bytes, screenshot);
   assert.deepEqual(animation.bytes, gif);
-  assert.deepEqual(tiny.bytes, originals[3]);
+  assert.equal(readImageProbeFromHeader(landscape.bytes)?.width, 2_048);
+  assert.deepEqual(smallerOriginal.bytes, compressed.data);
+  assert.deepEqual(tiny.bytes, small.data);
   assert.deepEqual(oriented.bytes, orientedPng);
+  assert.equal(facts.length, 1);
+  const [recorded] = facts;
+  assert.ok(recorded);
+  assert.deepEqual(recorded, {
+    originalBytes: photo.length + jpeg.data.length + compressed.data.length + small.data.length,
+    modelBytes:
+      portrait.bytes.length + landscape.bytes.length + compressed.data.length + small.data.length,
+    elapsedMs: recorded.elapsedMs,
+  });
+  assert.ok(Number.isInteger(recorded.elapsedMs) && recorded.elapsedMs >= 0);
   for (const [index, file] of files.entries()) {
     assert.deepEqual(file.bytes, originals[index]);
+    const chatId = "00000000-0000-4000-8000-000000000001";
+    const path = `/work/uploads/${attachmentPath(file.metadata).split("/").at(-1)}`;
+    const label = `Upload "synthetic-${index}":`;
+    const original =
+      index === 0 ? `Original ${height}×${width} upright` : `Original ${width}×${height}`;
+    const shown = index === 0 ? "256×2048" : "2048×256";
+    const crop =
+      index === 0
+        ? "Crop the original with Pillow for small details after ImageOps.exif_transpose()."
+        : "Crop the original with Pillow for small details.";
+    assert.equal(
+      mountedUploadLine(file, chatId),
+      index === 0 || index === 3
+        ? `${label} Shown at ${shown}. ${original}: ${path}. ${crop}`
+        : `${label} ${path}`,
+    );
   }
 });
 

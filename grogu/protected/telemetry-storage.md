@@ -166,6 +166,13 @@ marks a saved journal above the per-chat limit. Startup diagnostics record both
 as `storage-full`. Space held by other workspaces produces a retryable
 `capacity` refusal instead. These fields do not contain chat content.
 
+For Sends with JPEG, HEIC, or HEIF uploads, `photo_original_bytes` and
+`photo_model_bytes` record the total original and model input bytes for those
+photos before SDK processing. `photo_prepare_ms` records host preparation
+time, including the shared queue and any batch size retries. These fields
+contain no names, paths, or image content. System telemetry can query them
+through `turn.timing` in the same store as other turn measurements.
+
 When a host tool throws, the saved Activity row shows a failure even if the
 SDK accepts the text reply and the model continues. The `tool.call` event
 records the operation, host stage, and a stable failure code. Unexpected

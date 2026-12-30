@@ -74,11 +74,19 @@ export const AutomationsChatReadParametersSchema = node({
   automationId: ProtectedAutomationIdSchema,
 });
 // Quiet hours are set in the automation editor, which negotiates them; chat drafts omit them.
-const automationCreateFields = Type.Omit(ProtectedAutomationCreateRequestSchema, [
-  "quietHours",
-  "model",
-  "topicMoves",
-]).properties;
+const chatOmittedFields = ["quietHours", "model", "topicMoves"] as const;
+// Meeting this condition ends the automation, so models must not fill it with what each run does.
+const doneWhenDescription =
+  "Only if the member asks for an end: what ends this automation for good. Omit it for an ongoing check; never describe a normal run.";
+const automationCreateFields = {
+  ...Type.Omit(ProtectedAutomationCreateRequestSchema, chatOmittedFields).properties,
+  doneWhen: Type.Optional(
+    Type.String({
+      ...ProtectedAutomationCreateRequestSchema.properties.doneWhen,
+      description: doneWhenDescription,
+    }),
+  ),
+};
 const [intervalSchedule, cronSchedule] = ProtectedAutomationScheduleSchema.anyOf;
 const chatSchedule = Type.Union(
   [
@@ -102,6 +110,11 @@ export const AutomationsChatProposalPatchSchema = node({
     "contextAccess",
     "topicMoves",
   ]).properties,
+  doneWhen: Type.Optional(
+    Type.Union(ProtectedAutomationPatchRequestSchema.properties.doneWhen.anyOf, {
+      description: doneWhenDescription,
+    }),
+  ),
   schedule: Type.Optional(chatSchedule),
 });
 const fallbackPatchModel = AutomationsChatProposalPatchSchema.properties.fallbackModel;

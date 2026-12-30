@@ -10,7 +10,7 @@ import {
 export const automationCompleteDefinition = {
   name: AUTOMATION_COMPLETE_TOOL_NAME,
   description:
-    "Mark this automation complete because its done-when condition is met. Call only with concrete evidence from this run. It pauses after this run saves and delivers its report.",
+    "Mark this automation complete because its done-when condition is met and nothing is left to check, ever. Call only with concrete evidence from this run. It pauses after this run saves and delivers its report.",
   parameters: AutomationCompleteParametersSchema,
 };
 

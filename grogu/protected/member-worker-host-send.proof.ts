@@ -125,7 +125,7 @@ test("the protected host saves a chat reply and a scheduled result through the d
         if (request.frame.historyOnly) {
           assert.equal(request.frame.github, null);
           assert.equal(request.frame.sparky, null);
-        } else if (caseName === "initial") {
+        } else {
           assert.ok(request.frame.sparky);
           assert.equal(request.frame.github?.token, fixtureToken);
           // Offline Sparky cannot send GitHub telemetry or start GitHub search.
@@ -145,7 +145,7 @@ test("the protected host saves a chat reply and a scheduled result through the d
           noteScheduledReceipt(
             `notificationTool:${request.frame.tools.some((tool) => tool.name === "notification_decision")}`,
           );
-        } else {
+        } else if (caseName === "initial") {
           assert.equal(++sentTurns, 1);
           assert.equal(request.frame.clientTurnId, turnRequestId);
           assert.equal(request.frame.prompt, userText);

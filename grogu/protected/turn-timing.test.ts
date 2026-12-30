@@ -412,6 +412,9 @@ test("connector tool events keep exact reader reasons without recording error te
     ["search_messages", "reader-not-ready", "unexpected_error"],
     ["gmail_read_thread", "read-failed", "gmail-read-http-403"],
     ["gmail_read_thread", undefined, "gmail-invalid-request"],
+    ["gmail_read_thread", "read-failed", "gmail-read-invalid-approval"],
+    ["gmail_read_thread", "read-failed", "gmail-read-authorization-lost"],
+    ["gmail_read_thread", "read-failed", "gmail-read-transport-failed"],
   ] as const) {
     const id = `${tool}:${code}`;
     timing.toolCalls.start(id, tool);
@@ -430,7 +433,14 @@ test("connector tool events keep exact reader reasons without recording error te
       assert.equal(event.type, "tool.call");
       return event.facts.cause_code;
     }),
-    ["reader-not-ready", "gmail-read-http-403", "gmail-invalid-request"],
+    [
+      "reader-not-ready",
+      "gmail-read-http-403",
+      "gmail-invalid-request",
+      "gmail-read-invalid-approval",
+      "gmail-read-authorization-lost",
+      "gmail-read-transport-failed",
+    ],
   );
 });
 

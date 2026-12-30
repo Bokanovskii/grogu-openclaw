@@ -284,19 +284,50 @@ test("records a Gmail network failure before headers under the exact run", async
 
 test("records why a successful Gmail HTTP response failed without retaining its body", async (t) => {
   const stderr = t.mock.method(process.stderr, "write", () => true);
-  const deadline = new AbortController();
+  let deadline = new AbortController();
   const timeout = AbortSignal.timeout;
   t.mock.method(AbortSignal, "timeout", (ms: number) =>
     ms === 30_000 ? deadline.signal : timeout(ms),
   );
   const json = { headers: { "content-type": "application/json" } };
-  for (const [reason, makeReply] of [
+  const noSingleRead = structuredClone(challenge);
+  noSingleRead.inputRequests.approval_choice.params.requestedSchema.properties.approval_choice.enum =
+    ["ALLOW_TOOL_ALWAYS"];
+  const cases: ReadonlyArray<
+    readonly [string, (rpc: Rpc) => Response, Partial<AdmittedGmailMcpOperation>?, "provider"?]
+  > = [
+    ["empty-body", () => new Response(null, { status: 204 })],
+    ["empty-body", () => new Response("", { status: 202 })],
     ["empty-body", () => new Response("", json)],
     ["not-json", () => new Response(syntheticBody, json)],
     ["not-json", () => new Response(syntheticBody, { headers: { "content-type": "text/html" } })],
     ["invalid-reply", ({ id }: Rpc) => Response.json({ jsonrpc: "2.0", id, text: syntheticBody })],
     ["invalid-reply", ({ id }: Rpc) => rpcResponse(id + 1, { text: syntheticBody })],
     ["schema-mismatch", ({ id }: Rpc) => rpcResponse(id, { text: syntheticBody })],
+    ["schema-mismatch", ({ id }) => complete(id, { ...message, id: "different-message" })],
+    ["invalid-approval", ({ id }) => rpcResponse(id, { resultType: "input_required" })],
+    ["invalid-approval", ({ id }) => rpcResponse(id, noSingleRead)],
+    ["schema-mismatch", ({ id }) => rpcResponse(id, challenge)],
+    [
+      "authorization-lost",
+      ({ id }) => complete(id, message),
+      {
+        async revalidateCurrent() {
+          if (captured.length > 0) {
+            throw new Error(syntheticBody);
+          }
+        },
+      },
+    ],
+    [
+      "authorization-lost",
+      ({ id }) => rpcResponse(id, challenge),
+      {
+        async revalidateApproval() {
+          throw new Error(syntheticBody);
+        },
+      },
+    ],
     [
       "provider-error",
       ({ id }: Rpc) =>
@@ -327,6 +358,14 @@ test("records why a successful Gmail HTTP response failed without retaining its 
           json,
         ),
     ],
+    [
+      "transport-failed",
+      () => {
+        const response = new Response(syntheticBody, json);
+        response.body?.getReader();
+        return response;
+      },
+    ],
     ["too-large", () => new Response(new Uint8Array(STDIO_DEFAULT_MAX_BUFFER_SIZE + 1), json)],
     [
       "stream-ended",
@@ -342,16 +381,35 @@ test("records why a successful Gmail HTTP response failed without retaining its 
           { headers: { "content-type": "text/event-stream" } },
         ),
     ],
-  ] as const) {
+    [
+      "not-observed",
+      () =>
+        new Response(
+          new ReadableStream({
+            pull() {
+              setImmediate(() => deadline.abort(new DOMException(syntheticBody, "TimeoutError")));
+            },
+          }),
+          json,
+        ),
+      undefined,
+      "provider",
+    ],
+  ];
+  for (const [reason, makeReply, operation, expectedTimeout = "none"] of cases) {
+    captured.length = 0;
+    releases = 0;
+    deadline = new AbortController();
     reply = makeReply;
     const diagnostic = createGmailSearchDiagnostics("main")("synthetic-run");
     await assert.rejects(
-      executeGmailMcpOperation({ ...admitted(), diagnostics: diagnostic.progress }),
+      executeGmailMcpOperation({ ...admitted(), ...operation, diagnostics: diagnostic.progress }),
       /Gmail MCP/u,
     );
     const record = diagnostic.finish("unavailable");
+    assert.equal(record.providerHttp, "2xx");
     assert.equal(record.responseParse, reason);
-    assert.equal(record.timeout, "none");
+    assert.equal(record.timeout, expectedTimeout);
     assert.equal(releases, captured.length);
     assert.doesNotMatch(String(stderr.mock.calls.at(-1)?.arguments[0]), new RegExp(syntheticBody));
   }

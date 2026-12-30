@@ -304,8 +304,9 @@ A successful HTTP response can still contain a provider error (`provider-error`)
 result data in the wrong format (`schema-mismatch`), or an invalid RPC reply
 (`invalid-reply`). A response body that fails while Alcove reads it records
 `body-read-failed`. These codes do not include response content.
-If a successful HTTP response stops before Alcove can identify its body,
-the read keeps the `unexpected-shape` code unless a more specific code applies.
+An unsupported approval request records `invalid-approval`. A lost grant after
+the response records `authorization-lost`. Other transport failures after
+successful HTTP headers record `transport-failed`.
 A failed Main read includes the turn's `runId`. When a recognized network error
 stops the fetch before headers, the record includes `providerTransport: "network"`.
 For HTTP 400–599 it also records the exact status, known Google error status

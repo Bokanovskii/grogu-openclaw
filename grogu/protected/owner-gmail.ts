@@ -95,10 +95,7 @@ function ownerGmailReadFailure(outcome: string | undefined, record: GmailReadRec
       `Gmail refused the inbox read with HTTP ${status}${reason}.${next}`,
     );
   }
-  const parse =
-    record.stage === "preview-projection" && record.responseParse === "result"
-      ? "schema-mismatch"
-      : record.responseParse;
+  const parse = record.responseParse;
   if (parse !== "not-observed" && parse !== "approval" && parse !== "result") {
     return refusal(
       `gmail-read-${parse}`,

@@ -12,9 +12,11 @@ type ParseFailure =
   | "body-read-failed"
   | "not-json"
   | "invalid-reply"
+  | "invalid-approval"
+  | "authorization-lost"
+  | "transport-failed"
   | "provider-error"
   | "schema-mismatch"
-  | "unexpected-shape"
   | "too-large"
   | "stream-ended";
 type Parse = "not-observed" | ParseFailure | "approval" | "result";
@@ -141,9 +143,6 @@ export function createGmailSearchDiagnostics(surface: GmailReadSurface) {
           providerHttpStatus = status;
           providerError = unknownProviderError;
         }
-        if (providerHttp === "2xx") {
-          responseParse = "unexpected-shape";
-        }
       },
       providerError(value) {
         providerError = value;
@@ -159,7 +158,18 @@ export function createGmailSearchDiagnostics(surface: GmailReadSurface) {
     };
     return {
       progress,
-      finish(outcome: Outcome) {
+      finish(outcome: Outcome, authorizationLost = false) {
+        let finalParse = responseParse;
+        if (outcome !== "result" && providerHttp === "2xx" && timeout === "none") {
+          if (responseParse === "result") {
+            finalParse = stage === "preview-projection" ? "schema-mismatch" : "authorization-lost";
+          } else if (
+            authorizationLost &&
+            (responseParse === "not-observed" || responseParse === "approval")
+          ) {
+            finalParse = "authorization-lost";
+          }
+        }
         const record = {
           event: "protected-gmail-read",
           surface,
@@ -173,7 +183,7 @@ export function createGmailSearchDiagnostics(surface: GmailReadSurface) {
           providerErrorReason: providerError?.reason,
           providerRpcErrorCode: providerError?.rpcCode,
           providerBadRequestFields: providerError?.badRequestFields,
-          responseParse,
+          responseParse: finalParse,
           timeout,
           outcome,
         };

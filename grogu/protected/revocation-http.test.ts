@@ -480,7 +480,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
   const projected = { ...parsedResult, stage: "preview-projection" };
   const privateProviderDetail = "synthetic-private-provider-detail";
   const providerDeadline = new AbortController();
-  let providerFailure: "framing" | "timeout" | undefined;
+  let providerFailure: "framing" | "timeout" | "pending-body" | undefined;
   let providerHttpError: (() => Response) | undefined;
   const codedError = (
     status: unknown,
@@ -545,6 +545,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
   let heldReply:
     | { entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }
     | undefined;
+  const pendingBody = Promise.withResolvers<void>();
   const calls: { url: string; bearer: string | null; params: Record<string, unknown> }[] = [];
   t.mock.module("../../src/infra/net/fetch-guard.js", {
     exports: {
@@ -576,6 +577,16 @@ void test("standalone foreground Gmail search releases only the exact live priva
         }
         if (providerHttpError && (!promptRequired || id === 2)) {
           return { response: providerHttpError(), release: async () => {} };
+        }
+        if (providerFailure === "pending-body") {
+          const body = new ReadableStream(
+            { pull: () => pendingBody.resolve() },
+            { highWaterMark: 0 },
+          );
+          return {
+            response: new Response(body, { headers: { "content-type": "application/json" } }),
+            release: async () => {},
+          };
         }
         const result =
           promptRequired && id === 1
@@ -933,13 +944,21 @@ void test("standalone foreground Gmail search releases only the exact live priva
   heldReply.release.resolve();
   const invalidSession = await privateResponse(await pending, 200);
   assert.deepEqual(JSON.parse(invalidSession), unavailable);
-  assert.deepEqual(latestDiagnostic(), { ...parsedResult, outcome: "unavailable" });
+  assert.deepEqual(latestDiagnostic(), {
+    ...parsedResult,
+    responseParse: "authorization-lost",
+    outcome: "unavailable",
+  });
   asyncSessionCurrent = true;
   heldReply = undefined;
   threads = [thread, thread];
   const overflow = await privateResponse(await fetch(request(route, "POST", search)), 200);
   assert.deepEqual(JSON.parse(overflow), unavailable);
-  assert.deepEqual(latestDiagnostic(), { ...projected, outcome: "unavailable" });
+  assert.deepEqual(latestDiagnostic(), {
+    ...projected,
+    responseParse: "schema-mismatch",
+    outcome: "unavailable",
+  });
   threads = [thread];
   retireOnReply = true;
   const revokedGrant = await privateResponse(await fetch(request(route, "POST", search)), 200);
@@ -1099,12 +1118,16 @@ void test("standalone foreground Gmail search releases only the exact live priva
     providerErrorReason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
   });
   providerHttpError = undefined;
-  held = hold();
-  const revokedConnection = await open();
-  await held.entered.promise;
+  providerFailure = "pending-body";
+  const revokedConnection = open();
+  await pendingBody.promise;
   connector.abort();
-  releaseHeld();
-  await revokedConnection.outcome(unavailable);
+  await (await revokedConnection).outcome(unavailable);
+  assert.deepEqual(latestDiagnostic(), {
+    ...admitted,
+    responseParse: "authorization-lost",
+    outcome: "unavailable",
+  });
   await privateResponse(await fetch(request(route, "POST", search)), 404);
   await readMe(await fetch(meRequest()));
   callCount = calls.length;

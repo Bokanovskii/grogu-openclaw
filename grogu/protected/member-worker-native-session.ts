@@ -203,6 +203,12 @@ type TurnInput = {
   images?: NativeImages;
   authority: Authority;
   onSeatsAeroCall?(call: import("./seats-aero-mcp.js").SeatsAeroCall, callId: string): void;
+  seatsAeroDiscovery?: {
+    memberId: string;
+    afterReply(
+      discovery: ReturnType<typeof import("./seats-aero-mcp.js").openSeatsAeroDiscovery>,
+    ): void;
+  };
   seatsAeroBudget?: import("./seats-aero-mcp.js").SeatsAeroBudget;
   onSeatsAeroDiscovery?(result: import("./seats-aero-mcp.js").SeatsAeroDiscovery): void;
   onSeatsAeroFlightProof?(
@@ -1336,6 +1342,9 @@ export async function openMemberWorkerNativeSession(options: {
       const seatsRequests = new Set<string>();
       type SeatsRequest = Extract<NativeSessionEvent, { type: "seatsRequest" }>;
       const seatsPending: SeatsRequest[] = [];
+      let seatsDiscovery:
+        | ReturnType<typeof import("./seats-aero-mcp.js").openSeatsAeroDiscovery>
+        | undefined;
       type SeatsRead = {
         result?: { next: IteratorResult<SeatsResponsePhase, void> } | { error: unknown };
       };
@@ -1489,17 +1498,18 @@ export async function openMemberWorkerNativeSession(options: {
           if (!outbound) {
             if (!seatsOutput && seatsPending.length) {
               const request = seatsPending.shift()!;
-              const { relaySeatsAeroMcp } = await import("./seats-aero-mcp.js");
+              const { openSeatsAeroDiscovery, relaySeatsAeroMcp } =
+                await import("./seats-aero-mcp.js");
+              if (input.seatsAeroDiscovery) {
+                seatsDiscovery ??= openSeatsAeroDiscovery(input.seatsAeroDiscovery.memberId);
+              }
               const recoveryAuthority = continuing?.authority;
               const seatsAbort = new AbortController();
               const frames = relaySeatsAeroMcp(
                 request,
                 {
                   async revalidate() {
-                    await admitted.revalidate();
-                    if (current !== admitted) {
-                      await current.revalidate();
-                    }
+                    await refreshAuthorities(admitted, current, seatsAbort.signal);
                     await recoveryAuthority?.revalidate();
                   },
                   assertCurrent() {
@@ -1523,6 +1533,7 @@ export async function openMemberWorkerNativeSession(options: {
                   ? (result) => input.onSeatsAeroFlightProof?.(request.requestId, result)
                   : undefined,
                 input.seatsAeroBudget,
+                seatsDiscovery,
               );
               seatsOutput = { requestId: request.requestId, frames, abort: seatsAbort };
             }
@@ -1674,6 +1685,9 @@ export async function openMemberWorkerNativeSession(options: {
               }
               replyComplete = true;
               completedTurnId = turnId;
+              if (!continuing && seatsDiscovery?.needsRefresh) {
+                input.seatsAeroDiscovery?.afterReply(seatsDiscovery);
+              }
               return { type: "complete", text: event.text } as const;
             case "continuationReady":
               if (

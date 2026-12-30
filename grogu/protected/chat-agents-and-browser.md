@@ -140,15 +140,25 @@ requests in chats and scheduled runs, including isolated runs. Ordinary replies
 do not wait for Seats.aero discovery.
 After the award-flights skill connects, the SDK exposes the fare tools in the
 next model request of that same turn, without a separate tool search.
+Later turns can reuse the discovery catalog from host memory after the relay
+checks the current turn authority and connection credential. The cache keeps
+the tool definitions and order. The relay starts a new provider session at the
+first real tool call. It does not reuse an old provider session.
+The host can refresh the catalog after a reply. Changed definitions apply to
+the next turn. If the credential changes during a turn, the relay stops using
+that connection and asks for a new turn. If the provider rejects the
+connection, the relay drops the catalog and reports the failure at the call
+that needed the provider.
 If discovery fails, chat activity shows the failing step and the reason the
 relay reported, when available. The chat can still answer without live results.
 The protected listener logs Seats.aero connection and tool-list results under
 `[protected-seats-aero-discovery]` and tool calls under `[protected-seats-aero-call]`.
 Use the turn request ID to match a failed plugin load to its discovery records.
-`httpStatus` is the provider's response, or `null` if no response arrived;
-`relayStatus` is present when the relay returned a different status.
-`responseBytes` counts decoded upstream body bytes read by the relay, including
-bytes examined but withheld on a failed stream. For `get_flights` and `find_deals`,
+`httpStatus` and `responseBytes` describe what the relay read. On a cache hit,
+these fields describe the replay, not a fresh provider response. On a provider
+request, they count the status and decoded bytes, including bytes read but
+withheld on a failed stream. `relayStatus` is present when the relay returns
+a different status. For `get_flights` and `find_deals`,
 `inlineBytes` counts the body sent to the SDK, not the SDK's full result event.
 An HTTP 200 fare response can still contain an MCP error. For those responses,
 `upstreamError` records a fixed summary and the code if it is in the JSON-RPC

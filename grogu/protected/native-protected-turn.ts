@@ -2443,6 +2443,10 @@ export async function runNativeProtectedTurn(options: {
         }
       },
       ...(seatsAero && {
+        seatsAeroDiscovery: {
+          memberId: turn.profileId,
+          afterReply: (discovery) => turn.refreshSeatsAeroDiscovery?.(discovery),
+        },
         seatsAeroBudget: turn.seatsAeroBudget,
         onSeatsAeroFlightProof: turn.captureSeatsAeroFlightProof,
         onSeatsAeroDiscovery(result) {

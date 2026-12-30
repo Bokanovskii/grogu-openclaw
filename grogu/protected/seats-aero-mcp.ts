@@ -2,6 +2,8 @@ import { addAbortListener } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { cancelUnreadResponseBody } from "../../src/infra/http-response-body.js";
+import travel from "../member-runtime/travel/.plugin/plugin.json" with { type: "json" };
+import { createMcpDiscoveryCache, type McpDiscoveryRequest } from "./mcp-discovery-cache.js";
 import { MEMBER_WORKER_CHUNK_BYTES, type SeatsResponsePhase } from "./member-worker-contract.js";
 import { resolveTravelOAuthIdentity, seatsAeroEndpoint } from "./travel-oauth.js";
 
@@ -31,6 +33,47 @@ type SeatsAeroAuthority = {
   revalidate(): Promise<void>;
   assertCurrent(): void;
 };
+
+const seatsDiscovery = createMcpDiscoveryCache();
+
+export function openSeatsAeroDiscovery(memberId: string) {
+  const identity = resolveTravelOAuthIdentity();
+  return seatsDiscovery.open(
+    JSON.stringify([memberId, identity.storeKey, seatsAeroEndpoint, travel.version]),
+  );
+}
+
+export async function refreshSeatsAeroDiscovery(
+  discovery: ReturnType<typeof openSeatsAeroDiscovery>,
+  authority: SeatsAeroAuthority,
+  signal: AbortSignal,
+) {
+  if (!discovery.needsRefresh) {
+    return;
+  }
+  const { resolveMcpOAuthAccessToken } = await import("../../src/agents/mcp-oauth.js");
+  await authority.revalidate();
+  signal.throwIfAborted();
+  authority.assertCurrent();
+  const credential = await resolveMcpOAuthAccessToken({
+    identity: resolveTravelOAuthIdentity(),
+    signal,
+  });
+  if (credential) {
+    await discovery.refresh(`Bearer ${credential}`, async (body, headers, method = "POST") => {
+      await authority.revalidate();
+      signal.throwIfAborted();
+      authority.assertCurrent();
+      return await fetch(seatsAeroEndpoint, {
+        ...(method === "POST" ? { method: "POST", body } : { method: "DELETE" }),
+        headers,
+        redirect: "error",
+        credentials: "omit",
+        signal,
+      });
+    });
+  }
+}
 
 export type SeatsAeroCall = {
   tool: string;
@@ -409,6 +452,7 @@ export async function* relaySeatsAeroMcp(
   onDiscovery?: (discovery: SeatsAeroDiscovery) => void,
   onFlightProof?: (result: SeatsAeroFlightProof) => void,
   budget?: SeatsAeroBudget,
+  discovery?: ReturnType<typeof openSeatsAeroDiscovery>,
 ): AsyncGenerator<SeatsResponsePhase, void> {
   const headers = new Headers({ accept: "application/json, text/event-stream" });
   for (const [index, value] of [request.sessionId, request.protocolVersion].entries()) {
@@ -541,6 +585,7 @@ export async function* relaySeatsAeroMcp(
     await assertAdmitted();
     signal.throwIfAborted();
     if (!credential) {
+      discovery?.invalidate();
       sentStatus = 401;
       finish("authorization_required");
       yield { phase: "status", status: sentStatus };
@@ -562,14 +607,20 @@ export async function* relaySeatsAeroMcp(
         continue;
       }
       const fetchStarted = performance.now();
-      response = await fetch(seatsAeroEndpoint, {
-        method: request.method,
-        headers,
-        body: request.body,
-        redirect: "error",
-        credentials: "omit",
-        signal,
-      });
+      const send: McpDiscoveryRequest = async (body, upstreamHeaders, method = "POST") => {
+        await assertAdmitted();
+        signal.throwIfAborted();
+        return await fetch(seatsAeroEndpoint, {
+          ...(method === "POST" ? { method: "POST", body } : { method: "DELETE" }),
+          headers: upstreamHeaders,
+          redirect: "error",
+          credentials: "omit",
+          signal,
+        });
+      };
+      response = discovery
+        ? await discovery.request(request.body, headers, send)
+        : await send(request.body, headers, request.method);
       responseHeadersMs = Math.round(performance.now() - fetchStarted);
       await assertAdmitted();
       signal.throwIfAborted();

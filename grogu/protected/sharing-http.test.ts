@@ -415,9 +415,7 @@ void test("public share cards publish only current opted-in names and leave brow
 
   await ok(await call("owner", fileSettings, { method: "PUT" }));
   const cards = (agent: string) =>
-    Promise.all(
-      [emptyCard, fileCard].map(async (pathname) => snapshot(await open(pathname, agent))),
-    );
+    Promise.all([open(emptyCard, agent).then(snapshot), open(fileCard, agent).then(snapshot)]);
   const browser = "Mozilla/5.0 Safari/601.2.4";
   const redirects = await cards(browser);
   const active = await cards(previewAgent);

@@ -4139,6 +4139,15 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
           },
         ],
         [
+          "mcp-tool-access-not-granted",
+          {
+            error: {
+              message:
+                "MCP server 'fixture-mcp': The shared connection does not grant access to this resource.",
+            },
+          },
+        ],
+        [
           "mcp-tool-date-order",
           {
             error: {
@@ -4385,6 +4394,11 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
     ["mcp-rate-limited", { errorClass: "other", reason: "http_error" }, 429],
     ["mcp-timeout", { errorClass: "TimeoutError", reason: "timeout" }, undefined],
     ["mcp-tool-refused", { errorClass: "other", reason: "tool_reported_error" }, undefined],
+    [
+      "mcp-tool-access-not-granted",
+      { errorClass: "other", reason: "permission_denied" },
+      undefined,
+    ],
     [
       "mcp-tool-date-order",
       { argumentIssue: { kind: "empty_object" }, errorClass: "other", reason: "invalid_arguments" },

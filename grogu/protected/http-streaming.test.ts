@@ -62,7 +62,7 @@ void test("protected chunks publish without remote access work and stop at local
       timingLogs.push(String(args[1]));
     }
   });
-  const app = createProtectedHttp({
+  const appOptions = {
     origin,
     accessIssuer: origin,
     stateDir,
@@ -117,7 +117,8 @@ void test("protected chunks publish without remote access work and stop at local
       ],
       run: (turn) => run(turn),
     },
-  });
+  } satisfies Parameters<typeof createProtectedHttp>[0];
+  const app = createProtectedHttp(appOptions);
   t.after(async () => {
     releaseHeld();
     await app.shutdown();
@@ -135,12 +136,12 @@ void test("protected chunks publish without remote access work and stop at local
     }
   });
   await app.initializeStorageMeasurement();
-  const call = (subject: string, route: string, init?: RequestInit) => {
+  const call = (subject: string, route: string, init?: RequestInit, reader = app) => {
     const headers = new Headers(init?.headers);
     headers.set("origin", origin);
     headers.set("cookie", subject);
     headers.set("content-type", "application/json");
-    return app.fetch(
+    return reader.fetch(
       new Request(`${origin}/api/protected/v1${route}`, {
         ...init,
         headers,
@@ -194,6 +195,7 @@ void test("protected chunks publish without remote access work and stop at local
   let entryChecks = 0;
   let finalJournalReads = 0;
   let replyCommitted = false;
+  const replyText = Array.from({ length: 12 }, (_, i) => `chunk-${i}`).join("");
   const { decrypt } = encryption;
   t.mock.method(encryption, "decrypt", (value: Buffer, context: string) => {
     if (replyCommitted && context.startsWith("openclaw:user-file:")) {
@@ -253,7 +255,7 @@ void test("protected chunks publish without remote access work and stop at local
     streamingChecks = remoteChecks - before;
     streamingAccessMs = accessElapsedMs - beforeMs;
     streamingWallMs = performance.now() - beforeTime;
-    await publish(Array.from({ length: 12 }, (_, i) => `chunk-${i}`).join(""));
+    await publish(replyText);
     replyCommitted = true;
   };
   const response = await start("smooth", smooth.profileId, smooth.route);
@@ -269,7 +271,19 @@ void test("protected chunks publish without remote access work and stop at local
   assert.equal(finalJournalReads, 0, "Finishing must not read the committed journal again.");
   const saved = await (await call("smooth", smooth.route)).json();
   assert.equal(saved.chat.messages.at(-1)?.status, "complete");
-  assert.ok(finalJournalReads > 0, "A new reader can still load the durable reply.");
+  assert.equal(saved.chat.messages.at(-1)?.text, replyText);
+  assert.equal(finalJournalReads, 0, "The existing handler can serve its saved projection.");
+  const coldReader = createProtectedHttp(appOptions);
+  try {
+    const coldResponse = await call("smooth", smooth.route, undefined, coldReader);
+    assert.equal(coldResponse.status, 200);
+    const cold = await coldResponse.json();
+    assert.equal(cold.chat.messages.at(-1)?.text, replyText);
+    assert.equal(cold.chat.messages.at(-1)?.status, "complete");
+    assert.ok(finalJournalReads > 0, "A fresh handler can read the durable journal.");
+  } finally {
+    await coldReader.shutdown();
+  }
   replyCommitted = false;
   assert.equal(timingLogs.length, 1);
   const timing: unknown = JSON.parse(timingLogs[0]!);

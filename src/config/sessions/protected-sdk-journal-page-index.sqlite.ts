@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { isMainThread } from "node:worker_threads";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -18,6 +19,12 @@ const context = (sessionKey: string, generation: string) =>
 const present = (db: DatabaseSync) =>
   getAdmittedSqliteSchemaFacts(db)?.tables.has(SDK_JOURNAL_PAGE_INDEX_TABLE) === true;
 
+function assertIndexWorker() {
+  if (isMainThread) {
+    throw new Error("The SDK journal page index requires an agent-database worker.");
+  }
+}
+
 export function readSdkJournalPageIndexInDatabase(
   db: DatabaseSync,
   sessionKey: string,
@@ -26,6 +33,7 @@ export function readSdkJournalPageIndexInDatabase(
   if (!present(db)) {
     return undefined;
   }
+  assertIndexWorker();
   const row = executeSqliteQueryTakeFirstSync(
     db,
     getNodeSqliteKysely<Database>(db)
@@ -38,9 +46,13 @@ export function readSdkJournalPageIndexInDatabase(
     return undefined;
   }
   try {
-    return JSON.parse(
-      openSqliteStorageText(db, row.encrypted_index_json, context(sessionKey, generation)),
-    ) as ProtectedSdkJournalPageIndex;
+    const json = openSqliteStorageText(
+      db,
+      row.encrypted_index_json,
+      context(sessionKey, generation),
+    );
+    // SAFETY: The index writer alone seals typed index JSON for this session and generation.
+    return JSON.parse(json) as ProtectedSdkJournalPageIndex;
   } catch {
     console.warn("[protected-journal-index]", { code: "index_unreadable" });
     return undefined;
@@ -49,6 +61,7 @@ export function readSdkJournalPageIndexInDatabase(
 
 export function removeSdkJournalPageIndexesInDatabase(db: DatabaseSync, sessionKey: string) {
   if (present(db)) {
+    assertIndexWorker();
     executeSqliteQuerySync(
       db,
       getNodeSqliteKysely<Database>(db)
@@ -64,6 +77,7 @@ export function writeSdkJournalPageIndexInDatabase(
   generation: string,
   encrypted: string,
 ) {
+  assertIndexWorker();
   if (!db.isTransaction) {
     throw new Error("The SDK journal page index requires the entry transaction.");
   }

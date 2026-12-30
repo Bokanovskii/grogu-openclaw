@@ -77,7 +77,7 @@ export type VerifySdkJournal = (
 function savedJournalIdentities(identities: NonNullable<StoredSdkJournal["importedIdentities"]>) {
   // Project the same metadata shape that readers get from the saved entry.
   // oxlint-disable-next-line unicorn/prefer-structured-clone -- Match the entry's JSON encoding.
-  return JSON.parse(JSON.stringify(identities)) as typeof identities;
+  return JSON.parse(JSON.stringify(identities)) as typeof identities; // SAFETY: The typed entry metadata is JSON-compatible; the round trip drops optional undefined fields.
 }
 
 function journalDirectory(chatId: string, generation: string) {

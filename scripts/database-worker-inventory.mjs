@@ -2104,6 +2104,7 @@ const workerModules = new Set([
   "src/skills/library/import.kernel.ts", // Upload commands execute only in the shared-state writer.
   "src/skills/library/service.kernel.ts", // Library catalog and revision reads use the shared-state read registry.
   "src/config/sessions/conversation-delivery-store.kernel.ts", // Agent execution registry writes and session transcript worker reads only.
+  "src/config/sessions/protected-sdk-journal-page-index.sqlite.ts", // Exact-entry read worker and agent entry writer; the index kernel refuses main-thread SQL.
   "extensions/memory-core/src/memory-entry-origin-reads.ts", // Memory search worker origin-read commands only.
   "extensions/memory-core/src/memory-entry-origins-delete.ts", // Memory origin worker delete command only.
   "extensions/memory-core/src/memory-forget-index-read.ts", // Memory search worker forget-index-plan command only.

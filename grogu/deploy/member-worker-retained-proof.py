@@ -39,6 +39,12 @@ ENDPOINT = "control.sock"
 FIXTURE_MODEL = "owner-proof"
 FIXTURE_PROMPT = "Use this exact disposable worker proof request."
 FIXTURE_REPLY = "From the disposable worker."
+SDK_TIMING_BOUNDARIES = {
+    "sdkSendMs", "sdkSendStartMs", "modelSettingsMs", "toolBindingMs",
+    "firstMessageSaveStartedMs", "firstMessageSavedMs", "firstMessageAcknowledgedMs",
+    "firstMessageContinuationMs", "firstPublicDeltaMs", "firstPublicTextMs",
+    "firstPublicReasoningMs", "imageCompactionStartedMs", "imageCompactionSettledMs",
+}
 
 
 def require(condition, message):
@@ -469,31 +475,42 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
         first = None
         sdk_first_text = None
         timing_received = False
+        answer_ready = False
         while True:
             frame = next_event()
             count += 1
+            if frame.get("type") == "answerReady":
+                require(set(frame) == {"type", "turnId"} and frame["turnId"] == turn_id
+                        and first is not None and not answer_ready,
+                        "The disposable native reply contained invalid answerReady.")
+                answer_ready = True
+                continue
             if frame.get("type") == "sdkTiming":
                 report = frame.get("report")
                 require(frame["turnId"] == turn_id and set(frame) == {"type", "turnId", "report"}
                         and not timing_received and isinstance(report, dict),
                         "The disposable SDK timing was duplicate or unbound.")
-                boundaries = {"sdkSendMs", "sdkSendStartMs", "firstMessageSaveStartedMs",
-                              "firstMessageSavedMs", "firstMessageAcknowledgedMs",
-                              "firstMessageContinuationMs", "firstPublicDeltaMs", "firstPublicTextMs",
-                              "imageCompactionStartedMs", "imageCompactionSettledMs"}
                 spans = report.get("spans")
-                require(report.get("status") in ("boundaries", "recorded", "truncated")
-                        and type(report.get("sendMs")) is int and report["sendMs"] == 0
-                        and set(report) <= boundaries | {"status", "sendMs", "spans"}
-                        and all(type(report[key]) is int and 0 <= report[key] <= 120_000
-                                for key in boundaries & set(report))
-                        and isinstance(spans, list) and len(spans) <= 96
-                        and (report["status"] == "boundaries") == (not spans)
-                        and all(isinstance(span, dict) and set(span) == {"phase", "startMs", "durationMs"}
-                                and isinstance(span["phase"], str)
-                                and all(type(span[key]) is int and 0 <= span[key] <= 120_000
-                                        for key in ("startMs", "durationMs")) for span in spans),
-                        "The disposable SDK timing report did not match the non-traced turn.")
+                status = report.get("status")
+                # The turn window is Send-relative even when the SDK exports spans.
+                matches = (status in ("boundaries", "recorded", "truncated")
+                           and type(report.get("sendMs")) is int and report["sendMs"] == 0
+                           and set(report) <= SDK_TIMING_BOUNDARIES | {"status", "sendMs", "spans"}
+                           and all(type(report[key]) is int and 0 <= report[key] <= 120_000
+                                   for key in SDK_TIMING_BOUNDARIES & set(report))
+                           and isinstance(spans, list) and len(spans) <= 96
+                           and (status == "boundaries") == (not spans)
+                           and all(isinstance(span, dict) and set(span) == {"phase", "startMs", "durationMs"}
+                                   and isinstance(span["phase"], str)
+                                   and all(type(span[key]) is int and 0 <= span[key] <= 120_000
+                                           for key in ("startMs", "durationMs")) for span in spans))
+                if not matches:
+                    print(json.dumps({"frameType": "sdkTiming", "keys": sorted(report),
+                                      "status": status if status in (
+                                          "boundaries", "recorded", "truncated", "unavailable") else None,
+                                      "spanCount": len(spans) if isinstance(spans, list) else None}),
+                          flush=True)
+                require(matches, "The disposable SDK timing report did not match the non-traced turn.")
                 timing_received = True
                 continue
             bound_reply = (frame.get("turnId") == turn_id

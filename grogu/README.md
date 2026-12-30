@@ -34,8 +34,9 @@ they changed, and do not rerun checks when their inputs did not change.
 
 The daily Linux job on `main` starts at 03:30 Pacific time. It discovers
 tracked Grogu Node and Python tests and runs at most three groups at once.
-It also runs files that PR jobs cover only in part. It does not change the
-PR gate. The Research Vitest job still owns its registered files. Native
+It leaves whole files covered by Grogu CI to their existing jobs. It still
+runs files that those jobs cover only in part. The Research Vitest job
+still owns its registered files. Native
 Swift and macOS-only cases still need their platform fixtures. Run
 `grogu/protected/http.test.ts` through `grogu/protected/test-http-isolated.sh`
 on macOS, where the launcher can isolate its network. The browser composition
@@ -43,13 +44,11 @@ test `grogu/deploy/member_worker_browser.test.py` needs the operator's pinned
 browser module and network policy fixtures. If the daily job fails, read
 the failed shard summary for the file names.
 
-The daily Linux job starts at 03:30 Pacific and runs at most three shards at
-once. It finds tracked Grogu tests without changing the pull request jobs.
-It lists native Swift fixtures and suites that run with a separate test runner.
 If a test file needs a fixture that a public Linux runner cannot supply, add
 `grogu-daily-requires: <reason>` as a source comment. The daily job lists each
 such file and its reason in the run summary. Do not use this marker for a failing
-test that can run on Linux.
+test that can run on Linux. The real browser case reports a separate omission
+only if the runner refuses to start the pinned Chromium with its sandbox on.
 
 ## Repository history
 

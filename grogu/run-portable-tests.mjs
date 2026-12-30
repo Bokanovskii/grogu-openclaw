@@ -1,6 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
+import { matchesGlob } from "node:path";
 import { performance } from "node:perf_hooks";
+import { parse } from "yaml";
 
 const listOnly = process.argv[2] === "--list";
 const args = process.argv.slice(listOnly ? 3 : 2);
@@ -14,6 +16,36 @@ if (args.length > 1 || !Number.isSafeInteger(count) || shard > count) {
 const researchConfig = "grogu/plugins/research-topics/vitest.config.ts";
 const vitestFiles = new Set(
   readFileSync(researchConfig, "utf8").match(/grogu\/[^"\s]+\.test\.ts/gu),
+);
+const workflow = parse(readFileSync(".github/workflows/grogu-ci.yml", "utf8"));
+const prSelectors = Object.entries(workflow.jobs).flatMap(([job, definition]) =>
+  (definition.steps ?? []).flatMap(({ run }) => {
+    const lines = (run ?? "").replaceAll(/\\\n[ \t]*/gu, " ").split("\n");
+    const patterns = (line) =>
+      line.match(
+        /\bgrogu\/[^\s"'`]+\.test\.[cm]?[jt]s\b|\bgrogu\/[^\s"'`]+(?:\.test|-test)\.py\b/gu,
+      ) ?? [];
+    const suite = definition.env?.SUITE;
+    const suiteStart = suite ? lines.findIndex((line) => line.trim() === `${suite})`) : -1;
+    const suiteEnd =
+      suiteStart < 0
+        ? -1
+        : lines.findIndex((line, index) => index > suiteStart && line.trim() === ";;");
+    return lines.flatMap((line) => {
+      if (
+        !/^\s*(?:node\b.*(?:^|\s)--test(?:\s|$)|python3\s)/u.test(line) ||
+        /--test-(?:name-pattern|skip-pattern)\b/u.test(line)
+      ) {
+        return [];
+      }
+      const inputs = line.includes('"$@"')
+        ? (suiteEnd < 0 ? [] : lines.slice(suiteStart + 1, suiteEnd))
+            .filter((candidate) => /^\s*set -- grogu\//u.test(candidate))
+            .flatMap(patterns)
+        : patterns(line);
+      return inputs.map((pattern) => [pattern, job]);
+    });
+  }),
 );
 const excluded = [];
 const portable = [];
@@ -29,8 +61,11 @@ for (const file of execFileSync("git", ["ls-files", "-z", "--", "grogu"], { enco
   }
   const source = readFileSync(file, "utf8");
   const requires = /^(?:\/\/|#) grogu-daily-requires: (.+)$/mu.exec(source)?.[1];
+  const prJob = prSelectors.find(([pattern]) => matchesGlob(file, pattern))?.[1];
   if (requires) {
     excluded.push([file, requires]);
+  } else if (prJob) {
+    excluded.push([file, `runs in Grogu CI job ${prJob}`]);
   } else if (!file.endsWith(".py") && /\bfrom\s+["']vitest["']/u.test(source)) {
     if (!vitestFiles.has(file)) {
       throw new Error(`${file} uses Vitest but is not registered in ${researchConfig}.`);

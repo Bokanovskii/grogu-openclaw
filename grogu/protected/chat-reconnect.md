@@ -10,12 +10,26 @@ title: "Chat reconnect and pagination"
 
 [Protected runtime index](README.md)
 
-`GET /api/protected/v1/chats/:id` includes `activeRun: { id }` while a turn runs,
-but only for the profile and Access session that started it. Clients can read
-the chat again to find the saved reply. This does not replay the stream or start
-another model request. Another Access session can read its user's chat, but it
-does not receive the run ID. Active runs do not survive a listener restart.
-Updates drain or interrupt them before the new listener starts.
+`GET /api/protected/v1/chats/:id` includes `activeRun: { id }` while a turn runs.
+Each signed-in device on the same profile can see, stop, or steer the run.
+Shared readers cannot see or control the run. Private connection approvals
+stay with the Access session that started the turn.
+
+If `/me` reports `capabilities.chatActivity: true`, visible windows can poll
+`GET /api/protected/v1/chat-activity` every three seconds. Send the admitted
+profile ID in `X-Grogu-Profile`. The route checks current Access and returns
+the profile's active chat turns from memory. It does not record app activity
+or read chats or transcripts. It includes side chats but excludes automation
+runs.
+
+Use the returned `running` list to show replies in progress. A run can also
+include its pending user message. Use `revision` only for equality checks.
+It changes when the profile's chats change or the listener restarts. Saving an
+automation's private run chat does not change it. A post to Main or an
+ordinary chat does. A successful run leaves `running` after the server saves
+its reply. The change in `revision` tells clients to read the chat again
+without starting another model request. Active runs do not survive a listener
+restart. Updates drain or interrupt them before the new listener starts.
 Saved terminal model failures appear in the chat as a failed assistant message
 with fixed, classified guidance. Provider error text is never returned.
 

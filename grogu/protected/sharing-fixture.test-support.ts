@@ -481,6 +481,7 @@ export async function createSharingFixture(
     withMemoryReview?: boolean;
     assertStorageHostCurrent?: () => void;
     revalidateIdentity?: (request: Request) => void | Promise<void>;
+    steer?: ProtectedTurns["steer"];
     proxyDisclosures?: Parameters<typeof createProtectedHttp>[0]["proxyDisclosures"];
     probeGuestReadiness?: Parameters<typeof createProtectedHttp>[0]["probeGuestReadiness"];
     agentExtensions?: Parameters<typeof createProtectedHttp>[0]["agentExtensions"];
@@ -599,9 +600,11 @@ export async function createSharingFixture(
           throw error;
         }
       },
-      async steer() {
-        assert.fail("This fixture does not steer turns.");
-      },
+      steer:
+        options.steer ??
+        (async () => {
+          assert.fail("This fixture does not steer turns.");
+        }),
     },
   };
   let activeHttpOptions = httpOptions;

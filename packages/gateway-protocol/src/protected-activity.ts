@@ -73,3 +73,22 @@ export const ProtectedActivitySchema = node({
 });
 export type ProtectedActivity = Static<typeof ProtectedActivitySchema>;
 export type ProtectedActivityDetail = Static<typeof ProtectedActivityDetailSchema>;
+
+export const ProtectedChatActivitySchema = node({
+  revision: Type.String(),
+  running: Type.Array(
+    node({
+      chatId: id,
+      id,
+      startedAt: Type.Number(),
+      message: Type.Optional(
+        node({
+          text: Type.String(),
+          createdAt: Type.Number(),
+          requestId: Type.Optional(id),
+        }),
+      ),
+    }),
+  ),
+});
+export type ProtectedChatActivity = Static<typeof ProtectedChatActivitySchema>;

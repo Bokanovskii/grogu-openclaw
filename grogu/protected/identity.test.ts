@@ -534,15 +534,18 @@ void test("verified email binds new admission and is cached only while admission
           : { user_uuid: subject, email: "member@example.invalid" },
       )) as typeof fetch,
   });
-  const identity = await verify(
-    new Request(`${origin}/me`, {
-      headers: { cookie: `CF_Authorization=${token({ sub: subject })}` },
-    }),
-  );
+  const request = new Request(`${origin}/me`, {
+    headers: { cookie: `CF_Authorization=${token({ sub: subject })}` },
+  });
+  await assert.rejects(verify(request, { existingMemberOnly: true }), { status: 401 });
+  assert.equal(bindings, 0);
+  const identity = await verify(request);
   await identity.revalidate();
   await identity.revalidate();
   assert.equal(bindings, 1);
   verify.invalidateSubject(subject);
+  await verify(request, { existingMemberOnly: true });
+  assert.equal(bindings, 1);
   await identity.revalidate();
   assert.equal(bindings, 2);
   approved = false;

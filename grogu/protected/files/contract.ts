@@ -29,6 +29,25 @@ export function alcoveFileFailureCode(code: unknown) {
   return alcoveFileFailureCodes.find((known) => known === code);
 }
 
+export function fileUpdateArgumentRepair(input: unknown): string | undefined {
+  if (
+    typeof input !== "object" ||
+    input === null ||
+    !("action" in input) ||
+    input.action !== "update"
+  ) {
+    return undefined;
+  }
+  const steps = [];
+  if (Object.hasOwn(input, "filename")) {
+    steps.push("To change the name, use rename.");
+  }
+  if (Object.hasOwn(input, "attachToChat")) {
+    steps.push("To change the attachment, use attach or detach.");
+  }
+  return steps.length ? steps.join(" ") : undefined;
+}
+
 export const alcoveFileDefinition = {
   name: ALCOVE_FILE_TOOL_NAME,
   description:

@@ -45,8 +45,10 @@ Creation accepts a filename that starts with a letter or digit and contains only
 ASCII letters, digits, dots, dashes, and underscores, plus content encoded as
 `utf8` or canonical `base64`. The `file` tool also accepts `utf-8` and `UTF-8`
 for text; the HTTP action schema is unchanged.
-`attachToChat` defaults to true. Updates replace all bytes. Mutations of an
-existing artifact require its opaque ID and `expectedVersion`. A stale version
+`attachToChat` defaults to true on creation. Update replaces all bytes without
+changing the name or chat references. Use rename, attach, or detach for those
+changes. Mutations of an existing artifact require its opaque ID and
+`expectedVersion`. A stale version
 fails without changes. Attach and detach affect only the bound current chat.
 Read returns exact base64 bytes, the file version, and an explicit continuation.
 Its 256 KiB read limit is a transport bound, not a stored-file ceiling.

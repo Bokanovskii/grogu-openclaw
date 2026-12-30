@@ -72,7 +72,11 @@ import {
 } from "./automations.js";
 import { chatSearchDiagnostics } from "./chat-search-diagnostics.js";
 import { ProtectedError, publicError } from "./errors.js";
-import { alcoveFileDefinition, alcoveFileFailureCode } from "./files/contract.js";
+import {
+  alcoveFileDefinition,
+  alcoveFileFailureCode,
+  fileUpdateArgumentRepair,
+} from "./files/contract.js";
 import {
   connectorTopicSelectionProblem,
   isConnectorHostFault,
@@ -698,6 +702,7 @@ export function describeHostToolValidation(
 function hostToolArgumentRejection(
   validation: ReturnType<typeof describeHostToolValidation> | undefined,
   unsupported: readonly string[],
+  repair?: string,
 ) {
   const issue = validation?.validationIssue;
   const field = issue?.fieldPath ?? validation?.field ?? "Input";
@@ -727,7 +732,7 @@ function hostToolArgumentRejection(
   if (!problems.length || (issue && issue.rule !== "additionalProperties" && validation?.field)) {
     problems.unshift(`${field} ${rules[issue?.rule ?? "other"]}.`);
   }
-  return `Invalid arguments: ${problems.slice(0, 3).join(" ")} Nothing was run. Correct the arguments and call the tool again.`;
+  return `Invalid arguments: ${problems.slice(0, 3).join(" ")} Nothing was run. ${repair ?? "Correct the arguments and call the tool again."}`;
 }
 
 function automationProposalRejection(
@@ -1586,7 +1591,13 @@ export async function runNativeProtectedTurn(options: {
         return {
           type: "reply",
           text: tool
-            ? hostToolArgumentRejection(validation, unsupportedFields)
+            ? hostToolArgumentRejection(
+                validation,
+                unsupportedFields,
+                toolName === "file" && !readWorkspaceFile
+                  ? fileUpdateArgumentRepair(toolInput)
+                  : undefined,
+              )
             : "Invalid arguments for this tool.",
         };
       }

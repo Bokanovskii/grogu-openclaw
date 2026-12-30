@@ -13,6 +13,7 @@ import {
   ALCOVE_FILE_TOOL_NAME,
   AlcoveFileError,
   alcoveFileDefinition,
+  fileUpdateArgumentRepair,
   type AlcoveFileBindings,
 } from "./contract.ts";
 import { unreadableHtmlFileMessage } from "./html-readable.ts";
@@ -61,9 +62,15 @@ function invalidFileAction(input: unknown): Error {
       }
       return `${path}: ${error.message}`;
     });
+  const updateRepair = fileUpdateArgumentRepair(input);
   return new AlcoveFileError(
     "invalid_file_action",
-    `Invalid file ${String(action)} action: ${issues.join("; ")}. No changes were made.`,
+    [
+      `Invalid file ${String(action)} action: ${issues.join("; ")}. No changes were made.`,
+      updateRepair,
+    ]
+      .filter(Boolean)
+      .join(" "),
   );
 }
 

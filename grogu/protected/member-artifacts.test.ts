@@ -8,11 +8,14 @@ import type { ProtectedChatSummary } from "@openclaw/gateway-protocol/protected"
 import { createCanvasDocument } from "../../src/canvas/documents.js";
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
+import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
+import type { OpenClawPluginToolFactory } from "../../src/plugins/tool-types.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/user-profile-writes.js";
 import { createStorageValueEncryption } from "../../src/storage/encryption.js";
 import { chatWorkingFiles, restrictChatFiles } from "./chat-files.js";
+import filesPlugin from "./files/index.js";
 import { createProtectedMemberArtifacts, runProtectedArtifacts } from "./member-artifacts.js";
 import {
   captureProtectedStateWorkerContext,
@@ -118,6 +121,45 @@ void test("member artifact lifecycle keeps exact bytes, stable identities, and i
     t.after(() => freshFiles.dispose());
     return { ...scope, profileId: freshProfile.id, files: freshFiles };
   };
+  await t.test("file updates refuse rename and attachment fields before writing", async () => {
+    const source = await freshScope();
+    let factory: OpenClawPluginToolFactory<2> | undefined;
+    filesPlugin.register(
+      createTestPluginApi({
+        registerTool(tool) {
+          if (typeof tool === "object" && "create" in tool && tool.contextVersion === 2) {
+            factory = tool;
+          }
+        },
+      }),
+    );
+    assert.ok(factory);
+    const tool = factory.create({
+      assertInvocationCurrent() {},
+      toolRuntimeBindings: { "alcove-files": { execute: owner.execute.bind(null, source) } },
+    });
+    assert.ok(tool && !Array.isArray(tool));
+    const saved = await owner.execute(source, {
+      action: "create",
+      filename: "report.txt",
+      encoding: "utf8",
+      content: "original",
+    });
+    assert.ok("artifact" in saved);
+    const { id, version } = saved.artifact;
+    const update = { action: "update", id, expectedVersion: version, content: "updated" };
+    await assert.rejects(
+      tool.execute("invalid-update", { ...update, filename: "new.txt", attachToChat: false }),
+      /No changes were made.*use rename.*use attach or detach/u,
+    );
+    const original = await owner.execute(source, { action: "read", id, expectedVersion: version });
+    assert.ok("content" in original);
+    assert.equal(Buffer.from(original.content, "base64").toString(), "original");
+    await tool.execute("valid-update", update);
+    const updated = await owner.execute(source, { action: "read", id });
+    assert.ok("content" in updated);
+    assert.equal(Buffer.from(updated.content, "base64").toString(), "updated");
+  });
 
   await t.test("forward recovery keeps edits made to a parked legacy artifact", async () => {
     const source = await freshScope();

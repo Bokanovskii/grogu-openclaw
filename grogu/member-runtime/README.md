@@ -22,6 +22,7 @@ The image recipe owner updates these inputs together in a reviewed rebuild:
 | Python                            | Noble's Python 3.12 from the signed snapshot                                        |
 | Python packages                   | pandas `3.1.1`, NumPy `2.5.5`, openpyxl `3.1.5`, Pillow `13.0.0`                    |
 | HEIF decoder                      | pillow-heif `1.9.0`                                                                 |
+| PDF reader and renderer           | pypdfium2 `5.16.1` with bundled PDFium                                              |
 
 The Ubuntu manifest was selected from the published Noble index's Linux arm64
 descriptor, not its multi-platform index or mutable tag. `prepare-artifacts.py`
@@ -50,6 +51,29 @@ To open an original HEIC or HEIF photo, call
 `pillow_heif.register_heif_opener()` before `PIL.Image.open()`. The decoder
 applies the file's rotation and mirror transforms. Python does not load it at
 startup. The wheel contains GPL-licensed x265. Check the bundled licenses before publishing the image.
+
+Open uploaded PDFs with `pypdfium2.PdfDocument(path)` in the worker. Use
+`len(pdf)` for the page count and `page.get_textpage().get_text_bounded()` for
+the text of one page. If a page has no text, render that page with
+`page.render().to_pil()` and view the image. The host does not open the PDF or
+add its text to the prompt.
+
+The Linux arm64 wheel is 3,973,489 bytes. It ships the PDFium library and needs
+no new system packages. pypdfium2 uses Apache-2.0 or BSD-3-Clause. PDFium uses
+BSD-3-Clause and includes third-party notices. The wheel carries these notices.
+
+Other common uploads and the tools available in the worker:
+
+| Format | Available reader                                                                                       |
+| ------ | ------------------------------------------------------------------------------------------------------ |
+| DOCX   | Python `zipfile` and `xml.etree.ElementTree` can read document XML. No layout renderer.                |
+| PPTX   | Python `zipfile` and `xml.etree.ElementTree` can read slide XML. No layout renderer.                   |
+| CSV    | Python `csv` or pandas can read rows.                                                                  |
+| XLSX   | openpyxl or pandas can read sheets.                                                                    |
+| EPUB   | Python `zipfile` and `xml.etree.ElementTree` can read the package and chapter files. No EPUB renderer. |
+| ZIP    | Python `zipfile` or `unzip` can list and extract entries.                                              |
+| MP3    | No dedicated audio reader or transcription tool.                                                       |
+| MP4    | No dedicated video reader or frame extraction tool.                                                    |
 
 The image contains the bundled Travel, Automations, and Shopping plugins. Native chats
 pass the exact `plugin/skill` ID from the catalog as `name` to `load_plugin`.
@@ -453,7 +477,8 @@ node /opt/member-runtime/smoke.mjs
 
 This exercises Python standard-library JSON/local files, a pandas comparison,
 NumPy arithmetic, an openpyxl XLSX round-trip, bounded Pillow transformations
-with a rotated HEIC crop, Node execution, installed package versions, and a
+with a rotated HEIC crop, PDF page text and scanned-page rendering, Node
+execution, installed package versions, and a
 non-root Chromium launch.
 Chromium uses `chromiumSandbox: true`, its full pinned executable and private
 `/dev/shm`. Acceptance inspects `chrome://sandbox` for PID/network namespaces
@@ -480,8 +505,8 @@ objects. The implementation itself describes it as arbitrary JavaScript,
 RCE-equivalent. Node `vm`, MCP origin guards and file guards are not containment.
 MCP and all descendants must remain job-local with no supervisor/service secrets.
 The smoke checks MCP's installed CLI version, **not** its tool integration or
-browser lifecycle. Do not advertise table/XLSX upload ingestion: the attachment
-owner currently admits CSV/text/images only.
+browser lifecycle. The Python smoke checks local readers, not whether a model
+can use them with a mounted upload.
 
 Before acceptance, the supervisor must enforce non-root, read-only tools,
 no-new-privileges, all capabilities dropped, no host IPC/directories/sockets,

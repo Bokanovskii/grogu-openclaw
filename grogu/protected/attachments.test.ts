@@ -360,6 +360,25 @@ void test(
   },
 );
 
+void test("only the mounted PDF upload gets the page reading hint", async () => {
+  const chatId = "00000000-0000-4000-8000-000000000001";
+  const bytes = "%PDF-1.7\nDo not include this content in the hint.";
+  const [pdf, impostor] = await prepare([
+    new File([bytes], "paper.pdf", { type: "application/pdf" }),
+    text("fake.pdf", 1, "application/pdf"),
+  ]);
+  assert.ok(pdf && impostor);
+  assert.equal(pdf.metadata.mimeType, "application/octet-stream");
+  assert.equal(pdf.bytes.toString(), bytes);
+  const filename = attachmentPath(pdf.metadata).split("/").at(-1);
+  assert.equal(
+    mountedUploadLine(pdf, chatId),
+    `Upload "paper.pdf": PDF at /work/uploads/${filename}. Count pages with len(pypdfium2.PdfDocument(path)). Read text or render pages with pypdfium2; if a page has no text, render it and view the image.`,
+  );
+  assert.doesNotMatch(mountedUploadLine(impostor, chatId) ?? "", /pypdfium2/u);
+  assert.equal(mountedUploadLine(pdf, "foreign"), undefined);
+});
+
 void test("arbitrary file types preserve their bytes and are never passed to the text reader", async () => {
   for (const input of [
     text("paper.pdf", 1, "application/pdf"),

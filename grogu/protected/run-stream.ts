@@ -1,7 +1,7 @@
 import type { ProtectedTurnEvent } from "../../packages/gateway-protocol/src/protected.js";
 import { ProtectedError } from "./errors.js";
 
-export const runStreamReaderBufferBytes = 256 * 1024;
+const runStreamReaderBufferBytes = 256 * 1024;
 const replayBytes = 4 * 1024 * 1024;
 const readerLimit = 8;
 const drainMs = 5000;

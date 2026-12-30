@@ -9305,7 +9305,7 @@ void test("reply stream rejoins across Access sessions without waiting for stall
         const event: unknown = JSON.parse(line);
         assert.ok(Value.Check(ProtectedTurnEventSchema, event), line);
         assert.ok(event.seq);
-        return { ...event, seq: event.seq };
+        return event;
       });
   const read = async (reader: ReadableStreamDefaultReader<Uint8Array>) => {
     const item = await reader.read();
@@ -9327,15 +9327,15 @@ void test("reply stream rejoins across Access sessions without waiting for stall
     const [first] = await read(original);
     assert.ok(start?.type === "start");
     assert.deepEqual(first, { type: "delta", seq: 2, text: "first" });
-    assert.ok(first);
+    assert.ok(first?.seq);
     await ready.promise;
     const streamRoute = `${route}/runs/${start.runId}/stream`;
     for (const member of ["outsider", "recipient"] as const) {
       assert.equal((await call(member, streamRoute)).status, 404);
     }
     assert.equal((await device("laptop", `${streamRoute}?after=-1`)).status, 400);
-    const join = async (after: number, login = "laptop") => {
-      const response = await device(login, `${streamRoute}?after=${after}`);
+    const join = async (cursor: number, login = "laptop") => {
+      const response = await device(login, `${streamRoute}?after=${cursor}`);
       assert.equal(response.status, 200);
       assert.match(response.headers.get("content-type") ?? "", /application\/x-ndjson/u);
       return response.body!.getReader();
@@ -9366,12 +9366,13 @@ void test("reply stream rejoins across Access sessions without waiting for stall
     await ok(await device("another-device", "/logout", "POST"), 204);
     await assert.rejects(revoked.read(), /access_lost/u);
     await ok(await device("late-device", "/me"));
-    const pending = Promise.all([drain(original), drain(live), drain(resumed)]);
+    const pending = Promise.all([drain(live), drain(resumed)]);
     sendLive.resolve();
     await liveSent.promise;
     const unread = await join(306, "late-device");
     finish.resolve();
-    const [originalTail, joinedTail, resumedTail] = await pending;
+    const [joinedTail, resumedTail] = await pending;
+    const originalTail = await drain(original);
     assert.deepEqual(joinedTail, originalTail.slice(5));
     assert.deepEqual(resumedTail, joinedTail);
     assert.equal(joinedTail.length, 301);

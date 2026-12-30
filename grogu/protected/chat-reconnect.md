@@ -78,8 +78,9 @@ and any steering fields.
 
 Both streams deliver the same `done` or `error` event. If the connection ends
 without either, try to join again with the last applied sequence. The server drops
-readers that fall behind instead of slowing the reply. The active run keeps its
-replay in memory only. If a reader or replay limit prevents a join,
+joined readers that fall behind instead of slowing the reply. This limit does not
+apply to the original Send stream. The active run keeps its replay in memory only.
+If a reader or replay limit prevents a join,
 `409 run_stream_unavailable` tells the client to use chat activity and saved chat reads.
 If the run has settled, `409 run_stream_ended` tells the owner to read the chat.
 An inaccessible chat returns `404`.

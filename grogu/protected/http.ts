@@ -574,7 +574,7 @@ import {
   readProtectedResearchTopic,
   readProtectedResearchTopics,
 } from "./research-storage.js";
-import { createProtectedRunStream, runStreamReaderBufferBytes } from "./run-stream.js";
+import { createProtectedRunStream } from "./run-stream.js";
 import { sdkJournalImageFilename } from "./sdk-journal-projection.js";
 import { protectedStreamProbeHeader, type OnProtectedResponseSettled } from "./server.js";
 import { protectedConnectorGrantTimeoutMs, subjectPattern } from "./settings.js";
@@ -5839,12 +5839,6 @@ export function createProtectedHttp(options: {
           if (!attached) {
             return false;
           }
-          if ((controller.desiredSize ?? 0) <= 0) {
-            attached = false;
-            closePrivatePersonalRead();
-            controller.error(new Error("Reply stream closed: slow_reader."));
-            return false;
-          }
           controller.enqueue(bytes);
           return true;
         };
@@ -7834,10 +7828,7 @@ export function createProtectedHttp(options: {
         attached = false;
       },
     };
-    const stream = new ReadableStream(turnStream, {
-      highWaterMark: runStreamReaderBufferBytes,
-      size: (bytes) => bytes.byteLength,
-    });
+    const stream = new ReadableStream(turnStream);
     return {
       response: new Response(stream, {
         headers: {

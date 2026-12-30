@@ -38,11 +38,14 @@ function splitAssistantBoundary(previous, next, pending = false) {
     : { separator: "\n\n", text: next, continuation: false };
 }
 
-export function joinCopilotAssistantText(previous, next) {
+export function joinCopilotAssistantText(previous, next, replaceUnlessContinued = false) {
   if (!previous) {
     return next;
   }
   const boundary = splitAssistantBoundary(previous.trimEnd(), next);
+  if (replaceUnlessContinued && !boundary.continuation) {
+    return next;
+  }
   return `${boundary.continuation ? previous.trimEnd() : previous}${boundary.separator}${boundary.text}`;
 }
 

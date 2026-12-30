@@ -4682,8 +4682,8 @@ test("native Copilot drops late host results for tool calls the SDK released", a
 test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   t.mock.method(CopilotClient.prototype, "start", async () => {});
-  const started = Array.from({ length: 5 }, () => Promise.withResolvers());
-  const finish = Array.from({ length: 5 }, () => Promise.withResolvers());
+  const started = Array.from({ length: 6 }, () => Promise.withResolvers());
+  const finish = Array.from({ length: 6 }, () => Promise.withResolvers());
   const catalog = Promise.withResolvers();
   const attributionRequested = Promise.withResolvers();
   const attribution = Promise.withResolvers();
@@ -4878,7 +4878,35 @@ test("native Copilot keeps quiet tools and provider waits alive", async (t) => {
     finish[index].resolve({ response: silent });
     assert.equal(withoutSdkTurnOrder(await receive()).text, "NO_REPLY");
   }
-  assert.equal(calls, 5);
+  send({
+    type: "turn",
+    turnId: "multipart-automation",
+    model,
+    prompt: "Check service status.",
+    finalAnswerOnly: true,
+    tools: [],
+  });
+  await started[5].promise;
+  for (const [index, parts] of [
+    ["Still checking."],
+    ["The service is ready.", "The next check is at"],
+    ["... noon."],
+  ].entries()) {
+    const turnId = `report-${index}`;
+    emit({ type: "assistant.turn_start", data: { turnId } });
+    for (const content of parts) {
+      emit({ type: "assistant.message", data: { turnId, content } });
+    }
+    emit({ type: "assistant.turn_end", data: { turnId } });
+  }
+  finish[5].resolve({
+    response: { type: "assistant.message", data: { turnId: "report-2", content: "... noon." } },
+  });
+  assert.equal(
+    withoutSdkTurnOrder(await receive()).text,
+    "The service is ready.\n\nThe next check is at noon.",
+  );
+  assert.equal(calls, 6);
   send({ type: "close" });
   await worker;
   assert.equal(stop.mock.callCount(), 1);

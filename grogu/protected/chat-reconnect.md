@@ -42,8 +42,8 @@ If background work fails after a finished answer, Alcove can save that answer
 and report the failure in Activity. The worker identifies the exact answer
 before the host verifies and saves it. Member Stop and account access failures
 do not use that path. A partial reply or a response cut off inside a tool call
-does not qualify as finished. Automation results use only the last answer,
-even when no tool runs between messages.
+does not qualify as finished. Automation results keep all parts of the final
+answer and omit separate answers from earlier model turns.
 
 `done.replyMessageId` is the saved assistant message ID, even when several SDK
 messages make up the reply. On `done`, the client uses this ID for the displayed

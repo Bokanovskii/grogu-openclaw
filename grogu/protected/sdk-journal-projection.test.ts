@@ -519,6 +519,62 @@ test("reopened replies keep notes with their tools and only the final answer in 
   assert.equal(blank.messages[1]?.reasoning, work);
 });
 
+test("automation results keep split messages and explicit continuations in the final answer", async () => {
+  const records = [
+    {
+      type: "user.message",
+      id: "request",
+      data: { clientTurnId: "run", content: "Check service status." },
+    },
+    ...[
+      ["Still checking."],
+      ["The service is ready.", "The next check is at"],
+      ["... noon."],
+    ].flatMap((parts, index) => {
+      const turnId = `model-${index}`;
+      return [
+        { type: "assistant.turn_start", id: `${turnId}-start`, data: { turnId } },
+        ...parts.map((content, part) => ({
+          type: "assistant.message",
+          id: `${turnId}-${part}`,
+          data: { turnId, originatingMessageId: "request", content },
+        })),
+        { type: "assistant.turn_end", id: `${turnId}-end`, data: { turnId } },
+      ];
+    }),
+  ];
+  for (const recovery of [false, true]) {
+    const report = await projectSdkJournal(
+      chatId,
+      records.map((event) => ({
+        event:
+          recovery && event.type === "assistant.message"
+            ? { ...event, data: { ...event.data, originatingMessageId: undefined } }
+            : event,
+      })),
+      recovery
+        ? new Map([
+            [
+              "model-0-0",
+              {
+                id: "model-0-0",
+                role: "assistant",
+                native: true,
+                continuationOfRequestId: "run",
+              },
+            ],
+          ])
+        : undefined,
+      undefined,
+      { finalAnswerOnly: true },
+    );
+    assert.equal(
+      report.messages.at(-1)?.text,
+      "The service is ready.\n\nThe next check is at noon.",
+    );
+  }
+});
+
 test("counts repeated words before joining final SDK messages and after save for the exact reply", async () => {
   const events = [
     {

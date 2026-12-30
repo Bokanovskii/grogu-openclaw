@@ -535,6 +535,7 @@ async function sendTurn(
   let finalReplyText;
   let pendingNarration;
   let finalReplyEvent;
+  let finalReplyTurnEnded = false;
   let replyTurnId;
   let replyTurnFailed = false;
   let sawFinalMessage = false;
@@ -554,6 +555,10 @@ async function sendTurn(
     finalReplyText = undefined;
     pendingNarration = undefined;
     finalReplyEvent = undefined;
+    finalReplyTurnEnded = false;
+    if (finalAnswerOnly) {
+      firstCommittedReplyEvent = undefined;
+    }
     streamedReplyText = "";
     if (text?.trim()) {
       onNarration?.(text);
@@ -680,6 +685,7 @@ async function sendTurn(
           firstCommittedReplyEvent = undefined;
           finalReplyText = undefined;
           finalReplyEvent = undefined;
+          finalReplyTurnEnded = false;
           pendingNarration = undefined;
           lastReplyText = undefined;
           committedStreamText = "";
@@ -762,6 +768,13 @@ async function sendTurn(
         } else if (event.type === "session.error" || event.type === "abort") {
           replyTurnFailed = true;
         } else if (
+          finalAnswerOnly &&
+          event.type === "assistant.turn_end" &&
+          event.data.turnId === replyTurnId &&
+          !replyTurnFailed
+        ) {
+          finalReplyTurnEnded = true;
+        } else if (
           event.type === "assistant.turn_end" &&
           event.data.turnId === replyTurnId &&
           finalReplyText?.trim() &&
@@ -818,11 +831,17 @@ async function sendTurn(
         }
         replyTurnId = event.data.turnId ?? replyTurnId;
         if (event.data.content?.trim()) {
-          finalReplyText = finalAnswerOnly
-            ? event.data.content
-            : joinCopilotAssistantText(finalReplyText ?? committedReplyText, event.data.content);
+          finalReplyText = joinCopilotAssistantText(
+            finalReplyText ?? committedReplyText,
+            event.data.content,
+            finalAnswerOnly && finalReplyTurnEnded,
+          );
+          finalReplyTurnEnded = false;
           pendingNarration = joinCopilotAssistantText(pendingNarration, event.data.content);
           finalReplyEvent = event;
+          if (finalAnswerOnly && !requests.length) {
+            firstCommittedReplyEvent ??= event;
+          }
         }
         if (requests.length) {
           moveNarration();

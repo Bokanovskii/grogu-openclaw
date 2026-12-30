@@ -55,7 +55,9 @@ Notifications, but remain readable in Results. No historical prose is interprete
 as a decision and no retroactive phone pushes are sent. Empty results and exact
 `NO_REPLY` or `HEARTBEAT_OK` acknowledgements never alert.
 Automation run results use only the last answer, even when no tool runs between
-messages. Live text and tool activity remain available while the run is in progress.
+model turns. If the model splits or explicitly continues that answer, the result
+includes all its parts. Live text and tool activity remain available while the
+run is in progress.
 The run prompt, including managed Research, asks for the final report and any
 `sessions_send` text in short Markdown. Start with one emoji and a
 headline about the actual finding or needed action. Omit process notes unless

@@ -374,7 +374,10 @@ export async function projectSdkJournal(
       }
     | undefined;
   const replyTurns = new Map<string, string>();
-  const provisionalText = new Map<string, { before: string; text: string; eventId: string }>();
+  const provisionalText = new Map<
+    string,
+    { before: string; text: string; eventId: string; turnEnded?: true }
+  >();
   const preservedByUser = new Map<string, string>();
   const retainsFinishedAnswer = (userId: string) =>
     preservedByUser.has(userId) &&
@@ -867,9 +870,11 @@ export async function projectSdkJournal(
         }
         if (prior && superseded === -1) {
           recordTail(prior.id);
-          prior.text = finalAnswerOnly
-            ? data.content
-            : joinCopilotAssistantText(prior.text, data.content);
+          prior.text = joinCopilotAssistantText(
+            prior.text,
+            data.content,
+            finalAnswerOnly && pending?.turnEnded,
+          );
         } else {
           if (superseded !== -1) {
             messages.splice(superseded, 1);
@@ -880,10 +885,7 @@ export async function projectSdkJournal(
             id: event.id,
             role: "assistant",
             text:
-              !finalAnswerOnly &&
-              approvedContinuation &&
-              unbound &&
-              unbound.apiCallId === data.apiCallId
+              approvedContinuation && unbound && unbound.apiCallId === data.apiCallId
                 ? joinCopilotAssistantText(unbound.text, data.content)
                 : data.content,
           };
@@ -904,13 +906,17 @@ export async function projectSdkJournal(
       // This ends one model iteration, not the request; failures and aborts emit it too.
       reasoning.delete(data.turnId);
       if (data.turnId === activeTurn?.turnId) {
-        const answerEventId = provisionalText.get(activeTurn.userId)?.eventId;
+        const pending = provisionalText.get(activeTurn.userId);
+        const answerEventId = pending?.eventId;
         if (!finalAnswerOnly) {
           provisionalText.delete(activeTurn.userId);
         }
         const reply = replyByUserId.get(activeTurn.userId);
         if (reply?.text && !reply.status) {
           reply.status = "complete";
+        }
+        if (finalAnswerOnly && pending && reply?.status === "complete") {
+          pending.turnEnded = true;
         }
         if (answerEventId) {
           if (

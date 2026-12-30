@@ -3,7 +3,6 @@ import * as fs from "node:fs/promises";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as nodeProcess from "node:process";
 import { test } from "node:test";
 import * as timers from "node:timers/promises";
 import {
@@ -278,26 +277,17 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   });
   const originalLstat = fs.lstat;
   const originalConnect = net.createConnection;
-  t.mock.module("node:process", {
-    exports: {
-      ...nodeProcess,
-      default: {
-        ...process,
-        getuid: () => 501,
-        geteuid: () => 501,
-        getgid: () => 20,
-        getegid: () => 20,
-      },
-    },
-  });
+  const serviceUid = process.getuid?.();
+  const serviceGid = process.getgid?.();
+  assert.ok(serviceUid && serviceGid !== undefined, "Requires a non-root Unix test process.");
   t.mock.module("node:fs/promises", {
     namedExports: {
       ...fs,
       lstat: async (requested: string) => {
         const stat = await originalLstat(requested === endpoint ? path : root);
         Object.defineProperties(stat, {
-          uid: { value: requested === endpoint ? 501 : 0 },
-          gid: { value: requested === endpointDirectory ? 498 : 20 },
+          uid: { value: requested === endpoint ? serviceUid : 0 },
+          gid: { value: requested === endpointDirectory ? 498 : serviceGid },
           mode: {
             value:
               requested === endpoint

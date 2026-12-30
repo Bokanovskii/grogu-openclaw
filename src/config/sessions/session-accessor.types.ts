@@ -72,6 +72,7 @@ export type LogicalSessionAccessScope = {
 export type SessionEntryReadScope = SessionAccessScope & {
   /** Select only required saved snapshots; list omits all of them before decoding. */
   projection?: SessionEntryProjection;
+  includeSdkJournalPageIndex?: true;
 };
 
 export type SessionEntryReadOnlyWorkerScope = SessionEntryReadScope & {
@@ -82,7 +83,7 @@ export type SessionEntryReadOnlyWorkerScope = SessionEntryReadScope & {
 };
 
 export type SessionEntryListScope = Partial<
-  Omit<SessionEntryReadScope, "sessionKey" | "projection">
+  Omit<SessionEntryReadScope, "sessionKey" | "projection" | "includeSdkJournalPageIndex">
 > & {
   projection?: "full" | "list";
   /** Retain the physical source assertion independently of this synchronous read. */

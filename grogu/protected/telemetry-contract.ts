@@ -411,8 +411,8 @@ const browserFailure = ProtectedBrowserFailureEvidenceSchema.properties;
 const journalPageFallbackReason = z.enum([
   "whole_chat_contract",
   "legacy_storage",
+  "index_rebuild",
   "unsupported_history",
-  "index_storage_full",
 ]);
 export type JournalPageFallbackReason = z.infer<typeof journalPageFallbackReason>;
 

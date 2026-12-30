@@ -110,16 +110,24 @@ the journal ranges for a page. The index holds message IDs and byte ranges,
 not message text. It belongs to one saved journal version. Alcove rebuilds
 a missing or outdated index from the journal. If the history does not support
 indexed reads, Alcove reads the full journal and records a fallback reason.
-If storage is full and Alcove cannot save the rebuilt index, the chat can
-still open through the full read.
-An indexed page does not start a model worker.
+If Alcove cannot save a rebuilt index, it still uses that index for the page.
+If a reply changes the journal during paging, Alcove retries once with the
+current journal. The page does not wait for a model worker.
 
 When reply verification confirms a new exchange, Alcove can extend the
-current index. An edit or another rewrite cannot reuse the old byte ranges.
+current index. It keeps the old byte ranges and writes the new index row.
+An edit or another rewrite cannot reuse the old byte ranges.
 The chat list reads saved summaries, not journal records.
+The reply also extends the in-memory history that Send uses. Opening the newest
+page of an active chat from the member's own account can load that history in the
+background. The page does not wait for this work, and the load does not start a
+model worker. If Send arrives during the load, it can wait for the same read.
+Signing out stops the load for that login. Send checks its own access.
+If no load is in progress and the history is not in memory, Send reads the full
+journal.
 
 The index skips the middle of photo records. Alcove still reads and checks
 each encrypted chunk that overlaps a range. Large tool records in a selected
 exchange also count toward the page read. A page is not a fixed byte budget.
-Image downloads use a separate endpoint. Its first read can load the full
-journal to resolve the image if the full projection is not in memory.
+Image downloads use a separate endpoint. With a current index, that endpoint
+reads and verifies only the chunks that hold the selected image record.

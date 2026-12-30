@@ -74,6 +74,12 @@ export type VerifySdkJournal = (
   | { identities: StoredSdkJournal["importedIdentities"]; visibleRequestIds: readonly string[] }
 >;
 
+function savedJournalIdentities(identities: NonNullable<StoredSdkJournal["importedIdentities"]>) {
+  // Project the same metadata shape that readers get from the saved entry.
+  // oxlint-disable-next-line unicorn/prefer-structured-clone -- Match the entry's JSON encoding.
+  return JSON.parse(JSON.stringify(identities)) as typeof identities;
+}
+
 function journalDirectory(chatId: string, generation: string) {
   if (!validProtectedChatId(chatId) || !validProtectedChatId(generation)) {
     throw new Error("The SDK journal requires a valid protected chat and generation.");
@@ -267,6 +273,7 @@ export async function publishSdkJournalSnapshot(options: {
   maxFileBytes: number | null;
   verify?: VerifySdkJournal;
   indexPages?: true;
+  onProjection?: Parameters<typeof buildSdkJournalPageIndex>[0]["onProjection"];
   commit: (next: StoredSdkJournal, acknowledge: () => void) => Promise<void>;
   retainForRecovery(generation: SdkJournalRetirement, error: unknown): void;
 }): Promise<StoredSdkJournal> {
@@ -572,10 +579,11 @@ export async function publishSdkJournalSnapshot(options: {
       const withRequestIds = verified && "visibleRequestIds" in verified ? verified : undefined;
       indexAppend = Boolean(verified && "indexAppend" in verified && verified.indexAppend);
       const identityChange = verified && "identities" in verified ? verified.identities : verified;
-      const identities =
-        identityChange && "append" in identityChange
-          ? [...(prior?.importedIdentities ?? []), ...identityChange.append]
-          : identityChange;
+      const identities = identityChange
+        ? "append" in identityChange
+          ? [...(prior?.importedIdentities ?? []), ...savedJournalIdentities(identityChange.append)]
+          : savedJournalIdentities(identityChange)
+        : undefined;
       next = {
         ...next,
         ...(identities && { importedIdentities: identities }),
@@ -598,6 +606,7 @@ export async function publishSdkJournalSnapshot(options: {
           source: openCommittedSdkJournalWindows({ chatId: lease.chatId, journal: next, files }),
           previous: candidate,
           appendOffset: eventAppend?.offset,
+          onProjection: options.onProjection,
         });
       }
     }

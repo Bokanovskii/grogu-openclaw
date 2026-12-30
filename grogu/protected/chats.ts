@@ -80,10 +80,12 @@ import type { ProtectedScriptBroker } from "./member-scripts.js";
 import {
   buildSdkJournalPageIndex,
   currentSdkJournalPageIndex,
+  indexedSdkJournalImage,
   projectSdkJournalExchange,
 } from "./sdk-journal-page-index.js";
 import {
   createSdkJournalProjectionCache,
+  extendSdkJournalProjection,
   isHiddenSdkJournalOperation,
   projectSdkJournal,
   projectSdkJournalReplyAppend,
@@ -595,13 +597,17 @@ export function createProtectedChats(options: {
     }
     return entry;
   };
-  const readEntry = async (authority: ProtectedChatAuthority, id: string) => {
+  const readEntry = async (
+    authority: ProtectedChatAuthority,
+    id: string,
+    includeSdkJournalPageIndex?: true,
+  ) => {
     authority.assertCurrent();
     if (!validId(id)) {
       return missing();
     }
     const entry = await withSessionEntryReadOnlyInWorker(
-      scope(authority, id),
+      { ...scope(authority, id), includeSdkJournalPageIndex },
       authority.assertCurrent,
       async (result, owner) => {
         if (!result.ok) {
@@ -624,6 +630,7 @@ export function createProtectedChats(options: {
     >,
     acknowledge: () => void,
     firstEntry?: SessionEntry,
+    projection?: SdkJournalProjection,
   ) => {
     const assertCurrent = () => {
       authority.assertCurrent();
@@ -705,9 +712,17 @@ export function createProtectedChats(options: {
         onCommitted: (entry) => {
           committed = entry.protectedSdkJournal?.generation === next.generation;
           if (committed) {
-            sdkProjection.clear({ profileId: authority.profileId, chatId: lease.chatId });
-            notifyChatChanged(authority.profileId, entry);
             acknowledge();
+            const projectionScope = {
+              profileId: authority.profileId,
+              chatId: lease.chatId,
+              lifecycleRevision: lease.lifecycleRevision,
+            };
+            sdkProjection.clear(projectionScope);
+            if (projection) {
+              sdkProjection.set(projectionScope, next.generation, projection);
+            }
+            notifyChatChanged(authority.profileId, entry);
           }
         },
       },
@@ -730,6 +745,7 @@ export function createProtectedChats(options: {
       preparedLeaseId?: string;
       firstEntry?: SessionEntry;
       truncateTail?: { generation: string; userMessageId: string; replyMessageId: string };
+      previousProjection?(): SdkJournalProjection | undefined;
     },
     restoredLease?: SdkJournalLease,
   ) => {
@@ -830,6 +846,24 @@ export function createProtectedChats(options: {
           throw new Error("The SDK journal custody already attempted publication.");
         }
         publishing = true;
+        let projection: SdkJournalProjection | undefined;
+        const indexPages =
+          !input.firstEntry && !entry.protectedSideParentId && !entry.protectedAuthoringKind;
+        let committedJournal = previous;
+        if (indexPages && previous) {
+          const indexedJournal = (await readEntry(authority, chatId, true)).protectedSdkJournal;
+          if (
+            indexedJournal?.generation !== previous.generation ||
+            indexedJournal.lifecycleRevision !== previous.lifecycleRevision
+          ) {
+            throw new ProtectedError(
+              409,
+              "chat_conflict",
+              "Chat history changed before publication.",
+            );
+          }
+          committedJournal = indexedJournal;
+        }
         return await publishSdkJournalSnapshot({
           lease,
           manifest,
@@ -844,12 +878,16 @@ export function createProtectedChats(options: {
             read: readFile,
           },
           files,
-          ...(previous && { committed: previous }),
-          ...(!input.firstEntry &&
-            !entry.protectedSideParentId &&
-            !entry.protectedAuthoringKind && {
-              indexPages: true,
-            }),
+          ...(committedJournal && { committed: committedJournal }),
+          ...(indexPages && { indexPages: true }),
+          onProjection(next, append) {
+            const prefixProjection = append ? input.previousProjection?.() : undefined;
+            projection = prefixProjection
+              ? extendSdkJournalProjection(prefixProjection, next)
+              : append
+                ? undefined
+                : next;
+          },
           noteTransfer(transfer) {
             console.info("[protected-journal-transfer]", JSON.stringify(transfer));
           },
@@ -866,6 +904,7 @@ export function createProtectedChats(options: {
               },
               acknowledge,
               input.firstEntry,
+              projection,
             );
           },
           retainForRecovery: input.retainForRecovery,
@@ -1089,6 +1128,7 @@ export function createProtectedChats(options: {
       transient: boolean;
       title?: string;
       authoringDraftBytes?: number;
+      journalPageIndexBytes?: number;
     }>(({ sessionKey, entry }) => {
       const internal: InternalSessionEntry = entry;
       if (internal.transientLifetime !== undefined) {
@@ -1136,6 +1176,7 @@ export function createProtectedChats(options: {
           updatedAt: entry.updatedAt,
           transient: false,
           title: entry.displayName,
+          journalPageIndexBytes: entry.protectedSdkJournal?.pageIndexBytes,
           ...(entry.protectedAuthoringKind
             ? { authoringDraftBytes: draftBytes(readAuthoringDraft(entry)) }
             : {}),
@@ -1296,12 +1337,12 @@ export function createProtectedChats(options: {
     }
     return { ...result, messages, postMessages };
   };
-  const readPageWithPosts = async (
+  const readPageWithPostsOnce = async (
     authority: ProtectedChatAuthority & { revalidate(): Promise<void> },
     id: string,
     request: ChatPageRequest,
   ) => {
-    const entry = await readEntry(authority, id);
+    const entry = await readEntry(authority, id, true);
     const chat = summary(entry);
     if (chat.side || chat.authoring) {
       options.noteJournalPageFallback?.("whole_chat_contract");
@@ -1351,6 +1392,9 @@ export function createProtectedChats(options: {
           options.noteJournalPageFallback?.("unsupported_history");
           return await fullPage();
         }
+        if (!rebuilt.unsupported) {
+          options.noteJournalPageFallback?.("index_rebuild");
+        }
         await authority.revalidate();
         try {
           await patchSessionEntryCore(
@@ -1370,13 +1414,9 @@ export function createProtectedChats(options: {
             },
           );
         } catch (error) {
-          if (publicError(error).code !== "storage_full") {
-            throw error;
-          }
           await authority.revalidate();
           await assertGeneration();
-          options.noteJournalPageFallback?.("index_storage_full");
-          return await fullPage();
+          console.warn("[protected-journal-index]", { code: publicError(error).code });
         }
         index = rebuilt;
       }
@@ -1385,6 +1425,7 @@ export function createProtectedChats(options: {
         return await fullPage();
       }
       const savedIndex = index;
+      const posts = chat.automationRun ? [] : await readChatPosts(authority, chat);
       return await source.withReadScope(async () => {
         type Anchor = Pick<ProtectedMessage, "role" | "id" | "createdAt"> &
           ({ exchange: number; row: number } | { post: ProtectedMessage });
@@ -1402,7 +1443,7 @@ export function createProtectedChats(options: {
           ? anchors
           : mergeChatPosts<Anchor>(
               anchors,
-              (await readChatPosts(authority, chat)).map((post) => ({
+              posts.map((post) => ({
                 id: post.id,
                 role: post.role,
                 createdAt: post.createdAt,
@@ -1411,13 +1452,14 @@ export function createProtectedChats(options: {
             );
         const { page, messages } = pageChatMessages(ordered, request);
         const rows = new Map<number, ProtectedMessage[]>();
+        const identities = new Map(journal.importedIdentities);
         for (const anchor of messages) {
           if ("exchange" in anchor && !rows.has(anchor.exchange)) {
             const projected = await projectSdkJournalExchange({
               chatId: id,
               exchange: savedIndex.exchanges[anchor.exchange]!,
               photos: savedIndex.photos,
-              journal,
+              identities,
               source,
             });
             rows.set(anchor.exchange, projected.messages);
@@ -1451,6 +1493,23 @@ export function createProtectedChats(options: {
       throw error;
     } finally {
       files.dispose();
+    }
+  };
+  const readPageWithPosts = async (...args: Parameters<typeof readPageWithPostsOnce>) => {
+    try {
+      return await readPageWithPostsOnce(...args);
+    } catch (error) {
+      if (!(error instanceof SessionWorkStartChangedError)) {
+        throw error;
+      }
+    }
+    try {
+      return await readPageWithPostsOnce(...args);
+    } catch (error) {
+      if (error instanceof SessionWorkStartChangedError) {
+        throw new ProtectedError(409, "chat_conflict", "Chat history changed. Retry this page.");
+      }
+      throw error;
     }
   };
   const forkSdkJournal = async (input: {
@@ -1886,6 +1945,25 @@ export function createProtectedChats(options: {
     },
     commitSdkJournal,
     prepareSdkJournal,
+    async warmSdkJournalProjection(
+      authority: ProtectedChatAuthority,
+      chatId: string,
+      generation: string,
+      files: Pick<AuthorizedUserFiles, "assertCurrent" | "read">,
+    ) {
+      const entry = await readEntry(authority, chatId);
+      const journal = entry.protectedSdkJournal;
+      if (
+        entry.archivedAt === undefined &&
+        journal?.generation === generation &&
+        !sdkProjection.has(
+          { profileId: authority.profileId, chatId, lifecycleRevision: journal.lifecycleRevision },
+          generation,
+        )
+      ) {
+        await projectSdkJournalEntry(authority, chatId, files, entry);
+      }
+    },
     async prepareSdkJournalWarm(input: {
       authority: ProtectedChatAuthority;
       chatId: string;
@@ -2005,7 +2083,8 @@ export function createProtectedChats(options: {
           note(Math.round(performance.now() - started));
         }
       };
-      let custody = await prepareSdkJournal(input, input.restoredLease);
+      const previousProjection = () => before;
+      let custody = await prepareSdkJournal({ ...input, previousProjection }, input.restoredLease);
       let publishingReply = false;
       if (
         custody.admission.expectedGeneration !== input.expectedGeneration ||
@@ -2193,7 +2272,7 @@ export function createProtectedChats(options: {
               }
               previous = checkpoint;
               custody = await prepareSdkJournal(
-                { authority, chatId, files, ...fence },
+                { authority, chatId, files, ...fence, previousProjection },
                 {
                   ...fence.worker,
                   leaseId: custody.admission.leaseId,
@@ -2821,13 +2900,16 @@ export function createProtectedChats(options: {
       files: Pick<AuthorizedUserFiles, "assertCurrent" | "read">,
       revalidate: () => Promise<void>,
     ) {
-      const entry = await readEntry(authority, id);
+      const entry = await readEntry(authority, id, true);
       const journal = entry.protectedSdkJournal;
       if (!journal) {
         return missing();
       }
-      const projection = await projectSdkJournalEntry(authority, id, files, entry);
-      const image = projection?.images.get(filename);
+      const index = currentSdkJournalPageIndex(journal);
+      const image =
+        index && !index.unsupported
+          ? indexedSdkJournalImage(index, filename)
+          : (await projectSdkJournalEntry(authority, id, files, entry))?.images.get(filename);
       if (
         !image ||
         image.metadata.size > protectedAttachmentPolicy(options.maxFileBytes).maxImageBytes

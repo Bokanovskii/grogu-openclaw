@@ -48,7 +48,6 @@ test("indexed exchange pages match the full journal projection", async () => {
   const replyIds: string[] = [];
   const records: object[] = [
     event("hook.start", { detail: "x".repeat(SDK_JOURNAL_STORED_CHUNK_BYTES) }),
-    event("session.binary_asset", { type: "image", assetId: photo, data: "Zg==" }),
   ];
   const identities: NonNullable<StoredSdkJournal["importedIdentities"]>[number][] = [];
   let lateReplyOrigin: string | undefined;
@@ -68,7 +67,10 @@ test("indexed exchange pages match the full journal projection", async () => {
       }),
       event("assistant.turn_start", { turnId }),
     );
-    if (index === 44) {
+    if (index === 0) {
+      records.push(event("session.binary_asset", { type: "image", assetId: photo, data: "Zg==" }));
+    }
+    if (index === 0 || index === 44) {
       records.push(
         event("assistant.message", {
           turnId,
@@ -149,6 +151,12 @@ test("indexed exchange pages match the full journal projection", async () => {
       ),
       event("assistant.turn_end", { turnId }),
     );
+    if (index === 50 || index === 51) {
+      records.push(event("assistant.turn_start", { turnId }), event("abort", {}));
+      if (index === 51) {
+        identities.push([id, { id, role: "assistant", native: true, preservedAnswerEventId: id }]);
+      }
+    }
     replyIds.push(id);
   }
   const publish = async (history: object[], previous?: StoredSdkJournal) => {
@@ -238,6 +246,8 @@ test("indexed exchange pages match the full journal projection", async () => {
       readCommittedSdkJournalRecords({ chatId, journal, files }),
       new Map(identities),
     );
+    assert.equal(messages.find(({ id }) => id === replyIds[50])?.status, "interrupted");
+    assert.equal(messages.find(({ id }) => id === replyIds[51])?.status, "complete");
     const indexed = index.exchanges.flatMap(({ anchors }, exchange) =>
       anchors.map(({ id, role }, row) => ({ id, role, exchange, row })),
     );
@@ -251,7 +261,7 @@ test("indexed exchange pages match the full journal projection", async () => {
             exchange,
             await projectSdkJournalExchange({
               chatId,
-              journal,
+              identities: new Map(journal.importedIdentities),
               source,
               photos: index.photos,
               exchange: index.exchanges[exchange]!,
@@ -303,7 +313,7 @@ test("indexed exchange pages match the full journal projection", async () => {
   assert.ok(lastExchange);
   const appendedPage = await projectSdkJournalExchange({
     chatId,
-    journal: appended,
+    identities: new Map(appended.importedIdentities),
     source: openCommittedSdkJournalWindows({ chatId, journal: appended, files }),
     photos: appendedIndex.photos,
     exchange: lastExchange,
@@ -321,13 +331,22 @@ test("indexed exchange pages match the full journal projection", async () => {
     ...records,
     event("assistant.message", { content: "Imported" }, imported),
   ]);
-  assert.equal(journal.pageIndex?.unsupported, true);
+  const importedIndex = journal.pageIndex;
+  assert.ok(importedIndex && !importedIndex.unsupported);
   const { messages } = await projectSdkJournal(
     chatId,
     readCommittedSdkJournalRecords({ chatId, journal, files }),
     new Map(identities),
   );
   assert.equal(messages.at(-1)?.id, imported);
+  const indexedTail = await projectSdkJournalExchange({
+    chatId,
+    identities: new Map(identities),
+    source: openCommittedSdkJournalWindows({ chatId, journal, files }),
+    photos: importedIndex.photos,
+    exchange: importedIndex.exchanges.at(-1)!,
+  });
+  assert.equal(indexedTail.messages.at(-1)?.id, imported);
 });
 
 test("the protected agent writer syncs a pointer commit before reporting success", async () => {

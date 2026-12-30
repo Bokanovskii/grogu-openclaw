@@ -2246,6 +2246,11 @@ export function createProtectedHttp(options: {
     "release",
     "Stopped by an Alcove update before the automation could finish.",
   );
+  const journalWarmReads = new Set<{
+    profileId: string;
+    sessionHash: string;
+    controller: AbortController;
+  }>();
   const abortMemberWork = (
     matches: (work: { profileId: string; sessionHash?: string }) => boolean,
   ) => {
@@ -2268,6 +2273,11 @@ export function createProtectedHttp(options: {
     for (const reader of joinedRunReaders) {
       if (matches(reader)) {
         reader.revoke();
+      }
+    }
+    for (const read of journalWarmReads) {
+      if (matches(read)) {
+        read.controller.abort(accessLost);
       }
     }
     for (const work of runs.values()) {
@@ -16569,6 +16579,42 @@ export function createProtectedHttp(options: {
           console.warn("[protected-copilot-catalog-warm]", publicError(error).code);
         });
       }
+      function warmSavedJournalProjection(
+        chatId: string,
+        generation: string,
+        assert = assertGrant,
+        parentSignal = shutdown.signal,
+      ) {
+        const controller = new AbortController();
+        const read = { profileId: profile.id, sessionHash: identity.sessionId, controller };
+        const signal = AbortSignal.any([parentSignal, controller.signal]);
+        const assertWarm = () => {
+          signal.throwIfAborted();
+          assert();
+        };
+        journalWarmReads.add(read);
+        void track(
+          files(
+            (owned) =>
+              chats.warmSdkJournalProjection(
+                { ...authority, assertCurrent: assertWarm },
+                chatId,
+                generation,
+                owned,
+              ),
+            assertWarm,
+            signal,
+          )
+            .catch((error: unknown) => {
+              if (!signal.aborted && !(error instanceof SessionWorkStartChangedError)) {
+                console.warn("[protected-journal-warm]", { code: publicError(error).code });
+              }
+            })
+            .finally(() => {
+              journalWarmReads.delete(read);
+            }),
+        );
+      }
       async function prepareChatWarm(
         input: { provider: "github-copilot" | "sparky"; accountGrantId?: string },
         id: string | undefined,
@@ -16711,8 +16757,9 @@ export function createProtectedHttp(options: {
             exactChatId && generation
               ? {
                   generation,
-                  withRestore: (open, signal) =>
-                    files(
+                  withRestore: (open, signal) => {
+                    warmSavedJournalProjection(exactChatId, generation, assertWarmCurrent, signal);
+                    return files(
                       (owned) =>
                         open((worker) =>
                           chats.prepareSdkJournalWarm({
@@ -16725,7 +16772,8 @@ export function createProtectedHttp(options: {
                         ),
                       assertWarmCurrent,
                       signal,
-                    ),
+                    );
+                  },
                 }
               : undefined,
             prime,
@@ -17964,6 +18012,21 @@ export function createProtectedHttp(options: {
           (latest?.webSearchUnavailable ? [{ name: "web_search" }] : undefined);
         await revalidate();
         const active = runs.get(id);
+        if (
+          page &&
+          pageRequest &&
+          !pageRequest.before &&
+          !pageRequest.from &&
+          entry.archivedAt === undefined &&
+          !entry.protectedAutomationRunId &&
+          !entry.protectedAuthoringKind &&
+          (!active || active.terminal) &&
+          !mutations.has(id) &&
+          !releaseMaintenance.active &&
+          entry.protectedSdkJournal
+        ) {
+          warmSavedJournalProjection(id, entry.protectedSdkJournal.generation);
+        }
         void warmAutomationModels();
         return json({
           chat,

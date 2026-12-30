@@ -4087,6 +4087,15 @@ void test("Main sends only new ledger posts plus an explicitly quoted older post
     text: "[[GROGU_NOTIFICATION]]\nSynthetic retired journal alert.\n[[/GROGU_NOTIFICATION]]",
     alert: { automationId: automation.id, runId, resultId, audience: "owner" },
   });
+  const fullMain = await ok(await invoke(`/chats/${chatId}`));
+  const indexedMain = await ok(await invoke(`/chats/${chatId}?limit=100`));
+  assert.deepEqual(indexedMain.chat.messages, fullMain.chat.messages);
+  assert.ok(
+    indexedMain.chat.messages.some((message: ProtectedMessage) => message.id === alerts[0]?.id),
+  );
+  assert.equal(indexedMain.page.total, fullMain.chat.messages.length);
+  const mainIndex = (await chats.readEntry(authority, chatId, true)).protectedSdkJournal?.pageIndex;
+  assert.ok(mainIndex && !mainIndex.unsupported);
   const legacyScope = { ...chats.scope(authority, chatId), sessionId: chatId };
   const legacyText = "Synthetic stale SQLite transcript must not enter native Main.";
   await appendTranscriptMessages(legacyScope, {

@@ -574,6 +574,9 @@ type SessionEntryCore = SessionRestartRecoveryState &
       importedIdentities?: readonly (readonly [string, ProtectedSdkJournalMessage])[];
       /** Complete request IDs for messages visible in this generation. Absent for older journals. */
       visibleRequestIds?: readonly string[];
+      /** Size charged to the chat for the current encrypted derived index row. */
+      pageIndexBytes?: number;
+      /** Worker-only transport field; the canonical writer stores it separately. */
       pageIndex?: import("./protected-sdk-journal-page-index.types.js").ProtectedSdkJournalPageIndex;
     };
     /** Protected side chat: the owner's main chat it was forked from; one level only. */

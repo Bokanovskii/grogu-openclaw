@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createInitialSubagentSession } from "../../src/agents/subagents/spawn/subagent-spawn-session-patch.js";
@@ -358,7 +359,9 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   const answer = `${firstChunk}\n\n${lastChunk}`;
   const preamble = "I’ll check the source.";
   const toolTurnId = randomUUID();
-  const forkTail = [
+  const steeringId = randomUUID();
+  const steeringText = "Add a detail.";
+  const forkTail: object[] = [
     { type: "session.resume", id: randomUUID(), data: { fixture: "x".repeat(12_000) } },
     { type: "assistant.turn_start", id: randomUUID(), data: { turnId: toolTurnId } },
     {
@@ -376,8 +379,24 @@ test("a first SDK message creates the recoverable chat before its reply is publi
     { type: "assistant.message", id: randomUUID(), data: { turnId, content: lastChunk } },
     { type: "assistant.turn_end", id: randomUUID(), data: { turnId } },
   ];
-  const completed = snapshot(admitted.opening.leaseId, image, user, ...forkTail);
-  await admitted.publish(completed.manifest, completed.read, { requestId, userText, answer });
+  const firstTail = forkTail.toSpliced(-3, 0, {
+    type: "user.message",
+    id: randomUUID(),
+    data: {
+      messageId: randomUUID(),
+      clientTurnId: steeringId,
+      delivery: "steering",
+      turnId,
+      content: steeringText,
+    },
+  });
+  const completed = snapshot(admitted.opening.leaseId, image, user, ...firstTail);
+  await admitted.publish(completed.manifest, completed.read, {
+    requestId,
+    userText,
+    answer,
+    steering: new Map([[steeringId, steeringText]]),
+  });
   const completedBytes = completed.manifest.files.reduce((bytes, file) => bytes + file.bytes, 0);
   assert.partialDeepStrictEqual(saves.get("reply"), {
     journal_bytes: completedBytes,
@@ -398,11 +417,16 @@ test("a first SDK message creates the recoverable chat before its reply is publi
     }
   }
   assert.ok(completed.manifest.files[0]!.bytes >= first.manifest.files[0]!.bytes * 10);
+  const fileReadsAfterCommit = journalReads.mock.calls.length;
+  const cachedAfterCommit = await chats.readSdkJournalProjection(authority, chatId, files);
+  assert.equal(cachedAfterCommit?.messages.at(-1)?.text, answer);
+  assert.equal(journalReads.mock.calls.length, fileReadsAfterCommit);
   await checkReopenedRequest();
   assert.deepEqual(
     (await chats.read(authority, chatId)).messages.map(({ role, text }) => ({ role, text })),
     [
       { role: "user", text: userText },
+      { role: "user", text: steeringText },
       { role: "assistant", text: answer },
     ],
   );
@@ -413,6 +437,56 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   assert.ok(!(await files.list(journalRoot)).includes(orphanGeneration));
   chats.clearSdkJournalProjection({ profileId: authority.profileId, chatId });
   assert.equal((await chats.read(authority, chatId)).messages.at(-1)?.text, answer);
+  const saved = (await chats.readEntry(authority, chatId)).protectedSdkJournal;
+  assert.ok(saved);
+  const followup = await chats.prepareSdkJournalTurn({
+    authority,
+    chatId,
+    expectedGeneration: saved.generation,
+    worker,
+    readWorkerFence: () => worker,
+    files,
+    noteJournalSave: (_stage, facts) => saves.set("reply", facts),
+    retainForRecovery: () => assert.fail("The test journal must settle."),
+  });
+  const followupRequest = randomUUID();
+  const followupMessage = randomUUID();
+  const followupTurn = randomUUID();
+  const followupText = "Synthetic follow-up.";
+  const followupAnswer = "Synthetic follow-up reply.";
+  const followupTail = [
+    {
+      type: "user.message",
+      id: randomUUID(),
+      data: {
+        messageId: followupMessage,
+        clientTurnId: followupRequest,
+        content: followupText,
+      },
+    },
+    { type: "assistant.turn_start", id: randomUUID(), data: { turnId: followupTurn } },
+    {
+      type: "assistant.message",
+      id: randomUUID(),
+      data: {
+        turnId: followupTurn,
+        originatingMessageId: followupMessage,
+        content: followupAnswer,
+      },
+    },
+    { type: "assistant.turn_end", id: randomUUID(), data: { turnId: followupTurn } },
+  ];
+  const appended = snapshot(followup.opening.leaseId, image, user, ...firstTail, ...followupTail);
+  await followup.publish(appended.manifest, appended.read, {
+    requestId: followupRequest,
+    userText: followupText,
+    answer: followupAnswer,
+  });
+  assert.equal(saves.get("reply")?.verification, "append");
+  const afterAppendReads = journalReads.mock.calls.length;
+  const warmed = await chats.readSdkJournalProjection(authority, chatId, files);
+  assert.equal(journalReads.mock.calls.length, afterAppendReads);
+  assert.deepEqual(warmed, await chats.reopen().readSdkJournalProjection(authority, chatId, files));
   await t.test(
     "a steered first reply is saved, also when the guest reports other text",
     async () => {
@@ -583,7 +657,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
       ) {
         const prepareJournal = args[6]!;
         const opening = await prepareJournal(worker as never, () => worker as never);
-        const fork = snapshot(opening.leaseId, image, user, ...forkTail);
+        const fork = snapshot(opening.leaseId, image, user, ...firstTail, ...followupTail);
         return {
           async forkHistory() {},
           async sealJournal() {
@@ -617,7 +691,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
     );
     await chats.delete(authority, chat.id, chat.version, () => files.remove(`chats/${chat.id}`));
     chats.clearSdkJournalProjection({ profileId: authority.profileId, chatId });
-    assert.equal((await chats.read(authority, chatId)).messages.at(-1)?.text, answer);
+    assert.equal((await chats.read(authority, chatId)).messages.at(-1)?.text, followupAnswer);
   });
 });
 
@@ -840,10 +914,10 @@ test("publishes an SDK journal only under the current chat and worker lease", as
     { limit: 1 },
   );
   assert.ok(writeFailed);
-  assert.deepEqual(fallbacks, ["index_storage_full"]);
+  assert.deepEqual(fallbacks, ["index_rebuild"]);
   assert.deepEqual(pageWithFullStorage.chat.messages, projected?.messages);
   assert.equal(
-    (await restarted.readEntry(authority, chat.id)).protectedSdkJournal?.pageIndex,
+    (await restarted.readEntry(authority, chat.id, true)).protectedSdkJournal?.pageIndex,
     undefined,
   );
   const firstPage = await restarted.readPageWithPosts({ ...authority, revalidate }, chat.id, {
@@ -851,9 +925,29 @@ test("publishes an SDK journal only under the current chat and worker lease", as
   });
   assert.deepEqual(firstPage.chat.messages, projected?.messages);
   assert.deepEqual(firstPage.page, { start: 0, total: 1 });
-  const indexed = (await restarted.readEntry(authority, chat.id)).protectedSdkJournal?.pageIndex;
+  const indexed = (await restarted.readEntry(authority, chat.id, true)).protectedSdkJournal
+    ?.pageIndex;
   assert.equal(indexed?.generation, journal.generation);
   assert.equal(indexed?.photos.length, 1);
+  const hotJournal = (await restarted.readEntry(authority, chat.id)).protectedSdkJournal;
+  assert.equal(hotJournal?.pageIndex, undefined);
+  assert.ok(hotJournal?.pageIndexBytes);
+  assert.equal(
+    (await restarted.capacityEntries()).find(({ id }) => id === chat.id)?.journalPageIndexBytes,
+    hotJournal.pageIndexBytes,
+  );
+  const { storePath, sessionKey } = chats.scope(authority, chat.id);
+  const storedIndexRows = () => {
+    using db = new DatabaseSync(storePath, { readOnly: true });
+    return db
+      .prepare(
+        "SELECT generation, encrypted_index_json AS sealed FROM grogu_sdk_journal_page_indexes WHERE session_key = ?",
+      )
+      .all(sessionKey);
+  };
+  const [storedIndex] = storedIndexRows();
+  assert.equal(storedIndex?.generation, journal.generation);
+  assert.match(String(storedIndex?.sealed), /^OCSEAL1:/u);
   assert.deepEqual(
     (
       await chats.reopen().readPageWithPosts({ ...authority, revalidate }, chat.id, {
@@ -872,7 +966,7 @@ test("publishes an SDK journal only under the current chat and worker lease", as
     },
   };
   assert.deepEqual(
-    await chats.readSdkJournalImage(authority, chat.id, filename, imageFiles, revalidate),
+    await restarted.readSdkJournalImage(authority, chat.id, filename, imageFiles, revalidate),
     { bytes: png, mimeType: "image/png" },
   );
   assert.deepEqual(imageChunks, ["0", "1"]);
@@ -921,10 +1015,28 @@ test("publishes an SDK journal only under the current chat and worker lease", as
   await assert.rejects(chats.readSdkJournalProjection(authority, chat.id, corrupted), {
     code: "journal_damaged",
   });
-  await assert.rejects(publish(worker, next, true), /Lost reply after commit/u);
+  let switchedGeneration = false;
+  const pageDuringPublication = await restarted.readPageWithPosts(
+    {
+      ...authority,
+      async revalidate() {
+        if (!switchedGeneration) {
+          switchedGeneration = true;
+          await assert.rejects(publish(worker, next, true), /Lost reply after commit/u);
+        }
+      },
+    },
+    chat.id,
+    { limit: 1, before: eventId },
+  );
   const acknowledged = (await chats.readEntry(authority, chat.id)).protectedSdkJournal;
   assert.ok(acknowledged);
   assert.notEqual(acknowledged.generation, next.generation);
+  assert.equal(
+    pageDuringPublication.entry.protectedSdkJournal?.generation,
+    acknowledged.generation,
+  );
+  assert.deepEqual(pageDuringPublication.chat.messages, []);
   assert.deepEqual(await files.list(`chats/${chat.id}/sdk-journal`), [acknowledged.generation]);
   const staged = { generation: randomUUID(), sdkSessionId: acknowledged.sdkSessionId };
   const generationDirectory = `chats/${chat.id}/sdk-journal`;
@@ -1031,7 +1143,16 @@ test("publishes an SDK journal only under the current chat and worker lease", as
   );
   const replacement = (await chats.readEntry(authority, chat.id)).protectedSdkJournal;
   assert.ok(replacement);
+  assert.deepEqual(
+    storedIndexRows().map(({ generation }) => generation),
+    [replacement.generation],
+  );
   assert.notEqual(replacement.generation, acknowledged.generation);
+  assert.deepEqual(
+    (await restarted.readPageWithPosts({ ...authority, revalidate }, chat.id, { limit: 1 })).chat
+      .messages,
+    [],
+  );
   assert.deepEqual(await files.list(`chats/${chat.id}/sdk-journal`), [replacement.generation]);
   await files.create(
     `${generationDirectory}/${acknowledged.generation}/workspace.yaml/0`,
@@ -1050,6 +1171,9 @@ test("publishes an SDK journal only under the current chat and worker lease", as
     custody.publish(manifest, async () => assert.fail("Settled custody must not read.")),
     /custody has settled/u,
   );
+  const current = await chats.read(authority, chat.id);
+  await chats.delete(authority, chat.id, current.version, () => files.remove(`chats/${chat.id}`));
+  assert.deepEqual(storedIndexRows(), []);
 });
 
 for (const kind of ["Main", "ordinary"] as const) {

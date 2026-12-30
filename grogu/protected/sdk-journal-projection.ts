@@ -246,11 +246,37 @@ type ProjectionScope = {
 };
 
 export function createSdkJournalProjectionCache() {
-  const cache = new LruCache<{ projection: SdkJournalProjection; bytes: number }>(32, {
+  type Entry = { projection: SdkJournalProjection; bytes: number };
+  const cache = new LruCache<Entry>(32, {
     maxBytes: 16 * 1024 * 1024,
     sizeOf: (entry) => entry.bytes,
   });
+  const fills = new Map<string, Promise<Entry>>();
+  const keyFor = (scope: ProjectionScope, generation: string) =>
+    JSON.stringify([
+      scope.profileId,
+      scope.chatId,
+      scope.lifecycleRevision,
+      generation,
+      scope.finalAnswerOnly,
+    ]);
+  const entryFor = (projection: SdkJournalProjection) => ({
+    projection,
+    bytes: Buffer.byteLength(
+      JSON.stringify({
+        messages: projection.messages,
+        anchors: [...projection.userEventByMessageId],
+        images: [...projection.images],
+      }),
+    ),
+  });
   return {
+    has(scope: ProjectionScope, generation: string) {
+      return cache.get(keyFor(scope, generation)) !== undefined;
+    },
+    set(scope: ProjectionScope, generation: string, projection: SdkJournalProjection) {
+      cache.set(keyFor(scope, generation), entryFor(projection));
+    },
     async read(
       scope: ProjectionScope,
       generation: string,
@@ -259,31 +285,49 @@ export function createSdkJournalProjectionCache() {
       imported?: ReadonlyMap<string, SdkJournalImportedMessage>,
     ): Promise<SdkJournalProjection> {
       assertCurrent();
-      const key = JSON.stringify([
-        scope.profileId,
-        scope.chatId,
-        scope.lifecycleRevision,
-        generation,
-        scope.finalAnswerOnly,
-      ]);
+      const key = keyFor(scope, generation);
       let entry = cache.get(key);
-      if (!entry) {
-        const projection = await projectSdkJournal(scope.chatId, events(), imported, undefined, {
-          finalAnswerOnly: scope.finalAnswerOnly,
-        });
-        assertCurrent();
-        entry = {
-          projection,
-          bytes: Buffer.byteLength(
-            JSON.stringify({
-              messages: projection.messages,
-              anchors: [...projection.userEventByMessageId],
-              images: [...projection.images],
-            }),
-          ),
-        };
-        cache.set(key, entry);
+      while (!entry) {
+        const filling = fills.get(key);
+        if (filling) {
+          try {
+            entry = await filling;
+          } catch {
+            // A different caller's file scope can close. This caller can use its own scope.
+            assertCurrent();
+            entry = cache.get(key);
+          }
+          continue;
+        }
+        const fill: Promise<Entry> = Promise.resolve()
+          .then(async () => {
+            assertCurrent();
+            const projection = await projectSdkJournal(
+              scope.chatId,
+              events(),
+              imported,
+              undefined,
+              {
+                finalAnswerOnly: scope.finalAnswerOnly,
+              },
+            );
+            assertCurrent();
+            const result = entryFor(projection);
+            if (fills.get(key) === fill) {
+              cache.set(key, result);
+            }
+            return result;
+          })
+          .finally(() => {
+            if (fills.get(key) === fill) {
+              fills.delete(key);
+            }
+          });
+        fills.set(key, fill);
+        entry = await fill;
       }
+
+      assertCurrent();
       const copy = structuredClone(entry.projection);
       entry.projection.messages.forEach((message, index) => {
         message.activity?.forEach((activity, activityIndex) => {
@@ -304,7 +348,38 @@ export function createSdkJournalProjectionCache() {
           cache.delete(key);
         }
       }
+      for (const key of fills.keys()) {
+        if (key.startsWith(prefix)) {
+          fills.delete(key);
+        }
+      }
     },
+  };
+}
+
+export function extendSdkJournalProjection(
+  before: SdkJournalProjection,
+  appended: SdkJournalProjection,
+): SdkJournalProjection {
+  return {
+    ...before,
+    messages: [...before.messages, ...appended.messages],
+    userEventByMessageId: new Map([
+      ...before.userEventByMessageId,
+      ...appended.userEventByMessageId,
+    ]),
+    reservedEventIds: new Set([...before.reservedEventIds, ...appended.reservedEventIds]),
+    images: new Map([...before.images, ...appended.images]),
+    lastMessageId: appended.lastMessageId,
+    trailingProposalCount: appended.trailingProposalCount,
+    replyUserByMessageId: new Map([
+      ...before.replyUserByMessageId,
+      ...appended.replyUserByMessageId,
+    ]),
+    replyEventByMessageId: new Map([
+      ...before.replyEventByMessageId,
+      ...appended.replyEventByMessageId,
+    ]),
   };
 }
 
@@ -321,6 +396,7 @@ export async function projectSdkJournal(
     preservedAnswerEventId?: string;
     indexedPhotos?: Iterable<readonly [string, SdkJournalImageRecord]>;
     notePhoto?: (assetId: string, record: SdkJournalImageRecord) => void;
+    notePhotoReference?: (filename: string, reference: SdkJournalImageReference) => void;
   },
 ): Promise<SdkJournalProjection> {
   const { observeReplyRequestId, finalAnswerOnly } = options ?? {};
@@ -748,6 +824,7 @@ export async function projectSdkJournal(
             size: attachment.byteLength,
           };
           imageReferences.set(filename, { metadata, assetId: attachment.assetId });
+          options?.notePhotoReference?.(filename, { metadata, assetId: attachment.assetId });
           return [metadata];
         });
       if (shape) {

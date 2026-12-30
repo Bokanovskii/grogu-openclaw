@@ -7,6 +7,7 @@ export type ProtectedSdkJournalPageIndex = {
   exchanges: {
     start: number;
     end: number;
+    identityKeys?: string[];
     anchors: Pick<ProtectedMessage, "id" | "role" | "createdAt">[];
   }[];
   photos: {
@@ -14,4 +15,5 @@ export type ProtectedSdkJournalPageIndex = {
     range: { offset: number; bytes: number };
     derived?: { sourceSha256: string; sha256: string; mimeType: string; size: number };
   }[];
+  photoReferences: [filename: string, assetId: string, mimeType: string, size: number][];
 };

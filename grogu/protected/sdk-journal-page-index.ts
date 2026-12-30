@@ -1,15 +1,33 @@
+import { setImmediate } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ProtectedMessage } from "../../packages/gateway-protocol/src/protected.js";
 import type { ProtectedSdkJournalPageIndex } from "../../src/config/sessions/protected-sdk-journal-page-index.types.js";
+import type { ProtectedSdkJournalMessage } from "../../src/config/sessions/types.js";
 import { projectSdkJournal } from "./sdk-journal-projection.js";
 import type { StoredSdkJournal } from "./sdk-journal-snapshot.js";
 import type { SdkJournalRecord, openCommittedSdkJournalWindows } from "./sdk-journal-storage.js";
 
 // Raise this when projection changes affect exchange boundaries, anchors or photo facts.
-const version = 1;
+const version = 2;
 type Source = ReturnType<typeof openCommittedSdkJournalWindows>;
 type Exchange = ProtectedSdkJournalPageIndex["exchanges"][number];
 type Photo = ProtectedSdkJournalPageIndex["photos"][number];
+
+export function indexedSdkJournalImage(index: ProtectedSdkJournalPageIndex, filename: string) {
+  const reference = index.photoReferences.find(([name]) => name === filename);
+  if (!reference) {
+    return undefined;
+  }
+  const [, assetId, mimeType, size] = reference;
+  const photo = index.photos.find((candidate) => candidate.assetId === assetId);
+  if (
+    !photo ||
+    (photo.derived && (photo.derived.mimeType !== mimeType || photo.derived.size !== size))
+  ) {
+    return undefined;
+  }
+  return { ...photo, metadata: { mimeType, size } };
+}
 
 export function currentSdkJournalPageIndex(journal: StoredSdkJournal) {
   const index = journal.pageIndex;
@@ -45,16 +63,23 @@ function withoutPhotos(source: Source, start: number, end: number, photos: reado
 
 export function projectSdkJournalExchange(options: {
   chatId: string;
-  exchange: Pick<Exchange, "start" | "end">;
+  exchange: Pick<Exchange, "start" | "end" | "identityKeys">;
   photos: Photo[];
   source: Source;
-  journal: StoredSdkJournal;
+  identities: ReadonlyMap<string, ProtectedSdkJournalMessage>;
 }) {
-  const { chatId, exchange, photos, source, journal } = options;
+  const { chatId, exchange, photos, source, identities } = options;
+  const imported = new Map<string, ProtectedSdkJournalMessage>();
+  for (const key of exchange.identityKeys ?? []) {
+    const identity = identities.get(key);
+    if (identity) {
+      imported.set(key, identity);
+    }
+  }
   return projectSdkJournal(
     chatId,
     withoutPhotos(source, exchange.start, exchange.end, photos),
-    journal.importedIdentities && new Map(journal.importedIdentities),
+    imported,
     undefined,
     { indexedPhotos: photos.map(({ assetId, ...photo }) => [assetId, photo]) },
   );
@@ -66,6 +91,10 @@ export async function buildSdkJournalPageIndex(options: {
   source: Source;
   previous?: ProtectedSdkJournalPageIndex;
   appendOffset?: number;
+  onProjection?: (
+    projection: Awaited<ReturnType<typeof projectSdkJournal>>,
+    append: boolean,
+  ) => void;
 }): Promise<ProtectedSdkJournalPageIndex | undefined> {
   const { chatId, journal, source, previous } = options;
   const end = journal.files.find(({ name }) => name === "events.jsonl")?.bytes;
@@ -81,6 +110,7 @@ export async function buildSdkJournalPageIndex(options: {
           unsupported: true as const,
           exchanges: [],
           photos: [],
+          photoReferences: [],
         };
   const start = previous ? options.appendOffset : 0;
   if (start === undefined || start >= end) {
@@ -88,6 +118,9 @@ export async function buildSdkJournalPageIndex(options: {
   }
   const boundaries = [start];
   const photos: Photo[] = previous?.photos.slice() ?? [];
+  const photoReferences = previous?.photoReferences.slice() ?? [];
+  const identities = new Map(journal.importedIdentities);
+  const identityPositions: [offset: number, key: string][] = [];
   const seen = new Set<string>();
   const users = new Map<string, number>();
   const linkedThrough = new Map<number, number>();
@@ -103,6 +136,10 @@ export async function buildSdkJournalPageIndex(options: {
         continue;
       }
       const data = event.data;
+      const identity = typeof event.id === "string" ? identities.get(event.id) : undefined;
+      if (identity && typeof event.id === "string") {
+        identityPositions.push([range.offset, event.id]);
+      }
       const root =
         typeof event.id === "string" &&
         event.agentId === undefined &&
@@ -127,6 +164,7 @@ export async function buildSdkJournalPageIndex(options: {
       }
       if (
         root &&
+        (!identity || identity.native) &&
         event.type === "user.message" &&
         typeof data.clientTurnId === "string" &&
         data.clientTurnId &&
@@ -158,16 +196,16 @@ export async function buildSdkJournalPageIndex(options: {
     }
   }
   return source.withReadScope(async () => {
-    if (journal.importedIdentities?.some(([, identity]) => !identity.native)) {
-      return unavailable();
-    }
-    const scanned = await projectSdkJournal(chatId, scan(), undefined, undefined, {
+    const scanned = await projectSdkJournal(chatId, scan(), identities, undefined, {
       indexedPhotos: previous?.photos.map(({ assetId, ...photo }) => [assetId, photo]),
       notePhoto: (assetId, photo) => photos.push({ assetId, ...photo }),
+      notePhotoReference: (filename, { assetId, metadata }) =>
+        photoReferences.push([filename, assetId, metadata.mimeType, metadata.size]),
     });
     if (unsupported || (previous && !hasUser)) {
       return unavailable();
     }
+    options.onProjection?.(scanned, previous !== undefined);
     const exchanges = previous?.exchanges.slice() ?? [];
     let through = -1;
     const starts = boundaries.filter((_, index) => {
@@ -176,14 +214,32 @@ export async function buildSdkJournalPageIndex(options: {
       through = Math.max(through, linkedThrough.get(index) ?? index);
       return split;
     });
+    let identityIndex = 0;
     for (const [index, offset] of starts.entries()) {
-      const exchange = { start: offset, end: starts[index + 1] ?? end };
+      if (index > 0 && index % 32 === 0) {
+        await setImmediate();
+      }
+      const exchangeEnd = starts[index + 1] ?? end;
+      const identityKeys: string[] = [];
+      while (identityIndex < identityPositions.length) {
+        const [position, key] = identityPositions[identityIndex]!;
+        if (position >= exchangeEnd) {
+          break;
+        }
+        identityKeys.push(key);
+        identityIndex++;
+      }
+      const exchange = {
+        start: offset,
+        end: exchangeEnd,
+        ...(identityKeys.length && { identityKeys }),
+      };
       const { messages } =
-        starts.length === 1 && !journal.importedIdentities && !photos.length
+        starts.length === 1
           ? scanned
-          : await projectSdkJournalExchange({ ...options, exchange, photos });
+          : await projectSdkJournalExchange({ chatId, source, exchange, photos, identities });
       exchanges.push({ ...exchange, anchors: anchors(messages) });
     }
-    return { version, generation: journal.generation, exchanges, photos };
+    return { version, generation: journal.generation, exchanges, photos, photoReferences };
   });
 }

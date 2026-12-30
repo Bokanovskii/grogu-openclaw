@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { readFileSync, readdirSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -549,6 +550,8 @@ async function sendTurn(
   let assistantStream = native ? createCopilotAssistantStream() : undefined;
   let committedStreamText = "";
   let streamedReplyText = "";
+  // The SDK journals a message only when it ends, so an abort drops the text streamed so far.
+  let unsavedText = "";
   const moveNarration = () => {
     const provisional = pendingNarration ?? streamedReplyText + (assistantStream?.finish() ?? "");
     const text = !pendingNarration && committedStreamText ? provisional.trimStart() : provisional;
@@ -824,6 +827,7 @@ async function sendTurn(
         !event.data.fusion
       ) {
         sawFinalMessage = true;
+        unsavedText = "";
         const requests = event.data.toolRequests ?? [];
         for (const request of requests) {
           requestedTools.add(request.toolCallId);
@@ -867,6 +871,7 @@ async function sendTurn(
       if (event.type === "assistant.message_delta") {
         const { messageId, deltaContent } = event.data;
         replyTurnId = event.data.turnId ?? replyTurnId;
+        unsavedText += deltaContent;
         const text = assistantStream ? assistantStream.push(messageId, deltaContent) : deltaContent;
         if (native) {
           streamedReplyText += text;
@@ -1012,7 +1017,20 @@ async function sendTurn(
       onContinuationReply?.(replyEvent.id);
     }
     onSteeringStopped?.();
-    return finalReplyText ?? committedReplyText ?? "";
+    const partial = unsavedText.trimEnd();
+    if (partial) {
+      await session.rpc.history
+        .importConversation({
+          events: [
+            { type: "assistant.message", data: { messageId: randomUUID(), content: partial } },
+          ],
+        })
+        .catch(() => {
+          process.stderr.write("The stopped reply text could not be added to the SDK journal.\n");
+        });
+    }
+    const saved = finalReplyText ?? committedReplyText ?? "";
+    return partial ? joinCopilotAssistantText(saved, partial) : saved;
   }
   const continuationWithoutAnswer = () => {
     const toolCutoff = wasSparkyToolCutoff?.();

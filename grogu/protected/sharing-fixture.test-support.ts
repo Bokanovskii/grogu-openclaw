@@ -480,6 +480,9 @@ export async function admitSyntheticReply(
       append("assistant.message", { turnId, originatingMessageId: messageId, content: answer });
     }
     append("assistant.turn_end", { turnId });
+    if (stopped && answer) {
+      append("assistant.message", { messageId: randomUUID(), content: answer });
+    }
     await checkpoint.publish(manifest(), read, {
       ...admitted,
       ...metadata,

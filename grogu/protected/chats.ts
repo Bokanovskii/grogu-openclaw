@@ -2146,14 +2146,11 @@ export function createProtectedChats(options: {
                   throw new JournalProjectionMismatch("reply");
                 }
               }
-              if (expected.stopped && !takenSteeringIds.size) {
-                throw new ProtectedError(409, "interrupted", "The turn was interrupted.");
-              }
               if (
                 !nativeUser ||
                 !nativeReply ||
                 (continuationId && nativeReply !== continuationId) ||
-                (takenSteeringIds.size
+                (takenSteeringIds.size || expected.stopped
                   ? projected.lastMessageId !==
                       (expected.stopped ? tail.at(-1)?.id : assistant.id) ||
                     !admittedUsers.has(projected.replyUserByMessageId.get(assistant.id) ?? "")

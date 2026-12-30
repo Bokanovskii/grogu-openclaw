@@ -31,8 +31,16 @@ Update the app and backend together. Keep each queued draft, including its UUID,
 When `done` includes `takenSteeringIds`, discard only those UUIDs and additions that the app withdrew.
 On a successful reply, send the remaining additions in order as normal turns with their original UUIDs as `requestId`.
 On `done.stopped: true`, return remaining additions to the draft instead.
-Stop saves the partial reply when the guest confirms Stop and the journal contains a delivered addition.
-If the guest does not confirm Stop, or the member presses Stop again, the host cancels the run normally.
+
+A confirmed Stop always saves the turn: the question, the delivered additions, the finished tool work, and the partial answer.
+The saved reply has the status `interrupted`. Its text is empty if Stop came before the first word.
+The SDK journals a message only when it ends, so an abort drops the text streamed so far.
+The guest therefore appends that text with `history.importConversation` after the abort.
+The projection adds a message without a turn that follows an `abort` to the stopped reply.
+The next turn continues from this journal. The SDK itself marks a tool call that Stop cut off.
+If the guest does not confirm Stop, or the member presses Stop again, the host cancels the run and saves nothing.
+The stream then ends with the error `interrupted`, and the app returns the question and additions to the draft.
+Automation runs have no Stop confirmation and are always canceled this way.
 When the SDK recovers a reply from saved history, the guest honors Stop but does not take new additions.
 On error, disconnect, or reload, read the chat before restoring text. A saved user message with the same `requestId` settles that addition.
 If the run is still active, keep waiting. If the run ended without a confirmed successful result, restore unmatched additions as unsent.

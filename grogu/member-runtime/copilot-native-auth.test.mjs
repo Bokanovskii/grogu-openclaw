@@ -6563,10 +6563,10 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
         assert.match(toolResult, /Invalid arguments: argument 'name'/u);
         assert.ok(toolResult.includes("shopping/shopping"));
       }
-    } else if (userText.includes("Best flights to France")) {
+    } else if (userText.includes("Best award flights to France")) {
       if (!result) {
-        assert.match(loader.description, /travel\/award-flights: Load for flight recommendations/u);
-        assert.match(loader.description, /unqualified flight requests/u);
+        assert.match(loader.description, /travel\/award-flights: Search award flights/u);
+        assert.match(loader.description, /Not for paid airfare or promo codes/u);
         next = loader;
         args = { name: catalogId("travel/award-flights") };
       } else if (seesAwardSkill && providerReady) {
@@ -6624,6 +6624,18 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
         next = seats;
         args = search;
       }
+    } else if (userText.includes("Cash fares for two adults")) {
+      assert.equal(seats, undefined);
+      if (!result) {
+        assert.match(loader.description, /travel\/cash-flights: Search paid airfare/u);
+        next = loader;
+        args = { name: catalogId("travel/cash-flights") };
+      } else {
+        assert.match(toolResult, /Loaded plugin skill: Cash flights \(read-only\)/u);
+        assert.match(toolResult, /Google Flights.{1,120}for the shortlist/u);
+        assert.match(toolResult, /total for the whole party/u);
+        assert.equal(seesAwardSkill, false);
+      }
     } else if (userText.includes("Build a trip dashboard for Lisbon")) {
       assert.equal(seats, undefined);
       if (!result) {
@@ -6652,7 +6664,7 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
     const delta = next
       ? {
           ...(providerReady &&
-            userText.includes("Best flights to France") && {
+            userText.includes("Best award flights to France") && {
               content: "Checking the award search.",
             }),
           tool_calls: [
@@ -6788,7 +6800,7 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
     providerReady = false;
     assert.match(
       await session.send({
-        prompt: "Best flights to France",
+        prompt: "Best award flights to France",
         signal,
         openSeats,
         onPluginLoad,
@@ -6803,7 +6815,7 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
       const notes = [];
       assert.match(
         await session.send({
-          prompt: nextTool === "get_flights" ? "Best flights to France" : "Seattle",
+          prompt: nextTool === "get_flights" ? "Best award flights to France" : "Seattle",
           signal,
           openSeats,
           onPluginLoad,
@@ -6900,7 +6912,7 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
       assert.match(reply, /Invalid arguments: argument 'name'/u);
       assert.match(
         reply,
-        /Valid IDs for this turn: shopping\/shopping, travel\/award-flights, travel\/travel-dashboard\./u,
+        /Valid IDs for this turn: shopping\/shopping, travel\/award-flights, travel\/cash-flights, travel\/travel-dashboard\./u,
       );
       assert.doesNotMatch(reply, /unknown-fixture|system-admin|automations\/automations/u);
     }
@@ -7035,6 +7047,13 @@ test("native SDK loads bundled skills and their tools on demand", async (t) => {
     sessionId: randomUUID(),
   });
   try {
+    const before = calls.length;
+    await scheduled.send({
+      prompt: "Cash fares for two adults going from Dallas to Miami.",
+      signal,
+      openSeats: async () => endpoint.config,
+    });
+    assert.equal(calls.length, before, "Cash fares do not discover or call Seats.aero.");
     const priorEvents = timings.length;
     const priorLoads = modelPluginLoads;
     const runTools = [

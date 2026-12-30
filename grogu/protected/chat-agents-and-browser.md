@@ -89,10 +89,12 @@ is reported as `unknown`; writer quiescence is not established, and the command
 does not read transcript contents or delete files. This report does not authorize
 cleanup.
 
-Travel ships with two skills and the dashboard page design in
+Travel ships with three skills and the dashboard page design in
 `grogu/member-runtime/travel/`. The [Travel plugin](../plugins/travel/README.md)
 discovers Seats.aero tools when a native Copilot turn loads the Award flights
-skill. Loading the Travel dashboard skill does not contact Seats.aero.
+skill. Cash flights and Travel dashboard do not attach Seats.aero. A follow-up
+can restore the award connector if the chat loaded it earlier. Cash fare
+searches do not use that connector.
 After a successful plugin skill load, later eligible journal turns in the same
 chat restore its tools before inference without repeating the skill text. The journal keeps
 the plugin and skill identities for restoration, not connector authority or

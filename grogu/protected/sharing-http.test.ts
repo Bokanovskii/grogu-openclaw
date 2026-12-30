@@ -4035,6 +4035,7 @@ void test("Main sends only new ledger posts plus an explicitly quoted older post
   );
   await assert.rejects(
     chats.resetMainAlertJournal(authority, plan, {
+      ...files,
       async remove() {
         throw new Error("Synthetic interruption after pointer commit");
       },
@@ -11702,6 +11703,28 @@ void test("Send reports retain owned refusal and failure facts without exposing 
   const unreadableChat = await createChat("owner");
   await seedJournal("owner", unreadableChat, "Synthetic question", "Synthetic answer");
   const authority = { profileId, assertCurrent() {} };
+  const retainedSource = await chats.readReportChatSource(authority, unreadableChat);
+  const retainedResponse = retainedSource.chat.messages.find(({ role }) => role === "assistant");
+  assert.ok(retainedResponse);
+  const retainedAt = Date.now();
+  const retainedBeforeDamage = await submitProtectedFeedbackReport(stateDir, {
+    profileId,
+    chatId: unreadableChat,
+    responseId: retainedResponse.id,
+    submissionId: randomUUID(),
+    memberLabel: "Synthetic member",
+    description: "Synthetic retained report",
+    now: retainedAt,
+    storageOverheadBytes: 4096,
+    chatReference: captureProtectedReportChatReference(
+      retainedSource.events,
+      [],
+      retainedAt,
+      retainedSource.chat.title,
+      retainedSource.source,
+    ),
+  });
+  assert.equal(retainedBeforeDamage.kind, "created");
   const { protectedSdkJournal: journal } = await chats.readEntry(authority, unreadableChat);
   assert.ok(journal);
   const files = await createAuthorizedUserFiles({
@@ -11720,6 +11743,23 @@ void test("Send reports retain owned refusal and failure facts without exposing 
   assert.deepEqual(
     (await ok(await call("admin", `/admin/reports/${unreadable.report.id}/chat`))).chat,
     { state: "unavailable", reason: "not_retained" },
+  );
+  assert.deepEqual(
+    (await ok(await call("admin", `/admin/reports/${retainedBeforeDamage.report.id}/chat`))).chat,
+    { state: "unavailable", reason: "not_retained" },
+  );
+  const retainedDetail = await detail(retainedBeforeDamage.report.id);
+  assert.equal(retainedDetail.description, "Synthetic retained report");
+  assert.equal(retainedDetail.evidence.prompt, "");
+  assert.equal(retainedDetail.evidence.response, "");
+  const { chats: ownerChats } = await ok(await call("owner", "/chats"));
+  const damagedSummary = ownerChats.find((item: { id: string }) => item.id === unreadableChat);
+  assert.ok(damagedSummary);
+  await ok(
+    await call("owner", `/chats/${unreadableChat}`, {
+      method: "DELETE",
+      headers: { "if-match": damagedSummary.version },
+    }),
   );
   const list = await ok(await call("admin", "/admin/reports"));
   assert.deepEqual(

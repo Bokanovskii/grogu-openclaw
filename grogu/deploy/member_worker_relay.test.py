@@ -673,6 +673,32 @@ class FramingTest(unittest.TestCase):
             self.assertTrue(journal.storage_full)
             self.assertFalse(journal.sealed)
 
+    def test_journal_seal_digests_the_admitted_prefix_and_new_tail(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(files_module, "UID", os.getuid()), \
+                patch.object(files_module, "GID", os.getgid()):
+            journal = files_module.NativeJournalTransfer(Path(directory) / "sdk", {
+                "sessionId": WORKSPACE_ID, "leaseId": TRANSFER_ID, "restore": False,
+            })
+            journal.begin()
+            state = journal.root / "session-state" / WORKSPACE_ID
+            (state / "workspace.yaml").write_bytes(b"fixture: true\n")
+            events = state / "events.jsonl"
+            old = b"x" * protocol.CHUNK_BYTES + b"\n"
+            new = b"new reply\n"
+            events.write_bytes(old)
+            journal.seal()
+            self.assertNotIn("prefix", journal.manifest({"leaseId": TRANSFER_ID})["files"][0])
+            journal.resume_after_admission()
+            events.write_bytes(old + new)
+            journal.seal()
+            result = journal.manifest({"leaseId": TRANSFER_ID})["files"][0]
+            self.assertEqual(result["sha256"], hashlib.sha256(old + new).hexdigest())
+            self.assertEqual(result["prefix"], {
+                "bytes": len(old), "sha256": hashlib.sha256(old).hexdigest(),
+                "tailSha256": hashlib.sha256(new).hexdigest(), "recordBoundary": True,
+            })
+
     def test_foreground_open_charges_balloon_growth_during_the_memory_sample(self):
         engine = sys.modules["member_worker_relay_engine"]
         mib = 1024**2

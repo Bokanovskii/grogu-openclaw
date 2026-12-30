@@ -134,14 +134,14 @@ async function openSyntheticJournal({
     for (const { name, bytes } of restore.files) {
       const chunks: Buffer[] = [];
       for (let offset = 0; offset < bytes;) {
-        const chunk = await restore.read(
+        const { data }: { data: Uint8Array } = await restore.read(
           name,
           offset,
           Math.min(bytes - offset, MEMBER_WORKER_CHUNK_BYTES),
         );
-        assert.ok(chunk.data.length);
-        chunks.push(Buffer.from(chunk.data));
-        offset += chunk.data.length;
+        assert.ok(data.length);
+        chunks.push(Buffer.from(data));
+        offset += data.length;
       }
       files[name] = Buffer.concat(chunks, bytes);
     }

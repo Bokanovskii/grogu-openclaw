@@ -97,7 +97,7 @@ export type SqliteWalMaintenanceOptions = SqliteWalCheckpointOptions & {
 
 export type SqliteConnectionPragmaOptions = SqliteWalMaintenanceOptions & {
   foreignKeys?: boolean;
-  synchronous?: "NORMAL";
+  synchronous?: "NORMAL" | "FULL";
 };
 
 /** Restrict inspection connections without changing journal or persistence policy. */
@@ -552,6 +552,12 @@ export function configureSqliteConnectionPragmas(
   try {
     if (synchronous) {
       db.exec(`PRAGMA synchronous = ${synchronous};`);
+      if (synchronous === "FULL" && process.platform === "darwin") {
+        db.exec("PRAGMA fullfsync = ON;");
+        if (db.prepare("PRAGMA fullfsync").get()?.fullfsync !== 1) {
+          throw new Error("SQLite could not enable macOS fullfsync for a durable writer.");
+        }
+      }
     }
     if (foreignKeys) {
       db.exec("PRAGMA foreign_keys = ON;");

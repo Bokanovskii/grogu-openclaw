@@ -51,8 +51,9 @@ reply and marks that row saved. Rating and Reply use that ID. Copy uses the
 combined answer text. When `done.takenSteeringIds` is nonempty, the stream can
 contain several reply segments. The ID names only the final saved assistant row.
 The client reads the chat to replace the combined live text with the saved rows
-before enabling saved actions. The client also reads the chat if an older host
-omits the ID.
+before enabling saved actions. The client also reads the chat if the host
+omits the ID. An older host always omits it. A current host omits it when the
+saved text is not the text that it streamed.
 
 ## Rejoin a running reply
 

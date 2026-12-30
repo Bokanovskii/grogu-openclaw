@@ -32,6 +32,7 @@ import {
   mainAlertRefusal,
   memberFacingSavedAlertText,
   protectedConversationId,
+  type CommittedSdkReply,
 } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
@@ -43,7 +44,7 @@ import type { JournalSaveFacts } from "./telemetry-contract.js";
 import { digestTranscriptRecords } from "./transcript-prefix.js";
 import { journalPublishFailure } from "./turn-diagnostics.js";
 
-async function createChats(t: TestContext) {
+async function createChats(t: TestContext, maxChatsPerUser = 3) {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-chat-"));
   const usersDir = path.join(stateDir, "users");
   await mkdir(usersDir);
@@ -59,7 +60,7 @@ async function createChats(t: TestContext) {
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const options = {
     stateDir,
-    maxChatsPerUser: 3,
+    maxChatsPerUser,
     agentCatalog: createProtectedAgentCatalog(),
     usersRoot: await root(usersDir),
     maxFileBytes: 64_000,
@@ -73,7 +74,7 @@ async function createChats(t: TestContext) {
 }
 
 test("a first SDK message creates the recoverable chat before its reply is published", async (t) => {
-  const chats = await createChats(t);
+  const chats = await createChats(t, 8);
   const authority = {
     profileId: "first-journal-owner",
     assertCurrent() {},
@@ -111,14 +112,18 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   };
   const worker = { bootGeneration: randomUUID(), workspaceId: randomUUID(), jobId: randomUUID() };
   const saves = new Map<string, JournalSaveFacts>();
-  const prepare = async (id: string) =>
+  let savedReply: CommittedSdkReply | undefined;
+  const prepare = async (id: string, request = requestId) =>
     chats.prepareSdkJournalTurn({
+      onReplyCommitted: (reply) => {
+        savedReply = reply;
+      },
       authority,
       chatId: id,
       expectedGeneration: null,
       firstEntry: await chats.prepareFirstTurnEntry(
         authority,
-        requestId,
+        request,
         "New chat",
         "grogu",
         () => id,
@@ -388,6 +393,113 @@ test("a first SDK message creates the recoverable chat before its reply is publi
       { role: "user", text: userText },
       { role: "assistant", text: answer },
     ],
+  );
+  await t.test(
+    "a steered first reply is saved, also when the guest reports other text",
+    async () => {
+      const additionId = randomUUID();
+      const turn = (content: string) => [
+        { type: "assistant.turn_start", id: randomUUID(), data: { turnId: "0" } },
+        { type: "assistant.message", id: randomUUID(), data: { turnId: "0", content } },
+        { type: "assistant.turn_end", id: randomUUID(), data: { turnId: "0" } },
+      ];
+      const events = [
+        ...turn("First answer."),
+        {
+          type: "user.message",
+          id: randomUUID(),
+          data: { clientTurnId: additionId, content: "One more thing.", delivery: "queued" },
+        },
+        ...turn("Second answer."),
+      ];
+      for (const guestText of ["Second answer.", "First answer.\n\nSecond answer."]) {
+        const steeredChat = randomUUID();
+        const steeredRequest = randomUUID();
+        const question = { ...user, data: { ...user.data, clientTurnId: steeredRequest } };
+        const journal = await prepare(steeredChat, steeredRequest);
+        assert.ok(journal.publishFirstMessage);
+        const checkpoint = snapshot(journal.opening.leaseId, image, question);
+        await journal.publishFirstMessage(checkpoint.manifest, checkpoint.read, {
+          messageId,
+          requestId: steeredRequest,
+          runId: randomUUID(),
+          userText,
+          modelImages,
+        });
+        const finished = snapshot(journal.opening.leaseId, image, question, ...events);
+        await journal.publish(finished.manifest, finished.read, {
+          requestId: steeredRequest,
+          userText,
+          answer: guestText,
+          steering: new Map([[additionId, "One more thing."]]),
+        });
+        const differs =
+          guestText === "Second answer."
+            ? undefined
+            : { saved_chars: 14, streamed_chars: 29, first_difference: 0 };
+        assert.deepEqual(savedReply?.takenSteeringIds, [additionId]);
+        assert.deepEqual(savedReply?.textDiffers, differs);
+        assert.deepEqual(saves.get("reply")?.text_differs, differs);
+        assert.deepEqual(
+          (await chats.read(authority, steeredChat)).messages.map(({ text }) => text),
+          [userText, "First answer.", "One more thing.", "Second answer."],
+        );
+      }
+    },
+  );
+  await t.test(
+    "a recovered, preserved or automation answer must keep the guest's text",
+    async () => {
+      const answerId = randomUUID();
+      const events = [
+        image,
+        user,
+        { type: "assistant.turn_start", id: randomUUID(), data: { turnId: "0" } },
+        { type: "assistant.message", id: answerId, data: { turnId: "0", content: "Saved text." } },
+        { type: "assistant.turn_end", id: randomUUID(), data: { turnId: "0" } },
+      ];
+      for (const kind of ["recovered", "preserved", "automation"] as const) {
+        const { id: strictChat } = await chats.create(
+          authority,
+          "Strict",
+          "grogu",
+          undefined,
+          kind === "automation" ? { chatId: randomUUID(), automationId: randomUUID() } : undefined,
+        );
+        const journal = await chats.prepareSdkJournalTurn({
+          authority,
+          chatId: strictChat,
+          expectedGeneration: null,
+          worker,
+          readWorkerFence: () => worker,
+          files,
+          retainForRecovery: () => assert.fail("The test journal must settle."),
+        });
+        const checkpoint = snapshot(journal.opening.leaseId, image, user);
+        assert.ok(journal.publishFirstMessage);
+        await journal.publishFirstMessage(checkpoint.manifest, checkpoint.read, {
+          requestId,
+          messageId,
+          userText,
+          modelImages,
+          runId: randomUUID(),
+        });
+        const finished = snapshot(journal.opening.leaseId, ...events);
+        await assert.rejects(
+          journal.publish(finished.manifest, finished.read, {
+            requestId,
+            userText,
+            answer: "Streamed text.",
+            ...(kind === "recovered" && {
+              continuation: { replyEventId: answerId, authority },
+            }),
+            ...(kind === "preserved" && { preservedAnswerEventId: answerId }),
+          }),
+          { mismatch: "terminal_text" },
+          kind,
+        );
+      }
+    },
   );
   await t.test(
     "retained automation reports omit transcripts whose digest no longer matches",

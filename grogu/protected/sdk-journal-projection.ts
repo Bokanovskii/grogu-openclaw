@@ -634,10 +634,10 @@ export async function projectSdkJournal(
       userEventByMessageId.set(id, event.id);
       if (queuedReply) {
         // The SDK promotes late steering to a queued turn but keeps the original reply origin.
+        // The first reply of a new chat has no origin, so its later answers stay unbound too.
         steeringOriginId ??= currentUserId;
         steeringBoundaryId = undefined;
         currentUserId = id;
-        nativeFirstMessage = false;
         activeTurn = undefined;
         reasoning.clear();
       } else if (data.delivery !== "steering") {

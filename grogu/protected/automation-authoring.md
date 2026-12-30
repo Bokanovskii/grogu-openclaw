@@ -175,6 +175,11 @@ use the thinking text the provider already sends, without an extra request.
 The host negotiates these capabilities with the worker. Worker media that
 supports only Luna summaries continues to stream them. Install the accepting
 host before the worker media that advertises general reasoning streaming.
+Some providers send reasoning in one block. In December 2026 on SDK 2.0.4,
+Sonnet 5.6 streamed reasoning in 2 of 30 runs and Opus 5.6 in none of 30.
+The tests used default, `concise`, and `detailed` summaries. Check provider
+output again after an SDK or model change before changing Alcove streaming.
+
 Tool activity uses `activity` events with a safe label and a running, done, or
 failed status, even when the provider sends no reasoning. Each call
 keeps the same activity ID in the stream and in the saved reply. Saved replies

@@ -390,7 +390,10 @@ are unchanged.
 The `sdk.compaction` event records one SDK compaction observed during a Send.
 It records start and end times, duration, execution mode, outcome, and available
 token counts. A worker close marks an observed start without a completion as
-`cancelled`. Background compaction does not show member progress or add to
+`cancelled`. Closing the SDK after a reply can cancel background compaction.
+If the next Send in a long chat is slow, look for a `cancelled` event before it.
+One Send in December 2026 waited 21 seconds for compaction. Background
+compaction does not show member progress or add to
 `sdkCompactionMs`, which measures blocking wait.
 
 For Sends and automation turns, `model.attempt` links to `turn.timing` and records

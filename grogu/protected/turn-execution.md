@@ -99,6 +99,12 @@ not in Sparky's cache can need several minutes before the first streamed event,
 so Sparky requests wait up to 300 seconds for each event instead of the default
 120 seconds.
 
+Check model time first when a Sparky run is slow. In December 2026, the median
+Sparky call took 22 to 28 seconds at 18 to 23 tokens per second. Luna took
+2.3 seconds and Haiku took 1.7 seconds. Model calls accounted for 84 to 97%
+of the time in Sparky automation creation tests. Switching one automation
+to Haiku cut its run time from 7 to 18 minutes to 16 to 26 seconds.
+
 Tool calls share the space left before the SDK blocks to compact the chat.
 Alcove uses the SDK's 95% threshold, reserves 4,096 tokens for the next reply,
 and allows three bytes of result text per remaining token. Without a usage
@@ -582,6 +588,13 @@ zero. `toolCalls` and
 `toolMs` count the tool calls that finished, from their start to their result, across the turn;
 calls that run in parallel overlap. `searchMs` and `fetchMs` are the
 parts spent in web search and web fetch. These totals do not include arguments or results.
+
+The host runs Alcove host tool calls from the same model step one at a time.
+A 72-hour December 2026 sample found that parallel calls could help 17 of 612
+turns, by 0.35 seconds at the median and 0.95 seconds at p95 per group.
+That did not justify the risk to call order and Stop. Reconsider if host
+tool waits become a large part of turn time.
+
 `loopBusyMs` is the time the server's main thread spent running code during the turn, and
 `loopMaxStallMs` is the longest delay of a 50 ms timer on it (delays under 100 ms count as
 zero, and a stall that began before the turn counts from the turn's start).
@@ -668,6 +681,7 @@ for joins, not just how long background preparation takes.
 - SDK 2.0.4 starts the built-in server on a live session. It has no supported API to pre-start it or share the connection across sessions.
 - A cached credential or tool list does not prove readiness. A local MCP server reported connected after refusing `tools/list`. Validation returned, but the live catalog had no search tool.
 - Reopened workers already overlap both RPCs ([#1414](https://github.com/Bokanovskii/grogu-openclaw/pull/1414)). The pinned SDK probe sent one `tools/list`, after `initialized`, with either order.
+- A December 2026 test rejected parallel SDK tool preparation: 1,668 ms versus 1,664 ms.
 - A Node compile cache saved tens of milliseconds on local create and did not speed up resume.
 - Direct host access trades the copy for a plaintext share or a filesystem that decrypts on demand. The host still needs to check authority and commit an immutable generation.
 - Keeping only sealed guest files avoids a repeat copy but not SDK resume. Keeping the SDK open also needs a trusted way to stop writers, seal both files, and rebind tools and credentials.

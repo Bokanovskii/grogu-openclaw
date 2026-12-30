@@ -120,7 +120,7 @@ The service must use only these resources:
 | Boot inputs            | Root-owned `kernel`, `initrd`, `seed.iso`, and `control.iso` in `payload`                        |
 | Writable VM disk       | `/private/var/db/ai.grogu.member-worker/state/disk.img`, 64 GiB sparse, shared by all workspaces |
 | Host control directory | Private `state/control`, without host mounts or a guest-selected host operation                  |
-| VM hardware            | Two CPUs, elastic memory, one native NAT device, zero shared directories                         |
+| VM hardware            | Two CPUs, elastic memory, one native NAT device, and up to one read-only upload share            |
 | Shutdown               | SIGTERM and SIGINT request a guest power-off before any forced VM stop                           |
 
 The native worker reclaims toward 2 GiB when the guest has spare memory.
@@ -239,9 +239,17 @@ are relative to the start of the superblock. The state is a little-endian
 value at `0x194`. State `1` with count `0` means no recorded errors. This
 read-only check does not prove filesystem integrity or authorize repair.
 
-The fixed production kernel command line masks both `dpkg-db-backup.service`
-and `dpkg-db-backup.timer` before systemd starts. Noble's timer can start before
-cloud-final, so guest initialization alone is too late to prevent it.
+Keep `cachingMode: .cached` on the writable VM root disk. On macOS 27.2.1,
+ext4 damage followed uncached reads from holes in the sparse disk under host
+memory pressure. The likely cause is a macOS bug that zeroes nearby guest
+memory. Do not disable caching to improve speed.
+
+The fixed production kernel command line masks `dpkg-db-backup.service` and
+`dpkg-db-backup.timer` before systemd starts. The timer can start before
+cloud-final, so guest initialization is too late. Keep the `apt-daily`,
+`apt-daily-upgrade`, `unattended-upgrades`, and `snapd` masks when changing the
+boot command or base image. An automatic Ubuntu upgrade restarted the worker
+and stopped member work for about 2.5 minutes in December 2026.
 The prototype and finite operator command lines stay unchanged. This does not
 delete backups, create another cleanup scheduler, or change installed state.
 
@@ -957,6 +965,11 @@ It records the contract, payload pins, native account UUIDs, and installed sourc
 The receipt is mode `0600` under a root-owned directory that the worker cannot modify.
 The native administrator grant must bind the source revision and source SHA-256 separately.
 The receipt cannot authorize new payloads or replace live authority.
+
+Do not use `st_dev` as a durable file identifier. macOS can assign a new
+device number to the same APFS volume after reboot. Use the volume UUID and
+inode, or the inode and file creation time. Within one boot, use `st_dev`
+with the inode to compare files.
 
 The native worker records the macOS boot ID on the disk while it owns the
 exclusive disk lock. It clears that record after Virtualization confirms

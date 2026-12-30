@@ -257,6 +257,11 @@ model should name the site and any observed HTTP status, not try to get around
 it, and not infer current facts from unrelated sources. The SDK safety sections, tool schemas,
 and permission checks still apply.
 
+In December 2026, 24 to 28% of `web_fetch` calls failed, usually with HTTP 403
+or 404. Of 30 sampled failures, 26 had a later browser call in the same run.
+Check for an increase in failures or a missing browser fallback before
+changing fetch.
+
 When the SDK cannot convert a page to Markdown, it keeps the original HTML.
 Alcove tells the model that the HTML is not a rendered page and to use
 Playwright if the requested information is missing.
@@ -288,9 +293,16 @@ claiming the worker, and it never runs inference.
 Native GitHub Copilot sessions use streaming HTTP for CAPI Responses instead
 of negotiating a WebSocket on the first turn after an open or resume. The
 transport stays the same on later turns; Sparky uses its separate provider.
+In December 2026, a test with 10 Sends per case found that HTTP lowered p95
+from 1,606 to 643 ms for new chats, 2,308 to 724 ms for open sessions, and
+2,541 to 1,748 ms for reopened chats. Prompt cache use did not change.
+Measure again before enabling `enableWebSocketResponses` after an SDK upgrade.
 A dropped socket retires the runtime, even before the first session is open.
 Successive turns on one socket reuse unchanged explicit model settings. A
 change to the model, reasoning, or context window still updates the SDK.
+When the new model has no reasoning choice, pass `reasoningEffort: null` to
+`model.switchTo`. If omitted, the SDK keeps the old model's value, even after
+resume. With Haiku 4.5, this caused the turn to fail before it wrote any text.
 The turn's inactivity timer pauses while the SDK reports a running tool.
 The timer starts again after the last tool settles. Stop and tool-specific
 limits still apply.

@@ -164,8 +164,10 @@ Separate shared-chat access stays in effect. Alcove does not keep a viewer list
 for these links.
 
 Set `filesOrigin` to `https://files.bokanovski.com` to open the same paths on
-a second host. `/me` advertises it as `capabilities.filesOrigin`. This host
-serves only `/files/`, not the app or API. Use a proxied `files` CNAME pointing
+a second host. A link to the app host stays inside the installed iPhone app,
+with no close button. Use one files host, not one host per chat. `/me` advertises
+it as `capabilities.filesOrigin`. This host serves only `/files/`, not the app
+or API. Use a proxied `files` CNAME pointing
 to the existing tunnel, route that exact hostname to the existing protected
 entry without rewriting `Host`, and add it to the existing Access app without
 changing the audience. An Access logout can still sign out both hosts.
@@ -184,7 +186,9 @@ original file. Direct fetches, `HEAD`, and byte range requests still use the
 original bytes and type. Byte ranges support media seeking. Listings prohibit
 scripts and forms without sandboxing downloads.
 HTML, SVG, XML, and unknown file types use a sandbox that gives them no access to
-Alcove's origin or storage. Pages can load remote resources and open links.
+Alcove's origin or storage. Keep the sandbox on the second host too. The hosts
+share a parent domain, so a page without the sandbox can set cookies that break
+Alcove sign-in. Pages can load remote resources and open links.
 The API rejects requests from the sandbox's opaque origin, so these pages do not
 need a blanket network block to protect Alcove data. Remote sites can still receive
 data that the saved page sends them. Known inert formats such as PDF and video

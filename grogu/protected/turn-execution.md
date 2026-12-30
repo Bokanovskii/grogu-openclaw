@@ -99,6 +99,12 @@ not in Sparky's cache can need several minutes before the first streamed event,
 so Sparky requests wait up to 300 seconds for each event instead of the default
 120 seconds.
 
+Check model time first when a Sparky run is slow. In December 2026, the median
+Sparky call took 22 to 28 seconds at 18 to 23 tokens per second. Luna took
+2.3 seconds and Haiku took 1.7 seconds. Model calls accounted for 84 to 97%
+of the time in Sparky automation creation tests. Switching one automation
+to Haiku cut its run time from 7 to 18 minutes to 16 to 26 seconds.
+
 Tool calls share the space left before the SDK blocks to compact the chat.
 Alcove uses the SDK's 95% threshold, reserves 4,096 tokens for the next reply,
 and allows three bytes of result text per remaining token. Without a usage
@@ -582,6 +588,13 @@ zero. `toolCalls` and
 `toolMs` count the tool calls that finished, from their start to their result, across the turn;
 calls that run in parallel overlap. `searchMs` and `fetchMs` are the
 parts spent in web search and web fetch. These totals do not include arguments or results.
+
+The host runs Alcove host tool calls from the same model step one at a time.
+A 72-hour December 2026 sample found that parallel calls could help 17 of 612
+turns, by 0.35 seconds at the median and 0.95 seconds at p95 per group.
+That did not justify the risk to call order and Stop. Reconsider if host
+tool waits become a large part of turn time.
+
 `loopBusyMs` is the time the server's main thread spent running code during the turn, and
 `loopMaxStallMs` is the longest delay of a 50 ms timer on it (delays under 100 ms count as
 zero, and a stall that began before the turn counts from the turn's start).
@@ -632,3 +645,53 @@ budget without waiting for the host to confirm the shrink. Speculative opens
 still wait. A guest startup failure can include its stage, an observed Docker
 attach exit status or signal, and a fixed classification of the last 4 KiB of
 stderr. Raw stderr never leaves the guest.
+
+## Where the start time goes
+
+On December 30, 2026, the last 60 R39.1 opens in the host timing log had a
+median guest open of 2,079 ms. The SDK runtime started in 14 ms, with 8 ms
+of that on the open path. Session create or resume took 489 ms. In the 38
+opens with warm preparation notes, GitHub MCP took 1,070 ms, tool validation
+took 908 ms, and the model catalog took 531 ms. These are medians, not
+addends. The model catalog loads in parallel, and reopened workers already
+start MCP and validation together. Use `turn-timings` to compare phases on
+the same open. A local pinned-SDK probe spent about 0.1 to 0.2 s of CPU on
+imports. That probe did not measure the production GitHub connection. Before
+raw restore frames, copying a 126 MB journal took about 3.9 s on R39.1.
+
+From December 26 at 11:06 UTC through December 30, production turn telemetry
+recorded 563 chat turns after excluding tests. Model start took a median of
+0.27 s overall, 2.0 s at p90, and 2.9 s at p95.
+
+| Worker lookup              |       Turns | Median model start |
+| -------------------------- | ----------: | -----------------: |
+| Ready                      | 486 (86.3%) |             0.26 s |
+| Joined an open in progress |  61 (10.8%) |  2.2 s (p90 8.1 s) |
+| None ready                 |   12 (2.1%) |              3.6 s |
+| No lookup                  |           4 |       Not reported |
+
+[Separate slots per saved chat](https://github.com/Bokanovskii/grogu-openclaw/pull/1954)
+fixed the shared-slot cause of 59 of 83 misses in the older traffic sample.
+The remaining priority is to shorten joins right after a reply or chat open.
+Start warm preparation earlier where possible. Measure time to model start
+for joins, not just how long background preparation takes.
+
+- Keep GitHub MCP on. Disabling it removed native `web_search` ([#1357](https://github.com/Bokanovskii/grogu-openclaw/pull/1357), restored in [#1374](https://github.com/Bokanovskii/grogu-openclaw/pull/1374)).
+- Do not move preparation behind Send. Deferring GitHub authentication added 0.9 to 2.3 s on warm Sends ([#1396](https://github.com/Bokanovskii/grogu-openclaw/pull/1396)). Background discovery can also omit search from the first request.
+- SDK 2.0.4 starts the built-in server on a live session. It has no supported API to pre-start it or share the connection across sessions.
+- A cached credential or tool list does not prove readiness. A local MCP server reported connected after refusing `tools/list`. Validation returned, but the live catalog had no search tool.
+- Reopened workers already overlap both RPCs ([#1414](https://github.com/Bokanovskii/grogu-openclaw/pull/1414)). The pinned SDK probe sent one `tools/list`, after `initialized`, with either order.
+- A December 2026 test rejected parallel SDK tool preparation: 1,668 ms versus 1,664 ms.
+- A Node compile cache saved tens of milliseconds on local create and did not speed up resume.
+- Direct host access trades the copy for a plaintext share or a filesystem that decrypts on demand. The host still needs to check authority and commit an immutable generation.
+- Keeping only sealed guest files avoids a repeat copy but not SDK resume. Keeping the SDK open also needs a trusted way to stop writers, seal both files, and rebind tools and credentials.
+
+Revisit this when the SDK can pre-start MCP, reuse a live connection, or use a
+tool snapshot without losing live authorization and eager `web_search`.
+Public release notes were unavailable on December 30, 2026. A check of the
+published [2.0.16 package](https://www.npmjs.com/package/@microsoft/copilot-sdk/v/2.0.16)
+and 2.0.17-preview.18 found a live-session `startServer` and a tool-list status
+that can reflect an SDK snapshot. Neither documents pre-session start or
+cross-session connection reuse. Before changing readiness, prove that the
+first request keeps the same tools, schemas, order, and prompt bytes, and
+that a connection without access still fails correctly.

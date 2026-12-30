@@ -151,6 +151,11 @@ visible history up to its last completed reply, copied with the original entry
 ids so the prefix stays byte-identical and prompt-prefix caching can reuse it.
 Native turns on the side chat replay the frozen prefix from its saved compaction boundary.
 They do not send automation notifications from the parent as conversation history.
+
+The first Send in a new `/side` chat does not use a warm worker. In December
+2026, it took about 5 seconds to reach Luna or Haiku. A 24-file fix across the
+host, relay, and guest was reverted because side chats are rare. Reconsider
+if their use grows.
 They do not read later parent messages. When images exceed the replay budget, the oldest images are dropped first.
 `GET /chats/:sideId` returns just the side chat's own messages;
 the client shows the shared prefix from the parent. Feedback reports that include

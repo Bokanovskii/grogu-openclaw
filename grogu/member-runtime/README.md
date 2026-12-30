@@ -19,9 +19,10 @@ The image recipe owner updates these inputs together in a reviewed rebuild:
 | MCP                               | `@playwright/mcp@0.0.86`                                                            |
 | Playwright + core                 | `1.66.0-alpha-2026-11-18`, the MCP release's exact dependencies                     |
 | Chromium                          | Matching Playwright revision `1255`, Chrome for Testing `159.0.8154.6`, Linux arm64 |
-| Python                            | Noble's Python 3.12 from the signed snapshot                                        |
+| Python                            | Noble's Python 3.12 from the signed snapshot (`python` also runs `python3`)         |
 | Python packages                   | pandas `3.1.1`, NumPy `2.5.5`, openpyxl `3.1.5`, Pillow `13.0.0`                    |
 | HEIF decoder                      | pillow-heif `1.9.0`                                                                 |
+| PDF reader and renderer           | pypdfium2 `5.16.1` with bundled PDFium                                              |
 
 The Ubuntu manifest was selected from the published Noble index's Linux arm64
 descriptor, not its multi-platform index or mutable tag. `prepare-artifacts.py`
@@ -51,6 +52,29 @@ To open an original HEIC or HEIF photo, call
 applies the file's rotation and mirror transforms. Python does not load it at
 startup. The wheel contains GPL-licensed x265. Check the bundled licenses before publishing the image.
 
+Open uploaded PDFs with `pypdfium2.PdfDocument(path)` in the worker. Use
+`len(pdf)` for the page count and `page.get_textpage().get_text_bounded()` for
+the text of one page. If a page has no text, render that page with
+`page.render().to_pil()` and view the image. The host does not open the PDF or
+add its text to the prompt.
+
+The Linux arm64 wheel is 3,973,489 bytes. It ships the PDFium library and needs
+no new system packages. pypdfium2 uses Apache-2.0 or BSD-3-Clause. PDFium uses
+BSD-3-Clause and includes third-party notices. The wheel carries these notices.
+
+Other common uploads and the tools available in the worker:
+
+| Format | Available reader                                                                                       |
+| ------ | ------------------------------------------------------------------------------------------------------ |
+| DOCX   | Python `zipfile` and `xml.etree.ElementTree` can read document XML. No layout renderer.                |
+| PPTX   | Python `zipfile` and `xml.etree.ElementTree` can read slide XML. No layout renderer.                   |
+| CSV    | Python `csv` or pandas can read rows.                                                                  |
+| XLSX   | openpyxl or pandas can read sheets.                                                                    |
+| EPUB   | Python `zipfile` and `xml.etree.ElementTree` can read the package and chapter files. No EPUB renderer. |
+| ZIP    | Python `zipfile` or `unzip` can list and extract entries.                                              |
+| MP3    | No dedicated audio reader or transcription tool.                                                       |
+| MP4    | No dedicated video reader or frame extraction tool.                                                    |
+
 The image contains the bundled Travel, Automations, and Shopping plugins. Native chats
 pass the exact `plugin/skill` ID from the catalog as `name` to `load_plugin`.
 Chats and scheduled runs share the `automations/automations` catalog entry.
@@ -78,11 +102,11 @@ On the networked native route, the SDK owns `web_fetch` and `web_search`.
 (`github-mcp-server`), limited to its `web_search` toolset. The SDK loads it up
 front. The session can also search public pages through its
 guest browser. Before a GitHub-backed spare reports ready, it initializes the
-SDK's MCP host and tool catalog, which takes about 1.5 seconds.
+SDK's MCP host and tool catalog. See
+[where the start time goes](../protected/turn-execution.md#where-the-start-time-goes)
+for the measured cost and the options already tested.
 On reopen, the worker also checks that GitHub MCP connected and that the
 initialized catalog includes eager `web_search` before it reports ready.
-Moving it out of preparation added about two seconds to the first Send in
-live fresh chats, even when a warm worker was available.
 This preparation does not send a model request or attach optional connectors.
 Send binds the current turn's host tools to that same session.
 
@@ -233,6 +257,11 @@ model should name the site and any observed HTTP status, not try to get around
 it, and not infer current facts from unrelated sources. The SDK safety sections, tool schemas,
 and permission checks still apply.
 
+In December 2026, 24 to 28% of `web_fetch` calls failed, usually with HTTP 403
+or 404. Of 30 sampled failures, 26 had a later browser call in the same run.
+Check for an increase in failures or a missing browser fallback before
+changing fetch.
+
 When the SDK cannot convert a page to Markdown, it keeps the original HTML.
 Alcove tells the model that the HTML is not a rendered page and to use
 Playwright if the requested information is missing.
@@ -264,9 +293,16 @@ claiming the worker, and it never runs inference.
 Native GitHub Copilot sessions use streaming HTTP for CAPI Responses instead
 of negotiating a WebSocket on the first turn after an open or resume. The
 transport stays the same on later turns; Sparky uses its separate provider.
+In December 2026, a test with 10 Sends per case found that HTTP lowered p95
+from 1,606 to 643 ms for new chats, 2,308 to 724 ms for open sessions, and
+2,541 to 1,748 ms for reopened chats. Prompt cache use did not change.
+Measure again before enabling `enableWebSocketResponses` after an SDK upgrade.
 A dropped socket retires the runtime, even before the first session is open.
 Successive turns on one socket reuse unchanged explicit model settings. A
 change to the model, reasoning, or context window still updates the SDK.
+When the new model has no reasoning choice, pass `reasoningEffort: null` to
+`model.switchTo`. If omitted, the SDK keeps the old model's value, even after
+resume. With Haiku 4.5, this caused the turn to fail before it wrote any text.
 The turn's inactivity timer pauses while the SDK reports a running tool.
 The timer starts again after the last tool settles. Stop and tool-specific
 limits still apply.
@@ -460,7 +496,8 @@ node /opt/member-runtime/smoke.mjs
 
 This exercises Python standard-library JSON/local files, a pandas comparison,
 NumPy arithmetic, an openpyxl XLSX round-trip, bounded Pillow transformations
-with a rotated HEIC crop, Node execution, installed package versions, and a
+with a rotated HEIC crop, PDF page text and scanned-page rendering, Node
+execution, installed package versions, and a
 non-root Chromium launch.
 Chromium uses `chromiumSandbox: true`, its full pinned executable and private
 `/dev/shm`. Acceptance inspects `chrome://sandbox` for PID/network namespaces
@@ -487,8 +524,8 @@ objects. The implementation itself describes it as arbitrary JavaScript,
 RCE-equivalent. Node `vm`, MCP origin guards and file guards are not containment.
 MCP and all descendants must remain job-local with no supervisor/service secrets.
 The smoke checks MCP's installed CLI version, **not** its tool integration or
-browser lifecycle. Do not advertise table/XLSX upload ingestion: the attachment
-owner currently admits CSV/text/images only.
+browser lifecycle. The Python smoke checks local readers, not whether a model
+can use them with a mounted upload.
 
 Before acceptance, the supervisor must enforce non-root, read-only tools,
 no-new-privileges, all capabilities dropped, no host IPC/directories/sockets,

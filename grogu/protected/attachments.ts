@@ -590,6 +590,10 @@ export function mountedUploadLine(attachment: PreparedAttachment, chatId: string
   const name = metadata.name.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "").slice(0, 100);
   const label = `Upload ${JSON.stringify(name || "file")}:`;
   const path = `/work/uploads/${filename}`;
+  // Keep PDFs opaque on the host. Only the worker opens the document.
+  if (attachment.bytes.toString("latin1", 0, 5) === "%PDF-") {
+    return `${label} PDF at ${path}. Count pages with len(pypdfium2.PdfDocument(path)). Read text or render pages with pypdfium2; if a page has no text, render it and view the image.`;
+  }
   if (originalPhotoSize && modelImage && modelImage.bytes !== attachment.bytes) {
     const shown = readImageProbeFromHeader(modelImage.bytes);
     const { width, height, orientation } = originalPhotoSize;

@@ -32,6 +32,8 @@ export async function canonicalProtectedTurns(
   includeMainConnectors = false,
   toolHosts?: Pick<Parameters<typeof createNativeProtectedTurns>[0], "scripts"> & {
     nativeDispatcher: "public";
+    providerRequestBytes?: number;
+    supportsImages?: boolean;
   },
   modelId = "synthetic",
 ) {
@@ -70,7 +72,7 @@ export async function canonicalProtectedTurns(
       let bytes = 0;
       for await (const part of request) {
         bytes += Buffer.byteLength(part);
-        if (bytes > 512_000) {
+        if (bytes > (toolHosts?.providerRequestBytes ?? 512_000)) {
           throw new Error("Synthetic provider request exceeds its proof budget.");
         }
         parts.push(Buffer.from(part));
@@ -424,7 +426,7 @@ export async function canonicalProtectedTurns(
             id: modelId,
             name: "Synthetic",
             reasoning: true,
-            input: ["text"],
+            input: toolHosts?.supportsImages ? ["text", "image"] : ["text"],
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
             contextWindow: 128_000,
             maxTokens: 4096,
@@ -465,6 +467,9 @@ export async function canonicalProtectedTurns(
         id: modelId,
         label: "Synthetic",
         thinking: { levels: ["medium"], default: "medium" },
+        ...(toolHosts?.supportsImages && {
+          attachments: { inputs: ["text", "image"], maxImages: 2 },
+        }),
       },
     ],
     resolveSparkyKey: async () => "synthetic-proof-key",

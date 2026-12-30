@@ -42,6 +42,9 @@ by default. If this chat already has a file with that name, the tool returns
 the current ID and version without reading the workspace file. Use those values
 to update it, or use another name for a separate file. Workspace transfers
 accept files up to 8 MiB. Publication accepts unchanged regular files, not links.
+If publication cannot read a file, it says why. If a workspace path is missing
+or invalid, use `view` on `.` to find the correct relative path. For a saved
+file, use the path returned by `open_workspace_file`.
 The bytes do not pass through the model. The transfer does not lock other chats.
 After the transfer, the publisher checks the name and version again before it saves.
 
@@ -161,8 +164,10 @@ Separate shared-chat access stays in effect. Alcove does not keep a viewer list
 for these links.
 
 Set `filesOrigin` to `https://files.bokanovski.com` to open the same paths on
-a second host. `/me` advertises it as `capabilities.filesOrigin`. This host
-serves only `/files/`, not the app or API. Use a proxied `files` CNAME pointing
+a second host. A link to the app host stays inside the installed iPhone app,
+with no close button. Use one files host, not one host per chat. `/me` advertises
+it as `capabilities.filesOrigin`. This host serves only `/files/`, not the app
+or API. Use a proxied `files` CNAME pointing
 to the existing tunnel, route that exact hostname to the existing protected
 entry without rewriting `Host`, and add it to the existing Access app without
 changing the audience. An Access logout can still sign out both hosts.
@@ -181,7 +186,9 @@ original file. Direct fetches, `HEAD`, and byte range requests still use the
 original bytes and type. Byte ranges support media seeking. Listings prohibit
 scripts and forms without sandboxing downloads.
 HTML, SVG, XML, and unknown file types use a sandbox that gives them no access to
-Alcove's origin or storage. Pages can load remote resources and open links.
+Alcove's origin or storage. Keep the sandbox on the second host too. The hosts
+share a parent domain, so a page without the sandbox can set cookies that break
+Alcove sign-in. Pages can load remote resources and open links.
 The API rejects requests from the sandbox's opaque origin, so these pages do not
 need a blanket network block to protect Alcove data. Remote sites can still receive
 data that the saved page sends them. Known inert formats such as PDF and video
@@ -235,7 +242,10 @@ wait before parsing. A slow upload does not hold the chat creation gate.
 
 The server inspects PNG, JPEG, WebP, GIF, HEIC and HEIF images. It exposes
 matching UTF-8 `.txt`, `.md`/`.markdown`, `.csv`, and valid `.json` documents
-to the text reader. Other files, including PDFs, remain downloads. The backend
+to the text reader. Other files, including PDFs, remain downloads. In a native
+chat, the upload line gives the worker the PDF path and names `pypdfium2`.
+The worker can count pages, read page text, or render a page with no text.
+The host does not parse the PDF or add its contents to the prompt. The backend
 rejects invalid images, unsupported models, excessive image counts, and quota
 failures before provider dispatch. The model SDK can re-encode images before
 saving its journal; chat downloads still return the original uploaded bytes.
@@ -304,8 +314,13 @@ route. Sharing revocation, member removal, chat deletion and artifact indexing
 retain their existing owners. Rejected/canceled input files with no saved user
 message are removed at settlement; no server drafts or backups are retained.
 After restart, saved request IDs reconcile from the committed SDK journal.
-Deleting a chat with keep-files moves input bytes to detached library files;
-delete-files removes them. Neither choice leaves inputs in the deleted chat's
+Deleting a chat with keep-files moves input bytes to detached library files.
+Each keeps the member's original name from the chat history, reduced to a valid
+library filename; an unreadable history or a name with no usable characters
+falls back to the stored `attachment-*` name. Files kept before this rule are
+not renamed. Delete-files removes the inputs. The delete preview counts uploads
+as exclusive: they live in one chat's own directory, so no other chat or file
+share can use them. Neither choice leaves inputs in the deleted chat's
 workspace. Do not retry a request against a deleted chat. There is no import
 or fallback to the old ciphertext attachment path.
 This is a forward-only storage cutover. Do not run code that cannot read the

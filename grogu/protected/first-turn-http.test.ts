@@ -676,14 +676,15 @@ void test("first turn admission at the member storage limit", async (t) => {
   const lostStart = JSON.parse(new TextDecoder().decode((await lostReader.read()).value));
   assert.equal(lostStart.type, "start");
   await lostReader.cancel();
-  const steering = await call(
+  // The admitted turn owns this write, and the drain waits for that turn.
+  const steered = await call(
     "alice",
     `/chats/${lostTarget.chatId}/runs/${lostStart.runId}/steer`,
     alice,
-    { id: randomUUID(), text: "Add to the admitted turn" },
+    { id: randomUUID(), text: "Added while draining" },
   );
-  assert.equal(steering.status, 200);
-  assert.deepEqual(await steering.json(), { queued: true });
+  assert.equal(steered.status, 200);
+  assert.deepEqual(await steered.json(), { queued: true });
   assert.equal((await call("alice", "/first-turns", alice, lost)).status, 409);
   assert.equal(drained, false, "Detaching the reader cannot settle its turn");
   detachedReply.resolve();
@@ -753,7 +754,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal((await call("alice", chatRoute, alice)).status, 404);
   assert.equal(existsSync(actualFiles), false);
   const { artifacts } = await (await call("alice", "/artifacts", alice)).json();
-  const savedInput = artifacts.find((entry: { name: string }) => entry.name === filename);
+  const savedInput = artifacts.find((entry: { name: string }) => entry.name === "draft.bin");
   assert.ok(savedInput, "Keep-files deletion must retain the uploaded attachment.");
   assert.deepEqual(savedInput.chatIds, []);
   const afterMove = await stat(path.join(member, retainedMemberAttachmentPath(savedInput.id)), {
@@ -802,4 +803,110 @@ void test("first turn admission at the member storage limit", async (t) => {
     );
   }
   assert.equal(reopened.messages.at(-1)?.text, "Both photos received");
+});
+
+void test("deleting a chat counts its uploads and keeps or removes them as chosen", async (t) => {
+  const ownDir = path.resolve(".artifacts", `protected-delete-uploads-${randomUUID()}`);
+  const usersDir = path.join(ownDir, "users");
+  await mkdir(usersDir, { recursive: true, mode: 0o700 });
+  const memberFiles = await openProtectedMemberFilesRoot(ownDir);
+  await chmod(path.dirname(memberFiles.rootReal), 0o750);
+  await chmod(memberFiles.rootReal, 0o750);
+  const scope = await useTestStorageKey(t, ownDir);
+  scope.defer(() => rm(ownDir, { recursive: true, force: true }));
+  await prepareProtectedSharedState(ownDir, () => {});
+  const origin = "https://delete-uploads.example";
+  await migrateProtectedSubjects(ownDir, { issuer: origin, subjects: ["alice"] });
+  const expiresAt = Date.now() + 120_000;
+  const app = createProtectedHttp({
+    origin,
+    accessIssuer: origin,
+    directory: { issuer: origin, allowedSubjects: ["alice"] },
+    stateDir: ownDir,
+    usersRoot: await root(usersDir),
+    maxChatsPerUser: 10,
+    maxFileBytes: protectedMaxFileBytes,
+    storageLimits: measureStorageLimits(ownDir),
+    verifyIdentity: async () => ({
+      issuer: origin,
+      subject: "alice",
+      kind: "human",
+      sessionId: "synthetic-alice",
+      expiresAt,
+      assertCurrent() {},
+      async revalidate() {},
+    }),
+    turns: {
+      models: [
+        {
+          provider: "sparky",
+          id: "synthetic",
+          label: "Synthetic",
+          attachments: { inputs: ["text", "image"], maxImages: 2 },
+        },
+      ],
+      async run(turn) {
+        await (
+          await admitSyntheticReply(turn)
+        )("Received");
+      },
+    },
+  });
+  scope.defer(() => app.shutdown());
+  let profile = "";
+  const call = async (method: string, route: string, data?: object, version?: string) => {
+    const form = data instanceof FormData;
+    const response = await app.fetch(
+      new Request(`${origin}/api/protected/v1${route}`, {
+        method,
+        headers: {
+          origin,
+          cookie: "alice",
+          ...(data && !form && { "content-type": "application/json" }),
+          ...(profile && { "x-grogu-profile": profile }),
+          ...(version && { "if-match": version }),
+        },
+        ...(data && { body: form ? data : JSON.stringify(data) }),
+      }),
+    );
+    const body = await response.text();
+    assert.equal(response.status, 200, body);
+    return body;
+  };
+  profile = JSON.parse(await call("GET", "/me")).user.id;
+  const names = async () =>
+    JSON.parse(await call("GET", "/artifacts"))
+      .artifacts.map((artifact: { name: string }) => artifact.name)
+      .toSorted();
+  const uploadChat = async () => {
+    const requestId = randomUUID();
+    const form = new FormData();
+    form.set("turn", JSON.stringify({ provider: "sparky", text: "Read these", requestId }));
+    form.append("file", new File([new Uint8Array([0, 255, 1])], "Mietvertrag März (1).pdf"));
+    form.append("file", new File([new Uint8Array([0, 255, 2])], "合同.pdf"));
+    assert.match(await call("POST", "/first-turns", form), /"type":"done"/u);
+    const { chat } = JSON.parse(await call("GET", `/first-turns/${requestId}`));
+    const preview = JSON.parse(await call("GET", `/chats/${chat.id}/delete-preview`));
+    assert.equal(preview.exclusiveArtifacts, 2);
+    return { route: `/chats/${chat.id}`, version: chat.version, preview };
+  };
+
+  const removed = await uploadChat();
+  const deletion = JSON.parse(
+    await call(
+      "DELETE",
+      removed.route,
+      { artifactRetention: "delete-exclusive", expectedPreviewVersion: removed.preview.version },
+      removed.version,
+    ),
+  );
+  assert.deepEqual([deletion.deletedArtifacts, deletion.retainedArtifacts], [2, 0]);
+  assert.deepEqual(await names(), []);
+
+  const kept = await uploadChat();
+  await call("DELETE", kept.route, undefined, kept.version);
+  const [original, fallback, ...others] = await names();
+  assert.equal(original, "Mietvertrag-Marz-1.pdf");
+  assert.match(fallback, /^attachment-[a-f0-9-]{36}\.bin$/u);
+  assert.deepEqual(others, []);
 });

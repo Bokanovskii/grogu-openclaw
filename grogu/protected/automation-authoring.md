@@ -33,9 +33,12 @@ defaults to a check every 24 hours. If it omits
 the alert rule, the card asks the automation to notify only for new, useful
 results. The member can change the schedule or remove How to check before
 saving. Edits to saved automations keep fields that the model does not change.
-Save uses `POST /automations` for
-a new paused automation or `PATCH /automations/:id` with the proposed version
-in `If-Match` for an edit. Enabled automations can be edited without pausing.
+A new automation has two choices: **Save and start** and **Save as paused**.
+Both use `POST /automations`, which always creates a paused automation. Save and
+start then sends `PATCH /automations/:id` with `enabled: true`. If that fails,
+the automation stays saved and paused, and the app offers Start. An edit uses
+`PATCH /automations/:id` with the proposed version in `If-Match` and keeps the
+on or off state. Enabled automations can be edited without pausing.
 If an isolated run is in progress, retry saving after it finishes; the proposal
 itself does not interrupt the run. Validation errors identify the fields to fix;
 a `412` means the member should reopen the automation before editing. Use
@@ -172,6 +175,11 @@ use the thinking text the provider already sends, without an extra request.
 The host negotiates these capabilities with the worker. Worker media that
 supports only Luna summaries continues to stream them. Install the accepting
 host before the worker media that advertises general reasoning streaming.
+Some providers send reasoning in one block. In December 2026 on SDK 2.0.4,
+Sonnet 5.6 streamed reasoning in 2 of 30 runs and Opus 5.6 in none of 30.
+The tests used default, `concise`, and `detailed` summaries. Check provider
+output again after an SDK or model change before changing Alcove streaming.
+
 Tool activity uses `activity` events with a safe label and a running, done, or
 failed status, even when the provider sends no reasoning. Each call
 keeps the same activity ID in the stream and in the saved reply. Saved replies

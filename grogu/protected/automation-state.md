@@ -89,7 +89,11 @@ The service worker can POST `receiptToken`, `receivedAtMs`, and `shownAtMs` to
 matches the receipt to the signed-in member and one push attempt. This records
 the service worker's acknowledgement, not when the phone displayed a banner.
 The receipt survives a host restart for the push's 24-hour delivery window.
-System telemetry shows the provider and the delay from acceptance to worker receipt.
+System telemetry shows the provider and the delay from acceptance to worker
+receipt. Compare those times before changing the scheduler or push code.
+In December 2026, Apple accepted one push at once, but the device
+acknowledged it 2 hours 42 minutes later. That delay followed acceptance.
+
 Runs of an automation with `doneWhen` also get the run-bound `automation_complete`
 tool, which takes only a `reason` of at most 500 characters. The call records the
 intent for the running automation only. After the run saves its result, the host

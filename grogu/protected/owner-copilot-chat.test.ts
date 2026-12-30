@@ -80,6 +80,15 @@ type NativeWorkerFailureCase =
   | "relay-refusal"
   | "worker-exit";
 
+function jsonContainerDepth(value: unknown): number {
+  if (typeof value !== "object" || value === null) {
+    return 0;
+  }
+  return (
+    1 + Object.values(value).reduce((max, child) => Math.max(max, jsonContainerDepth(child)), 0)
+  );
+}
+
 describe("native worker failure receipts", () => {
   const cleanup = new AsyncDisposableStack();
   cleanup.defer(() => mock.reset());
@@ -898,6 +907,14 @@ async function prepareNativeTurns(
             }
             return { ...base, closing: true, settled: true };
           case "native.exchange": {
+            if (request.frame?.type === "turn") {
+              const wire = JSON.stringify(request);
+              const depth = jsonContainerDepth(JSON.parse(wire));
+              assert.ok(
+                depth <= 16,
+                `Native turn request reaches JSON depth ${depth}; the worker allows 16.`,
+              );
+            }
             const job = journalJobs.get(request.jobId);
             if (
               request.workspaceId === retainedFailureWorkspace &&
@@ -1934,28 +1951,6 @@ for request in json.load(sys.stdin):
                 };
               }
               if (frame?.type === "turn") {
-                const deepContainer = (value: unknown, keys: string[]): string | undefined => {
-                  if (typeof value !== "object" || value === null) {
-                    return undefined;
-                  }
-                  if (keys.length === 16) {
-                    return keys.join(".");
-                  }
-                  for (const [key, child] of Object.entries(value)) {
-                    const tooDeep = deepContainer(child, [...keys, key]);
-                    if (tooDeep) {
-                      return tooDeep;
-                    }
-                  }
-                  return undefined;
-                };
-                for (const tool of frame.tools) {
-                  const wire: string = JSON.stringify({
-                    ...request,
-                    frame: { ...frame, tools: [tool] },
-                  });
-                  assert.equal(deepContainer(JSON.parse(wire), []), undefined, tool.name);
-                }
                 if (scheduledModelIds) {
                   const proposal = frame.tools.find(({ name }) => name === "automations_propose");
                   assert.partialDeepStrictEqual(proposal?.parameters, {

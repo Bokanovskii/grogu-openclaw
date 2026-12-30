@@ -1362,7 +1362,8 @@ test("native Copilot attaches the generated image once and does not publish a pr
   assert.equal(publication.type, "tool");
   assert.equal(publication.name, "publish_workspace_file");
   assert.equal(publication.arguments.attachToChat, true);
-  assert.match(publication.arguments.filename, /^generated-image-[a-f0-9-]{36}\.png$/u);
+  assert.match(publication.arguments.filename, /^generated-image-[a-f0-9]{8}\.png$/u);
+  assert.notEqual(publication.arguments.filename, publication.arguments.path);
   assert.deepEqual(
     await readFile(join(directory, publication.arguments.path)),
     Buffer.from(data, "base64"),

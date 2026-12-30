@@ -236,7 +236,11 @@ async function publishGeneratedImage(directory, result, image, publish, signal) 
     }
     signal.throwIfAborted();
     const { textResultForLlm } = await publish(
-      { path, filename: path, attachToChat: true },
+      {
+        path,
+        filename: `generated-image-${toolCallId.slice(0, 8)}.${extension}`,
+        attachToChat: true,
+      },
       { toolCallId, signal },
     );
     if (!textResultForLlm.startsWith("{")) {
@@ -2792,6 +2796,8 @@ export async function runNativeCopilotSocket(
           async (text) => {
             await steeringCommands;
             settleToolSlots(accepted);
+            workspaceImport = undefined;
+            await closePublication();
             // Drain accepted requests, but don't admit fresh background work after the answer.
             await sparky?.waitForEnd(accepted.id, { settle: true });
             await seatsEndpoint?.waitForEnd(accepted.id);
@@ -2830,6 +2836,8 @@ export async function runNativeCopilotSocket(
           },
           async (error) => {
             settleToolSlots(accepted);
+            workspaceImport = undefined;
+            await closePublication();
             // A failed SDK request can still have a bound provider response to drain.
             await sparky?.waitForEnd(accepted.id);
             if (lifetime.signal.aborted) {

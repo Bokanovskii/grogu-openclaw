@@ -1456,7 +1456,9 @@ export async function openMemberWorkerNativeSession(options: {
           default:
             if (
               workspaceReceipt &&
-              (frame.type === "complete" || frame.type === "requestFailed" || deferred.length >= 64)
+              ((!stoppingSteeringTurn &&
+                (frame.type === "complete" || frame.type === "requestFailed")) ||
+                deferred.length >= 64)
             ) {
               throw rejectEvent(frame);
             }
@@ -1469,6 +1471,10 @@ export async function openMemberWorkerNativeSession(options: {
         toolSignal: AbortSignal,
         waitForReceipt: boolean,
       ) {
+        toolSignal.throwIfAborted();
+        // Once sent, the guest owes this exchange a receipt even if Stop cancels the tool.
+        const receiptSignal =
+          authority === current ? signal : AbortSignal.any([signal, authority.signal]);
         let pending: NativeSessionFrame | null = request;
         const receipt: NonNullable<typeof workspaceReceipt> = { callId: request.callId };
         if (waitForReceipt) {
@@ -1478,8 +1484,8 @@ export async function openMemberWorkerNativeSession(options: {
           for (;;) {
             const send = pending;
             const { admitted: accepted, frame } = await waitOutNotReady(
-              () => exchange(send, authority, toolSignal, turnId),
-              toolSignal,
+              () => exchange(send, authority, receiptSignal, turnId),
+              receiptSignal,
             );
             if (!accepted) {
               throw unexpected();
@@ -1489,11 +1495,13 @@ export async function openMemberWorkerNativeSession(options: {
               routeToolFrame(frame);
             }
             if (receipt.frame || !waitForReceipt) {
+              toolSignal.throwIfAborted();
               return receipt.frame ?? null;
             }
             if (!frame) {
-              await pause(25, undefined, { signal: toolSignal });
+              await pause(25, undefined, { signal: receiptSignal });
               if (receipt.frame) {
+                toolSignal.throwIfAborted();
                 return receipt.frame;
               }
             }

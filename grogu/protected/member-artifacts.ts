@@ -979,6 +979,7 @@ export function createProtectedMemberArtifacts(options: {
     scope: Scope,
     input: Parameters<AlcoveFileBindings["publishWorkspace"]>[0],
     load: Parameters<AlcoveFileBindings["publishWorkspace"]>[1],
+    withChatLock?: <T>(use: () => Promise<T>) => Promise<T>,
   ) {
     assertWritable(scope);
     const { id, expectedVersion, filename, attachToChat } = input;
@@ -988,8 +989,7 @@ export function createProtectedMemberArtifacts(options: {
         "Pass both id and expectedVersion to update a saved file. No changes were made.",
       );
     }
-    return await exclusive(scope, async () => {
-      await migrate(scope);
+    async function publicationTarget() {
       const previous =
         id !== undefined && expectedVersion !== undefined
           ? await updateTarget(scope, {
@@ -1020,23 +1020,35 @@ export function createProtectedMemberArtifacts(options: {
           );
         }
       }
-      const { bytes, release } = await load();
-      try {
-        const unreadable = unreadableHtmlFileMessage({
-          action: previous ? "update" : "create",
-          filename,
-          encoding: "utf8",
-          content: bytes.toString("utf8"),
-        });
-        if (unreadable) {
-          throw new AlcoveFileError("file_html_unreadable", unreadable);
-        }
+      return previous;
+    }
+    const locked = <T>(use: () => Promise<T>) => {
+      const withMemberLock = () => exclusive(scope, use);
+      return withChatLock ? withChatLock(withMemberLock) : withMemberLock();
+    };
+    await locked(async () => {
+      await migrate(scope);
+      await publicationTarget();
+    });
+    const { bytes, release } = await load();
+    try {
+      const unreadable = unreadableHtmlFileMessage({
+        action: id === undefined ? "create" : "update",
+        filename,
+        encoding: "utf8",
+        content: bytes.toString("utf8"),
+      });
+      if (unreadable) {
+        throw new AlcoveFileError("file_html_unreadable", unreadable);
+      }
+      return await locked(async () => {
+        const previous = await publicationTarget();
         await scope.revalidate();
         return await replace(scope, bytes, filename, attachToChat, previous);
-      } finally {
-        release();
-      }
-    });
+      });
+    } finally {
+      release();
+    }
   }
   async function readWorkspace(scope: Scope, id: string) {
     return await exclusive(scope, async () => {

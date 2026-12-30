@@ -234,6 +234,60 @@ void test("member artifact lifecycle keeps exact bytes, stable identities, and i
     },
   );
 
+  await t.test(
+    "workspace transfer leaves other chats unblocked and checks the version again",
+    async () => {
+      const original = await create("original");
+      const { id, version, name: filename } = original.artifact;
+      const transferStarted = Promise.withResolvers<void>();
+      const finishTransfer = Promise.withResolvers<void>();
+      let chatLocked = false;
+      const publish = owner.publishWorkspace(
+        scope,
+        { path: "edited.txt", filename, id, expectedVersion: version },
+        async () => {
+          transferStarted.resolve();
+          await finishTransfer.promise;
+          return { bytes: Buffer.from("stale edit"), release() {} };
+        },
+        async (use) => {
+          assert.equal(chatLocked, false);
+          chatLocked = true;
+          try {
+            return await use();
+          } finally {
+            chatLocked = false;
+          }
+        },
+      );
+      const conflict = assert.rejects(publish, /artifact changed/u);
+      try {
+        await transferStarted.promise;
+        assert.equal(chatLocked, false);
+        await owner.execute(
+          { ...scope, chatId: secondId },
+          {
+            action: "create",
+            filename: "other.txt",
+            encoding: "utf8",
+            content: "other chat",
+          },
+        );
+        await owner.execute(scope, {
+          action: "update",
+          id,
+          expectedVersion: version,
+          encoding: "utf8",
+          content: "newer edit",
+        });
+      } finally {
+        finishTransfer.resolve();
+      }
+      await conflict;
+      assert.equal((await read(id)).toString(), "newer edit");
+    },
+  );
+
   await t.test("forward recovery keeps edits made to a parked legacy artifact", async () => {
     const source = await freshScope();
     const id = `artifact-${randomUUID()}`;

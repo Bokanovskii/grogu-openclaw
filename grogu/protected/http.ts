@@ -6706,12 +6706,11 @@ export function createProtectedHttp(options: {
                           chatWrite,
                         ),
                       publishWorkspace: (publication, load) =>
-                        chats.withFileAction(
-                          runAuthority,
-                          id,
-                          () =>
-                            memberArtifacts.publishWorkspace(artifactContext, publication, load),
-                          chatWrite,
+                        memberArtifacts.publishWorkspace(
+                          artifactContext,
+                          publication,
+                          load,
+                          (use) => chats.withFileAction(runAuthority, id, use, chatWrite),
                         ),
                       readWorkspace: (fileId) =>
                         chats.withFileAction(

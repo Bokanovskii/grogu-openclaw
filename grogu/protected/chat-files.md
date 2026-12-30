@@ -42,11 +42,13 @@ by default. If this chat already has a file with that name, the tool returns
 the current ID and version without reading the workspace file. Use those values
 to update it, or use another name for a separate file. Workspace transfers
 accept files up to 8 MiB. Publication accepts unchanged regular files, not links.
-The bytes do not pass through the model.
+The bytes do not pass through the model. The transfer does not lock other chats.
+After the transfer, the publisher checks the name and version again before it saves.
 
 Native Copilot chats can generate images if their Copilot account has access
 to the SDK's image model. The worker attaches each complete generated image
-through the same file publisher. The chat keeps the file when you reopen it.
+through the same file publisher. The chat card and download use a short name,
+such as `generated-image-18fe0ac4.png`. The chat keeps the file when you reopen it.
 Sparky and other bring-your-own-key chats do not offer native image generation.
 
 Creation accepts a filename that starts with a letter or digit and contains only

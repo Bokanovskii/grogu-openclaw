@@ -95,7 +95,6 @@ export type ProtectedSdkJournalMessage = Omit<ProtectedMessage, "text"> & {
   firstMessageCheckpointErrorId?: string;
   mainPostSequence?: number;
 };
-
 export const SESSION_TOTAL_TOKENS_VERSION = 1 as const;
 
 export type SessionOrigin = {
@@ -574,11 +573,7 @@ type SessionEntryCore = SessionRestartRecoveryState &
       importedIdentities?: readonly (readonly [string, ProtectedSdkJournalMessage])[];
       /** Complete request IDs for messages visible in this generation. Absent for older journals. */
       visibleRequestIds?: readonly string[];
-      /** Size charged to the chat for the current encrypted derived index row. */
-      pageIndexBytes?: number;
-      /** Worker-only transport field; the canonical writer stores it separately. */
-      pageIndex?: import("./protected-sdk-journal-page-index.types.js").ProtectedSdkJournalPageIndex;
-    };
+    } & import("./protected-sdk-journal-page-index.types.js").SdkJournalPageIndexFields;
     /** Protected side chat: the owner's main chat it was forked from; one level only. */
     protectedSideParentId?: string;
     /**

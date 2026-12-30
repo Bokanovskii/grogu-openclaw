@@ -17,3 +17,10 @@ export type ProtectedSdkJournalPageIndex = {
   }[];
   photoReferences: [filename: string, assetId: string, mimeType: string, size: number][];
 };
+
+export type SdkJournalPageIndexFields = {
+  /** Size charged to the chat for the current encrypted derived index row. */
+  pageIndexBytes?: number;
+  /** Worker-only transport field; the canonical writer stores it separately. */
+  pageIndex?: ProtectedSdkJournalPageIndex;
+};

@@ -21,6 +21,7 @@ import {
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
+import { closeOpenClawStateDatabaseAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { isProtectedRunDetails } from "../../src/state/protected-run-details.js";
 import { createProtectedAgentCatalog } from "./agents.js";
 import { selectConversationLedgerPosts } from "./automation-notification-text.js";
@@ -54,6 +55,8 @@ async function createChats(
 ) {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-chat-"));
   const usersDir = path.join(stateDir, "users");
+  // Reader workers can outlive a database. Retire them before removing its files or key.
+  t.after(() => closeOpenClawStateDatabaseAsync());
   await mkdir(usersDir);
   if (noteJournalPageFallback) {
     await useTestStorageKey(t, stateDir);

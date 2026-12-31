@@ -282,6 +282,7 @@ const protectedTemplates = [
   "/automations/:automation/replies",
   protectedChatWarmPath,
   "/chats",
+  "/chats/search",
   "/chats/:chat",
   "/chats/:chat/agent",
   "/chats/:chat/artifacts",

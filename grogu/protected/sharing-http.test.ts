@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { readFile, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, mock as suiteMock, test as nodeTest, type TestContext } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { deserialize, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
@@ -14,6 +15,7 @@ import type {
   ProtectedMessage,
   ProtectedTopicOutcome,
 } from "@openclaw/gateway-protocol/protected";
+import { ProtectedChatSearchResponseSchema } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
@@ -159,6 +161,7 @@ import {
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 import type { StoredDataRetirement } from "./storage-entry-quota.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
+import { telemetryDatabaseName } from "./telemetry-contract.js";
 import { parseTestShard, shardTests } from "./test-shard.test-support.js";
 import type { ProtectedTurn } from "./turns.js";
 import { listProtectedUsage, recordProtectedUsage } from "./usage-store.js";
@@ -221,6 +224,144 @@ void test("text file navigation renders a readable page without changing downloa
   assert.equal(partial.status, 206);
   assert.equal(partial.headers.get("content-type"), "text/plain; charset=utf-8");
   assert.equal(await partial.text(), content.slice(0, 10));
+});
+
+void test("chat search finds only the member's own listed chats and leaves the query in no record", async (t) => {
+  const { app, call, ok, stateDir } = await createSharingFixture(
+    t,
+    async (turn) => {
+      await publishSyntheticReply(
+        turn,
+        turn.automationContextAccess
+          ? "Automated magnitude report."
+          : "The magnitude was 4.2 near the coast.",
+      );
+      return true;
+    },
+    undefined,
+    { assertStorageHostCurrent() {} },
+  );
+  await app.initializeStorageMeasurement();
+  await app.startAutomations(() => {});
+  const logged: string[] = [];
+  for (const level of ["log", "info", "warn", "error"] as const) {
+    t.mock.method(console, level, (...line: unknown[]) => void logged.push(line.join(" ")));
+  }
+  const start = async (member: Member, title: string, text: string) => {
+    const { chat } = await ok(await call(member, "/chats", { method: "POST", body: { title } }));
+    const reply = await call(member, `/chats/${chat.id}/turns`, {
+      method: "POST",
+      body: { text, provider: "sparky", model: "synthetic" },
+    });
+    assert.match(await reply.text(), /"type":"done"/u);
+    return chat.id as string;
+  };
+  const find = async (member: Member, query: string) => {
+    const found = await ok(
+      await call(member, "/chats/search", { method: "POST", body: { query } }),
+    );
+    assert.ok(Value.Check(ProtectedChatSearchResponseSchema, found));
+    assert.equal(found.incomplete, false);
+    return found.matches;
+  };
+  const chatsOf = async (member: Member, query: string) =>
+    [...new Set((await find(member, query)).map(({ chatId }) => chatId))].toSorted();
+
+  const quake = await start("owner", "First question", "Tell me about the xylophonequake.");
+  const other = await start("owner", "First question", "Something else.");
+  const foreign = await start("recipient", "First question", "My own xylophonequake.");
+  const { chat: side } = await ok(
+    await call("owner", `/chats/${quake}/side`, {
+      method: "POST",
+      body: { requestId: randomUUID() },
+    }),
+    201,
+  );
+  const sideReply = await call("owner", `/chats/${side.id}/turns`, {
+    method: "POST",
+    body: { text: "Only the sidewinder asks this.", provider: "sparky", model: "synthetic" },
+  });
+  assert.match(await sideReply.text(), /"type":"done"/u);
+  const { automation } = await ok(
+    await call("owner", "/automations", {
+      method: "POST",
+      body: {
+        name: "Synthetic run",
+        instructions: "Report.",
+        whenToNotify: "Never.",
+        agentId: "grogu",
+        model: { provider: "sparky", id: "synthetic" },
+        schedule: { kind: "every", everyMs: 3_600_000 },
+      },
+    }),
+    201,
+  );
+  await ok(
+    await call("owner", `/automations/${automation.id}/run`, {
+      method: "POST",
+      headers: { "if-match": automation.version },
+    }),
+    202,
+  );
+  const deadline = Date.now() + 20_000;
+  while (!(await ok(await call("owner", `/automations/${automation.id}/runs`))).runs.length) {
+    assert.ok(Date.now() < deadline, "The automation run did not finish.");
+    await wait(50);
+  }
+
+  const [hit, ...rest] = await find("owner", "xylophonequake");
+  assert.deepEqual(rest, []);
+  assert.equal(hit?.chatId, quake);
+  assert.equal(hit.role, "user");
+  assert.equal(hit.snippet, "Tell me about the xylophonequake.");
+  const opened = await ok(await call("owner", `/chats/${quake}?limit=40&from=${hit.messageId}`));
+  assert.equal(opened.chat.messages[0].id, hit.messageId);
+  assert.deepEqual(await chatsOf("recipient", "xylophonequake"), [foreign]);
+  assert.deepEqual(await chatsOf("outsider", "xylophonequake"), []);
+  // A word that the member still types, and a reply. The run chat is not in the list, so it is not found either.
+  for (const query of ["magn", "magnitude", "coast magnit"]) {
+    assert.deepEqual(await chatsOf("owner", query), [quake, other, side.id].toSorted(), query);
+  }
+  assert.deepEqual(await find("owner", "ma"), []);
+  assert.deepEqual(await find("owner", "automated"), []);
+  assert.deepEqual(await chatsOf("owner", "sidewinder"), [side.id]);
+
+  // One chat takes at most three places.
+  for (let i = 0; i < 4; i++) {
+    const again = await call("owner", `/chats/${other}/turns`, {
+      method: "POST",
+      body: { text: `Magnitude question ${i}`, provider: "sparky", model: "synthetic" },
+    });
+    assert.match(await again.text(), /"type":"done"/u);
+  }
+  const places = (await find("owner", "magnitude")).map(({ chatId }) => chatId);
+  assert.equal(places.filter((id) => id === other).length, 3);
+  assert.deepEqual([...new Set(places)].toSorted(), [quake, other, side.id].toSorted());
+
+  // A share gives no search access, neither while it is on nor after it ends.
+  const { share } = await ok(await call("owner", `/chats/${quake}/share`, { method: "POST" }));
+  await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
+  assert.deepEqual(await chatsOf("recipient", "xylophonequake"), [foreign]);
+  assert.equal((await call("owner", `/chats/${quake}/share`, { method: "DELETE" })).status, 204);
+  assert.deepEqual(await chatsOf("recipient", "xylophonequake"), [foreign]);
+
+  const { chat: current } = await ok(await call("owner", `/chats/${other}`));
+  await ok(
+    await call("owner", `/chats/${other}`, {
+      method: "DELETE",
+      headers: { "if-match": current.version },
+    }),
+  );
+  assert.deepEqual(await chatsOf("owner", "magnitude"), [quake, side.id].toSorted());
+
+  for (const body of [{}, { query: "x" }, { query: "   " }, { query: "ok", chatId: quake }]) {
+    assert.equal((await call("owner", "/chats/search", { method: "POST", body })).status, 400);
+  }
+  assert.equal((await call("owner", "/chats/search?query=xylophonequake")).status, 404);
+  assert.doesNotMatch(logged.join("\n"), /xylophonequake|sidewinder/u);
+  await app.shutdown();
+  const telemetry = await readFile(path.join(stateDir, "telemetry", telemetryDatabaseName));
+  assert.equal(telemetry.includes("sidewinder"), false);
 });
 
 void test("public share cards publish only current opted-in names and leave browser opens unthrottled", async (t) => {

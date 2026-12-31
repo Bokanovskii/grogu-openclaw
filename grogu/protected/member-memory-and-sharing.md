@@ -30,6 +30,20 @@ The next search repairs stale postings from the committed journal. Native tool
 telemetry records stale counts, phase durations, and fixed index-write failure
 codes. It does not record query text or excerpts.
 
+`POST /chats/search` gives the app's search field the same search over the
+member's own chats and side chats. Automation run chats are left out, because
+the chat list does not show them. A chat that another member shares is never
+searched. The query travels only in the request body, and nothing records it.
+One chat gives at most three matches, so a long chat such as Main cannot hide the
+others. The last word also matches as a prefix from three letters on, because the member
+may still be typing it; `sessions_search` matches finished words only. When the
+app cancels a request for a newer one, the search stops before the next chat.
+On a development Mac with 100 long chats, a search took 42 to 161 ms, with or
+without a prefix, so there is no separate prefix index. A first search that had
+to index all 100 chats took 1.5 seconds. It blocked the event loop for at most
+26 ms, and another member's complete synthetic turn took about 210 ms at the
+median, compared with 155 ms alone.
+
 Ordinary chats, itineraries, automation instructions, and run details do not
 need memory notes. When a member states a durable fact that can help future
 chats, such as a home area or lasting preference, Grogu searches for an existing

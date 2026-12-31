@@ -28,8 +28,21 @@ export type ChatSearchTask =
       checkpoint: boolean;
     }
   | { kind: "delete"; profileId: string; sessionIds?: readonly string[] }
-  | { kind: "find"; profileId: string; candidates: Revision[]; query: string; limit: number }
-  | { kind: "excerpt"; query: string; messages: HostSessionTranscriptMessage[] };
+  | {
+      kind: "find";
+      profileId: string;
+      candidates: Revision[];
+      query: string;
+      limit: number;
+      perChat?: number;
+      typing?: boolean;
+    }
+  | {
+      kind: "excerpt";
+      query: string;
+      messages: HostSessionTranscriptMessage[];
+      typing?: boolean;
+    };
 export type ChatSearchResult =
   | { kind: "stale"; ids: string[] }
   | { kind: "find"; hits: Match[]; stale: boolean }
@@ -146,7 +159,9 @@ export function createProtectedChatSearch(
   return {
     async search(
       profileId: string,
-      request: Parameters<HostSessionSearch>[0],
+      // `typing` also finds words that start with the last word, which the member may not have finished.
+      // `perChat` keeps one long chat from taking every place.
+      request: Parameters<HostSessionSearch>[0] & { typing?: boolean; perChat?: number },
       read: (candidate: HostSessionSearchCandidate) => Promise<Journal>,
       assertCurrent: () => void,
       assertSnapshotCurrent = assertCurrent,
@@ -155,7 +170,7 @@ export function createProtectedChatSearch(
         return { hits: [], incomplete: false };
       }
       used = true;
-      const { candidates, query, limit, withSession } = request;
+      const { candidates, query, limit, withSession, typing, perChat } = request;
       const observe = chatSearchDiagnostics.getStore();
       const facts: ChatSearchFacts = {
         stale_checks_ms: 0,
@@ -276,7 +291,7 @@ export function createProtectedChatSearch(
         }
         const ranked = await measure("rank_ms", () =>
           run(
-            { kind: "find", profileId, candidates: revisions(), query, limit },
+            { kind: "find", profileId, candidates: revisions(), query, limit, perChat, typing },
             assertCurrent,
             assertSnapshotCurrent,
             noteSnapshotWriteFailure,
@@ -306,6 +321,7 @@ export function createProtectedChatSearch(
                 {
                   kind: "excerpt",
                   query,
+                  typing,
                   messages: journal.messages
                     .filter((message) => ids.has(message.id))
                     .map(({ id, role, text }) => ({ id, role, text: redactToolPayloadText(text) })),

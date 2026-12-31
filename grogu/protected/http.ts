@@ -9,6 +9,7 @@ import {
   protectedAutomationIntradayLimits,
   protectedAutomationPacingLimits,
   isProtectedCreateChat,
+  isProtectedChatSearchRequest,
   isProtectedChatWarmRequest,
   isProtectedFirstTurnRequest,
   isProtectedCreateSideChat,
@@ -53,6 +54,7 @@ import {
   type ProtectedChatActivity,
   type ProtectedChatModelFallbackStatus,
   type ProtectedSharedChatModel,
+  type ProtectedChatSearchResponse,
   type ProtectedChatStorage,
   type ProtectedChatSummary,
   type ProtectedCreateSideChatResponse,
@@ -14441,6 +14443,7 @@ export function createProtectedHttp(options: {
             sideChats: true,
             firstTurn: true,
             ...(usesNativeChatWarm && { chatWarm: true as const }),
+            chatSearch: true,
             files: true,
             artifactRetention: true,
             ...(identity.kind !== "development" && {
@@ -16514,6 +16517,60 @@ export function createProtectedHttp(options: {
           }
         }
         return json({ chats: result });
+      }
+      if (pathname === "/chats/search" && method === "POST") {
+        requireProfile();
+        const input = await body(request);
+        if (!isProtectedChatSearchRequest(input)) {
+          return invalid();
+        }
+        // The member keeps typing, so a newer request replaces this one. Stop between chats then.
+        const searchAuthority = {
+          ...authority,
+          assertCurrent() {
+            request.signal.throwIfAborted();
+            assertCurrent();
+          },
+        };
+        const entries = await chats.listCommittedSearchEntries(searchAuthority);
+        const { hits, incomplete } = await chats.searchCommittedToolTranscripts(
+          searchAuthority,
+          {
+            query: input.query,
+            limit: input.limit ?? 20,
+            typing: true,
+            perChat: 3,
+            // The chat list does not show the chats of automation runs.
+            candidates: entries.flatMap(
+              ({ sessionId, protectedAutomationRunId, protectedSdkJournal }) =>
+                protectedAutomationRunId || !protectedSdkJournal
+                  ? []
+                  : [
+                      {
+                        sessionKey: chats.scope(authority, sessionId).sessionKey,
+                        sessionId,
+                        revision: protectedSdkJournal.generation,
+                      },
+                    ],
+            ),
+            async withSession({ sessionId }, run) {
+              await holdOrdinaryOwnerRead(sessionId);
+              return await run();
+            },
+          },
+          assertCurrent,
+        );
+        await revalidate();
+        return json({
+          matches: hits.map(({ sessionId, messageId, role, timestamp, snippet }) => ({
+            chatId: sessionId,
+            messageId,
+            role,
+            createdAt: timestamp,
+            snippet,
+          })),
+          incomplete,
+        } satisfies ProtectedChatSearchResponse);
       }
       if (isChatWarm) {
         const warm = options.turns.requestNativeChatWarm;

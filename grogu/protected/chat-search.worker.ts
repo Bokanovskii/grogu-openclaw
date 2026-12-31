@@ -79,11 +79,19 @@ function runWrite(db: DatabaseSync, sql: string, ...args: string[]) {
   statement.run(...args);
 }
 
+// A finished word still ranks first, because it matches both forms of the clause.
+function searchTerms(query: string, typing = false) {
+  const terms = prepareMemberFtsTerms(query);
+  const last = typing ? /([\p{L}\p{N}][\p{L}\p{M}\p{N}]{2,})$/u.exec(query)?.[1] : undefined;
+  const at = last ? terms.findIndex((term) => term.includes(`"${last}"`)) : -1;
+  return at === -1 ? terms : terms.with(at, `(${terms[at]} OR "${last}"*)`);
+}
+
 serveWorkerTasks<ChatSearchResult>(async (input, channel) => {
   // SAFETY: Only the protected chat search host dispatches tasks to this worker, through its ChatSearchTask pool.
   const task = input as ChatSearchTask;
   if (task.kind === "excerpt") {
-    const terms = prepareMemberFtsTerms(task.query);
+    const terms = searchTerms(task.query, task.typing);
     if (!terms.length) {
       return { kind: "excerpt", excerpts: [] };
     }
@@ -197,7 +205,7 @@ serveWorkerTasks<ChatSearchResult>(async (input, channel) => {
   if (!ids.length && dirty.has(db)) {
     await saveMemberIndex(db, channel);
   }
-  const terms = prepareMemberFtsTerms(task.query);
+  const terms = searchTerms(task.query, task.typing);
   const hits = !terms.length
     ? []
     : (db
@@ -209,15 +217,23 @@ serveWorkerTasks<ChatSearchResult>(async (input, channel) => {
       FROM json_each(?) CROSS JOIN postings
       JOIN messages ON messages.seq=postings.rowid JOIN visible USING (session)
       WHERE postings MATCH json_each.value AND postings.rank MATCH 'bm25()'
+    ), ranked AS (
+      SELECT seq, session, count(*) AS terms, sum(rank) AS weight, timestamp, row_number() OVER (
+        PARTITION BY session ORDER BY count(*) DESC, sum(rank), timestamp DESC, seq
+      ) AS place
+      FROM hits JOIN messages USING (seq) GROUP BY seq
     )
-    SELECT id, role, coalesce(timestamp, 0) AS timestamp, messages.session AS sessionId,
-      revision, count(*) * 1.0 / ? AS score
-    FROM hits JOIN messages USING (seq) JOIN chats USING (session)
-    GROUP BY seq ORDER BY count(*) DESC, sum(rank), timestamp DESC, seq LIMIT ?`)
+    SELECT id, role, coalesce(messages.timestamp, 0) AS timestamp, messages.session AS sessionId,
+      revision, terms * 1.0 / ? AS score
+    FROM ranked JOIN messages USING (seq) JOIN chats ON chats.session=messages.session
+    WHERE place<=? ORDER BY terms DESC, weight, ranked.timestamp DESC, seq LIMIT ?`)
         // SAFETY: The schema and SELECT fix the field types; only typed transcript messages supply roles.
-        .all(candidates, JSON.stringify(terms), terms.length, task.limit) as Extract<
-        ChatSearchResult,
-        { kind: "find" }
-      >["hits"]);
+        .all(
+          candidates,
+          JSON.stringify(terms),
+          terms.length,
+          task.perChat ?? task.limit,
+          task.limit,
+        ) as Extract<ChatSearchResult, { kind: "find" }>["hits"]);
   return { kind: "find", hits, stale: ids.length > 0 };
 });

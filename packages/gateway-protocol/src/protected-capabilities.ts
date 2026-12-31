@@ -27,6 +27,7 @@ export const protectedMeCapabilities = node({
   sideChats: Type.Optional(Type.Boolean()),
   firstTurn: Type.Optional(Type.Boolean()),
   chatWarm: Type.Optional(Type.Literal(true)),
+  chatSearch: Type.Optional(Type.Literal(true)),
   chatActivity: Type.Optional(Type.Literal(true)),
   runStream: Type.Optional(Type.Literal(true)),
   files: Type.Optional(Type.Boolean()),

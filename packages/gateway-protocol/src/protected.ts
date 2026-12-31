@@ -88,6 +88,7 @@ export {
 } from "./protected-fields.js";
 export * from "./protected-turn-diagnostics.js";
 export * from "./protected-model-accounts.js";
+export * from "./protected-chat-search.js";
 export * from "./protected-model-defaults.js";
 export * from "./protected-push.js";
 export {

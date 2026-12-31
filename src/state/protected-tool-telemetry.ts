@@ -121,12 +121,26 @@ export function isGmailReadTool(tool: unknown) {
   return tool === "gmail_search_threads" || tool === "gmail_read_thread";
 }
 
+export const gmailReadAuthorityFailures = [
+  "authority-canceled",
+  "authority-check",
+  "authority-response-revalidation",
+  "authority-approval-revalidation",
+  "authority-login",
+  "authority-grant-read",
+  "authority-grant-changed",
+  "authority-grant-fence",
+  "authority-credential-expired",
+] as const;
+export type GmailReadAuthorityFailure = (typeof gmailReadAuthorityFailures)[number];
+
 export function isGmailReadFailureCode(value: unknown): value is string {
   return (
     typeof value === "string" &&
-    /^gmail-(?:(?:read|refresh)-http-[45][0-9]{2}|prepare-(?:admission|revalidate|grant|pin)|invalid-request|connection-unavailable|refresh-failed|reauthorization-required|read-(?:timeout|network|unusable|empty-body|body-read-failed|not-json|invalid-reply|unexpected-shape|invalid-approval|authorization-lost|transport-failed|provider-error|schema-mismatch|too-large|stream-ended|initial-tool-call|approval-replay|not-confirmed))$/u.test(
-      value,
-    )
+    (gmailReadAuthorityFailures.some((reason) => value === `gmail-read-${reason}`) ||
+      /^gmail-(?:(?:read|refresh)-http-[45][0-9]{2}|prepare-(?:admission|revalidate|grant|pin)|invalid-request|connection-unavailable|refresh-failed|reauthorization-required|read-(?:timeout|network|unusable|empty-body|body-read-failed|not-json|invalid-reply|unexpected-shape|invalid-approval|authorization-lost|transport-failed|provider-error|schema-mismatch|too-large|stream-ended|initial-tool-call|approval-replay|not-confirmed))$/u.test(
+        value,
+      ))
   );
 }
 

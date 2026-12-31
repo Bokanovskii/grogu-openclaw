@@ -309,7 +309,7 @@ test("records why a successful Gmail HTTP response failed without retaining its 
     ["invalid-approval", ({ id }) => rpcResponse(id, noSingleRead)],
     ["schema-mismatch", ({ id }) => rpcResponse(id, challenge)],
     [
-      "authorization-lost",
+      "authority-response-revalidation",
       ({ id }) => complete(id, message),
       {
         async revalidateCurrent() {
@@ -320,7 +320,7 @@ test("records why a successful Gmail HTTP response failed without retaining its 
       },
     ],
     [
-      "authorization-lost",
+      "authority-approval-revalidation",
       ({ id }) => rpcResponse(id, challenge),
       {
         async revalidateApproval() {

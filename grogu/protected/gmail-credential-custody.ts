@@ -117,26 +117,47 @@ export function createGmailCredentialCustody(deps: {
     return { googleAccountId, slot, sessionHash, signal, assertCurrent };
   }
 
-  async function load(admission: ReturnType<typeof admit>) {
+  function assertReadAdmission(
+    admission: ReturnType<typeof admit>,
+    diagnostics?: GmailSearchProgress,
+  ) {
+    try {
+      admission.assertCurrent();
+    } catch (error) {
+      diagnostics?.parsed(admission.signal.aborted ? "authority-canceled" : "authority-login");
+      throw error;
+    }
+  }
+
+  async function load(admission: ReturnType<typeof admit>, diagnostics?: GmailSearchProgress) {
     const snapshot = await boundary("Gmail credential storage could not be read.", () =>
       store.read(admission.slot),
-    );
-    admission.assertCurrent();
+    ).catch((error: unknown) => {
+      diagnostics?.parsed("authority-grant-read");
+      throw error;
+    });
+    assertReadAdmission(admission, diagnostics);
     if (
       snapshot &&
       admission.googleAccountId !== undefined &&
       snapshot.googleAccountId !== admission.googleAccountId
     ) {
+      diagnostics?.parsed("authority-grant-changed");
       throw new Error("Gmail connection does not match the admitted account.");
     }
     return snapshot;
   }
 
-  function fence(admission: ReturnType<typeof admit>, version: string | null) {
-    admission.assertCurrent();
+  function fence(
+    admission: ReturnType<typeof admit>,
+    version: string | null,
+    diagnostics?: GmailSearchProgress,
+  ) {
+    assertReadAdmission(admission, diagnostics);
     try {
       return store.assertCurrent(admission.slot, version);
     } catch {
+      diagnostics?.parsed("authority-grant-fence");
       throw new Error("Gmail connection changed. Try again.");
     }
   }
@@ -369,14 +390,15 @@ export function createGmailCredentialCustody(deps: {
       | { kind: "completed"; result: AdapterResult }
     > {
       const admission = admit(authority);
-      const snapshot = await load(admission);
       const diagnostics = privateDelivery?.diagnostics;
+      const snapshot = await load(admission, diagnostics);
       diagnostics?.stage("custody-credential-read");
       const pinnedVersion = privateDelivery?.pinnedVersion;
       if (
         pinnedVersion !== undefined &&
         (snapshot?.version !== pinnedVersion || !snapshot.credential)
       ) {
+        diagnostics?.parsed("authority-grant-changed");
         throw new Error("The approved Gmail access grant is no longer current.");
       }
       if (!snapshot?.credential) {
@@ -386,6 +408,7 @@ export function createGmailCredentialCustody(deps: {
       const { googleAccountId } = snapshot;
       if (!isUsable(credential)) {
         if (pinnedVersion !== undefined) {
+          diagnostics?.parsed("authority-credential-expired");
           throw new Error("The approved Gmail access grant has expired.");
         }
         const renewed = await renew(admission, snapshot);
@@ -397,24 +420,38 @@ export function createGmailCredentialCustody(deps: {
         credential = current.credential;
       }
       const assertCurrent = () => {
-        fence(admission, version);
+        fence(admission, version, diagnostics);
         if (!isUsable(credential)) {
+          diagnostics?.parsed("authority-credential-expired");
           throw new Error("Gmail access expired. Try again.");
         }
         return undefined;
       };
-      const revalidateGrant = privateDelivery
+      const revalidateLogin = privateDelivery
         ? async () => {
-            await privateDelivery.revalidate();
+            try {
+              await privateDelivery.revalidate();
+            } catch (error) {
+              diagnostics?.parsed(
+                admission.signal.aborted ? "authority-canceled" : "authority-login",
+              );
+              throw error;
+            }
+          }
+        : undefined;
+      const revalidateGrant = revalidateLogin
+        ? async () => {
+            await revalidateLogin();
             // Unrelated SQLite checkpoints can stale the cached observation.
             // Read it again, but never substitute a newer credential.
-            const current = await load(admission);
+            const current = await load(admission, diagnostics);
             if (
               current?.version !== version ||
               current.googleAccountId !== googleAccountId ||
               current.credential?.accessToken !== credential.accessToken ||
               current.credential.expiresAt !== credential.expiresAt
             ) {
+              diagnostics?.parsed("authority-grant-changed");
               throw new Error("The approved Gmail access grant is no longer current.");
             }
             assertCurrent();
@@ -435,10 +472,10 @@ export function createGmailCredentialCustody(deps: {
         }),
       );
       assertCurrent();
-      if (privateDelivery) {
+      if (privateDelivery && revalidateLogin) {
         await boundary(
           "Gmail read result could not be released.",
-          revalidatePinned ?? privateDelivery.revalidate,
+          revalidatePinned ?? revalidateLogin,
         );
         // Revalidation may yield to grant changes. Release under the same grant fence as both sends.
         assertCurrent();

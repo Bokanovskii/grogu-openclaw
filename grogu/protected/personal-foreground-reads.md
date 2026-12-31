@@ -304,9 +304,14 @@ A successful HTTP response can still contain a provider error (`provider-error`)
 result data in the wrong format (`schema-mismatch`), or an invalid RPC reply
 (`invalid-reply`). A response body that fails while Alcove reads it records
 `body-read-failed`. These codes do not include response content.
-An unsupported approval request records `invalid-approval`. A lost grant after
-the response records `authorization-lost`. Other transport failures after
-successful HTTP headers record `transport-failed`.
+An unsupported approval request records `invalid-approval`. An `authority-*`
+code identifies the local access check that stopped the read. The codes separate
+cancellation, login checks, grant reads, grant changes, grant fences, and expired
+credentials. A grant fence makes sure that the approved grant is still current.
+The adapter records the response, approval, or synchronous check if its caller
+did not identify the cause. The older `authorization-lost` code does not name a
+check. Other transport failures after successful HTTP headers record
+`transport-failed`.
 A failed Main read includes the turn's `runId`. When a recognized network error
 stops the fetch before headers, the record includes `providerTransport: "network"`.
 For HTTP 400–599 it also records the exact status, known Google error status

@@ -277,6 +277,18 @@ any journal read needed for a generation without saved request IDs.
 `journal_bytes` counts plaintext bytes in the sealed snapshot. `written_bytes`
 counts plaintext bytes staged on the host, including discarded copies from
 retries. It excludes encryption overhead and does not measure guest transfer.
+The `staging` object separates the work before projection. `elapsed_ms` is the
+total time for staging. `worker_read_ms` counts time spent reading from the
+worker, and `worker_bytes` counts the bytes returned, including retries.
+`chunk_write_ms` includes encryption and file creation. `chunk_hash_ms` counts
+the checksum of each stored plaintext chunk, not other checksum work.
+`flush_ms` counts the wait to flush staged files to disk. These times do not
+include the page index, database commit, or cleanup after verification.
+`prior_format` identifies a new journal (`none`), a journal without a chunk
+map (`legacy`), or a journal with a chunk map (`chunked`).
+`shared_prefix` is true when the host can use the prior map and the worker seal
+to share chunks. It does not say how many chunks the host shared.
+Older timing events omit `staging`.
 When the guest seals an unchanged prefix and the previous journal has a chunk
 map, the host writes only the new tail and any previous partial chunk.
 With `verification: append`, the host projects only the new records.
@@ -300,6 +312,8 @@ full projection to match the saved message or the continued reply.
 For a later Send, the append path needs a growing event file with an unchanged
 prefix and a complete last record. Shared chunks pass a stored-byte check on read.
 An unsupported suffix can include attachments or references to old events.
+It requires full projection, but does not mean that the worker rewrote history
+or that the host copied the full journal.
 Unsupported suffixes can use append verification only after the projection
 can prove that they leave old messages unchanged.
 

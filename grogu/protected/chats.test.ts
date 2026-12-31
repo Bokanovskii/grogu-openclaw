@@ -288,6 +288,11 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   assert.partialDeepStrictEqual(saves.get("first_message"), {
     journal_bytes: firstBytes,
     written_bytes: firstBytes,
+    staging: {
+      worker_bytes: firstBytes,
+      prior_format: "none",
+      shared_prefix: false,
+    },
     verification: "whole",
     reason: "first_message",
   });
@@ -404,17 +409,28 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   assert.partialDeepStrictEqual(saves.get("reply"), {
     journal_bytes: completedBytes,
     written_bytes: completedBytes,
+    staging: {
+      prior_format: "chunked",
+      shared_prefix: false,
+    },
     verification: "whole",
     reason: "first_message_reply",
   });
   for (const facts of [saves.get("first_message"), saves.get("reply")]) {
     assert.ok(facts);
+    const staging = facts.staging;
+    assert.ok(staging);
     assert.equal(facts.stored_prefix_check_ms, 0);
     for (const value of [
       facts.seal_check_ms,
       facts.record_read_ms,
       facts.projection_ms,
       facts.access_check_ms,
+      staging.elapsed_ms,
+      staging.worker_read_ms,
+      staging.chunk_write_ms,
+      staging.chunk_hash_ms,
+      staging.flush_ms,
     ]) {
       assert.ok(Number.isInteger(value) && value >= 0);
     }

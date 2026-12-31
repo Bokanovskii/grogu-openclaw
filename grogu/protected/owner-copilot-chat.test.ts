@@ -70,7 +70,28 @@ import {
 } from "./sharing-fixture.test-support.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 import { createProtectedTelemetryWriter } from "./telemetry-store.js";
+import { turnAgentPrompt } from "./turn-runner-context.js";
 import { createProtectedSharedTurnRuntime } from "./turn-runtime.js";
+
+test("chat turn context uses the client's civil date rather than the UTC date", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-31T04:55:00Z") });
+  const agent = { systemPrompt: "" };
+  const input = { provider: "github-copilot" as const, model: "fixture", text: "Add the date." };
+  const inPacific = { ...input, timeZone: "America/Los_Angeles" };
+  assert.match(
+    turnAgentPrompt({ input: inPacific }, agent),
+    /local date for this turn is 2026-12-30\./u,
+  );
+  assert.match(
+    turnAgentPrompt({ input: { ...input, timeZone: "Pacific/Auckland" } }, agent),
+    /local date for this turn is 2026-12-31\./u,
+  );
+  assert.equal(turnAgentPrompt({ input }, agent), "");
+  assert.equal(
+    turnAgentPrompt({ input: inPacific, automationContextAccess: "member" }, agent),
+    "The client's local time zone for this turn is America/Los_Angeles. This does not establish the member's location.",
+  );
+});
 
 type NativeWorkerFailureCase =
   | "complete-guard"
@@ -4404,9 +4425,10 @@ for request in json.load(sys.stdin):
     assert.equal(prompts[0], "First synthetic question.");
     assert.equal(prompts[1], "What was the first question?");
     assert.match(promptContexts[0] ?? "", /local time zone for this turn is Pacific\/Auckland/u);
-    assert.equal(
-      promptContexts[1],
-      "The client's local time zone for this turn is Etc/GMT+5. This does not establish the member's location.",
+    assert.match(promptContexts[0] ?? "", /local date for this turn is \d{4}-\d{2}-\d{2}\./u);
+    assert.match(
+      promptContexts[1] ?? "",
+      /^The client's local time zone for this turn is Etc\/GMT\+5\. This does not establish the member's location\.\n\nThe client's local date for this turn is \d{4}-\d{2}-\d{2}\.$/u,
       "The device zone must not preload saved memory.",
     );
     assert.match(restoredHistories[0] ?? "", /First synthetic question\./u);

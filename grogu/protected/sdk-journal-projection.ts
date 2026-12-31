@@ -16,6 +16,7 @@ import { toolDetails, toolResultText } from "../member-runtime/copilot-tool-deta
 import { protectedAttachmentPolicy } from "./attachments.js";
 import { collectSdkReplyRepeats, type ReplyRepeatEvidence } from "./reply-repeat-evidence.js";
 import type { SdkJournalRecord, SdkJournalRecordRange } from "./sdk-journal-storage.js";
+import type { JournalSuffixRefusalReason } from "./telemetry-contract.js";
 import { copyActivityFile, projectToolCallId, withActivityFile } from "./tool-events.js";
 
 type SdkJournalImageReference = { assetId: string; metadata: ProtectedAttachment };
@@ -34,6 +35,8 @@ export type SdkJournalProjection = {
   userEventByMessageId: ReadonlyMap<string, string>;
   reservedEventIds: ReadonlySet<string>;
   images: ReadonlyMap<string, SdkJournalImage>;
+  imageRecords: ReadonlyMap<string, SdkJournalImageRecord>;
+  missingImageAssetIds: ReadonlySet<string>;
   firstMessageAttachments?: Pick<
     JournalCheckpointAttachmentShape,
     "entries" | "references" | "rejected"
@@ -49,15 +52,19 @@ export type SdkJournalProjection = {
 
 export type SdkJournalImportedMessage = ProtectedSdkJournalMessage;
 
-// The pinned SDK can record these before the new user message on reopen.
+// These records do not change visible history before the first new user message.
 const replyAppendPrelude = new Set([
   "session.resume",
+  "session.shutdown",
   "session.model_change",
+  "session.compaction_start",
+  "session.compaction_complete",
+  "session.binary_asset",
   "hook.start",
   "hook.end",
 ]);
 
-/** A new, text-only turn can be projected apart from a byte-verified prefix. */
+/** Project a new turn apart from a byte-verified prefix. */
 export async function projectSdkJournalReplyAppend(
   chatId: string,
   records: AsyncIterable<SdkJournalRecord>,
@@ -65,29 +72,33 @@ export async function projectSdkJournalReplyAppend(
   requestId: string,
   options?: Parameters<typeof projectSdkJournal>[4],
   steering?: ReadonlyMap<string, string>,
-): Promise<SdkJournalProjection | undefined> {
+): Promise<{ projection: SdkJournalProjection } | { reason: JournalSuffixRefusalReason }> {
   const append: SdkJournalRecord[] = [];
   let newUser = false;
   for await (const record of records) {
     const { event } = record;
     if (!isRecord(event) || !isRecord(event.data) || typeof event.id !== "string") {
-      return undefined;
+      return { reason: "suffix_invalid_record" };
     }
     const { data } = event;
+    if (previous.reservedEventIds.has(event.id)) {
+      return { reason: "suffix_duplicate_event" };
+    }
     if (
-      previous.reservedEventIds.has(event.id) ||
-      event.type === "session.binary_asset" ||
-      (typeof data.originatingMessageId === "string" &&
-        previous.userEventByMessageId.has(data.originatingMessageId))
+      typeof data.originatingMessageId === "string" &&
+      previous.userEventByMessageId.has(data.originatingMessageId)
     ) {
-      return undefined;
+      return { reason: "suffix_prior_user_reference" };
     }
     if (event.type === "user.message") {
       if (
         previous.userEventByMessageId.has(
           typeof data.messageId === "string" ? data.messageId : event.id,
-        ) ||
-        (Array.isArray(data.attachments) && data.attachments.length > 0) ||
+        )
+      ) {
+        return { reason: "suffix_duplicate_user" };
+      }
+      if (
         event.agentId !== undefined ||
         event.checkpoint === true ||
         event.ephemeral === true ||
@@ -95,26 +106,51 @@ export async function projectSdkJournalReplyAppend(
         data.source === "system" ||
         (typeof data.source === "string" &&
           (data.source.startsWith("skill-") || data.source.startsWith("agent-"))) ||
-        isRecord(data.fusion) ||
-        typeof data.content !== "string" ||
-        (newUser
-          ? (data.delivery !== "steering" && data.delivery !== "queued") ||
-            typeof data.clientTurnId !== "string" ||
-            steering?.get(data.clientTurnId) !== data.content
-          : data.delivery === "steering" || data.clientTurnId !== requestId)
+        isRecord(data.fusion)
       ) {
-        return undefined;
+        return { reason: "suffix_non_conversation_user" };
+      }
+      if (typeof data.content !== "string") {
+        return { reason: "suffix_invalid_user_text" };
+      }
+      if (newUser) {
+        if (
+          (data.delivery !== "steering" && data.delivery !== "queued") ||
+          typeof data.clientTurnId !== "string" ||
+          steering?.get(data.clientTurnId) !== data.content ||
+          (Array.isArray(data.attachments) && data.attachments.length > 0)
+        ) {
+          return { reason: "suffix_unmatched_steering" };
+        }
+      } else if (
+        data.delivery === "steering" ||
+        data.delivery === "queued" ||
+        data.clientTurnId !== requestId
+      ) {
+        return { reason: "suffix_request_mismatch" };
       }
       newUser = true;
     } else if (
       !newUser &&
       (typeof event.type !== "string" || !replyAppendPrelude.has(event.type))
     ) {
-      return undefined;
+      return { reason: "suffix_prelude_event" };
     }
     append.push(record);
   }
-  return newUser ? projectSdkJournal(chatId, append, undefined, undefined, options) : undefined;
+  if (!newUser) {
+    return { reason: "suffix_missing_user" };
+  }
+  const projection = await projectSdkJournal(chatId, append, undefined, undefined, {
+    ...options,
+    indexedPhotos: previous.imageRecords,
+  });
+  for (const assetId of previous.missingImageAssetIds) {
+    if (projection.imageRecords.has(assetId)) {
+      return { reason: "suffix_prior_image_reference" };
+    }
+  }
+  return { projection };
 }
 
 export function sdkJournalTailBoundary(
@@ -269,6 +305,8 @@ export function createSdkJournalProjectionCache() {
         messages: projection.messages,
         anchors: [...projection.userEventByMessageId],
         images: [...projection.images],
+        imageRecords: [...projection.imageRecords],
+        missingImageAssetIds: [...projection.missingImageAssetIds],
       }),
     ),
   });
@@ -379,6 +417,11 @@ export function extendSdkJournalProjection(
     ]),
     reservedEventIds: new Set([...before.reservedEventIds, ...appended.reservedEventIds]),
     images: new Map([...before.images, ...appended.images]),
+    imageRecords: appended.imageRecords,
+    missingImageAssetIds: new Set([
+      ...before.missingImageAssetIds,
+      ...appended.missingImageAssetIds,
+    ]),
     lastMessageId: appended.lastMessageId,
     trailingProposalCount: appended.trailingProposalCount,
     replyUserByMessageId: new Map([
@@ -1114,6 +1157,7 @@ export async function projectSdkJournal(
   }
   const images = new Map<string, SdkJournalImage>();
   const missingImages = new Set<string>();
+  const missingImageAssetIds = new Set<string>();
   for (const [filename, image] of imageReferences) {
     const record = imageRecords.get(image.assetId);
     if (
@@ -1125,6 +1169,9 @@ export async function projectSdkJournal(
       images.set(filename, { ...image, ...record });
     } else {
       missingImages.add(image.metadata.id);
+      if (!record) {
+        missingImageAssetIds.add(image.assetId);
+      }
     }
   }
   if (missingImages.size) {
@@ -1188,6 +1235,8 @@ export async function projectSdkJournal(
     userEventByMessageId,
     reservedEventIds: seen,
     images,
+    imageRecords,
+    missingImageAssetIds,
     ...(firstMessageAttachments && { firstMessageAttachments }),
     ...(firstMessageCheckpointErrorId && { firstMessageCheckpointErrorId }),
     lastMessageId,

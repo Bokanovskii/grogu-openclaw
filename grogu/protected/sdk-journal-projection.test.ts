@@ -11,7 +11,9 @@ import {
 import { toolDetails } from "../member-runtime/copilot-tool-details.mjs";
 import {
   createSdkJournalProjectionCache,
+  extendSdkJournalProjection,
   projectSdkJournal,
+  projectSdkJournalReplyAppend,
   sdkJournalTailBoundary,
   verifySdkJournalAppend,
 } from "./sdk-journal-projection.js";
@@ -23,6 +25,81 @@ const project = (events: unknown[]) =>
     chatId,
     events.map((event) => ({ event })),
   );
+
+test("appends a photo reply with new and reused journal assets", async () => {
+  const asset = (digit: string, offset: number) => ({
+    event: {
+      id: `asset-${digit}-${offset}`,
+      type: "session.binary_asset",
+      data: { type: "image", assetId: `sha256:${digit.repeat(64)}` },
+    },
+    range: { offset, bytes: 1 },
+  });
+  const photo = (digit: string) => ({
+    type: "blob",
+    assetId: `sha256:${digit.repeat(64)}`,
+    mimeType: "image/png",
+    byteLength: 1,
+  });
+  const prior = [asset("a", 0), asset("b", 1)];
+  const user = {
+    id: "00000000-0000-4000-8000-000000000001",
+    type: "user.message",
+    data: {
+      messageId: "user",
+      clientTurnId: "request",
+      content: "Compare these photos.",
+      attachments: [photo("a"), photo("b"), photo("c")],
+    },
+  };
+  const tail = [
+    { event: { id: "shutdown", type: "session.shutdown", data: {} } },
+    { event: { id: "compaction", type: "session.compaction_complete", data: {} } },
+    asset("a", 2),
+    asset("c", 3),
+    { event: user },
+    { event: { id: "start", type: "assistant.turn_start", data: { turnId: "turn" } } },
+    {
+      event: {
+        id: "reply",
+        type: "assistant.message",
+        data: { turnId: "turn", originatingMessageId: "user", content: "Comparison." },
+      },
+    },
+    { event: { id: "end", type: "assistant.turn_end", data: { turnId: "turn" } } },
+  ];
+  async function* records() {
+    yield* tail;
+  }
+  const before = await projectSdkJournal(chatId, prior);
+  const full = await projectSdkJournal(chatId, [...prior, ...tail]);
+  const result = await projectSdkJournalReplyAppend(chatId, records(), before, "request");
+  assert.ok("projection" in result);
+  const extended = extendSdkJournalProjection(before, result.projection);
+  assert.deepEqual(extended, full);
+  assert.equal(extended.messages[0]?.attachments?.length, 3);
+  assert.deepEqual(
+    [...extended.images.values()].map(({ range }) => range.offset),
+    [0, 1, 3],
+  );
+
+  const missing = await projectSdkJournal(chatId, [
+    {
+      event: {
+        ...user,
+        id: "00000000-0000-4000-8000-000000000002",
+        data: {
+          ...user.data,
+          messageId: "older-user",
+          clientTurnId: "older-request",
+        },
+      },
+    },
+  ]);
+  assert.deepEqual(await projectSdkJournalReplyAppend(chatId, records(), missing, "request"), {
+    reason: "suffix_prior_image_reference",
+  });
+});
 
 test("projects legacy and reply-owned proposal cards without changing the new tail boundary", async () => {
   const legacy: ProtectedAutomationProposal = {

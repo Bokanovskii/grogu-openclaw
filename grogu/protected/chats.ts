@@ -112,7 +112,11 @@ import {
   type VerifySdkJournal,
 } from "./sdk-journal-storage.js";
 import { composeSideReturnText } from "./side-return.js";
-import type { JournalPageFallbackReason, JournalSaveFacts } from "./telemetry-contract.js";
+import type {
+  JournalPageFallbackReason,
+  JournalSaveFacts,
+  JournalSuffixRefusalReason,
+} from "./telemetry-contract.js";
 import { readVerifiedTranscriptPrefix, type TranscriptPrefix } from "./transcript-prefix.js";
 import { JournalProjectionMismatch, journalHistoryMismatch } from "./turn-diagnostics.js";
 
@@ -2030,6 +2034,7 @@ export function createProtectedChats(options: {
       automationProposals?: readonly ProtectedAutomationProposal[];
       onReplyCommitted?(reply: CommittedSdkReply): void;
       noteJournalSave?(stage: "first_message" | "reply", facts: JournalSaveFacts): void;
+      noteJournalReplySuffixRefusal?(reason: JournalSuffixRefusalReason): void;
       resumeFirstRequestId?: string;
       firstEntry?: SessionEntry;
       worker: SdkJournalWorkerFence;
@@ -2323,7 +2328,7 @@ export function createProtectedChats(options: {
                   : expected.preservedAnswerEventId,
               };
               const projectionStarted = performance.now();
-              const appended =
+              const suffix =
                 readAppend && before && !hasAdmittedFirstMessage && !continuationId
                   ? await projectSdkJournalReplyAppend(
                       chatId,
@@ -2334,6 +2339,11 @@ export function createProtectedChats(options: {
                       expected.steering,
                     )
                   : undefined;
+              const suffixRefusal = suffix && "reason" in suffix ? suffix.reason : undefined;
+              if (suffixRefusal) {
+                input.noteJournalReplySuffixRefusal?.(suffixRefusal);
+              }
+              const appended = suffix && "projection" in suffix ? suffix.projection : undefined;
               let projected = appended;
               if (!projected) {
                 const identities = new Map(previous?.importedIdentities);
@@ -2483,9 +2493,8 @@ export function createProtectedChats(options: {
                           ? "first_message_reply"
                           : continuationId
                             ? "continuation"
-                            : readAppend
-                              ? "unsupported_suffix"
-                              : appendUnavailable,
+                            : (suffixRefusal ??
+                              (readAppend ? "prior_projection_unavailable" : appendUnavailable)),
                       },
                 );
               });

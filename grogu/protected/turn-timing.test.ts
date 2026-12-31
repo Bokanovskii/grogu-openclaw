@@ -353,6 +353,26 @@ test("System telemetry separates retry lookup, guest reasoning, host text, and f
   )?.[3];
   assert.ok(Object.keys(expected).every((key) => fields?.includes(key)));
   assert.ok(fields?.includes("turn_request_lookup_ms"));
+  const failed = createProtectedTurnTiming(startedAt);
+  failed.noteJournalReplySuffixRefusal("suffix_prior_user_reference");
+  assert.partialDeepStrictEqual(
+    telemetryEvent.parse({ ...event, facts: failed.turnTiming("failed", true) }).facts,
+    { journal_reply_suffix_refusal: "suffix_prior_user_reference" },
+  );
+  const historical = telemetryEvent.parse({
+    ...event,
+    facts: {
+      ...event.facts,
+      journal_reply_save: {
+        ...expected.journal_reply_save,
+        verification: "whole",
+        reason: "unsupported_suffix",
+      },
+    },
+  });
+  assert.partialDeepStrictEqual(historical.facts, {
+    journal_reply_save: { reason: "unsupported_suffix" },
+  });
   assert.ok(fields?.includes("journal_scratch_refusal"));
   const unobserved = createProtectedTurnTiming(startedAt).turnTiming("failed", false);
   assert.ok(Object.keys(expected).every((key) => Reflect.get(unobserved, key) === undefined));

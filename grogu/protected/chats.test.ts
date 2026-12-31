@@ -506,6 +506,44 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   const warmed = await chats.readSdkJournalProjection(authority, chatId, files);
   assert.equal(journalReads.mock.calls.length, afterAppendReads);
   assert.deepEqual(warmed, await chats.reopen().readSdkJournalProjection(authority, chatId, files));
+  const savedFollowup = (await chats.readEntry(authority, chatId)).protectedSdkJournal;
+  assert.ok(savedFollowup);
+  const suffixRefusals: string[] = [];
+  const rejected = await chats.prepareSdkJournalTurn({
+    authority,
+    chatId,
+    expectedGeneration: savedFollowup.generation,
+    worker,
+    readWorkerFence: () => worker,
+    files,
+    noteJournalReplySuffixRefusal: (reason) => suffixRefusals.push(reason),
+    retainForRecovery: () => assert.fail("The rejected journal must settle."),
+  });
+  const changedHistory = snapshot(
+    rejected.opening.leaseId,
+    image,
+    user,
+    ...firstTail,
+    ...followupTail,
+    {
+      type: "assistant.message",
+      id: randomUUID(),
+      data: { originatingMessageId: followupMessage, content: "Edit an older reply." },
+    },
+  );
+  await assert.rejects(
+    rejected.publish(changedHistory.manifest, changedHistory.read, {
+      requestId: randomUUID(),
+      userText: "New question.",
+      answer: "New answer.",
+    }),
+    { mismatch: "history" },
+  );
+  assert.deepEqual(suffixRefusals, ["suffix_prior_user_reference"]);
+  assert.equal(
+    (await chats.readEntry(authority, chatId)).protectedSdkJournal?.generation,
+    savedFollowup.generation,
+  );
   await t.test(
     "a steered first reply is saved, also when the guest reports other text",
     async () => {

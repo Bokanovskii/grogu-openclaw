@@ -45,6 +45,7 @@ import {
 import type {
   ChatSearchFacts,
   JournalSaveFacts,
+  JournalSuffixRefusalReason,
   NativeWorkerTiming,
   MessagesReadFacts,
   MessagesReadPhase,
@@ -342,6 +343,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   const admissionSteps = new Map<AdmissionStep, { start: number; end: number }>();
   const notes: Partial<Record<Extra, number>> = {};
   const journalSaves: Partial<Record<"first_message" | "reply", JournalSaveFacts>> = {};
+  let journalReplySuffixRefusal: JournalSuffixRefusalReason | undefined;
   let admittedAt: number | undefined;
   let accessChecks = 0;
   let accessValidationMs = 0;
@@ -939,6 +941,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         journal_publish_ms: duration(marks.journalPublishStarted, marks.journalPublishSettled),
         journal_first_message_save: journalSaves.first_message,
         journal_reply_save: journalSaves.reply,
+        journal_reply_suffix_refusal: journalSaves.reply ? undefined : journalReplySuffixRefusal,
         journal_publish_to_result_ms: duration(marks.journalPublishSettled, marks.resultRead),
         finish_artifact_scan_ms: notes.finishArtifactScanMs,
         outcome_save_ms: notes.outcomeSaveMs,
@@ -974,6 +977,9 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     },
     noteJournalSave(stage: "first_message" | "reply", facts: JournalSaveFacts) {
       journalSaves[stage] = facts;
+    },
+    noteJournalReplySuffixRefusal(reason: JournalSuffixRefusalReason) {
+      journalReplySuffixRefusal = reason;
     },
     warmWorkerFailure(failure: ProtectedWorkerStartFailure) {
       warmWorkerFailure = failure;

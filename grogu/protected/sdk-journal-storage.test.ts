@@ -980,13 +980,17 @@ test("reply verification reads only new records for both short and long journals
       }
       return data;
     };
-    // The pinned SDK appends resume, model, and hook records before the next saved prompt.
+    // The SDK can close or compact the session before the next saved prompt.
     const tail = encode([
-      ...["session.resume", "session.model_change", "hook.start", "hook.end"].map((type) => ({
-        id: randomUUID(),
-        type,
-        data: {},
-      })),
+      ...[
+        "session.shutdown",
+        "session.resume",
+        "session.model_change",
+        "session.compaction_start",
+        "session.compaction_complete",
+        "hook.start",
+        "hook.end",
+      ].map((type) => ({ id: randomUUID(), type, data: {} })),
       ...reply.records,
     ]);
     const next = await publish(
@@ -997,15 +1001,16 @@ test("reply verification reads only new records for both short and long journals
         assert.equal(bytes.journal_bytes, prefix.length + tail.length + workspace.length);
         assert.equal(bytes.written_bytes, bytes.journal_bytes);
         verifying = true;
-        const appended = await projectSdkJournalReplyAppend(
+        const result = await projectSdkJournalReplyAppend(
           chatId,
           readAppend(),
           checkpoint,
           reply.requestId,
         );
         verifying = false;
+        assert.ok("projection" in result);
         assert.deepEqual(
-          appended?.messages.map(({ text }) => text),
+          result.projection.messages.map(({ text }) => text),
           ["Question", "Answer"],
         );
         assert.equal(verifiedBytes, tail.length);
@@ -1040,9 +1045,9 @@ test("reply verification reads only new records for both short and long journals
         next,
         async (full, readAppend) => {
           assert.ok(readAppend);
-          assert.equal(
+          assert.deepEqual(
             await projectSdkJournalReplyAppend(chatId, readAppend(), checkpoint, reply.requestId),
-            undefined,
+            { reason: "suffix_prior_user_reference" },
           );
           const projected = await projectSdkJournal(chatId, full);
           assert.match(projected.messages[1]!.text, /Edit an older answer/u);

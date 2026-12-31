@@ -6643,6 +6643,7 @@ export function createProtectedHttp(options: {
                             committedReply = reply;
                           },
                           noteJournalSave: timing.noteJournalSave,
+                          noteJournalReplySuffixRefusal: timing.noteJournalReplySuffixRefusal,
                           ...(resumedFirstGeneration
                             ? { resumeFirstRequestId: input.requestId ?? run.id }
                             : firstJournalAdmission && { firstEntry: sessionEntry }),

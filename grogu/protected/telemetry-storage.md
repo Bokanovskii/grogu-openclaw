@@ -300,7 +300,9 @@ already includes the initial seal check.
 legacy full-copy path. `record_read_ms` counts reads that supply records to projection.
 `projection_ms` covers decoding, projection, and reply checks, excluding those
 reads and hashes. `access_check_ms` counts access revalidation before commit.
-If a save fails before access revalidation starts, it has no save facts.
+If a save fails before access revalidation starts, it has no save measurements.
+`journal_reply_suffix_refusal` still records the reason when the append checks
+refuse a suffix and full verification never reaches access revalidation.
 `text_differs` means that the saved reply text was not the text that the guest
 streamed. The host kept the journal's version. The field has both lengths and
 the first differing position, in UTF-16 code units, and no text. The turn stays
@@ -311,18 +313,26 @@ The first message has no saved prefix. Its reply and any continuation use
 full projection to match the saved message or the continued reply.
 For a later Send, the append path needs a growing event file with an unchanged
 prefix and a complete last record. Shared chunks pass a stored-byte check on read.
-An unsupported suffix can include attachments or references to old events.
-It requires full projection, but does not mean that the worker rewrote history
-or that the host copied the full journal.
-Unsupported suffixes can use append verification only after the projection
-can prove that they leave old messages unchanged.
+The host can append a new message with photos. It uses the first valid asset
+record for each photo, including assets in the saved prefix. If new bytes
+could restore a missing photo on an old message, the host uses full projection.
+
+The `suffix_*` reasons name the first check that refused append verification:
+
+- `suffix_invalid_record`: A record lacks an ID or a data object.
+- `suffix_duplicate_event` or `suffix_duplicate_user`: An event or user ID already exists in the prefix.
+- `suffix_prior_user_reference` or `suffix_prior_image_reference`: The suffix can change an old reply or restore an old photo.
+- `suffix_non_conversation_user` or `suffix_invalid_user_text`: A user record is not a visible conversation message or lacks text.
+- `suffix_request_mismatch` or `suffix_unmatched_steering`: The first user record does not start this Send, or a later addition does not match an admitted addition.
+- `suffix_prelude_event` or `suffix_missing_user`: The host cannot isolate the new turn before it finds its first user record.
+
+`prior_projection_unavailable` means that the host had no prior projection
+to compare with the new records. Older events used `unsupported_suffix` for
+these refusals. A refusal does not establish that the worker rewrote history.
 
 Collect one or two days of live saves by journal size and verification path
 before choosing an optimization. Do not assume that a fast stage makes the
 rest of a save fast. Compare read-back, projection, and access separately.
-An attachment suffix is a candidate for append projection if it refers only
-to new records. Keep full projection for a rewrite or a reference that can
-change an old message.
 
 To reduce writes, prefer APFS copy-on-write clones of complete encrypted
 chunks within the same member's storage. A clone creates a separate file

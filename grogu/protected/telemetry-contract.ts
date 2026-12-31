@@ -192,6 +192,20 @@ const journalSaveMeasurements = {
     })
     .optional(),
 };
+const journalSuffixRefusalReasons = [
+  "suffix_invalid_record",
+  "suffix_duplicate_event",
+  "suffix_prior_user_reference",
+  "suffix_duplicate_user",
+  "suffix_non_conversation_user",
+  "suffix_invalid_user_text",
+  "suffix_request_mismatch",
+  "suffix_unmatched_steering",
+  "suffix_prelude_event",
+  "suffix_missing_user",
+  "suffix_prior_image_reference",
+] as const;
+export type JournalSuffixRefusalReason = (typeof journalSuffixRefusalReasons)[number];
 const journalSaveFacts = z.discriminatedUnion("verification", [
   z.strictObject({ ...journalSaveMeasurements, verification: z.literal("append") }),
   z.strictObject({
@@ -206,6 +220,8 @@ const journalSaveFacts = z.discriminatedUnion("verification", [
       "prefix_changed",
       "not_record_boundary",
       "prefix_check_unavailable",
+      "prior_projection_unavailable",
+      ...journalSuffixRefusalReasons,
       "unsupported_suffix",
     ]),
   }),
@@ -258,6 +274,7 @@ const turnTimingFacts = z.strictObject({
   journal_publish_ms: time.optional(),
   journal_first_message_save: journalSaveFacts.optional(),
   journal_reply_save: journalSaveFacts.optional(),
+  journal_reply_suffix_refusal: z.enum(journalSuffixRefusalReasons).optional(),
   turn_request_lookup_ms: time.optional(),
   journal_publish_to_result_ms: time.optional(),
   finish_artifact_scan_ms: time.optional(),
@@ -557,7 +574,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     type: z
       .literal("turn.timing")
       .describe(
-        "Host, guest streaming, and finish timing, test traffic, and warm worker facts. journal_first_message_save and journal_reply_save report journal_bytes, written_bytes (staged plaintext, including retries), verification (append or whole, with a fixed reason for whole), seal_check_ms, stored_prefix_check_ms, record_read_ms, projection_ms, access_check_ms, and text_differs (both lengths and the first differing position) when the saved reply text is not the text the guest streamed. The optional staging object reports elapsed_ms, worker_read_ms, chunk_write_ms, chunk_hash_ms, flush_ms, worker_bytes, prior_format (none, legacy, or chunked), and shared_prefix (the prior chunk map and worker seal match).",
+        "Host, guest streaming, and finish timing, test traffic, and warm worker facts. journal_first_message_save and journal_reply_save report journal_bytes, written_bytes (staged plaintext, including retries), verification (append or whole, with a fixed reason for whole), seal_check_ms, stored_prefix_check_ms, record_read_ms, projection_ms, access_check_ms, and text_differs (both lengths and the first differing position) when the saved reply text is not the text the guest streamed. If the full projection rejects the save, journal_reply_suffix_refusal still records why append verification was refused. Suffix reasons distinguish invalid records, ID collisions, prior message references, user or request mismatches, and a missing or unrecognized turn boundary. The optional staging object reports elapsed_ms, worker_read_ms, chunk_write_ms, chunk_hash_ms, flush_ms, worker_bytes, prior_format (none, legacy, or chunked), and shared_prefix (the prior chunk map and worker seal match).",
       ),
     schema_version: z.literal(1),
     phase: z.null(),

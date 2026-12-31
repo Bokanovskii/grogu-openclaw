@@ -181,6 +181,8 @@ directory listings and `invalid_arguments` for a missing path or an
 out-of-range `view_range`.
 MCP tool refusals that identify an invalid or out-of-range input record
 `invalid_arguments` without copying the provider's error text into telemetry.
+This includes leading provider codes such as `ERROR_DATE_RANGE_TOO_WIDE`.
+Quota and rate limits still record `rate_limited`.
 If a model request fails without a specific error code, its owner diagnostic
 keeps a recognized SDK category, such as `query`. The category does not change
 retry or fallback behavior.

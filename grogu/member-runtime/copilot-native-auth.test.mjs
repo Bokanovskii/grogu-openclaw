@@ -4240,6 +4240,19 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
             },
           },
         ],
+        [
+          "mcp-tool-coded-range",
+          {
+            error: {
+              message:
+                "MCP server 'fixture-mcp': ERROR_DATE_RANGE_TOO_WIDE: A single search can cover at most 60 days, but 2027-01-01 to 2027-04-01 is wider. Split it into consecutive searches of 60 days or less (they can run in parallel).",
+            },
+          },
+        ],
+        [
+          "mcp-tool-coded-rate-limit",
+          { error: { message: "MCP server 'fixture-mcp': ERROR_RATE_LIMIT_RANGE: Please retry." } },
+        ],
         ["mcp-tool-unknown", { error: { message: "MCP server 'fixture-mcp': Unknown error" } }],
         ["mcp-tool-key", { error: { message: "MCP server 'fixture-mcp': Invalid API key" } }],
         [
@@ -4497,6 +4510,12 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
       undefined,
     ],
     ["mcp-tool-quota-first", { errorClass: "other", reason: "rate_limited" }, undefined],
+    [
+      "mcp-tool-coded-range",
+      { argumentIssue: { kind: "empty_object" }, errorClass: "other", reason: "invalid_arguments" },
+      undefined,
+    ],
+    ["mcp-tool-coded-rate-limit", { errorClass: "other", reason: "rate_limited" }, undefined],
     ["mcp-tool-unknown", { errorClass: "other", reason: "tool_reported_error" }, undefined],
     ["mcp-tool-key", { errorClass: "other", reason: "permission_denied" }, undefined],
     ["mcp-tool-json", { errorClass: "other", reason: "tool_reported_error" }, undefined],

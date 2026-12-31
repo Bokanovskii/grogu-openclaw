@@ -7,6 +7,7 @@ import {
   createSyntheticPluginRuntimeClient,
   mergePluginRuntimeClientInternal,
 } from "../../src/gateway/server-plugin-runtime-client.js";
+import { createTimeZoneDayKeyFormatter } from "../../src/infra/format-time/format-datetime.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
 import { LegacyPluginSdkResourceHost } from "../../src/plugins/legacy-sdk-resource-host.js";
 import {
@@ -77,7 +78,7 @@ export function buildProtectedTurnToolNames(
 }
 
 export function turnAgentPrompt(
-  turn: ProtectedTurn,
+  turn: Pick<ProtectedTurn, "input" | "automationContextAccess">,
   agent: Pick<ProtectedAgentDefinition, "systemPrompt">,
 ) {
   const parts = [agent.systemPrompt];
@@ -86,10 +87,16 @@ export function turnAgentPrompt(
       '## Context access\nThis automation is isolated. List and read only admitted runs of other isolated automations. Saved memory, ordinary chat history, and other members’ data are unavailable. Use `sessions_send` only with `sessionKey: "main"`. Alcove delivers the post only after this run succeeds, without starting a model turn.\n`file` reaches only artifacts from this run. The member library and unrelated artifacts are unavailable.',
     );
   }
-  if (turn.input.timeZone) {
+  const { timeZone } = turn.input;
+  if (timeZone) {
     parts.push(
-      `The client's local time zone for this turn is ${turn.input.timeZone}. This does not establish the member's location.`,
+      `The client's local time zone for this turn is ${timeZone}. This does not establish the member's location.`,
     );
+    if (!turn.automationContextAccess) {
+      parts.push(
+        `The client's local date for this turn is ${createTimeZoneDayKeyFormatter(timeZone)(new Date())}.`,
+      );
+    }
   }
   return parts.filter(Boolean).join("\n\n");
 }

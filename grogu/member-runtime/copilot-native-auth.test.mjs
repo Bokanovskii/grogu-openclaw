@@ -4210,6 +4210,36 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
             },
           },
         ],
+        [
+          "mcp-tool-range-limit",
+          {
+            error: {
+              message:
+                "MCP server 'fixture-mcp': A search window can span at most 45 days. Split the search into smaller windows.",
+            },
+          },
+        ],
+        [
+          "mcp-tool-out-of-range",
+          { error: { message: "MCP server 'fixture-mcp': The given parameter is out of range." } },
+        ],
+        [
+          "mcp-tool-maximum-not-argument",
+          {
+            error: {
+              message: "MCP server 'fixture-mcp': The service retains at most 12 reports.",
+            },
+          },
+        ],
+        [
+          "mcp-tool-quota-first",
+          {
+            error: {
+              message:
+                "MCP server 'fixture-mcp': Quota exceeded. The limit is at most 80 requests.",
+            },
+          },
+        ],
         ["mcp-tool-unknown", { error: { message: "MCP server 'fixture-mcp': Unknown error" } }],
         ["mcp-tool-key", { error: { message: "MCP server 'fixture-mcp': Invalid API key" } }],
         [
@@ -4451,6 +4481,22 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
       { argumentIssue: { kind: "empty_object" }, errorClass: "other", reason: "invalid_arguments" },
       undefined,
     ],
+    [
+      "mcp-tool-range-limit",
+      { argumentIssue: { kind: "empty_object" }, errorClass: "other", reason: "invalid_arguments" },
+      undefined,
+    ],
+    [
+      "mcp-tool-out-of-range",
+      { argumentIssue: { kind: "empty_object" }, errorClass: "other", reason: "invalid_arguments" },
+      undefined,
+    ],
+    [
+      "mcp-tool-maximum-not-argument",
+      { errorClass: "other", reason: "tool_reported_error" },
+      undefined,
+    ],
+    ["mcp-tool-quota-first", { errorClass: "other", reason: "rate_limited" }, undefined],
     ["mcp-tool-unknown", { errorClass: "other", reason: "tool_reported_error" }, undefined],
     ["mcp-tool-key", { errorClass: "other", reason: "permission_denied" }, undefined],
     ["mcp-tool-json", { errorClass: "other", reason: "tool_reported_error" }, undefined],

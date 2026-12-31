@@ -266,6 +266,16 @@ test("System telemetry separates retry lookup, guest reasoning, host text, and f
     projection_ms: 4,
     access_check_ms: 5,
   };
+  const staging = {
+    elapsed_ms: 15,
+    worker_read_ms: 3,
+    chunk_write_ms: 4,
+    chunk_hash_ms: 1,
+    flush_ms: 2,
+    worker_bytes: 20,
+    prior_format: "chunked",
+    shared_prefix: true,
+  } as const;
   timing.noteJournalSave("first_message", {
     ...saveChecks,
     journal_bytes: 100,
@@ -275,6 +285,7 @@ test("System telemetry separates retry lookup, guest reasoning, host text, and f
   });
   timing.noteJournalSave("reply", {
     ...saveChecks,
+    staging,
     journal_bytes: 170,
     written_bytes: 170,
     verification: "append",
@@ -324,6 +335,7 @@ test("System telemetry separates retry lookup, guest reasoning, host text, and f
     },
     journal_reply_save: {
       ...saveChecks,
+      staging,
       journal_bytes: 170,
       written_bytes: 170,
       verification: "append",

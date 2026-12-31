@@ -167,6 +167,18 @@ export const automationDeliveryReason = z.enum([
 const journalSaveMeasurements = {
   journal_bytes: z.int().nonnegative(),
   written_bytes: z.int().nonnegative(),
+  staging: z
+    .strictObject({
+      elapsed_ms: time,
+      worker_read_ms: time,
+      chunk_write_ms: time,
+      chunk_hash_ms: time,
+      flush_ms: time,
+      worker_bytes: z.int().nonnegative(),
+      prior_format: z.enum(["none", "legacy", "chunked"]),
+      shared_prefix: z.boolean(),
+    })
+    .optional(),
   seal_check_ms: time,
   stored_prefix_check_ms: time,
   record_read_ms: time,
@@ -545,7 +557,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     type: z
       .literal("turn.timing")
       .describe(
-        "Host, guest streaming, and finish timing, test traffic, and warm worker facts. journal_first_message_save and journal_reply_save report journal_bytes, written_bytes (staged plaintext, including retries), verification (append or whole, with a fixed reason for whole), seal_check_ms, stored_prefix_check_ms, record_read_ms, projection_ms, access_check_ms, and text_differs (both lengths and the first differing position) when the saved reply text is not the text the guest streamed.",
+        "Host, guest streaming, and finish timing, test traffic, and warm worker facts. journal_first_message_save and journal_reply_save report journal_bytes, written_bytes (staged plaintext, including retries), verification (append or whole, with a fixed reason for whole), seal_check_ms, stored_prefix_check_ms, record_read_ms, projection_ms, access_check_ms, and text_differs (both lengths and the first differing position) when the saved reply text is not the text the guest streamed. The optional staging object reports elapsed_ms, worker_read_ms, chunk_write_ms, chunk_hash_ms, flush_ms, worker_bytes, prior_format (none, legacy, or chunked), and shared_prefix (the prior chunk map and worker seal match).",
       ),
     schema_version: z.literal(1),
     phase: z.null(),

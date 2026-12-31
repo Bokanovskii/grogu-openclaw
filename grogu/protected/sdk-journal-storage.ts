@@ -20,6 +20,7 @@ import {
   type SdkJournalSnapshotManifest,
   type StoredSdkJournal,
 } from "./sdk-journal-snapshot.js";
+import type { JournalSaveFacts } from "./telemetry-contract.js";
 
 type SnapshotSource = Parameters<typeof stageSdkJournalSnapshotFile>[1];
 
@@ -61,6 +62,7 @@ export type VerifySdkJournal = (
   readAppend: (() => AsyncIterable<SdkJournalRecord>) | undefined,
   staged: {
     bytes: { journal_bytes: number; written_bytes: number };
+    staging: NonNullable<JournalSaveFacts["staging"]>;
     appendUnavailable: AppendUnavailable;
     checks: JournalChecks;
   },
@@ -277,7 +279,7 @@ export async function publishSdkJournalSnapshot(options: {
   commit: (next: StoredSdkJournal, acknowledge: () => void) => Promise<void>;
   retainForRecovery(generation: SdkJournalRetirement, error: unknown): void;
 }): Promise<StoredSdkJournal> {
-  const { lease, source, files } = options;
+  const { lease, files, source } = options;
   const chunkBytes = sdkJournalStoredChunkBytes(options.maxFileBytes);
   source.assertCurrent();
   const manifest = parseSdkJournalSnapshot(options.manifest, {
@@ -306,6 +308,9 @@ export async function publishSdkJournalSnapshot(options: {
   const readCommitted =
     prior && openCommittedSdkJournal({ chatId: lease.chatId, journal: prior, files });
   const transfer = { reusedBytes: 0, workerBytes: 0, prefixMismatches: 0 };
+  let workerReadMs = 0;
+  let chunkWriteMs = 0;
+  let chunkHashMs = 0;
   let writtenBytes = 0;
   let appendUnavailable: AppendUnavailable = "no_prior_events";
   const checks: JournalChecks = { sealMs: 0, storedPrefixMs: 0, recordReadMs: 0 };
@@ -322,6 +327,33 @@ export async function publishSdkJournalSnapshot(options: {
   let eventAppend:
     | { offset: number; sha256: string; verifyPrefix: (() => Promise<void>)[] }
     | undefined;
+  const readWorker: SnapshotSource["read"] = async (...args) => {
+    const started = performance.now();
+    const chunk = await source.read(...args);
+    workerReadMs += performance.now() - started;
+    transfer.workerBytes += chunk.data.byteLength;
+    return chunk;
+  };
+  const writeChunk = async (
+    file: JournalName,
+    name: string,
+    data: Buffer,
+    onStored?: NonNullable<Parameters<typeof files.create>[2]>["onStored"],
+  ) => {
+    stagingStarted = true;
+    staged.push(name);
+    const writeStarted = performance.now();
+    await files.create(name, data, { durable: false, onStored });
+    const hashStarted = performance.now();
+    chunkWriteMs += hashStarted - writeStarted;
+    chunks[file].push({
+      generation: next.generation,
+      sha256: createHash("sha256").update(data).digest("hex"),
+    });
+    chunkHashMs += performance.now() - hashStarted;
+    writtenBytes += data.byteLength;
+  };
+  const stageStarted = performance.now();
   try {
     for (const file of manifest.files) {
       const priorFile = prior?.files.find((entry) => entry.name === file.name);
@@ -362,9 +394,7 @@ export async function publishSdkJournalSnapshot(options: {
                 const { data } = await readCommitted(name, offset, limit);
                 return { data, totalBytes: file.bytes, eof: false };
               }
-              const chunk = await source.read(name, offset, limit);
-              transfer.workerBytes += chunk.data.byteLength;
-              return chunk;
+              return readWorker(name, offset, limit);
             },
           },
           async (data, offset, eof) => {
@@ -390,17 +420,9 @@ export async function publishSdkJournalSnapshot(options: {
             pendingBytes = 0;
             const index = chunks[file.name].length;
             const name = chunkPath(lease.chatId, next.generation, file.name, index);
-            stagingStarted = true;
-            staged.push(name);
-            await files.create(name, stored, {
-              durable: false,
-              onStored: (verify) => verifyAppendedChunks.push(verify),
-            });
-            chunks[file.name].push({
-              generation: next.generation,
-              sha256: createHash("sha256").update(stored).digest("hex"),
-            });
-            writtenBytes += stored.byteLength;
+            await writeChunk(file.name, name, stored, (verify) =>
+              verifyAppendedChunks.push(verify),
+            );
           },
           { start, offset: prefix.bytes, sha256: prefix.tailSha256 },
         );
@@ -453,9 +475,7 @@ export async function publishSdkJournalSnapshot(options: {
           assertCurrent: source.assertCurrent,
           async read(name, offset, limit) {
             if (!readCommitted || offset >= reusing) {
-              const chunk = await source.read(name, offset, limit);
-              transfer.workerBytes += chunk.data.byteLength;
-              return chunk;
+              return readWorker(name, offset, limit);
             }
             const { data } = await readCommitted(name, offset, limit);
             reused += data.byteLength;
@@ -481,10 +501,8 @@ export async function publishSdkJournalSnapshot(options: {
             const data = Buffer.concat(pending, pendingBytes);
             pending = [];
             pendingBytes = 0;
-            stagingStarted = true;
             const name = `${directory}/${file.name}/${index++}`;
             names.push(name);
-            staged.push(name);
             // Durability comes from one async flush below; a synchronous fsync per
             // file would stall every member's requests on the shared event loop.
             const coversPrefix =
@@ -493,17 +511,12 @@ export async function publishSdkJournalSnapshot(options: {
             if (coversPrefix) {
               prefixChunks++;
             }
-            await files.create(name, data, {
-              durable: false,
-              ...(coversPrefix && {
-                onStored: (verify) => verifyPrefix.push(verify),
-              }),
-            });
-            chunks[file.name].push({
-              generation: next.generation,
-              sha256: createHash("sha256").update(data).digest("hex"),
-            });
-            writtenBytes += data.byteLength;
+            await writeChunk(
+              file.name,
+              name,
+              data,
+              coversPrefix ? (verify) => verifyPrefix.push(verify) : undefined,
+            );
           });
           if (options.verify && file.name === "events.jsonl" && priorFile?.bytes) {
             if (appendOffset === undefined || !appendHash) {
@@ -539,11 +552,14 @@ export async function publishSdkJournalSnapshot(options: {
         }
       }
     }
+    const flushStarted = performance.now();
     await files.sync(staged);
+    const flushMs = performance.now() - flushStarted;
     // Read-time hashes authenticate shared files. Only new files need a write receipt.
     for (const verify of verifyAppendedChunks) {
       await verify();
     }
+    const stagingMs = performance.now() - stageStarted;
     options.noteTransfer?.(transfer);
 
     let indexAppend = false;
@@ -571,6 +587,16 @@ export async function publishSdkJournalSnapshot(options: {
           bytes: {
             journal_bytes: manifest.files.reduce((bytes, file) => bytes + file.bytes, 0),
             written_bytes: writtenBytes,
+          },
+          staging: {
+            elapsed_ms: Math.round(stagingMs),
+            worker_read_ms: Math.round(workerReadMs),
+            chunk_write_ms: Math.round(chunkWriteMs),
+            chunk_hash_ms: Math.round(chunkHashMs),
+            flush_ms: Math.round(flushMs),
+            worker_bytes: transfer.workerBytes,
+            prior_format: prior ? (prior.chunks ? "chunked" : "legacy") : "none",
+            shared_prefix: Boolean(appendSealed),
           },
           appendUnavailable,
           checks,

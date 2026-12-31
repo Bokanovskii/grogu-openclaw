@@ -2144,7 +2144,11 @@ export function createProtectedChats(options: {
               throw new Error("The first SDK message was already admitted.");
             }
             try {
-              const verify: VerifySdkJournal = async (records, _append, { bytes, checks }) => {
+              const verify: VerifySdkJournal = async (
+                records,
+                _append,
+                { bytes, staging, checks },
+              ) => {
                 const projectionStarted = performance.now();
                 const projected = await projectSdkJournal(chatId, records, undefined, {
                   firstMessageId: expected.messageId,
@@ -2178,6 +2182,7 @@ export function createProtectedChats(options: {
                 await journalAccessCheck(undefined, (accessMs) =>
                   input.noteJournalSave?.("first_message", {
                     ...bytes,
+                    staging,
                     verification: "whole",
                     reason: "first_message",
                     projection_ms: Math.round(Math.max(0, projectionMs)),
@@ -2306,7 +2311,7 @@ export function createProtectedChats(options: {
             const verify: VerifySdkJournal = async (
               records,
               readAppend,
-              { appendUnavailable, bytes, checks },
+              { appendUnavailable, bytes, staging, checks },
             ) => {
               expected.mark?.("journalStaged");
               const continuationId = expected.continuation?.replyEventId;
@@ -2459,6 +2464,7 @@ export function createProtectedChats(options: {
               await journalAccessCheck(expected.continuation?.authority, (accessMs) => {
                 const measured = {
                   ...bytes,
+                  staging,
                   projection_ms: Math.round(Math.max(0, projectionMs)),
                   seal_check_ms: Math.round(checks.sealMs),
                   stored_prefix_check_ms: Math.round(checks.storedPrefixMs),

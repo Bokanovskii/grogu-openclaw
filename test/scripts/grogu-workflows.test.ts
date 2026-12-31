@@ -20,6 +20,22 @@ function workflowFixture() {
 }
 
 describe("upstream automation quarantine", () => {
+  it("routes an explicit nightly dispatch to the scheduled jobs only", () => {
+    const { on, jobs } = parse(fs.readFileSync(".github/workflows/grogu-ci.yml", "utf8"));
+    expect(on.workflow_dispatch.inputs.nightly).toMatchObject({
+      type: "boolean",
+      default: false,
+    });
+    const nightly = "github.event_name == 'schedule' || inputs.nightly == true";
+    expect(jobs["portable-tests"].if).toBe(nightly);
+    expect(jobs["daily-tests"].if).toBe(`always() && (${nightly})`);
+    expect(jobs["daily-tests"].needs).toBe("portable-tests");
+    expect(jobs["portable-tests"].steps[0]).toEqual(jobs["offline-shard"].steps[0]);
+    for (const job of ["offline-shard", "offline-build", "offline-sharing-http", "offline"]) {
+      expect(jobs[job].if).toContain("github.event_name != 'schedule' && inputs.nightly != true");
+    }
+  });
+
   it("keeps the full lint stage local while preserving the hosted source gate", () => {
     const workflow = fs.readFileSync(
       path.join(process.cwd(), ".github/workflows/grogu-ci.yml"),

@@ -32,7 +32,9 @@ toolchain, shared config or tooling, or changes in several areas. Run one
 focused review after the change is complete. Review later fixes only for what
 they changed, and do not rerun checks when their inputs did not change.
 
-The daily Linux job on `main` starts at 03:30 Pacific time. It discovers
+GitHub schedules the daily Linux job on `main` for 03:30 Pacific time. To run
+the same jobs on demand, use **Run workflow** and enable `nightly`. Leave
+`nightly` off to run the ordinary offline source gate. The daily job discovers
 tracked Grogu Node and Python tests and runs at most three groups at once.
 It leaves whole files covered by Grogu CI to their existing jobs. It still
 runs files that those jobs cover only in part. The Research Vitest job

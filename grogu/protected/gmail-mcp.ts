@@ -354,7 +354,7 @@ async function postGmailTool(
       }
     } else if (receivedBody) {
       if (signal.aborted) {
-        diagnostics?.parsed("authorization-lost");
+        diagnostics?.parsed("authority-canceled");
       } else if (replyFailure) {
         diagnostics?.parsed(replyFailure);
       } else if (isMcpHttpResponseTooLargeError(error)) {
@@ -410,12 +410,16 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
     throw new Error("Gmail MCP requires an admitted access token.");
   }
   const assertCurrent = () => {
+    if (signal.aborted) {
+      diagnostics?.parsed("authority-canceled");
+      throw new Error("Gmail MCP operation is no longer authorized.");
+    }
     try {
-      signal.throwIfAborted();
       if (operation.assertCurrent() !== undefined) {
         throw new Error("Expected synchronous operation authority.");
       }
     } catch {
+      diagnostics?.parsed("authority-check");
       throw new Error("Gmail MCP operation is no longer authorized.");
     }
   };
@@ -484,14 +488,17 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
     }
   };
 
-  const revalidateAfterResponse = async (revalidate?: () => Promise<void>) => {
+  const revalidateAfterResponse = async (
+    reason: "authority-response-revalidation" | "authority-approval-revalidation",
+    revalidate?: () => Promise<void>,
+  ) => {
     try {
       await revalidate?.();
-      assertCurrent();
     } catch {
-      diagnostics?.parsed("authorization-lost");
+      diagnostics?.parsed(reason);
       throw new Error("Gmail MCP operation is no longer authorized.");
     }
+    assertCurrent();
   };
   const call = { ...providerCall(request.data), _meta: CLIENT_META };
   const post = async (rpcId: 1 | 2, params: Record<string, unknown>) => {
@@ -503,14 +510,14 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
       assertCurrent();
       throw new Error("Gmail MCP request failed. Check the connection and provider access.");
     }
-    await revalidateAfterResponse(operation.revalidateCurrent);
+    await revalidateAfterResponse("authority-response-revalidation", operation.revalidateCurrent);
     return result;
   };
   assertCurrent();
   let result = await post(1, call);
   if (z.object({ resultType: z.literal("input_required") }).safeParse(result).success) {
     const approval = approveGmailRead(operation, result);
-    await revalidateAfterResponse(operation.revalidateApproval);
+    await revalidateAfterResponse("authority-approval-revalidation", operation.revalidateApproval);
     result = await post(2, { ...call, ...approval });
   }
   try {

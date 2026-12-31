@@ -898,7 +898,12 @@ void test("standalone foreground Gmail search releases only the exact live priva
   const wrongAccount = await privateResponse(await fetch(request(route, "POST", search)), 200);
   assert.deepEqual(JSON.parse(wrongAccount), unavailable);
   assert.equal(calls.length, callCount);
-  assert.deepEqual(latestDiagnostic(), { ...receipt, stage: "authorized", outcome: "unavailable" });
+  assert.deepEqual(latestDiagnostic(), {
+    ...receipt,
+    stage: "authorized",
+    responseParse: "authority-grant-changed",
+    outcome: "unavailable",
+  });
   googleAccountId = connection.googleAccountId;
   credentialPresent = false;
   const beforeDisconnected = searchDiagnostics.length;
@@ -946,7 +951,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
   assert.deepEqual(JSON.parse(invalidSession), unavailable);
   assert.deepEqual(latestDiagnostic(), {
     ...parsedResult,
-    responseParse: "authorization-lost",
+    responseParse: "authority-login",
     outcome: "unavailable",
   });
   asyncSessionCurrent = true;
@@ -1125,7 +1130,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
   await (await revokedConnection).outcome(unavailable);
   assert.deepEqual(latestDiagnostic(), {
     ...admitted,
-    responseParse: "authorization-lost",
+    responseParse: "authority-canceled",
     outcome: "unavailable",
   });
   await privateResponse(await fetch(request(route, "POST", search)), 404);

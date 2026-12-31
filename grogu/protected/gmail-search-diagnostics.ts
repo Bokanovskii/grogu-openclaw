@@ -1,4 +1,5 @@
 import { createFixedWindowBudget } from "../../src/infra/fixed-window-rate-limit.js";
+import type { GmailReadAuthorityFailure } from "../../src/state/protected-tool-telemetry.js";
 
 type Stage =
   | "received"
@@ -14,6 +15,7 @@ type ParseFailure =
   | "invalid-reply"
   | "invalid-approval"
   | "authorization-lost"
+  | GmailReadAuthorityFailure
   | "transport-failed"
   | "provider-error"
   | "schema-mismatch"
@@ -148,7 +150,10 @@ export function createGmailSearchDiagnostics(surface: GmailReadSurface) {
         providerError = value;
       },
       parsed(value) {
-        responseParse = value;
+        // The inner authority owner knows more than the adapter that caught its error.
+        if (!responseParse.startsWith("authority-")) {
+          responseParse = value;
+        }
       },
       timedOut(where) {
         if (timeout === "none") {
@@ -158,16 +163,20 @@ export function createGmailSearchDiagnostics(surface: GmailReadSurface) {
     };
     return {
       progress,
-      finish(outcome: Outcome, authorizationLost = false) {
+      finish(outcome: Outcome, canceledByAuthority = false) {
         let finalParse = responseParse;
         if (outcome !== "result" && providerHttp === "2xx" && timeout === "none") {
           if (responseParse === "result") {
-            finalParse = stage === "preview-projection" ? "schema-mismatch" : "authorization-lost";
+            finalParse = canceledByAuthority
+              ? "authority-canceled"
+              : stage === "preview-projection"
+                ? "schema-mismatch"
+                : "authority-check";
           } else if (
-            authorizationLost &&
+            canceledByAuthority &&
             (responseParse === "not-observed" || responseParse === "approval")
           ) {
-            finalParse = "authorization-lost";
+            finalParse = "authority-canceled";
           }
         }
         const record = {

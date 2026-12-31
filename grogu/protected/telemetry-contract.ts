@@ -20,6 +20,7 @@ import {
   workerCleanupFailureCodes,
 } from "../../src/state/protected-run-details.js";
 import {
+  gmailReadAuthorityFailures,
   isConnectorReadStage,
   isGmailReadFailureCode,
   type ConnectorReadStage,
@@ -741,7 +742,7 @@ export const telemetryEvent = z.discriminatedUnion("type", [
     type: z
       .literal("tool.call")
       .describe(
-        "Host-observed tool operation and outcome. notification_notify records an accepted notification decision, not delivery. dispatch_wait_ms measures observed tool start to host dispatch; messages_queue_ms measures the Messages connector lease wait. browser_timing holds browser admission, cold startup wait, and dispatched Playwright call time in ms. browser_timing.script holds navigation_ms, sleep_ms, wait_ms, read_ms, screenshot_ms, and peak tab_count.",
+        `Host-observed tool operation and outcome. notification_notify records an accepted notification decision, not delivery. dispatch_wait_ms measures observed tool start to host dispatch; messages_queue_ms measures the Messages connector lease wait. browser_timing holds browser admission, cold startup wait, and dispatched Playwright call time in ms. browser_timing.script holds navigation_ms, sleep_ms, wait_ms, read_ms, screenshot_ms, and peak tab_count. Gmail read authority failures in host_failure_code: ${gmailReadAuthorityFailures.map((reason) => `gmail-read-${reason}`).join(", ")}.`,
       ),
     schema_version: z.literal(1),
     phase: z.null(),

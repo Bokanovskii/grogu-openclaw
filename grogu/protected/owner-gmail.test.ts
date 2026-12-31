@@ -604,6 +604,7 @@ async function exerciseOwnerGmail(
     requestStart = gmailRequests.length;
     assert.ok(ownerGmail);
     // The shared connector binding can outlive its original turn-bound deadline.
+    let refuseLoginAfterRequest: number | undefined;
     const lateTurn = {
       profileId,
       sessionHash: "synthetic-main-session",
@@ -611,7 +612,14 @@ async function exerciseOwnerGmail(
       signal: new AbortController().signal,
       expiresAt: Date.now() - 1,
       assertCurrent: () => undefined,
-      revalidate: async () => undefined,
+      revalidate: async () => {
+        if (
+          refuseLoginAfterRequest !== undefined &&
+          gmailRequests.length > refuseLoginAfterRequest
+        ) {
+          throw new Error("Synthetic private login failure");
+        }
+      },
     };
     const mainInbox = await ownerGmail.prepareMainInboxRead(lateTurn);
     assert.ok(mainInbox);
@@ -638,6 +646,13 @@ async function exerciseOwnerGmail(
       ],
     });
     assert.deepEqual(gmailRequests.slice(requestStart), [1, 2]);
+    refuseLoginAfterRequest = gmailRequests.length;
+    await assert.rejects(mainInbox.read(undefined, undefined, recordProof), {
+      gmailReadFailure: "gmail-read-authority-login",
+      message: "Alcove could not confirm access to Gmail for this read. Try again.",
+    });
+    assert.deepEqual(gmailRequests.slice(refuseLoginAfterRequest), [1]);
+    refuseLoginAfterRequest = undefined;
     const query = 'from:alerts@example.test subject:"Example" before:2026/12/01';
     expectedSearchPage = { query };
     const pageText = await mainInbox.read(undefined, { query });

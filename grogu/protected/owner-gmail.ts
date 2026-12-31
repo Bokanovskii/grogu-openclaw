@@ -96,6 +96,12 @@ function ownerGmailReadFailure(outcome: string | undefined, record: GmailReadRec
     );
   }
   const parse = record.responseParse;
+  if (parse === "authorization-lost" || parse.startsWith("authority-")) {
+    return refusal(
+      `gmail-read-${parse}`,
+      "Alcove could not confirm access to Gmail for this read. Try again.",
+    );
+  }
   if (parse !== "not-observed" && parse !== "approval" && parse !== "result") {
     return refusal(
       `gmail-read-${parse}`,

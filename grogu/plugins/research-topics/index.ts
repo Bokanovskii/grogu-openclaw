@@ -432,6 +432,27 @@ export function createResearchTopicsTool(
           const { aliases, ...fields } = value;
           return { ...fields, queries: aliases };
         }
+        if (value.action === "lookup") {
+          const { id, ids, queries } = value;
+          const redundantIds =
+            typeof id === "string" &&
+            Array.isArray(ids) &&
+            (ids.length === 0 || (ids.length === 1 && ids[0] === id));
+          const emptySearch =
+            (typeof id === "string" || (Array.isArray(ids) && ids.length > 0)) &&
+            Array.isArray(queries) &&
+            queries.length === 0;
+          if (redundantIds || emptySearch) {
+            const fields = { ...value };
+            if (redundantIds) {
+              delete fields.ids;
+            }
+            if (emptySearch) {
+              delete fields.queries;
+            }
+            return fields;
+          }
+        }
         if (value.action === "add") {
           const { category, newInformation, automationId, ...fields } = value;
           if (fields.title === undefined && typeof fields.shortTitle === "string") {

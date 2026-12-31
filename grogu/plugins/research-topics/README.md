@@ -473,12 +473,14 @@ protected Alcove, use the [backend release procedure](../../protected/release-cu
 
 ## Reconcile topics in the current turn
 
-The tool schema preserves each action's fields. For `lookup`, send `id` for a
-topic summary, add `full: true` for its full record, or batch search terms in
-`queries`. Use `status` and `limit`
-without a search scope to browse, as with `list`. Don't mix a topic `id` with
-filters or send write or completion fields.
-Provider schema projection and execution use the same action contract.
+For `lookup`, send `id` for a topic summary or add `full: true` for its full
+record. Batch search terms in `queries`. Send `status` and `limit` without a
+search scope to browse, as with `list`.
+
+The native model schema shows fields from all actions together. The host checks
+the fields for each action. For an exact lookup, the host ignores `ids` when
+it is empty or contains only the same `id`. The host also ignores empty
+`queries` on an ID lookup, but rejects conflicting IDs or nonempty queries.
 
 1. Call `lookup` using the subject's ordinary words, optionally narrowing by
    `sessionKey` or `category` (an exact tag). No raw FTS syntax is accepted.

@@ -1,10 +1,21 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import timers from "node:timers/promises";
 
 export const nativeBrowserTimeouts = { action: 5000, navigation: 60_000 };
 export const browserScriptPhaseKey = "ai.grogu.browserScriptPhases";
 export const browserScriptScope = new AsyncLocalStorage();
 
 const instrumented = new WeakSet();
+const configuredContexts = new WeakSet();
+const configuredWaitMethods = new WeakSet();
+const pendingByPage = new WeakMap();
+// Poll on the client so a background tab need not schedule animation frames.
+const sampleMs = 500;
+// Give late content time to appear before failing a missing selector.
+const selectorQuietMs = 8000;
+// Ignore requests already open this long when the wait starts, not newer requests.
+const recentRequestMs = 3000;
+const loadingResources = new Set(["document", "script", "xhr", "fetch"]);
 let activeContext;
 const phases = {
   navigation_ms: new Set(["goto", "goBack", "goForward", "reload", "setContent"]),
@@ -104,6 +115,121 @@ export function readBrowserScriptPhases(value) {
   return Object.fromEntries(keys.map((key) => [key, value[key]]));
 }
 
+function trackPage(page) {
+  const pending = new Map();
+  pendingByPage.set(page, pending);
+  page.on("request", (request) => {
+    if (loadingResources.has(request.resourceType())) {
+      pending.set(request, performance.now());
+    }
+  });
+  const finish = (request) => pending.delete(request);
+  page.on("requestfinished", finish);
+  page.on("requestfailed", finish);
+}
+
+function guardSelectorWait(prototype, method, optionIndex, getFrame) {
+  const wait = prototype[method];
+  if (configuredWaitMethods.has(wait)) {
+    return;
+  }
+  prototype[method] = async function (...args) {
+    const options = args[optionIndex];
+    if (
+      !browserScriptScope.getStore() ||
+      !Number.isFinite(options?.timeout) ||
+      options.timeout <= selectorQuietMs
+    ) {
+      return await wait.apply(this, args);
+    }
+    const frame = getFrame(this);
+    const pending = frame && pendingByPage.get(frame.page());
+    if (!frame || !pending) {
+      return await wait.apply(this, args);
+    }
+
+    const abort = new AbortController();
+    args[optionIndex] = {
+      ...options,
+      signal: options.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal,
+    };
+    try {
+      const original = wait.apply(this, args);
+      return await Promise.race([
+        original,
+        // A failed observation is not proof of readiness. Playwright owns errors and deadlines.
+        browserScriptScope
+          .exit(() => observePage(frame, pending, abort.signal))
+          .then(
+            ({ title, headings }) => {
+              const details = [title, ...headings].filter(Boolean).join("; ");
+              const error = new Error(
+                `The page finished loading, but the element did not reach the requested state.${details ? ` Page title and headings: ${details}.` : ""}`,
+              );
+              error.name = "TimeoutError";
+              throw error;
+            },
+            () => original,
+          ),
+      ]);
+    } finally {
+      abort.abort();
+    }
+  };
+  configuredWaitMethods.add(prototype[method]);
+}
+
+async function observePage(frame, pending, signal) {
+  const started = performance.now();
+  const requestCutoff = started - recentRequestMs;
+  let previous;
+  let quietSince = started;
+  while (true) {
+    signal.throwIfAborted();
+    const snapshot = await frame.evaluate(() => {
+      const visible = (element) =>
+        element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible";
+      const ready =
+        document.readyState === "complete" &&
+        !Array.from(
+          document.querySelectorAll('[aria-busy="true"],[role="progressbar"],progress'),
+        ).some(visible);
+      // Compare all visible text without returning it over the browser connection.
+      // oxlint-disable-next-line unicorn/prefer-dom-node-text-content
+      const text = document.body?.innerText ?? "";
+      let hash = 0;
+      for (let i = 0; i < text.length; i++) {
+        hash = (Math.imul(hash, 31) + text.charCodeAt(i)) | 0;
+      }
+      const label = (value) => value.replace(/\s+/g, " ").trim().slice(0, 80);
+      return {
+        document: performance.timeOrigin,
+        hash,
+        ready,
+        title: label(document.title),
+        headings: Array.from(document.querySelectorAll('h1,h2,h3,[role="heading"]'))
+          .filter(visible)
+          .slice(0, 3)
+          // oxlint-disable-next-line unicorn/prefer-dom-node-text-content
+          .map((heading) => label(heading.innerText ?? "")),
+      };
+    });
+    signal.throwIfAborted();
+    const now = performance.now();
+    if (previous && (snapshot.document !== previous.document || snapshot.hash !== previous.hash)) {
+      quietSince = now;
+    }
+    previous = snapshot;
+    if (!snapshot.ready || [...pending.values()].some((time) => time >= requestCutoff)) {
+      quietSince = now;
+    }
+    if (snapshot.ready && now - quietSince >= selectorQuietMs) {
+      return snapshot;
+    }
+    await timers.setTimeout(sampleMs, undefined, { signal });
+  }
+}
+
 export default function configureBrowserPage({ page }) {
   // MCP action options do not reach the Page passed to run-code scripts.
   const context = page.context();
@@ -111,6 +237,29 @@ export default function configureBrowserPage({ page }) {
   context.setDefaultTimeout(nativeBrowserTimeouts.action);
   // Keep the existing 30 s script default; browser_navigate still allows 60 s for slow pages.
   context.setDefaultNavigationTimeout(30_000);
+  if (!configuredContexts.has(context)) {
+    configuredContexts.add(context);
+    for (const openPage of context.pages()) {
+      trackPage(openPage);
+    }
+    context.on("page", trackPage);
+    // Locator and frame waits call the same Playwright protocol method through separate APIs.
+    guardSelectorWait(
+      Object.getPrototypeOf(page.mainFrame()),
+      "waitForSelector",
+      1,
+      (frame) => frame,
+    );
+    guardSelectorWait(Object.getPrototypeOf(page.locator("body")), "waitFor", 0, (locator) => {
+      // The pinned client keeps nested FrameLocator targets in its selector. The source
+      // frame does not describe the document that will satisfy those waits.
+      if (locator.selectorForQuery().includes("internal:control=enter-frame")) {
+        return;
+      }
+      // oxlint-disable-next-line eslint/no-underscore-dangle
+      return locator._frame;
+    });
+  }
   browserScriptScope.getStore()?.tabs(context.pages().length);
   // The pinned Playwright client shares one instrumentation object across its pages.
   // oxlint-disable-next-line eslint/no-underscore-dangle

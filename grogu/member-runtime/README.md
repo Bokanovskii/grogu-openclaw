@@ -171,8 +171,15 @@ generator owns these descriptions. After changing them or the pinned package, ru
 `node grogu/member-runtime/generate-browser-tool-catalog.mjs` from the repository root.
 The MCP page initializer gives script actions a five-second default and
 preserves the 30-second script navigation default. The `browser_navigate`
-tool still allows 60 seconds. An explicit Playwright timeout takes precedence.
-These defaults do not limit the total time of a script.
+tool still allows 60 seconds. These defaults do not limit the total time of a
+script. Script sleeps use the requested duration.
+An explicit element wait longer than eight seconds can end after eight
+quiet seconds with the page title and up to three headings. The requested
+timeout still applies as the upper limit. If the runtime cannot identify the
+target frame, it keeps the native wait. Visible loading indicators keep the
+page busy. So do tracked requests that started during the wait or up to three
+seconds before it began. Those requests count until they finish. Older
+requests do not block early settling.
 The native MCP server measures recognized Playwright operations only during
 the tool call that started them. It sends fixed numbers to the relay without
 recording arguments, URLs, screenshots, or read results. Parallel operations
@@ -195,6 +202,21 @@ from navigation before the load event changed the median by about 0.1 s or less
 on most of 15 public pages, and an early version returned an almost empty page.
 Reconsider them only if `browser_timing` shows that browser start or the wait
 after `DOMContentLoaded` is a large part of real navigation time.
+
+On December 30, 2026, eight scripts in two Sonnet flight turns took 318 s
+of 408 s on R40.2. The phases recorded 135 s of sleep, 142 s of state waits,
+and 61 s of navigation. Phases can overlap. Reads took less than 1 s.
+A separate replay with only new prompt text removed 251 s of declared
+sleeps but took 64% longer and raised browser calls from 45 to 93.
+On December 30, a four-turn Sonnet replay with both rules cut state waits
+from 60.2 s to 8.3 s. It did not measure the selector-only version.
+We dropped early sleep wakes because they risked early reads and saved an
+estimated 5 to 9% of requested sleep after counting parallel tabs once.
+In a local test, a fast response showed "Searching" while a slow fare
+request was still pending. That request must keep the page busy.
+Do not close tabs by age because later scripts can reuse them.
+Tabs, clicks, and time outside browser calls were not part of this change.
+
 Default Playwright artifacts go in private session scratch outside `/work`.
 The native wrapper starts a minimal, non-compositing X11 window manager before
 MCP startup so Chromium receives frames. It reaps both processes when either

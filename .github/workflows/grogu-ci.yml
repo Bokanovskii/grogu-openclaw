@@ -10,6 +10,10 @@ on:
       timezone: America/Los_Angeles
   workflow_dispatch:
     inputs:
+      nightly:
+        description: Run the nightly portable tests instead of the offline source gate
+        type: boolean
+        default: false
       target_sha:
         description: Exact private candidate commit to check
         type: string
@@ -19,7 +23,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: grogu-offline-${{ github.event_name == 'schedule' && 'daily' || github.event.pull_request.number || github.ref }}
+  group: grogu-offline-${{ github.event_name == 'schedule' && 'daily' || inputs.nightly == true && format('nightly-{0}', github.ref) || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -241,7 +245,7 @@ jobs:
   # Each `pnpm check` stage runs in exactly one shard (test/scripts/check.test.ts enforces it).
   offline-shard:
     name: offline (${{ matrix.shard }})
-    if: &offline-source github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: &offline-source github.event_name != 'schedule' && inputs.nightly != true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -258,7 +262,8 @@ jobs:
           - shard: tests
             fetch-depth: 1
     steps:
-      - name: Admit exact dispatch target
+      - &admit-dispatch-target
+        name: Admit exact dispatch target
         if: github.event_name == 'workflow_dispatch' && inputs.target_sha != ''
         env:
           TARGET_SHA: ${{ inputs.target_sha }}
@@ -415,7 +420,7 @@ jobs:
             grogu/protected/sharing-http.test.ts
   # The single required check: it passes only when every offline job passes.
   offline:
-    if: always() && github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: always() && github.event_name != 'schedule' && inputs.nightly != true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     needs: [offline-shard, offline-build, offline-sharing-http]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -431,7 +436,7 @@ jobs:
             fi
           done
   portable-tests:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || inputs.nightly == true
     name: portable tests (${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -441,6 +446,7 @@ jobs:
       matrix:
         shard: ["1/4", "2/4", "3/4", "4/4"]
     steps:
+      - *admit-dispatch-target
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -466,7 +472,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: node grogu/run-portable-tests.mjs "$SHARD"
   daily-tests:
-    if: always() && github.event_name == 'schedule'
+    if: always() && (github.event_name == 'schedule' || inputs.nightly == true)
     needs: portable-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 5

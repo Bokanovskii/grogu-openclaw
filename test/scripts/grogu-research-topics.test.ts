@@ -22,6 +22,7 @@ import {
   type ResearchMemberBinding,
 } from "../../grogu/plugins/research-topics/ledger.js";
 import {
+  describeInvalidRequest,
   parseRequest,
   toolSchema,
   type LedgerOperations,
@@ -837,6 +838,53 @@ describe("research_topics v2", () => {
     ]) {
       expect(Check(tool.parameters, request)).toBe(false);
       expect(() => parseRequest(request)).toThrow();
+    }
+  });
+
+  it("accepts redundant native lookup fields without relaxing write validation", async () => {
+    const { first, make, close } = memberToolFixture();
+    const tool = make(first, { producer: true });
+    if (!tool || Array.isArray(tool) || !tool.prepareArguments) {
+      throw new Error("Expected a native Research tool");
+    }
+    const prepare = tool.prepareArguments;
+    try {
+      const id = "train-fares";
+      await tool.execute("add", { action: "add", id, title: "Train fares", brief: "Fare history" });
+      for (const input of [
+        { action: "lookup", id, full: true, ids: [] },
+        { action: "lookup", id, full: true, ids: [id] },
+        { action: "lookup", ids: [id], full: true, queries: [] },
+      ]) {
+        const prepared = prepare(input);
+        expect(Check(tool.parameters, prepared)).toBe(true);
+        expect((await tool.execute("lookup", prepared)).details).toMatchObject({
+          id,
+          brief: "Fare history",
+        });
+      }
+      for (const input of [
+        { action: "lookup", id, full: true, ids: ["other-topic"] },
+        { action: "lookup", ids: [id], full: true, queries: ["train fares"] },
+      ]) {
+        const prepared = prepare(input);
+        expect(Check(tool.parameters, prepared)).toBe(false);
+        expect(describeInvalidRequest(prepared, "member-reply")).toBe(
+          "Invalid research_topics lookup arguments. Send id with optional full, ids alone for summaries, or queries for search.",
+        );
+      }
+      for (const input of [
+        { action: "update", updates: [{ id, changes: { full: true } }] },
+        { action: "update", id, updates: [{ id, changes: { priority: "high" } }] },
+      ]) {
+        const prepared = prepare(input);
+        expect(Check(tool.parameters, prepared)).toBe(false);
+        expect(describeInvalidRequest(prepared, "member-reply")).toBe(
+          'Invalid research_topics update arguments. Send {action:"update", updates:[{id, expectedRevision, changes:{...}}]} with only edited topic fields in changes.',
+        );
+      }
+    } finally {
+      await close();
     }
   });
 

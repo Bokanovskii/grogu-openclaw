@@ -1061,6 +1061,14 @@ export function describeInvalidRequest(
 ): string {
   const input = typeof value === "object" && value !== null ? value : undefined;
   const action = input && "action" in input ? input.action : undefined;
+  if (
+    audience === "member-reply" &&
+    action === "lookup" &&
+    input &&
+    (("id" in input && "ids" in input) || ("queries" in input && ("id" in input || "ids" in input)))
+  ) {
+    return "Invalid research_topics lookup arguments. Send id with optional full, ids alone for summaries, or queries for search.";
+  }
   const batchCheck = action === "record_check" && input && Object.hasOwn(input, "updates");
   const nativeCheck = action === "record_check" && input && Object.hasOwn(input, "checks");
   const nativeMerge = action === "merge" && input && Object.hasOwn(input, "updates");
@@ -1215,6 +1223,13 @@ export function describeInvalidRequest(
     }
   };
   inspect(schema, input, "");
+  if (
+    audience === "member-reply" &&
+    action === "update" &&
+    unknown.some((name) => name === "id" || /^updates\.\d+\.changes\.full$/u.test(name))
+  ) {
+    return 'Invalid research_topics update arguments. Send {action:"update", updates:[{id, expectedRevision, changes:{...}}]} with only edited topic fields in changes.';
+  }
   for (const [where, values] of choices) {
     invalid.set(where, [`must be one of ${values.join(", ")}`, ...(invalid.get(where) ?? [])]);
   }

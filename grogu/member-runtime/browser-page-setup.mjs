@@ -15,6 +15,8 @@ const sampleMs = 500;
 const selectorQuietMs = 8000;
 // Ignore requests already open this long when the wait starts, not newer requests.
 const recentRequestMs = 3000;
+// A hanging request cannot keep an otherwise idle page busy indefinitely.
+const maxPendingRequestMs = 15_000;
 const loadingResources = new Set(["document", "script", "xhr", "fetch"]);
 let activeContext;
 const phases = {
@@ -119,7 +121,7 @@ function trackPage(page) {
   const pending = new Map();
   pendingByPage.set(page, pending);
   page.on("request", (request) => {
-    if (loadingResources.has(request.resourceType())) {
+    if (loadingResources.has(request.resourceType()) && /^https?:/iu.test(request.url())) {
       pending.set(request, performance.now());
     }
   });
@@ -186,44 +188,57 @@ async function observePage(frame, pending, signal) {
   let quietSince = started;
   while (true) {
     signal.throwIfAborted();
-    const snapshot = await frame.evaluate(() => {
-      const visible = (element) =>
-        element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible";
-      const ready =
-        document.readyState === "complete" &&
-        !Array.from(
-          document.querySelectorAll('[aria-busy="true"],[role="progressbar"],progress'),
-        ).some(visible);
-      // Compare all visible text without returning it over the browser connection.
-      // oxlint-disable-next-line unicorn/prefer-dom-node-text-content
-      const text = document.body?.innerText ?? "";
-      let hash = 0;
-      for (let i = 0; i < text.length; i++) {
-        hash = (Math.imul(hash, 31) + text.charCodeAt(i)) | 0;
-      }
-      const label = (value) => value.replace(/\s+/g, " ").trim().slice(0, 80);
-      return {
-        document: performance.timeOrigin,
-        hash,
-        ready,
-        title: label(document.title),
-        headings: Array.from(document.querySelectorAll('h1,h2,h3,[role="heading"]'))
-          .filter(visible)
-          .slice(0, 3)
-          // oxlint-disable-next-line unicorn/prefer-dom-node-text-content
-          .map((heading) => label(heading.innerText ?? "")),
-      };
-    });
+    const snapshot = await frame
+      .evaluate(() => {
+        const visible = (element) =>
+          element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+        const ready =
+          document.readyState === "complete" &&
+          !Array.from(
+            document.querySelectorAll('[aria-busy="true"],[role="progressbar"],progress'),
+          ).some(visible);
+        // Compare all visible text without returning it over the browser connection.
+        // oxlint-disable-next-line unicorn/prefer-dom-node-text-content
+        const text = document.body?.innerText ?? "";
+        let hash = 0;
+        for (let i = 0; i < text.length; i++) {
+          hash = (Math.imul(hash, 31) + text.charCodeAt(i)) | 0;
+        }
+        const label = (value) => value.replace(/\s+/g, " ").trim().slice(0, 80);
+        return {
+          document: performance.timeOrigin,
+          hash,
+          ready,
+          title: label(document.title),
+          headings: Array.from(document.querySelectorAll('h1,h2,h3,[role="heading"]'))
+            .filter(visible)
+            .slice(0, 3)
+            // oxlint-disable-next-line unicorn/prefer-dom-node-text-content
+            .map((heading) => label(heading.innerText ?? "")),
+        };
+      })
+      .catch((error) => {
+        if (signal.aborted || frame.isDetached() || frame.page().isClosed()) {
+          throw error;
+        }
+        // Navigation can destroy the context between samples. Start a fresh quiet window.
+        return undefined;
+      });
     signal.throwIfAborted();
     const now = performance.now();
-    if (previous && (snapshot.document !== previous.document || snapshot.hash !== previous.hash)) {
+    if (
+      !snapshot?.ready ||
+      (previous && (snapshot.document !== previous.document || snapshot.hash !== previous.hash))
+    ) {
       quietSince = now;
+    }
+    for (const time of pending.values()) {
+      if (time >= requestCutoff) {
+        quietSince = Math.max(quietSince, Math.min(now, time + maxPendingRequestMs));
+      }
     }
     previous = snapshot;
-    if (!snapshot.ready || [...pending.values()].some((time) => time >= requestCutoff)) {
-      quietSince = now;
-    }
-    if (snapshot.ready && now - quietSince >= selectorQuietMs) {
+    if (snapshot?.ready && now - quietSince >= selectorQuietMs) {
       return snapshot;
     }
     await timers.setTimeout(sampleMs, undefined, { signal });

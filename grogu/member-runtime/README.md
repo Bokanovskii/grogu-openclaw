@@ -177,9 +177,9 @@ An explicit element wait longer than eight seconds can end after eight
 quiet seconds with the page title and up to three headings. The requested
 timeout still applies as the upper limit. If the runtime cannot identify the
 target frame, it keeps the native wait. Visible loading indicators keep the
-page busy. So do tracked requests that started during the wait or up to three
-seconds before it began. Those requests count until they finish. Older
-requests do not block early settling.
+page busy, but fully transparent indicators do not. HTTP requests for documents,
+scripts, XHR, and fetch count for at most 15 seconds if they start during
+the wait or up to three seconds before it. Navigation restarts the quiet window.
 The native MCP server measures recognized Playwright operations only during
 the tool call that started them. It sends fixed numbers to the relay without
 recording arguments, URLs, screenshots, or read results. Parallel operations
@@ -212,6 +212,8 @@ On December 30, a four-turn Sonnet replay with both rules cut state waits
 from 60.2 s to 8.3 s. It did not measure the selector-only version.
 We dropped early sleep wakes because they risked early reads and saved an
 estimated 5 to 9% of requested sleep after counting parallel tabs once.
+On live R41, Google Flights kept a transparent loading bar on the page.
+It blocked early timeouts, and the live flight replay saw no speed gain.
 In a local test, a fast response showed "Searching" while a slow fare
 request was still pending. That request must keep the page busy.
 Do not close tabs by age because later scripts can reuse them.

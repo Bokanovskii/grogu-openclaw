@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
 import configureBrowserPage, {
   browserScriptScope,
   createBrowserScriptPhases,
@@ -46,7 +47,7 @@ test("script timing rejects metadata with URL, missing value, or nonnumeric dura
   assert.equal(readBrowserScriptPhases(incomplete), undefined);
 });
 
-function scriptPage(t) {
+function scriptPage(t, evaluate) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let now = 0;
   let hash = 0;
@@ -58,7 +59,13 @@ function scriptPage(t) {
     page() {
       return page;
     }
-    async evaluate() {
+    isDetached() {
+      return false;
+    }
+    async evaluate(probe) {
+      if (evaluate) {
+        return evaluate(probe);
+      }
       return { document: 1, ready: true, hash, title: "Fare search", headings: ["Flights"] };
     }
     waitForSelector() {
@@ -84,6 +91,7 @@ function scriptPage(t) {
   });
   Object.assign(page, {
     context: () => context,
+    isClosed: () => false,
     mainFrame: () => frame,
     locator: (selector) => new Locator(selector),
   });
@@ -95,10 +103,10 @@ function scriptPage(t) {
       hash++;
     },
     run: (fn) => browserScriptScope.run(createBrowserScriptPhases(), fn),
-    async advance(ms) {
+    async advance(ms, sampleStep = 500) {
       await setImmediate();
       for (let remaining = ms; remaining > 0;) {
-        const step = Math.min(500, remaining);
+        const step = Math.min(sampleStep, remaining);
         remaining -= step;
         now += step;
         t.mock.timers.tick(step);
@@ -108,37 +116,121 @@ function scriptPage(t) {
   };
 }
 
-test("a new slow fare request stays busy after a fast request changes the text", async (t) => {
-  const fixture = scriptPage(t);
-  const fast = { resourceType: () => "fetch" };
-  const fare = { resourceType: () => "xhr" };
-  fixture.page.emit("request", fast);
-  fixture.page.emit("request", fare);
-  const target = fixture.run(() => fixture.page.locator("#fare").waitFor({ timeout: 16000 }));
-  // Attach a rejection observer before advancing time to the obsolete early deadline.
-  const targetOutcome = target.catch((error) => error);
-  await fixture.advance(1000);
-  fixture.page.emit("requestfinished", fast);
-  fixture.changeText();
-  await fixture.advance(11000);
-
-  fixture.page.emit("requestfinished", fare);
-  fixture.changeText();
-  fixture.native.resolve("fare");
-  assert.equal(await targetOutcome, "fare");
+const request = (type, url = "https://example.test/fare") => ({
+  resourceType: () => type,
+  url: () => url,
 });
 
-test("a settled missing target ends a long wait despite an old poll", async (t) => {
+for (const delay of [6000, 9000, 12000, 18000]) {
+  test(`finds a fare after ${delay / 1000}s despite an earlier fast response`, async (t) => {
+    const fixture = scriptPage(t);
+    const fast = request("fetch");
+    const fare = request("xhr");
+    fixture.page.emit("request", fast);
+    fixture.page.emit("request", fare);
+    const target = fixture.run(() => fixture.page.locator("#fare").waitFor({ timeout: 30000 }));
+    const outcome = target.catch((error) => error);
+    await fixture.advance(1000);
+    fixture.page.emit("requestfinished", fast);
+    fixture.changeText();
+    await fixture.advance(delay - 1000);
+
+    fixture.page.emit("requestfinished", fare);
+    fixture.changeText();
+    fixture.native.resolve("fare");
+    assert.equal(await outcome, "fare");
+  });
+}
+
+test("a hanging HTTP request stops delaying the quiet window after 15 seconds", async (t) => {
   const fixture = scriptPage(t);
-  fixture.page.emit("request", { resourceType: () => "fetch" });
+  fixture.page.emit("request", request("script"));
+  const wait = fixture.run(() => fixture.page.locator("#missing").waitFor({ timeout: 30000 }));
+  let error;
+  const outcome = wait.catch((reason) => (error = reason));
+  await fixture.advance(7000);
+  await fixture.advance(9000, 9000);
+  await fixture.advance(6500);
+  assert.equal(error, undefined);
+  await fixture.advance(500);
+  fixture.native.resolve();
+  assert.equal((await outcome)?.name, "TimeoutError");
+});
+
+test("an old HTTP poll and a pending blob do not block a missing-target hint", async (t) => {
+  const fixture = scriptPage(t);
+  fixture.page.emit("request", request("fetch"));
   await fixture.advance(4000);
+  fixture.page.emit("request", request("script", "blob:https://example.test/loader"));
   const wait = fixture.run(() => fixture.page.locator("#missing").waitFor({ timeout: 16000 }));
   const outcome = assert.rejects(wait, {
     name: "TimeoutError",
     message: /Fare search; Flights/,
   });
   await fixture.advance(9000);
+  fixture.native.resolve();
   await outcome;
+});
+
+test("a navigation that interrupts sampling restarts the quiet window", async (t) => {
+  let navigating = false;
+  const fixture = scriptPage(t, () => {
+    if (navigating) {
+      throw new Error("Execution context was destroyed, most likely because of a navigation.");
+    }
+    return { document: 1, ready: true, hash: 0, title: "Fare search", headings: ["Flights"] };
+  });
+  const wait = fixture.run(() => fixture.page.locator("#missing").waitFor({ timeout: 30000 }));
+  let error;
+  const outcome = wait.catch((reason) => (error = reason));
+  await fixture.advance(7000);
+  navigating = true;
+  await fixture.advance(500);
+  navigating = false;
+  await fixture.advance(7500);
+  assert.equal(error, undefined);
+  await fixture.advance(1000);
+  fixture.native.resolve();
+  assert.equal((await outcome)?.name, "TimeoutError");
+});
+
+test("only visible loading indicators delay the early timeout", async (t) => {
+  const element = (opacity, parentOpacity = 1, innerText = "") => ({
+    getClientRects: () => [{ width: 100, height: 4 }],
+    checkVisibility: ({ opacityProperty }) => !opacityProperty || opacity * parentOpacity > 0,
+    innerText,
+  });
+  const invisible = [element(0), element(1, 0)];
+  let loading = [...invisible, element(1)];
+  const document = {
+    readyState: "complete",
+    title: "Fare search",
+    body: { innerText: "Flights" },
+    querySelectorAll: (selector) =>
+      selector.includes("progressbar")
+        ? loading
+        : [element(0, 1, "Hidden"), element(1, 1, "Flights")],
+  };
+  const fixture = scriptPage(t, (probe) =>
+    runInNewContext(`(${probe})()`, {
+      document,
+      performance: { timeOrigin: 1 },
+      getComputedStyle: () => ({ visibility: "visible" }),
+    }),
+  );
+  const wait = fixture.run(() => fixture.page.locator("#missing").waitFor({ timeout: 30000 }));
+  let settled = false;
+  const outcome = wait.catch((error) => {
+    settled = true;
+    return error;
+  });
+  await fixture.advance(9000);
+  assert.equal(settled, false);
+
+  loading = invisible;
+  await fixture.advance(9000);
+  fixture.native.resolve();
+  assert.match((await outcome)?.message ?? "", /Page title and headings: Fare search; Flights\.$/u);
 });
 
 test("a locator in an unknown frame keeps the native wait", async (t) => {

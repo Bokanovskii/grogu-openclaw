@@ -110,6 +110,8 @@ accepts at most 16 nested objects or arrays. A tool's `parameters` starts
 at level 5, so its schema can use at most 12 levels, including its root.
 Flatten nullable unions. One schema over the limit blocks every Send that
 offers the tool, even if the model never calls it.
+For a schema change, test the intended behavior and a case that must not
+trigger on more than one model.
 
 ## Use isolated checks
 
@@ -155,16 +157,32 @@ task one owner and a separate checkout. Run independent work in parallel.
 Give tightly coupled work to one session. Check commits, PRs, and proof before
 you close a task. Archive finished sessions when they no longer own work.
 
+### Judge every change
+
+Before design, read the [product direction](product-direction.md) and the
+owning guide. Look there for ideas that measurements already ruled out.
+Use the same criteria to plan, implement, and review the work:
+
+| Criterion                                                       | Review question                                                                                                                                                                                                    |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [Simplicity](product-direction.md#design)                       | What can we remove? Prefer the smallest general solution. Reject needless complexity even if the change works.                                                                                                     |
+| [Reliability](product-direction.md#failures-and-telemetry)      | Does each failure have a reason? Did the exact failing item pass after release?                                                                                                                                    |
+| [Latency](product-direction.md#speed-and-limits)                | Does work stay bounded as chats grow? Use CI's [`send-path` job](../.github/workflows/grogu-ci.yml) and the [release p95 comparison](protected/release-entry.md#compare-send-to-the-sdk-rpc) for model-call start. |
+| [Quality](product-direction.md#answer-quality)                  | Are answers and tools intact? Follow the [shared prompt and schema proof](#change-prompts-and-tool-text).                                                                                                          |
+| [Feel](product-direction.md#feel)                               | Does the iPhone respond at the tap? Check the shared motion and real content.                                                                                                                                      |
+| [Telemetry](protected/telemetry-storage.md#record-new-behavior) | If this breaks tomorrow, can the existing tables alone show what happened and why?                                                                                                                                 |
+
 Use this template to hand off a task:
 
 ```text
 User request: <quote the relevant request>
 Outcome and proof: <expected behavior and how to prove it>
+Criteria: <simplicity, reliability, latency, quality, feel, telemetry; name the evidence that applies>
 Repository and base: <repo and reviewed starting revision>
 Scope: <areas owned by this session and what must not change>
 Authority: <allowed writes; name any live action separately>
 Dependencies: <what must land first; who owns it>
-Return: <commit, focused evidence, open gaps, and saved knowledge>
+Return: <commit, focused evidence, open gaps, and the lesson in its owning guide>
 ```
 
 Publish a PR only when the operator permits it. Keep one small change per PR.
@@ -173,6 +191,9 @@ local checks and request one independent read-only review. Address verified
 findings and make sure that GitHub's required PR checks pass for the reviewed
 head. In the backend, use the [offline source gate](../.github/workflows/grogu-ci.yml).
 Use the app repository's checks for app changes. Merge only the reviewed head.
+In the review request, include the criteria and the [saved lesson](#save-a-verified-lesson).
+Ask the reviewer what to remove, whether the lesson is true and useful,
+and whether it belongs in that guide. Remove outdated guidance in the same PR.
 
 A merge does not release Alcove. Use the approved merged revisions and exact
 artifacts in [release cutover](protected/release-cutover.md). Keep one cutover
@@ -185,6 +206,8 @@ packet and use its documented resume action.
 ## Start recurring checks
 
 Ask the operator to approve each check, its schedule, and its read access.
+Include separate approval for read-only System telemetry if the health check
+will compare Send timings. The report-reader grant does not grant SQL access.
 The operator's agent then creates the checks in its scheduler. Start with
 read-only checks. Use the operator's approved scheduler and issue tracker.
 If either is not set, ask the operator before creating jobs or posting issues.
@@ -205,6 +228,11 @@ Use these task texts. Links below name the tools and evidence for each task.
 | Service health and failed runs | Discover the configured app origin and host. Read entry and tunnel readiness. Inspect the worker through the approved status command. Run `node scripts/alcove-reports.mjs --origin "$ALCOVE_ORIGIN" --health` for recent failures. Use `alcove-run-diagnosis` for a new failure. Report the affected flow, reason, and missing evidence. Do not restart a service or rerun a member's work. |
 | Member reports                 | Run `node scripts/alcove-reports.mjs --origin "$ALCOVE_ORIGIN"` to read open reports. Compare them with the last completed check. Group reports by the same verified cause. Reproduce actionable failures with synthetic data. Hand off one focused fix per cause. Do not publish member details or close a report without authorization and installed proof.                                |
 | Docs still match the code      | Start at [setup](protected/setup.md), the release guide, and this workflow. Compare changed steps with their owning commands and CI checks. Run `node scripts/check-grogu-docs.mjs`. Hand off a focused fix for any mismatch. Do not run install or release commands.                                                                                                                        |
+| Keep the system simple         | Look for unused code, replaced paths, duplicate guides, and rules that only fit one case. Check each candidate against its callers and proof. Hand off one deletion or simplification at a time. Do not edit during the check.                                                                                                                                                               |
+
+For the health check, compare [Send timings](protected/telemetry-storage.md#compare-send-timings) with
+the last completed check. Report slower model-call start or saved reply times
+even if no run failed.
 
 Track an item as open until evidence shows it is resolved. Use the existing
 tracker to avoid duplicate fixes. If a check lacks access, report what is

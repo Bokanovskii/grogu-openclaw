@@ -116,6 +116,7 @@ export function readProtectedConversationPosts(
     profileId: string;
     chatId: string;
     postId?: string;
+    sequences?: readonly number[];
     resultId?: string;
     resultIds?: readonly string[];
     automationId?: string;
@@ -124,8 +125,18 @@ export function readProtectedConversationPosts(
     limit: number;
   },
 ) {
-  const { profileId, chatId, postId, resultId, resultIds, automationId, after, before, limit } =
-    input;
+  const {
+    profileId,
+    chatId,
+    postId,
+    sequences,
+    resultId,
+    resultIds,
+    automationId,
+    after,
+    before,
+    limit,
+  } = input;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
     throw new Error("Conversation post page limit is outside its admitted range.");
   }
@@ -143,6 +154,9 @@ export function readProtectedConversationPosts(
   ]);
   if (postId !== undefined) {
     query = query.where("post_id", "=", postId);
+  }
+  if (sequences !== undefined) {
+    query = query.where("sequence", "in", sequences);
   }
   if (resultId !== undefined) {
     query = query.where("result_id", "=", resultId);
@@ -192,6 +206,29 @@ export function readProtectedConversationPosts(
       return { sequence, postedAt: posted_at_ms, message };
     },
   );
+}
+
+export function readProtectedConversationPostSequences(
+  { db }: OpenClawStateDatabase,
+  input: { profileId: string; chatIds: readonly string[] },
+) {
+  if (
+    !input.chatIds.length ||
+    !getAdmittedSqliteSchemaFacts(db)?.tables.has("protected_conversation_posts")
+  ) {
+    return [];
+  }
+  const k = getNodeSqliteKysely<ProtectedAutomationLifecycleDatabase>(db);
+  return executeSqliteQuerySync(
+    db,
+    k
+      .selectFrom("protected_conversation_posts")
+      .select(["chat_id as chatId", "sequence"])
+      .where("profile_id", "=", input.profileId)
+      .where("chat_id", "in", input.chatIds)
+      .orderBy("chat_id")
+      .orderBy("sequence"),
+  ).rows;
 }
 
 export function writeProtectedChatPost(

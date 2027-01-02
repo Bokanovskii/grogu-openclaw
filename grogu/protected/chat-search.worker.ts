@@ -12,17 +12,17 @@ import { plainReplyOptions } from "./reply-options.js";
 const indexes = new Map<string, DatabaseSync>();
 const dirty = new WeakSet<DatabaseSync>();
 let excerpts: DatabaseSync | undefined;
-const indexVersion = 1;
+const indexVersion = 2;
 const openDatabase = () => new (requireNodeSqlite().DatabaseSync)(":memory:");
 
 function openIndex() {
   const db = openDatabase();
   // The postings contain private vocabulary. Do not spill temporary ranking tables to disk.
   db.exec(`PRAGMA temp_store=MEMORY;
-    CREATE TABLE chats (session TEXT PRIMARY KEY, revision TEXT NOT NULL);
+    CREATE TABLE chats (session TEXT PRIMARY KEY, revision TEXT NOT NULL, posts TEXT NOT NULL);
     CREATE TABLE messages (seq INTEGER PRIMARY KEY, session TEXT NOT NULL, id TEXT NOT NULL,
-      role TEXT NOT NULL, timestamp INTEGER);
-    CREATE INDEX by_chat ON messages(session);
+      role TEXT NOT NULL, timestamp INTEGER, post_sequence INTEGER);
+    CREATE INDEX by_chat ON messages(session, post_sequence);
     CREATE VIRTUAL TABLE postings USING fts5(text, content='', contentless_delete=1,
       tokenize='${MEMBER_FTS_TOKENIZER}');
     INSERT INTO postings(postings, rank) VALUES('secure-delete', 1);
@@ -72,11 +72,11 @@ function removeChat(db: DatabaseSync, sessionId: string) {
   runWrite(db, "DELETE FROM chats WHERE session=?", sessionId);
 }
 
-function runWrite(db: DatabaseSync, sql: string, ...args: string[]) {
+function runWrite(db: DatabaseSync, sql: string, ...args: (string | number)[]) {
   const statement = db.prepare(sql);
   // FTS5 can leave a 64-bit internal rowid in the connection's write result.
   statement.setReadBigInts(true);
-  statement.run(...args);
+  return statement.run(...args);
 }
 
 // A finished word still ranks first, because it matches both forms of the clause.
@@ -153,56 +153,121 @@ serveWorkerTasks<ChatSearchResult>(async (input, channel) => {
   }
   if (task.kind === "replace") {
     const selected = db;
-    if (
-      selected.prepare("SELECT revision FROM chats WHERE session=?").get(task.chat.sessionId)
-        ?.revision === task.chat.revision
-    ) {
-      if (task.checkpoint && dirty.has(selected)) {
-        await saveMemberIndex(selected, channel);
-      }
-      return { kind: "replace" };
-    }
-    runSqliteImmediateTransactionSync(selected, () => {
-      const { sessionId, revision } = task.chat;
-      removeChat(selected, sessionId);
-      runWrite(selected, "INSERT INTO chats VALUES (?, ?)", sessionId, revision);
-      const metadata = selected.prepare(
-        "INSERT INTO messages(session, id, role, timestamp) VALUES (?, ?, ?, ?) RETURNING seq",
-      );
-      const posting = selected.prepare("INSERT INTO postings(rowid,text) VALUES (?,?)");
-      posting.setReadBigInts(true);
-      for (const { id, role, timestamp, text } of task.messages) {
-        const row = metadata.get(sessionId, id, role, timestamp ?? null);
-        if (typeof row?.seq !== "number") {
-          throw new Error("Missing chat search posting identity.");
+    const { sessionId, revision, posts } = task.chat;
+    const current = selected
+      .prepare("SELECT revision, posts FROM chats WHERE session=?")
+      .get(sessionId);
+    const journalUpdate = current?.revision !== revision ? task.messages : undefined;
+    const previousPosts = current?.posts ?? "[]";
+    // Another search can update the same chat between planning and applying a delta.
+    const postUpdate =
+      previousPosts !== posts && task.posts?.previous === previousPosts
+        ? task.posts.messages
+        : undefined;
+    if (journalUpdate || postUpdate) {
+      const needsCheckpoint = runSqliteImmediateTransactionSync(selected, () => {
+        if (!current) {
+          runWrite(selected, "INSERT INTO chats VALUES (?, '', '[]')", sessionId);
         }
-        posting.run(row.seq, text);
+        const removeMessages = (condition: string, ...args: string[]) => {
+          runWrite(
+            selected,
+            `DELETE FROM postings WHERE rowid IN
+            (SELECT seq FROM messages WHERE session=? AND ${condition})`,
+            sessionId,
+            ...args,
+          );
+          return (
+            runWrite(
+              selected,
+              `DELETE FROM messages WHERE session=? AND ${condition}`,
+              sessionId,
+              ...args,
+            ).changes !== 0n
+          );
+        };
+        const metadata = selected.prepare(
+          "INSERT INTO messages(session, id, role, timestamp, post_sequence) VALUES (?, ?, ?, ?, ?) RETURNING seq",
+        );
+        const posting = selected.prepare("INSERT INTO postings(rowid,text) VALUES (?,?)");
+        posting.setReadBigInts(true);
+        const insert = (
+          { id, role, timestamp, text }: NonNullable<typeof task.messages>[number],
+          sequence: number | null,
+        ) => {
+          const row = metadata.get(sessionId, id, role, timestamp ?? null, sequence);
+          if (typeof row?.seq !== "number") {
+            throw new Error("Missing chat search posting identity.");
+          }
+          posting.run(row.seq, text);
+        };
+        if (journalUpdate) {
+          removeMessages("post_sequence IS NULL");
+          for (const message of journalUpdate) {
+            insert(message, null);
+          }
+          runWrite(selected, "UPDATE chats SET revision=? WHERE session=?", revision, sessionId);
+        }
+        let removedPost = false;
+        if (postUpdate) {
+          removedPost = removeMessages(
+            "post_sequence NOT IN (SELECT value FROM json_each(?)) AND post_sequence IS NOT NULL",
+            posts,
+          );
+          for (const message of postUpdate) {
+            insert(message, message.sequence);
+          }
+          runWrite(selected, "UPDATE chats SET posts=? WHERE session=?", posts, sessionId);
+        }
+        return journalUpdate !== undefined || removedPost;
+      });
+      // A restart can reload new posts from the ledger. Only journal changes or post
+      // removals need to serialize the whole encrypted snapshot on this search.
+      if (needsCheckpoint) {
+        dirty.add(db);
       }
-    });
-    dirty.add(db);
-    if (task.checkpoint) {
+    }
+    if (task.checkpoint && dirty.has(db)) {
       await saveMemberIndex(db, channel);
     }
     return { kind: "replace" };
   }
   const candidates = JSON.stringify(task.candidates);
-  const ids = db
-    .prepare(`SELECT value->>'sessionId' AS id FROM json_each(?)
-    WHERE NOT EXISTS (SELECT 1 FROM chats
-      WHERE session=value->>'sessionId' AND revision=value->>'revision')`)
+  const stale = db
+    .prepare(`SELECT value->>'sessionId' AS id, chats.revision IS NOT value->>'revision' AS journal,
+      coalesce(chats.posts, '[]') AS previous, value->>'posts' AS posts
+    FROM json_each(?) LEFT JOIN chats ON session=value->>'sessionId'
+    WHERE chats.revision IS NOT value->>'revision'
+      OR coalesce(chats.posts, '[]') <> value->>'posts'`)
     .all(candidates);
   if (task.kind === "stale") {
+    const missing = db.prepare(`SELECT value AS sequence FROM json_each(?)
+      WHERE value NOT IN (SELECT value FROM json_each(?))`);
     return {
       kind: "stale",
-      ids: ids.map(({ id }) => {
-        if (typeof id !== "string") {
+      plans: stale.map(({ id, journal, previous, posts }) => {
+        if (typeof id !== "string" || typeof previous !== "string" || typeof posts !== "string") {
           throw new Error("Invalid chat search revision row.");
         }
-        return id;
+        return {
+          id,
+          journal: journal === 1,
+          ...(previous !== posts && {
+            posts: {
+              previous,
+              missing: missing.all(posts, previous).map(({ sequence }) => {
+                if (typeof sequence !== "number") {
+                  throw new Error("Invalid chat search post sequence.");
+                }
+                return sequence;
+              }),
+            },
+          }),
+        };
       }),
     };
   }
-  if (!ids.length && dirty.has(db)) {
+  if (!stale.length && dirty.has(db)) {
     await saveMemberIndex(db, channel);
   }
   const terms = searchTerms(task.query, task.typing);
@@ -210,8 +275,8 @@ serveWorkerTasks<ChatSearchResult>(async (input, channel) => {
     ? []
     : (db
         .prepare(`WITH visible AS MATERIALIZED (
-      SELECT session FROM json_each(?) JOIN chats
-        ON session=value->>'sessionId' AND revision=value->>'revision'
+      SELECT session FROM json_each(?) JOIN chats ON session=value->>'sessionId'
+        AND revision=value->>'revision' AND posts=value->>'posts'
     ), hits AS MATERIALIZED (
       SELECT postings.rowid AS seq, postings.rank AS rank
       FROM json_each(?) CROSS JOIN postings
@@ -224,8 +289,8 @@ serveWorkerTasks<ChatSearchResult>(async (input, channel) => {
       FROM hits JOIN messages USING (seq) GROUP BY seq
     )
     SELECT id, role, coalesce(messages.timestamp, 0) AS timestamp, messages.session AS sessionId,
-      revision, terms * 1.0 / ? AS score
-    FROM ranked JOIN messages USING (seq) JOIN chats ON chats.session=messages.session
+      messages.post_sequence AS postSequence, terms * 1.0 / ? AS score
+    FROM ranked JOIN messages USING (seq)
     WHERE place<=? ORDER BY terms DESC, weight, ranked.timestamp DESC, seq LIMIT ?`)
         // SAFETY: The schema and SELECT fix the field types; only typed transcript messages supply roles.
         .all(
@@ -235,5 +300,5 @@ serveWorkerTasks<ChatSearchResult>(async (input, channel) => {
           task.perChat ?? task.limit,
           task.limit,
         ) as Extract<ChatSearchResult, { kind: "find" }>["hits"]);
-  return { kind: "find", hits, stale: ids.length > 0 };
+  return { kind: "find", hits, stale: stale.length > 0 };
 });

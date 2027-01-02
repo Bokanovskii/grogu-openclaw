@@ -20,14 +20,18 @@ It ignores common words and matches different word forms. It ranks chunks by
 how many query terms they match, then by BM25. `minScore` sets the minimum share
 of terms that a chunk must match. Existing chats are not backfilled.
 
-`sessions_search` matches word forms in permitted user and assistant messages.
-It ranks matches by query terms found, then by BM25. An unscoped search admits
-the member's eligible chats from one read of the chat store. Search refreshes
-changed chats and checks matching chats again before it reads excerpts. It
-restores an encrypted index after restart. Deleting a chat removes it from the
-index.
-The next search repairs stale postings from the committed journal. Native tool
-telemetry records stale counts, phase durations, and fixed index-write failure
+`sessions_search` matches word forms in saved messages and delivered posts that
+the member can read. A result can open at the matching message or post.
+Search updates posts separately from the journal, which stores the chat's
+messages. It reads a post's text only to index it or show an excerpt. Deleted posts
+stop appearing in results. Search restores its encrypted index after restart
+and rebuilds older versions on demand. A new post does not rewrite the saved
+index. After restart, search loads any posts that the saved index does not have.
+Search reads and updates the index in order for each member. An older search
+cannot replace newer posts with an older list.
+
+Search ranks matches by the number of query terms found, then by BM25.
+Native tool telemetry records counts, durations, and fixed index-write failure
 codes. It does not record query text or excerpts.
 
 `POST /chats/search` gives the app's search field the same search over the

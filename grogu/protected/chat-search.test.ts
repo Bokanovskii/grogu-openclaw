@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import type {
   HostSessionSearchCandidate,
@@ -117,6 +118,228 @@ async function searchFixture(t: TestContext, beforeWrite?: () => void) {
     }));
   return { createSearch, directory, usersRoot, encryption };
 }
+
+test("search applies post additions and removals without reopening the journal or older posts", async (t) => {
+  const { createSearch } = await searchFixture(t);
+  let search = createSearch();
+  const candidate = { sessionKey: "agent:protected:chat", sessionId: "chat", revision: "saved" };
+  const journal = Array.from({ length: 1000 }, (_, index) => ({
+    id: `message-${index}`,
+    role: "user" as const,
+    text: `Synthetic journal entry ${index} about lanterns, ferries and coastal trails.`,
+  }));
+  const savedPosts = new Map(
+    Array.from({ length: 700 }, (_, index) => {
+      const sequence = index + 1;
+      return [
+        sequence,
+        {
+          sequence,
+          id: `post-${sequence}`,
+          role: "assistant" as const,
+          text:
+            sequence === 1
+              ? "A synthetic delivery about a cleat."
+              : `Synthetic delivery ${sequence} about cabins, coastlines and tidal channels.`,
+          timestamp: sequence,
+        },
+      ];
+    }),
+  );
+  const postReads: number[][] = [];
+  let journalReads = 0;
+  const assertCurrent = () => {};
+  const find = (query: string) =>
+    search.search(
+      "member",
+      { candidates: [candidate], query, limit: 5, withSession: async (_chat, fn) => fn() },
+      async () => {
+        journalReads++;
+        return { revision: candidate.revision, messages: journal };
+      },
+      assertCurrent,
+      assertCurrent,
+      {
+        async sequences() {
+          return new Map([[candidate.sessionId, [...savedPosts.keys()]]]);
+        },
+        async read(_chat, sequences) {
+          postReads.push(sequences);
+          return sequences.flatMap((sequence) => {
+            const post = savedPosts.get(sequence);
+            return post ? [post] : [];
+          });
+        },
+      },
+    );
+  const measure = async (query: string) => {
+    const start = performance.now();
+    const result = await find(query);
+    return { ...result, ms: performance.now() - start };
+  };
+  const measureQuery = "cleat";
+  const first = await measure(measureQuery);
+  assert.deepEqual(
+    first.hits.map(({ messageId }) => messageId),
+    ["post-1"],
+  );
+  assert.equal(journalReads, 1);
+  assert.equal(postReads[0]?.length, 700);
+
+  postReads.length = 0;
+  savedPosts.set(701, {
+    sequence: 701,
+    id: "post-701",
+    role: "assistant",
+    text: "A synthetic new delivery about a cleat.",
+    timestamp: 701,
+  });
+  const added = await measure(measureQuery);
+  assert.ok(added.hits.some(({ messageId }) => messageId === "post-701"));
+  assert.equal(journalReads, 1);
+  assert.deepEqual(postReads[0], [701]);
+  assert.equal(postReads.length, 2);
+
+  postReads.length = 0;
+  const unchanged = await measure(measureQuery);
+  assert.deepEqual(unchanged.hits, added.hits);
+  assert.equal(postReads.length, 1);
+  assert.equal(journalReads, 1);
+  t.diagnostic(
+    `1,000 messages / 700 posts: first ${first.ms.toFixed(1)} ms; ` +
+      `one new post ${added.ms.toFixed(1)} ms; unchanged ${unchanged.ms.toFixed(1)} ms`,
+  );
+
+  await search.close();
+  search = createSearch();
+  postReads.length = 0;
+  assert.deepEqual((await find(measureQuery)).hits, added.hits);
+  assert.deepEqual(postReads[0], [701], "restart loads only the post absent from the snapshot");
+
+  // Remove an older post while the newest sequence stays the same.
+  savedPosts.delete(1);
+  postReads.length = 0;
+  assert.deepEqual(
+    (await find(measureQuery)).hits.map(({ messageId }) => messageId),
+    ["post-701"],
+  );
+  assert.deepEqual(postReads, [[701]], "deletions only read matching excerpts");
+  await search.close();
+  search = createSearch();
+  postReads.length = 0;
+  assert.deepEqual(
+    (await find(measureQuery)).hits.map(({ messageId }) => messageId),
+    ["post-701"],
+  );
+  assert.deepEqual(postReads, [[701]], "reopening the index does not reload unchanged posts");
+  assert.equal(journalReads, 1);
+});
+
+test("overlapping searches read the post list in the order that they update the index", async (t) => {
+  const { createSearch } = await searchFixture(t);
+  const search = createSearch();
+  const firstRead = Promise.withResolvers<void>();
+  const resumeFirst = Promise.withResolvers<void>();
+  const assertCurrent = () => {};
+  let newest = 1;
+  const captures: number[] = [];
+  const find = (pause = false) =>
+    search.search(
+      "member",
+      {
+        candidates: [{ sessionKey: "agent:protected:chat", sessionId: "chat", revision: "saved" }],
+        query: "boathouse",
+        limit: 5,
+        withSession: async (_chat, fn) => fn(),
+      },
+      async () => {
+        if (pause) {
+          firstRead.resolve();
+          await resumeFirst.promise;
+        }
+        return { revision: "saved", messages: [] };
+      },
+      assertCurrent,
+      assertCurrent,
+      {
+        async sequences() {
+          captures.push(newest);
+          return new Map([["chat", newest === 1 ? [1] : [1, newest]]]);
+        },
+        async read(_chat, sequences) {
+          return sequences.map((sequence) => ({
+            sequence,
+            id: `post-${sequence}`,
+            role: "assistant",
+            text: "Synthetic boathouse.",
+            timestamp: sequence,
+          }));
+        },
+      },
+    );
+  const first = find(true);
+  await firstRead.promise;
+  newest = 2;
+  const second = find();
+  const beforeResume = [...captures];
+  resumeFirst.resolve();
+  const [older, newer] = await Promise.all([first, second]);
+  assert.deepEqual(beforeResume, [1]);
+  assert.deepEqual(
+    older.hits.map(({ messageId }) => messageId),
+    ["post-1"],
+  );
+  assert.deepEqual(
+    newer.hits.map(({ messageId }) => messageId),
+    ["post-2", "post-1"],
+  );
+});
+
+test("search rebuilds a saved index from before delivered posts were indexed", async (t) => {
+  const { createSearch, usersRoot, encryption } = await searchFixture(t);
+  const assertCurrent = () => {};
+  const files = await createAuthorizedUserFiles({
+    usersRoot,
+    encryption,
+    maxBytes: null,
+    profileId: "member",
+    assertCurrent,
+  });
+  const older = new DatabaseSync(":memory:");
+  try {
+    older.exec(
+      "CREATE TABLE chats (session TEXT PRIMARY KEY, revision TEXT NOT NULL); PRAGMA user_version=1;",
+    );
+    await files.write(protectedChatSearchSnapshot, Buffer.from(older.serialize()));
+  } finally {
+    older.close();
+    files.dispose();
+  }
+  const result = await createSearch().search(
+    "member",
+    {
+      candidates: [{ sessionKey: "agent:protected:chat", sessionId: "chat", revision: "saved" }],
+      query: "boathouse",
+      limit: 5,
+      withSession: async (_chat, fn) => fn(),
+    },
+    async () => ({ revision: "saved", messages: [] }),
+    assertCurrent,
+    assertCurrent,
+    {
+      async sequences() {
+        return new Map([["chat", [1]]]);
+      },
+      async read() {
+        return [{ sequence: 1, id: "post", role: "assistant", text: "Synthetic boathouse." }];
+      },
+    },
+  );
+  assert.deepEqual(
+    result.hits.map(({ messageId }) => messageId),
+    ["post"],
+  );
+});
 
 test("chat search ranks visible matches and only refreshes changed journals", async (t) => {
   const assertCurrent = () => {};

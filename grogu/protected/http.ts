@@ -5913,8 +5913,7 @@ export function createProtectedHttp(options: {
           sessionKey: chats.scope(runAuthority, targetId).sessionKey,
           sessionId: entry.sessionId,
           agentId: chats.agentId,
-          transcriptRevision:
-            entry.archivedAt === undefined ? entry.protectedSdkJournal?.generation : undefined,
+          transcriptRevision: chats.committedSearchRevision(entry),
         };
       } finally {
         release?.();
@@ -16558,18 +16557,18 @@ export function createProtectedHttp(options: {
             typing: true,
             perChat: 3,
             // The chat list does not show the chats of automation runs.
-            candidates: entries.flatMap(
-              ({ sessionId, protectedAutomationRunId, protectedSdkJournal }) =>
-                protectedAutomationRunId || !protectedSdkJournal
-                  ? []
-                  : [
-                      {
-                        sessionKey: chats.scope(authority, sessionId).sessionKey,
-                        sessionId,
-                        revision: protectedSdkJournal.generation,
-                      },
-                    ],
-            ),
+            candidates: entries.flatMap((entry) => {
+              const revision = chats.committedSearchRevision(entry);
+              return entry.protectedAutomationRunId || !revision
+                ? []
+                : [
+                    {
+                      sessionKey: chats.scope(authority, entry.sessionId).sessionKey,
+                      sessionId: entry.sessionId,
+                      revision,
+                    },
+                  ];
+            }),
             async withSession({ sessionId }, run) {
               await holdOrdinaryOwnerRead(sessionId);
               return await run();

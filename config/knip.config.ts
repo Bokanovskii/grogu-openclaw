@@ -192,7 +192,6 @@ const repositoryScriptEntries = [
   "scripts/write-unified-entry-dts.ts!",
   "security/opengrep/check-rule-metadata.mjs!",
   "security/opengrep/compile-rules.mjs!",
-  "skills/meme-maker/scripts/meme.mjs!",
 ] as const;
 
 // Compatibility shims are executable roots and load their typed implementations by computed URL,
@@ -627,7 +626,6 @@ const config = {
         // Analyze named imports from these Protected runtime consumers without rooting them.
         "grogu/protected/{automation-scheduler,automations-store,capacity,chats,http,maintain-automations,model-accounts,storage-limit-route,storage-measurement,turns}.ts!",
         "security/**/*.{js,mjs,cjs,ts,mts,cts}!",
-        "skills/**/*.{js,mjs,cjs,ts,mts,cts}!",
         "src/**/*.ts!",
         "scripts/**/*.{js,mjs,cjs,ts,mts,cts}!",
         "test/**/*.{js,mjs,cjs,ts,mts,cts}!",
@@ -635,10 +633,6 @@ const config = {
         "*.mjs!",
       ],
       entry: rootEntries,
-    },
-    "examples/ai-chat": {
-      entry: ["index.mjs!"],
-      project: ["**/*.{js,mjs,cjs,ts,mts,cts}!"],
     },
     "packages/ai": {
       // Mirror the published export map so knip sees every dist entry point.

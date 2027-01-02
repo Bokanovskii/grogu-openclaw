@@ -29,7 +29,6 @@ const repositoryToolEntries = [
   "apps/android/scripts/build-release-artifacts.ts!",
   "security/opengrep/check-rule-metadata.mjs!",
   "security/opengrep/compile-rules.mjs!",
-  "skills/meme-maker/scripts/meme.mjs!",
   "scripts/check-openclaw-package-tarball.mts!",
   // The owning CLI tests launch these scripts as subprocesses.
   "scripts/full-release-candidate-reuse.mjs!",
@@ -99,7 +98,6 @@ const config = {
         ".agents/skills/**/scripts/**/*.{js,mjs,cjs,ts,mts,cts}!",
         "apps/android/scripts/**/*.{js,mjs,cjs,ts,mts,cts}!",
         "security/**/*.{js,mjs,cjs,ts,mts,cts}!",
-        "skills/**/*.{js,mjs,cjs,ts,mts,cts}!",
         "scripts/**/*.{js,mjs,cjs,ts,mts,cts}!",
         "test/**/*.{js,mjs,cjs,ts,mts,cts}!",
         "src/cli/cli-process-child.test-helpers{,.test}.ts!",

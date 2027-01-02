@@ -20,6 +20,7 @@ vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
 
 let state: OpenClawTestState | undefined;
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await state?.cleanup();
   vi.clearAllMocks();
 });
@@ -35,6 +36,14 @@ it.each([
       label: "dashboard-reply",
       env: { OPENCLAW_TEST_FAST: "0" },
     });
+    const bundledSkills = path.join(state.root, "bundled-skills");
+    const bundledSkill = path.join(bundledSkills, "control-ui", "SKILL.md");
+    await fs.mkdir(path.dirname(bundledSkill), { recursive: true });
+    await fs.writeFile(
+      bundledSkill,
+      "---\nname: control-ui\ndescription: Bundled dashboard fixture.\nuser-invocable: true\n---\nBundled dashboard instructions.\n",
+    );
+    vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", bundledSkills);
     const skillDir = path.join(state.workspaceDir, "skills", "control-ui");
     await fs.mkdir(skillDir, { recursive: true });
     await fs.writeFile(
@@ -83,9 +92,7 @@ it.each([
     expect([reply].flat()).toEqual([expect.objectContaining({ text: "Dashboard prepared" })]);
     expect(runEmbeddedAgent).toHaveBeenCalledOnce();
     const input = vi.mocked(runEmbeddedAgent).mock.calls[0]![0];
-    expect(input.explicitSkillSelections).toEqual([
-      { name: "control_ui", path: path.resolve("skills/control-ui/SKILL.md") },
-    ]);
+    expect(input.explicitSkillSelections).toEqual([{ name: "control_ui", path: bundledSkill }]);
     expect(input.prompt).toContain("release health");
     expect(input.prompt.match(/Use the following explicitly referenced skills/gu)).toHaveLength(1);
   },

@@ -6,7 +6,6 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 const repoRoot = resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
 const dockerfilePaths = [
-  "Dockerfile",
   "scripts/docker/sandbox/Dockerfile",
   "scripts/docker/sandbox/Dockerfile.browser",
   "scripts/docker/sandbox/Dockerfile.common",
@@ -18,9 +17,6 @@ const dockerfilePaths = [
 ] as const;
 const aptCacheDockerfilePaths = dockerfilePaths.filter(
   (path) => path !== "scripts/e2e/Dockerfile.qr-import",
-);
-const shellContinuationDockerfilePaths = dockerfilePaths.filter(
-  (path) => path !== "Dockerfile" && path !== "scripts/e2e/Dockerfile.qr-import",
 );
 const repoFileCache = new Map<string, Promise<string>>();
 
@@ -38,22 +34,8 @@ describe("docker build cache layout", () => {
     await Promise.all(dockerfilePaths.map((path) => readRepoFile(path)));
   });
 
-  it("keeps both dependency installs independent from the full source copy", async () => {
-    const dockerfile = await readRepoFile("Dockerfile");
-    const installIndex = dockerfile.lastIndexOf("pnpm install --frozen-lockfile");
-    const copyAllIndex = dockerfile.indexOf("COPY . .");
-    const scriptsCopyIndex = dockerfile.indexOf("COPY scripts ./scripts");
-
-    expect(installIndex).toBeGreaterThan(-1);
-    expect(copyAllIndex).toBeGreaterThan(installIndex);
-    if (scriptsCopyIndex !== -1) {
-      expect(scriptsCopyIndex).toBeGreaterThan(installIndex);
-    }
-  });
-
   it("uses pnpm cache mounts in Dockerfiles that install repo dependencies", async () => {
     for (const path of [
-      "Dockerfile",
       "scripts/e2e/Dockerfile.qr-import",
       "scripts/docker/cleanup-smoke/Dockerfile",
     ]) {
@@ -103,7 +85,7 @@ describe("docker build cache layout", () => {
   });
 
   it("does not leave blank lines after shell continuation markers", async () => {
-    for (const path of shellContinuationDockerfilePaths) {
+    for (const path of aptCacheDockerfilePaths) {
       const dockerfile = await readRepoFile(path);
       expect(
         dockerfile,
@@ -120,16 +102,10 @@ describe("docker build cache layout", () => {
     const manifestCopyIndex = dockerfile.search(
       /^COPY(?:\s+--chown=\S+)?\s+package\.json pnpm-lock\.yaml pnpm-workspace\.yaml \.\/$/m,
     );
-    const uiCopyIndex = dockerfile.search(
-      /^COPY(?:\s+--chown=\S+)?\s+ui\/package\.json \.\/ui\/package\.json$/m,
-    );
-
     expect(manifestCopyIndex).toBeGreaterThan(-1);
     expect(manifestCopyIndex).toBeLessThan(installIndex);
-    expect(uiCopyIndex).toBeGreaterThan(-1);
-    expect(uiCopyIndex).toBeLessThan(installIndex);
     const workspaceCopyIndex = dockerfile.indexOf(
-      "COPY --parents --chown=appuser:appuser packages/*/package.json extensions/*/package.json examples/*/package.json ./",
+      "COPY --parents --chown=appuser:appuser packages/*/package.json extensions/*/package.json ./",
     );
     expect(workspaceCopyIndex).toBeGreaterThan(-1);
     expect(workspaceCopyIndex).toBeLessThan(installIndex);

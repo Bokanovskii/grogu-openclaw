@@ -367,7 +367,6 @@
     "!docs/**/*.jpg",
     "!docs/**/*.png",
     "patches/",
-    "skills/",
     "custodian-skills/",
     "scripts/check-install-dependency-ownership.mjs",
     "scripts/freebsd-service-inspect.mjs",

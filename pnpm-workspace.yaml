@@ -2,7 +2,6 @@ packages:
   - .
   - packages/*
   - extensions/*
-  - examples/*
 
 minimumReleaseAge: 10080
 minimumReleaseAgeStrict: true

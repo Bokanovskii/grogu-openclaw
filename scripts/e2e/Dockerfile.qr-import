@@ -14,7 +14,7 @@ USER appuser
 WORKDIR /app
 
 COPY --chown=appuser:appuser package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-COPY --parents --chown=appuser:appuser packages/*/package.json extensions/*/package.json examples/*/package.json ./
+COPY --parents --chown=appuser:appuser packages/*/package.json extensions/*/package.json ./
 COPY --chown=appuser:appuser patches ./patches
 
 # This image only exercises the root QR runtime dependency path.

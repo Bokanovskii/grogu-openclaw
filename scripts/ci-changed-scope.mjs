@@ -11,7 +11,7 @@ import {
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { resolveMergeHeadDiffBase } from "./lib/merge-head-diff-base.mjs";
 
-/** @typedef {{ runNode: boolean; runMacos: boolean; runMacosNode: boolean; runIosBuild: boolean; runAndroid: boolean; runWindows: boolean; runSkillsPython: boolean; runChangedSmoke: boolean; runControlUiI18n: boolean; runUiTests: boolean }} ChangedScope */
+/** @typedef {{ runNode: boolean; runMacos: boolean; runMacosNode: boolean; runIosBuild: boolean; runAndroid: boolean; runWindows: boolean; runChangedSmoke: boolean; runControlUiI18n: boolean; runUiTests: boolean }} ChangedScope */
 /** @typedef {{ runFastOnly: boolean; runPluginContracts: boolean; runCiRouting: boolean }} NodeFastScope */
 /** @typedef {{ runFastInstallSmoke: boolean; runFullInstallSmoke: boolean }} InstallSmokeScope */
 
@@ -56,7 +56,6 @@ const FULL_SCOPE = {
   runIosBuild: true,
   runAndroid: true,
   runWindows: true,
-  runSkillsPython: true,
   runChangedSmoke: true,
   runControlUiI18n: true,
   runUiTests: true,
@@ -70,7 +69,6 @@ const EMPTY_SCOPE = {
   runIosBuild: false,
   runAndroid: false,
   runWindows: false,
-  runSkillsPython: false,
   runChangedSmoke: false,
   runControlUiI18n: false,
   runUiTests: false,
@@ -78,7 +76,6 @@ const EMPTY_SCOPE = {
 
 // Skills native subscriptions need real filesystem proof on both desktop OSes.
 const SKILLS_WATCH_SCOPE_RE = /^src\/skills\/runtime\/refresh(?:[.-][^/]+)?\.ts$/;
-const SKILLS_PYTHON_SCOPE_RE = /^(skills\/|skills\/pyproject\.toml$)/;
 const INSTALL_SMOKE_WORKFLOW_SCOPE_RE = /^\.github\/workflows\/install-smoke\.yml$/;
 const NATIVE_PROTOCOL_GEN_RE = /^apps\/shared\/OpenClawKit\/Sources\/OpenClawProtocol\//;
 const APPLE_SWIFT_CONFIG_RE = /^config\/(?:swiftformat|swiftlint\.yml)$/;
@@ -237,7 +234,6 @@ export function detectChangedScope(changedPaths) {
   let runIosBuild = false;
   let runAndroid = false;
   let runWindows = false;
-  let runSkillsPython = false;
   let runChangedSmoke = false;
   let runControlUiI18n = false;
   let runUiTests = false;
@@ -262,10 +258,6 @@ export function detectChangedScope(changedPaths) {
     hasSkillsWatchChanges ||= SKILLS_WATCH_SCOPE_RE.test(path);
     // Native shell fixture support needs Darwin proof, not Swift or Windows builds.
     hasMacosNodeTestSupportChanges ||= path === "test/scripts/mac-script-fixture.test-support.ts";
-
-    if (SKILLS_PYTHON_SCOPE_RE.test(path)) {
-      runSkillsPython = true;
-    }
 
     if (INSTALL_SMOKE_WORKFLOW_SCOPE_RE.test(path)) {
       runChangedSmoke = true;
@@ -361,7 +353,6 @@ export function detectChangedScope(changedPaths) {
     runIosBuild,
     runAndroid,
     runWindows: runWindows || hasGitOwnerChanges || hasSkillsWatchChanges,
-    runSkillsPython,
     runChangedSmoke,
     runControlUiI18n,
     runUiTests,
@@ -846,7 +837,6 @@ export function writeGitHubOutput(
   );
   appendFileSync(outputPath, `run_android=${scope.runAndroid}\n`, "utf8");
   appendFileSync(outputPath, `run_windows=${scope.runWindows}\n`, "utf8");
-  appendFileSync(outputPath, `run_skills_python=${scope.runSkillsPython}\n`, "utf8");
   appendFileSync(outputPath, `run_changed_smoke=${scope.runChangedSmoke}\n`, "utf8");
   appendFileSync(outputPath, `run_node_fast_only=${nodeFastScope.runFastOnly}\n`, "utf8");
   appendFileSync(

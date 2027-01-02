@@ -118,6 +118,10 @@ offline guard checks literal source paths in root package commands, workflows,
 and retained path catalogs. Check computed imports and packaged assets at
 their owning build or installed entry point; the path guard cannot see them.
 
+Alcove ships its guest skills from `grogu/member-runtime/`. Put test skills in
+the test fixture and contributor skills in `.agents/skills/`. Do not add a
+second skill catalog at the root.
+
 Choose checks for the files and behavior in the current PR. Use the
 [protected isolated fixtures](protected/isolated-verification.md#isolated-verification) for
 backend HTTP and administration boundaries. Follow their launcher and network

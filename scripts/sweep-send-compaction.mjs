@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { readAlcoveOwnerProofHeaders } from "./lib/alcove-proof-transport.mjs";
+import { alcoveProofSshArgs } from "./lib/alcove-proof-release.mjs";
+import {
+  readAlcoveOwnerProofHeaders,
+  readAlcoveProofTarget,
+} from "./lib/alcove-proof-transport.mjs";
 import { summarizeSendCompaction } from "./lib/sweep-send-compaction.mjs";
 
 const [fromText, toText] = process.argv.slice(2);
@@ -17,8 +21,8 @@ assert(
     to > from,
   "Usage: node scripts/sweep-send-compaction.mjs FROM_MS TO_MS (Unix milliseconds)",
 );
-const origin = "https://chat.bokanovski.com";
-const headers = readAlcoveOwnerProofHeaders(origin);
+const target = readAlcoveProofTarget();
+const headers = readAlcoveOwnerProofHeaders(target);
 const reports = fileURLToPath(new URL("./alcove-reports.mjs", import.meta.url));
 const runById = new Map();
 let cursor;
@@ -28,7 +32,7 @@ for (let page = 0; page < 24; page++) {
     [
       reports,
       "--origin",
-      origin,
+      target.origin,
       "--from",
       fromText,
       "--to",
@@ -107,15 +111,11 @@ print(json.dumps({"earliest": earliest, "measured": measured, "unsettled": sorte
 const timing = JSON.parse(
   execFileSync(
     "/usr/bin/ssh",
-    [
-      "-T",
-      "-o",
-      "BatchMode=yes",
-      "-o",
-      "User=root",
-      "grogubot",
+    alcoveProofSshArgs(
+      target.sshDestination,
       `cd / && /usr/bin/sudo -n -u groguProtected /usr/bin/python3 -B - ${from} ${to}`,
-    ],
+      "root",
+    ),
     {
       input: source,
       encoding: "utf8",

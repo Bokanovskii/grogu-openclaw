@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { verifyAlcoveProofRelease } from "./alcove-proof-release.mjs";
+import { alcoveProofSshArgs, verifyAlcoveProofRelease } from "./alcove-proof-release.mjs";
 
 const pinned = "a".repeat(40);
 
@@ -19,9 +19,12 @@ function fixture(t) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   const check = (witness = "printf 'ready\\n'") =>
     verifyAlcoveProofRelease(pinned, {
+      destination: "fixture.example",
       readRevision: `/bin/cat '${manifest}'`,
       witness,
-      run: (_ssh, args, options) => {
+      run: (ssh, args, options) => {
+        assert.equal(ssh, "/usr/bin/ssh");
+        assert.deepEqual(args.slice(0, -1), ["-T", "-o", "BatchMode=yes", "--", "fixture.example"]);
         probes.push(Date.now());
         const command = args.at(-1).replaceAll("/var/run/ai.grogu.protected.release", `'${lock}'`);
         return execFileSync("/bin/sh", ["-c", command], options);
@@ -29,6 +32,12 @@ function fixture(t) {
     });
   return { check, lock, manifest, probes };
 }
+
+test("proof SSH does not accept options, credentials, or shell syntax as the host", () => {
+  for (const host of [undefined, "-oProxyCommand=bad", "user@host", "host name", "host;false"]) {
+    assert.throws(() => alcoveProofSshArgs(host, "true"), /configured SSH host or alias/u);
+  }
+});
 
 test("a brief release lock delays the witness until the same revision is unlocked", async (t) => {
   const { check, lock, probes } = fixture(t);

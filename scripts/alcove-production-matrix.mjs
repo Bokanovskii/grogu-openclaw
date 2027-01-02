@@ -2,14 +2,15 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { verifyAlcoveProofRelease } from "./lib/alcove-proof-release.mjs";
-import { alcoveProofFetch } from "./lib/alcove-proof-transport.mjs";
+import {
+  readAlcoveOwnerProofHeaders,
+  readAlcoveProofTarget,
+} from "./lib/alcove-proof-transport.mjs";
 
-const origin = "https://chat.bokanovski.com";
 const customCleanupReserveMs = 120_000;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 const toolCases = [
@@ -174,8 +175,11 @@ async function main() {
       deadline <= Date.now() + 15 * 60_000,
     "Supply the qualified host SHA, a live window up to 15 minutes, and a new private witness path.",
   );
+  const target = readAlcoveProofTarget();
+  const { origin, accessHeaders } = target;
   const verifyHost = () =>
     verifyAlcoveProofRelease(values.host, {
+      destination: target.sshDestination,
       readRevision:
         "cd /tmp && sudo -n -H -u groguProtected cat /Users/groguProtected/service/grogu-release.json | /usr/bin/plutil -extract sourceCommit raw -o - -",
     }).catch((error) => {
@@ -183,27 +187,13 @@ async function main() {
     });
   await verifyHost();
   requireFact(Date.now() < deadline, "The authorized live window ended.");
-  const { client_id, client_secret } = JSON.parse(
-    readFileSync(join(homedir(), ".config", "grogu-protected", "test-service-token.json"), "utf8"),
-  );
-  requireFact(
-    typeof client_id === "string" &&
-      client_id &&
-      typeof client_secret === "string" &&
-      client_secret,
-    "Configure the existing service-token credential file.",
-  );
-  const headers = {
-    Origin: origin,
-    "CF-Access-Client-Id": client_id,
-    "CF-Access-Client-Secret": client_secret,
-    "X-Grogu-Test-Client-Id": client_id,
-    "X-Grogu-Test-Client-Secret": client_secret,
-  };
-  const health = await alcoveProofFetch(`${origin}/healthz`, {
-    redirect: "manual",
+  const headers = { ...accessHeaders };
+  const health = await target.fetch(`${origin}/healthz`, {
     signal: AbortSignal.timeout(10_000),
-    headers: { "CF-Access-Client-Id": client_id, "CF-Access-Client-Secret": client_secret },
+    headers: {
+      "CF-Access-Client-Id": accessHeaders["CF-Access-Client-Id"],
+      "CF-Access-Client-Secret": accessHeaders["CF-Access-Client-Secret"],
+    },
   });
   await health.body?.cancel();
   requireFact(health.ok, "The qualified host is not ready.");
@@ -217,9 +207,8 @@ async function main() {
     const isTurn = method === "POST" && path.endsWith("/turns");
     const available = remaining - (custom && isTurn ? customCleanupReserveMs : 0);
     requireFact(available > 1000, "The Release window ended; reconcile the private witness.");
-    return alcoveProofFetch(`${origin}/api/protected/v1/${path}`, {
+    return target.fetch(`${origin}/api/protected/v1/${path}`, {
       method: method ?? "GET",
-      redirect: "manual",
       signal: AbortSignal.timeout(
         custom && isTurn ? available - 500 : Math.min(isTurn ? 90_000 : 15_000, available - 500),
       ),
@@ -244,16 +233,9 @@ async function main() {
   headers["X-Grogu-Profile"] = me.user.id;
   let catalogProfile = me;
   if (values["owner-test"]) {
-    const token = execFileSync(
-      "/usr/bin/security",
-      ["find-generic-password", "-s", "ai.grogu.alcove-owner-test", "-a", origin, "-w"],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 },
-    ).trim();
-    requireFact(
-      /^alcove_owner_test_[A-Za-z0-9_-]{43}$/u.test(token),
-      "No valid owner test grant was found in Keychain.",
+    headers["X-Grogu-Owner-Test-Token"] = readAlcoveOwnerProofHeaders(target).get(
+      "X-Grogu-Owner-Test-Token",
     );
-    headers["X-Grogu-Owner-Test-Token"] = token;
     const owner = await json("me");
     requireFact(
       !me.capabilities?.admin && owner.capabilities?.admin && owner.user?.id === me.user.id,

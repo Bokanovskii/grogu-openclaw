@@ -10,6 +10,17 @@ title: "Release and production verification"
 
 [Protected runtime index](README.md)
 
+## Configure real-account proofs
+
+On the operator Mac, use `~/.config/grogu-protected/test-service-token.json`.
+Make the file operator-owned with mode `0600`. Set `origin` to the exact
+HTTPS origin, without a path or trailing slash. Set `sshDestination` to that
+installation's SSH host name or alias, without a user name or options.
+Keep `client_id` and `client_secret` from the Access token for that origin.
+If you already use this file, add the two target fields without printing the
+credentials. Store any owner test grant in Keychain under the same origin.
+The proof refuses redirects and does not send credentials to another origin.
+
 ## Verification and release gates
 
 For a routine release, run offline preflight against the exact release inputs.
@@ -108,8 +119,9 @@ state. It records the run error code and timestamps, plus available provider
 reason, HTTP status, and up to four attempt outcomes. Do not export the raw run
 or diagnostic summaries, model IDs, or message text.
 
-From the operator Mac, run the real-account proof through the public origin
-using the existing Cloudflare Access service token and owner test grant:
+From the operator Mac, use the [real-account proof configuration](#configure-real-account-proofs).
+The full proof requires connected owner Gmail. That connector still admits
+only the original deployment origin. Run the proof with its owner test grant:
 
 ```sh
 node grogu/deploy/proof/candidate-proof-lane.mjs --host FULL_LIVE_HOST_SHA \
@@ -187,9 +199,8 @@ node scripts/alcove-production-warm-path.mjs \
   --witness NEW_PRIVATE_JSONL
 ```
 
-Use the existing owner test grant and service-token credentials on the operator's
-Mac. This script still uses the original installation's SSH destination and
-app origin. `--host` selects the expected backend revision, not the SSH host.
+Use the [real-account proof configuration](#configure-real-account-proofs).
+`--host` selects the expected backend revision, not the SSH host.
 Keep the private
 witness outside the repository. If a fixture does not settle, reconcile its
 exact identifiers from the witness before another run.

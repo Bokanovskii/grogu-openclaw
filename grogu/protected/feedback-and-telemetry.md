@@ -36,9 +36,10 @@ any measured size and limit without including submitted values.
 Exact Gmail tool failures in the operator report include a bounded reason for
 the failed read, such as a timeout or HTTP status, not provider error text.
 
-The original installation uses `node scripts/sweep-send-compaction.mjs FROM_MS TO_MS`
-with the same window. The script still uses that installation's fixed
-SSH destination. Other operators can use the System telemetry catalog instead.
+Run `node scripts/sweep-send-compaction.mjs FROM_MS TO_MS` with the same window.
+Use the [real-account proof configuration](release-verification.md#configure-real-account-proofs).
+The sweep requires both the owner test grant and the reports reader grant
+under the configured origin.
 The script reports measured SDK compaction
 p95 and maximum for interactive Sends, flags samples above 1 second, and reports
 no measurement rather than zero when there are no samples. It counts Sends

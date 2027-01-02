@@ -108,8 +108,6 @@ const CLAWHUB_RELEASE_AUTHORITY_PATHS = [
   "scripts/openclaw-npm-release-check.ts",
   "scripts/clawhub-prepared-artifact.mjs",
   "scripts/plugin-clawhub-publish.sh",
-  "scripts/plugin-clawhub-release-check.ts",
-  "scripts/plugin-clawhub-release-plan.ts",
 ] as const;
 
 function getRegistryBaseUrl(explicit?: string) {

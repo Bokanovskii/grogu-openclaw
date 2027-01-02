@@ -129,8 +129,6 @@ export const preservedModuleBuildSources = [
   "scripts/e2e/parallels/macos-smoke.ts",
   "scripts/e2e/parallels/update-job-timeout.ts",
   "scripts/anthropic-prompt-probe.ts",
-  "scripts/release-verify-beta.ts",
-  "scripts/release-verify-publish.ts",
   "scripts/write-cli-startup-metadata.ts",
   "scripts/write-package-dist-inventory.ts",
   "scripts/agent-plugin-gateway-e2e.ts",

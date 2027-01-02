@@ -35,16 +35,6 @@ export const scriptProcessEntrypoints = {
     sourceWorkerName: "anthropic-prompt-probe",
     distWorkerPath: "legacy-finalizer/scripts/anthropic-prompt-probe.js",
   },
-  releaseVerifyBeta: {
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "release-verify-beta",
-    distWorkerPath: "legacy-finalizer/scripts/release-verify-beta.js",
-  },
-  releaseVerifyPublish: {
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "release-verify-publish",
-    distWorkerPath: "legacy-finalizer/scripts/release-verify-publish.js",
-  },
   cliStartupMetadata: {
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "write-cli-startup-metadata",

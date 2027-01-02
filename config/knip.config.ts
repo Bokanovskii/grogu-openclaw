@@ -287,8 +287,6 @@ const rootEntries = [
   "scripts/print-cli-backend-live-metadata.ts!",
   // Workflow/package-script entrypoints are not imported from production modules.
   "scripts/openclaw-cross-os-release-checks.ts!",
-  // The producer verifies committed bytes, then launches this module through node -e.
-  "scripts/release-verify-publish.ts!",
   // Spawned by the agent concurrency benchmark; no static import edge exists.
   // docs/reference/test/performance.md invokes this standalone comparison harness.
   // packages/worker-runtime/README.md invokes the benchmark; its worker is loaded by URL.

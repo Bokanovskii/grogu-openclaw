@@ -176,6 +176,7 @@ const reasons = new Set([
   "provider_rejected",
   "provider_timeout",
   "provider_unavailable",
+  "push_event_not_found",
   "push_unavailable",
   "quiet_hours_unavailable",
   "quota_exceeded",
@@ -481,7 +482,7 @@ const clientFailureReasons = {
     "line_too_large",
     "request_mismatch",
   ]),
-  connection: new Set(["network_error", "timeout"]),
+  connection: new Set(["network_error", "timeout", "redirect_required"]),
   crash: new Set(["uncaught_error", "unhandled_rejection"]),
 };
 const isClientFailureKind = (value: unknown): value is ClientFailureKind =>

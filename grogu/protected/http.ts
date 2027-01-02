@@ -12353,7 +12353,7 @@ export function createProtectedHttp(options: {
         assertCurrent();
         if (receivedAtMs >= 0 && shownAtMs >= 0) {
           protectedTelemetry ??= createProtectedTelemetryWriter(options.stateDir);
-          await protectedTelemetry.updateAutomationPush(
+          const result = await protectedTelemetry.updateAutomationPush(
             {
               kind: "shown",
               eventId: push.automationPushEventId(profile.id, receiptToken),
@@ -12363,6 +12363,9 @@ export function createProtectedHttp(options: {
             },
             assertCurrent,
           );
+          if (result === "push_event_not_found") {
+            throw new ProtectedError(404, "push_event_not_found", "No matching push event.");
+          }
         }
         return noContent();
       }

@@ -513,7 +513,7 @@ const pushReceiptClockSkewMs = 5 * 60_000;
 
 function updateAutomationPush(database: DatabaseSync, update: AutomationPushUpdate) {
   const queries = getNodeSqliteKysely<TelemetryDatabase>(database);
-  runSqliteImmediateTransactionSync(database, () => {
+  return runSqliteImmediateTransactionSync(database, () => {
     const row = executeSqliteQuerySync(
       database,
       queries
@@ -523,12 +523,12 @@ function updateAutomationPush(database: DatabaseSync, update: AutomationPushUpda
         .where("type", "=", "automation.push"),
     ).rows[0];
     if (!row) {
-      return;
+      return false;
     }
     const facts = automationPushFacts.parse(JSON.parse(row.facts_json));
     if (update.kind === "accepted") {
       if (facts.accepted_at_ms !== null || update.acceptedAtMs < row.at_ms) {
-        return;
+        return true;
       }
       facts.accepted_at_ms = update.acceptedAtMs;
     } else {
@@ -539,7 +539,7 @@ function updateAutomationPush(database: DatabaseSync, update: AutomationPushUpda
         update.shownAtMs < update.receivedAtMs ||
         update.shownAtMs > update.receiptAtMs + pushReceiptClockSkewMs
       ) {
-        return;
+        return true;
       }
       facts.worker_received_at_ms = update.receivedAtMs;
       facts.worker_shown_at_ms = update.shownAtMs;
@@ -555,6 +555,7 @@ function updateAutomationPush(database: DatabaseSync, update: AutomationPushUpda
         .set({ facts_json: JSON.stringify(facts) })
         .where("event_id", "=", update.eventId),
     );
+    return true;
   });
 }
 
@@ -566,13 +567,15 @@ serveOwnedWorkerTasks<TelemetryWriteResult>(
     }
     if (!db) {
       if (!fs.lstatSync(path.join(directory, telemetryDatabaseName), { throwIfNoEntry: false })) {
-        return "committed";
+        return "pushUpdate" in command && command.pushUpdate.kind === "shown"
+          ? "push_event_not_found"
+          : "committed";
       }
       db = openTelemetryDatabase(directory, false);
     }
     if ("pushUpdate" in command) {
-      updateAutomationPush(db, command.pushUpdate);
-      return "committed";
+      const found = updateAutomationPush(db, command.pushUpdate);
+      return !found && command.pushUpdate.kind === "shown" ? "push_event_not_found" : "committed";
     }
     const queries = getNodeSqliteKysely<TelemetryDatabase>(db);
     // A chat still running from an earlier host process can no longer finish.

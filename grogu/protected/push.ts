@@ -390,6 +390,7 @@ async function notifyProtectedOwner(params: {
                     return {
                       ...params.payload,
                       receiptToken: receiptTokens.get(target.subscriptionId)?.token,
+                      receiptProfile: ownerProfileId,
                     };
                   }
                 : params.payload,

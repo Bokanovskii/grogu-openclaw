@@ -42,7 +42,7 @@ export function createProtectedTelemetryWriter(stateDir: string) {
     },
     workerClass: "singleton",
     validateResult(result) {
-      if (result !== "committed" && result !== "rejected") {
+      if (result !== "committed" && result !== "rejected" && result !== "push_event_not_found") {
         throw new Error("Protected telemetry worker did not report a terminal write result");
       }
     },
@@ -57,9 +57,9 @@ export function createProtectedTelemetryWriter(stateDir: string) {
     });
     needsReplay = false;
   }
-  let tail = Promise.resolve();
+  let tail: Promise<unknown> = Promise.resolve();
   // Later events can reference spans from an earlier batch saved for replay.
-  function serialize(operation: () => Promise<void>) {
+  function serialize<T>(operation: () => Promise<T>) {
     const result = tail.then(operation);
     tail = result.catch(() => undefined);
     return result;
@@ -96,7 +96,7 @@ export function createProtectedTelemetryWriter(stateDir: string) {
       }
       throw new Error("Protected telemetry write was saved for replay", { cause: error });
     }
-    if (result === "rejected") {
+    if (result !== "committed") {
       throw new RejectedTelemetryBatch(
         "Protected telemetry batch was rejected; failure receipt committed",
       );
@@ -112,7 +112,11 @@ export function createProtectedTelemetryWriter(stateDir: string) {
           await replay();
         }
         assertCurrent?.();
-        await submit({ pushUpdate });
+        const result = await submit({ pushUpdate });
+        if (result === "rejected") {
+          throw new Error("Push telemetry update was rejected");
+        }
+        return result;
       });
     },
     ingestFailures(assertCurrent?: () => void) {

@@ -4287,7 +4287,9 @@ void test("quiet decisions retain results without owner or follower notification
           events,
         });
       },
-      update: (update) => writer.updateAutomationPush(update, () => {}),
+      update: async (update) => {
+        await writer.updateAutomationPush(update, () => {});
+      },
     };
   const follower = await r.newFollower();
   await r.follow(follower, true);
@@ -4386,8 +4388,9 @@ void test("quiet decisions retain results without owner or follower notification
   assert.equal(sends.length, 1);
   const [sent] = sends;
   assert.ok(sent);
-  const { receiptToken, ...notification } = JSON.parse(sent.payload);
+  const { receiptToken, receiptProfile, ...notification } = JSON.parse(sent.payload);
   assert.match(receiptToken, /^[A-Za-z0-9_-]{32}$/u);
+  assert.equal(receiptProfile, r.f.ownerId);
   assert.deepEqual(sent.subscription, subscription);
   assert.deepEqual(notification, {
     title: "Grogu · News",

@@ -532,6 +532,8 @@ class HostStorageCleanup(unittest.TestCase):
     def test_host_space_reports_during_release_and_names_the_quarantine(self):
         with (HERE / "ai.grogu.host-space.plist").open("rb") as source:
             args = plistlib.load(source)["ProgramArguments"][4:]
+        self.assertEqual(args, ["sample", "OPERATOR"])
+        args[-1] = "testOperator"
         state = self.home / "state"
         state.mkdir(mode=0o700)
         old = state / "state.json"
@@ -683,7 +685,7 @@ class HostStorageCleanup(unittest.TestCase):
             displaced = tools / "other"
             tool.rename(displaced)
             tool.symlink_to(displaced)
-            with self.assertRaisesRegex(ValueError, "Invalid GroguBot cache tool"):
+            with self.assertRaisesRegex(ValueError, "Invalid host cache tool"):
                 list(cleanup.cached_tools(self.home))
 
     def test_build_cache_prunes_before_taking_the_shared_build_lease_when_space_is_short(self):

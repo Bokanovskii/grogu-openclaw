@@ -199,7 +199,11 @@ Git preserves source, not conversations, credentials, or databases.
 Removing recovery copies permanently loses the ability to restore those earlier
 states.
 
-### GroguBot host scratch cleanup
+<a id="grogubot-host-scratch-cleanup"></a>
+
+### Deployment host scratch cleanup
+
+Set `OPERATOR` to the maintenance account for this installation.
 
 The host health job samples free space and reports worker disk faults and
 pressure every five minutes. It does not delete files or take the release lock.
@@ -232,7 +236,7 @@ with the release evidence.
 
 ```sh
 sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
-  tmp-scratch charlieward keep GROGU_SCRATCH_BASENAME
+  tmp-scratch "$OPERATOR" keep GROGU_SCRATCH_BASENAME
 ```
 
 Use `unkeep` when the last consumer no longer needs the directory. If the
@@ -249,7 +253,7 @@ Run closeout only for the exact controller from that release:
 
 ```sh
 sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
-  closeout-controller charlieward GROGU_SCRATCH_BASENAME
+  closeout-controller "$OPERATOR" GROGU_SCRATCH_BASENAME
 ```
 
 Closeout uses the same release custody, keep, lease, and open-file checks.
@@ -303,7 +307,7 @@ completion line, prefixed with the reviewed SHA-256 of that cut's
 
 ```sh
 sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
-  closeout-paired charlieward < reviewed-paired-receipts.txt
+  closeout-paired "$OPERATOR" < reviewed-paired-receipts.txt
 ```
 
 Use the native operator's completion output, not a reconstructed line. The
@@ -318,7 +322,7 @@ in place. This command runs only paired closeout; the normal release floor
 still applies.
 
 For the retired pre-December 8, 2026 worker aliases, the release operator can
-run `host-storage-cleanup.py closeout-legacy-worker charlieward preview`, then
+run `host-storage-cleanup.py closeout-legacy-worker "$OPERATOR" preview`, then
 `apply` with the same reviewed inventory on stdin. The JSON maps each exact
 alias name to `[inode, pins]`. For a payload directory, `pins` maps every
 filename to its SHA-256 from the historical release; for a standalone
@@ -342,16 +346,18 @@ sudo install -o root -g wheel -m 0555 grogu/deploy/host-storage-cleanup.py \
   /Library/PrivilegedHelperTools/ai.grogu.host-storage.py
 ```
 
-Do not run this installation over an existing deleting job. The release
-controller owns that transition on Grogubot.
-
 On a fresh service host, install the helper as above. After the entry and
-worker are ready, install and start the sampler:
+worker are ready, use the `OPERATOR` from setup to install the sampler.
+Run these commands as that operator, from the reviewed backend checkout:
 
 ```sh
-sudo install -o root -g wheel -m 0644 grogu/deploy/ai.grogu.host-space.plist \
+sampler="$(mktemp)"
+plutil -replace ProgramArguments.5 -string "$OPERATOR" -o "$sampler" \
+  grogu/deploy/ai.grogu.host-space.plist
+plutil -lint "$sampler"
+sudo install -o root -g wheel -m 0644 "$sampler" \
   /Library/LaunchDaemons/ai.grogu.host-space.plist
-sudo plutil -lint /Library/LaunchDaemons/ai.grogu.host-space.plist
+rm "$sampler"
 sudo launchctl bootstrap system /Library/LaunchDaemons/ai.grogu.host-space.plist
 ```
 
@@ -370,7 +376,7 @@ when it passes 4 MiB.
 
 ### Provision the build cache tools
 
-The cache helpers use the installed GroguBot Node 26.12.1 and pnpm 12.15.0
+The cache helpers use the installed Node 26.12.1 and pnpm 12.15.0
 tools. Update their SHA-256 pins when a tool upgrade changes the executable.
 
 On a fresh Apple silicon host, provision the cache tools as the approved
@@ -392,16 +398,11 @@ test ! -e "$tools/node-v26.12.1" && test ! -e "$tools/pnpm-12.15.0" &&
     @pnpm/exe.darwin-arm64@12.15.0
 ```
 
-The release controller requires an installed worker that supports `expire-quarantine`.
-If legacy disk quarantines or files in `ai.grogu.host-storage/retiring` remain,
-finish their historical closeout first. The controller disables `ai.grogu.host-storage`,
-waits for its cleanup lock, and confirms that launchd unloaded the job.
-Then it installs the new helper and loads `ai.grogu.host-space`.
-If the switch fails after publication, correct the error and run `resume` on
-the same release. The sampler starts at its first interval and keeps the
-existing `state.json` alert claims.
+The release controller keeps the operator from the installed sampler definition.
+If the sampler fails to load after publication, correct the error and run
+`resume` on the same release. The sampler keeps existing `state.json` alert claims.
 
-Host setup disables Spotlight indexing on Grogubot's Data volume. Run it
+Host setup disables Spotlight indexing on the host's Data volume. Run it
 only on the dedicated host. When a `.Spotlight-V100` store remains, setup
 also erases it with `mdutil -X` so a leftover index cannot fill the disk.
 

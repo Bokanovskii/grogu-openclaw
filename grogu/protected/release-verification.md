@@ -166,7 +166,9 @@ node scripts/alcove-production-warm-path.mjs \
 ```
 
 Use the existing owner test grant and service-token credentials on the operator's
-Mac. The check reads exact turn timing records on GroguBot. Keep the private
+Mac. This script still uses the original installation's SSH destination and
+app origin. `--host` selects the expected backend revision, not the SSH host.
+Keep the private
 witness outside the repository. If a fixture does not settle, reconcile its
 exact identifiers from the witness before another run.
 

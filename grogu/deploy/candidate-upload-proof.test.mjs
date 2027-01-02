@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createCandidateLaneClient } from "./candidate-proof-lane-client.mjs";
+import {
+  candidateLoopbackOrigin,
+  createCandidateLaneClient,
+} from "./candidate-proof-lane-client.mjs";
 import { runUpload } from "./candidate-upload-proof.mjs";
 
 for (const scenario of [
@@ -38,7 +41,7 @@ for (const scenario of [
     };
     const client = createCandidateLaneClient({
       base: "http://127.0.0.1:19889/api/protected/v1",
-      origin: "https://chat.bokanovski.com",
+      origin: candidateLoopbackOrigin,
       async fetch(url, init) {
         const route = new URL(url).pathname;
         if (route.endsWith("/chat-warm")) {

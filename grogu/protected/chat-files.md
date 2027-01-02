@@ -163,7 +163,7 @@ file, or removing its owner ends access through the file share setting.
 Separate shared-chat access stays in effect. Alcove does not keep a viewer list
 for these links.
 
-Set `filesOrigin` to `https://files.bokanovski.com` to open the same paths on
+Set `filesOrigin` to the installation's HTTPS file origin to open the same paths on
 a second host. A link to the app host stays inside the installed iPhone app,
 with no close button. Use one files host, not one host per chat. `/me` advertises
 it as `capabilities.filesOrigin`. This host serves only `/files/`, not the app

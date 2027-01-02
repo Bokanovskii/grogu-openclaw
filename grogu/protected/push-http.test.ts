@@ -284,8 +284,8 @@ void test("members manage their own push devices and only the owner receives req
       [
         subscription.endpoint,
         {
-          title: "Grogubot host storage is low",
-          body: "Grogubot has less than 30 GiB free. A quarantined worker disk is retained at /private/var/db/ai.grogu.member-worker/.quarantined-disk.",
+          title: "Alcove host storage is low",
+          body: "The Alcove host has less than 30 GiB free. A quarantined worker disk is retained at /private/var/db/ai.grogu.member-worker/.quarantined-disk.",
           tag: "host-storage-low:30",
         },
       ],
@@ -294,7 +294,7 @@ void test("members manage their own push devices and only the owner receives req
         subscription.endpoint,
         {
           title: "Alcove chat is unavailable",
-          body: "The chat worker has not stayed ready for at least three minutes. Check the worker service on Grogubot.",
+          body: "The chat worker has not stayed ready for at least three minutes. Check the worker service on the deployment host.",
           tag: "worker-runtime-unavailable",
           url: "/",
         },

@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
+export const candidateLoopbackOrigin = "https://candidate.example.invalid";
+
 const browserProfileName = "Candidate WebKit proof";
 const terminalHealthOutcomes = new Set([
   "completed",

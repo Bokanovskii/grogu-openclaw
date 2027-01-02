@@ -1,4 +1,4 @@
-"""Report GroguBot storage health and manage producer-owned scratch.
+"""Report deployment host storage health and manage producer-owned scratch.
 
 Leases are the custody record. Scratch and run media are removed as soon as
 no process holds their lease. Historical closeouts preserve live and
@@ -957,13 +957,13 @@ def cached_tools(home):
         path = tools / relative
         if (not path.is_file() or path.resolve() != path
                 or path.stat().st_uid != os.getuid() or not os.access(path, os.X_OK)):
-            raise ValueError(f"Invalid GroguBot cache tool: {relative}.")
+            raise ValueError(f"Invalid host cache tool: {relative}.")
         digest = hashlib.sha256()
         with path.open("rb") as source:
             for block in iter(lambda: source.read(1024 * 1024), b""):
                 digest.update(block)
         if digest.hexdigest() != expected:
-            raise ValueError(f"GroguBot cache tool hash changed: {relative}.")
+            raise ValueError(f"Host cache tool hash changed: {relative}.")
         yield str(path)
 
 

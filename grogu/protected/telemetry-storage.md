@@ -517,6 +517,12 @@ Name each field for what it measures. Use fixed codes, counts, sizes, and
 times. Mark test traffic. Do not store message text, queries, or full tool
 arguments in system telemetry.
 
+Keep only fields that apply to every row in table columns, such as time,
+trace, type, and reason; a column for one kind needs a schema change,
+migration, and catalog change and stays empty in other rows.
+Use `facts_json` for details specific to one event kind and a fixed code
+in `reason` for a specific cause.
+
 Add each field or table to `telemetry_catalog` so that the System telemetry
 plugin can read it. Describe new events in the schema. Update
 [`telemetry-store.test.ts`](telemetry-store.test.ts) when the contract changes.

@@ -1,6 +1,5 @@
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -83,18 +82,16 @@ class CheckHostOnlyGuestTest(unittest.TestCase):
         result = self.check(candidate)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_installer_contract_change_or_unreadable_pins_block(self):
+    def test_installer_contract_and_build_reader_changes_block(self):
         source = SCRIPT.with_name("member-worker-install.py").read_text()
         self.base = self.commit({INSTALLER: source})
-        pin = r'(PRODUCTION_PINS = \{\n    "control.iso": ")[a-f0-9]{64}'
         for name, changed in (
-            ("pin", re.sub(pin, lambda match: match[1] + "0" * 64, source)),
+            ("build record", source.replace('GUEST_BUILD = "guest-build.json"',
+                                            'GUEST_BUILD = "other.json"')),
             ("disk size", source.replace("DISK_BYTES = 64 *", "DISK_BYTES = 65 *")),
-            ("computed pins", re.sub(r"(PRODUCTION_PINS = )(\{.*?\n\})", r"\1dict(\2)",
-                                     source, count=1, flags=re.DOTALL)),
-            ("syntax error", source + "\nPRODUCTION_PINS = {\n"),
-            ("reassigned pins", source + "\nPRODUCTION_PINS |= {}\n"),
-            ("in-place edit", source + f'\nPRODUCTION_PINS["worker"] = {"0" * 64!r}\n'),
+            ("acceptance", source.replace('type(record["version"]) is int', "True")),
+            ("syntax error", source + "\nGUEST_BUILD = {\n"),
+            ("reassigned contract", source + '\nGUEST_BUILD += ".json"\n'),
         ):
             with self.subTest(name=name):
                 self.git("checkout", "--quiet", "--detach", self.base)

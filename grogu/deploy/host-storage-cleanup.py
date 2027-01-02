@@ -299,9 +299,8 @@ def release_manifest(role, directory):
 def release_commits():
     """Read the keep set: every full commit each installed release names.
 
-    A release names its host commit in its manifest and its guest, relay and seal
-    commits in the worker media pins it ships. Host-only releases move the host
-    commit without moving the guest, so both sources count.
+    A release names its host commit in its manifest and its guest commit in the
+    sealed build record. Retained releases can still use legacy worker media pins.
     """
     commits = {}
     for role, directory in RELEASE_ROLES:
@@ -310,6 +309,17 @@ def release_commits():
             continue
         _, raw = release
         named = set(RELEASE_COMMIT.findall(raw))
+        manifest = json.loads(raw)
+        build_sha = manifest.get("guestBuildSha256")
+        if build_sha is not None:
+            with (directory / "guest-build.json").open("rb") as source:
+                build = source.read(16 * 1024 + 1)
+            if len(build) > 16 * 1024 or hashlib.sha256(build).hexdigest() != build_sha:
+                raise ValueError(f"The {role} guest build differs from its release manifest.")
+            revision = json.loads(build).get("sourceCommit")
+            if not isinstance(revision, str) or not RELEASE_COMMIT.fullmatch(revision):
+                raise ValueError(f"The {role} guest build has no full source commit.")
+            named.add(revision)
         try:
             named |= set(RELEASE_COMMIT.findall((directory / MEDIA_PINS).read_text()))
         except FileNotFoundError:

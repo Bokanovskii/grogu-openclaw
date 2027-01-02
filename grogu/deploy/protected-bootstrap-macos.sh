@@ -733,20 +733,27 @@ check_worker_inputs() {
     return 66
   fi
   source_dir="$(cd -- "$(dirname -- "$0")" && pwd -P)"
-  pins="$(/usr/bin/python3 -B -I -S - "$source_dir/member-worker-install.py" <<'PY'
+  require_input "$staging_dir/guest-build.json" "Complete the qualified guest build" || return "$?"
+  pins="$(/usr/bin/python3 -B -I -S - "$source_dir/member-worker-install.py" "$staging_dir" <<'PY'
+import os
 import runpy
 import sys
 
 installer = runpy.run_path(sys.argv[1])
-for file, digest in installer["production_pins"]().items():
+fd = os.open(sys.argv[2], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    _, record = installer["read_guest_build"](fd, os.getuid())
+finally:
+    os.close(fd)
+for file, digest in record["pins"].items():
     print(file, digest, installer["LIMITS"][file])
 PY
-  )" || { echo "Cannot read the reviewed guest pins from the installer." >&2; return 65; }
+  )" || { echo "Cannot read the private guest build record." >&2; return 65; }
   while read -r file expected limit; do
     require_input "$directory/$file" "Build the guest files" || return "$?"
     if ! size="$(stat -f '%z' "$directory/$file")" || [ "$size" -gt "$limit" ] ||
       ! actual="$(shasum -a 256 < "$directory/$file")" || [ "${actual%% *}" != "$expected" ]; then
-      printf 'Wrong size or SHA-256 for %s. Review your guest build and the installer pins.\n' "$file" >&2
+      printf 'Wrong size or SHA-256 for %s. Compare it with the reviewed guest build record.\n' "$file" >&2
       return 65
     fi
   done <<< "$pins"
@@ -757,21 +764,30 @@ check_release_pair() {
   revision="$(/usr/bin/git -C "$source_dir" rev-parse HEAD 2>/dev/null)" || {
     echo "Run the setup check from the reviewed backend checkout." >&2; return 65;
   }
-  /usr/bin/python3 -B -I -S - "$staging_dir/release" "$source_dir/member-worker-install.py" "$revision" <<'PY'
+  /usr/bin/python3 -B -I -S - "$staging_dir" "$source_dir/member-worker-install.py" "$revision" <<'PY'
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import sys
 import tarfile
 
-root = Path(sys.argv[1])
+stage = Path(sys.argv[1])
+root = stage / "release"
+installer = runpy.run_path(sys.argv[2])
 try:
-    with tarfile.open(root / "backend.tgz", "r:gz") as archive:
-        members = [member for member in archive if member.name == "grogu-release.json"]
-        if len(members) != 1 or not members[0].isfile() or not 0 < members[0].size <= 65536:
-            raise ValueError
-        manifest = json.load(archive.extractfile(members[0]))
+    fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        record_bytes, record = installer["read_guest_build"](fd, os.getuid())
+    finally:
+        os.close(fd)
+    if record["sourceCommit"] != sys.argv[3]:
+        raise ValueError
+    with (root / "backend.tgz").open("rb") as archive:
+        sealed_bytes, _, manifest = installer["sealed_guest"](archive, sys.argv[3])
+    if sealed_bytes != record_bytes:
+        raise ValueError
     with tarfile.open(root / "entry.tar", "r:") as archive:
         members = archive.getmembers()
         if len(members) != 2 or {m.name for m in members} != {"entry.mjs", "release.mjs"}:
@@ -788,11 +804,12 @@ try:
         "kind": "backend",
         "sourceCommit": sys.argv[3],
         "entry": digests,
-        "guestPins": runpy.run_path(sys.argv[2])["production_pins"](),
+        "guestPins": record["pins"],
+        "guestBuildSha256": hashlib.sha256(record_bytes).hexdigest(),
     }:
         raise ValueError
-except (OSError, ValueError, EOFError, tarfile.TarError):
-    sys.exit("Release archives do not match this checkout and its guest pins. Seal the reviewed backend and entry together.")
+except (OSError, ValueError, EOFError, installer["Refused"], tarfile.TarError):
+    sys.exit("Release archives do not match this checkout and its guest build. Seal the reviewed backend and entry together.")
 PY
 }
 setup_http_ready() {

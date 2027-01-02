@@ -4,6 +4,7 @@ import contextlib
 import fcntl
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import plistlib
 import subprocess
 import struct
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -26,6 +28,27 @@ spec = importlib.util.spec_from_file_location("worker_install", SOURCE)
 worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
 read_protected_identity = worker.protected_identity
+
+
+def build_record(pins, revision, predecessor_control=None):
+    return json.dumps({
+        "version": 1, "sourceCommit": revision, "recipeSha256": "1" * 64,
+        "inputsSha256": "2" * 64, "archiveSha256": "3" * 64, "imageDigest": "sha256:" + "4" * 64,
+        "proofSha256": "5" * 64, "tools": dict.fromkeys(
+            ("docker", "containerd", "runc", "buildkitd", "buildctl", "swift"), "test"),
+        "pins": pins, "predecessorControlSha256": predecessor_control,
+    }, sort_keys=True).encode()
+
+
+def sealed_archive(path, host, build):
+    record = worker.guest_build(build)
+    manifest = json.dumps({"kind": "backend", "sourceCommit": host, "guestPins": record["pins"],
+                           "guestBuildSha256": hashlib.sha256(build).hexdigest()}).encode()
+    with tarfile.open(path, "w:gz") as tar:
+        for name, content in (("grogu-release.json", manifest), (worker.GUEST_BUILD, build)):
+            member = tarfile.TarInfo(name)
+            member.size = len(content)
+            tar.addfile(member, io.BytesIO(content))
 
 
 class WorkerCustodyTest(unittest.TestCase):
@@ -97,7 +120,6 @@ class WorkerCustodyTest(unittest.TestCase):
                 patch.object(worker, "protected_identity", return_value={"uid": os.getuid()}), \
                 patch.object(worker, "require_paired_maintenance"), \
                 patch.object(worker, "loaded", return_value=True) as loaded, \
-                patch.object(worker, "production_pins"), \
                 patch.object(worker, "locked") as locked, \
                 patch.object(worker.sys, "platform", "darwin"), \
                 patch.object(worker.os, "uname", return_value=SimpleNamespace(machine="arm64")), \
@@ -227,20 +249,19 @@ class WorkerCustodyTest(unittest.TestCase):
             for action in ("bootstrap", "start", "verify"):
                 with self.subTest(action=action, overrides=bool(environment.get("PRODUCTION_PINS"))):
                     result = subprocess.run(
-                        [sys.executable, "-B", "-I", "-S", str(SOURCE), action],
+                        [sys.executable, "-B", "-I", "-S", str(SOURCE), action,
+                         *(["0" * 64] if action == "bootstrap" else [])],
                         capture_output=True, text=True, check=False, env=environment,
                     )
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("native administrator grant", result.stderr)
                     self.assertEqual(result.stdout, "")
 
-    def test_absent_source_pins_still_refuse_before_native_custody(self):
-        with patch.object(worker, "PRODUCTION_PINS", None), \
-                patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
-            for action in ("bootstrap", "start", "verify"):
-                with self.subTest(action=action):
-                    with self.assertRaisesRegex(worker.Refused, "Production payload is absent"):
-                        worker.main([action])
+    def test_bootstrap_requires_a_full_reviewed_record_digest(self):
+        with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
+            for arguments in (["bootstrap"], ["bootstrap", "0" * 63]):
+                with self.assertRaisesRegex(worker.Refused, "Usage"):
+                    worker.main(arguments)
 
     def test_cli_never_accepts_paths_services_programs_or_pin_overrides(self):
         for args in (["start", "/bin/sh"], ["stop", "ai.grogu.protected"],
@@ -477,41 +498,17 @@ class WorkerCustodyTest(unittest.TestCase):
         self.assertEqual(receipt["root-check-failed"], b"\x01")
         self.assertEqual(receipt["last-storage-journal-abort"], fault.encode("ascii"))
 
-    def test_guest_media_requires_a_reviewed_transition_before_the_host_lock(self):
-        with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
-            with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", None), \
-                    self.assertRaisesRegex(worker.Refused, "reviewed prior installation"):
-                worker.main(["replace-guest-media"])
-            previous = {**worker.PRODUCTION_PINS, "control.iso": "0" * 64}
-            with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", previous), \
-                    patch.object(worker, "MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256", None), \
-                    self.assertRaisesRegex(worker.Refused, "No reviewed clean-shutdown predecessor"):
-                worker.main(["activate-paired-release"])
-            with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", previous), \
-                    patch.object(worker, "MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256", previous["worker"]), \
-                    patch.object(worker, "MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST", True), \
-                    self.assertRaisesRegex(worker.Refused, "requires paired host activation"):
-                worker.main(["replace-guest-media"])
-            previous["root.img"] = "1" * 64
-            with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", previous):
-                with self.assertRaisesRegex(worker.Refused, "change only"):
-                    worker.main(["replace-guest-media"])
-
     def test_native_only_transition_requires_the_paired_host_path(self):
-        previous = {**worker.PRODUCTION_PINS, "worker": "0" * 64}
-        with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", previous), \
-                patch.object(worker, "MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256", previous["worker"]), \
-                patch.object(worker, "MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST", True), \
-                patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
-            self.assertEqual(worker.media_replacement_contract()[2], {"worker"})
-            for action in ("replace-worker", "replace-guest-media"):
+        pins = dict.fromkeys(worker.LIMITS, "1" * 64)
+        previous = {**pins, "worker": "0" * 64}
+        with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
+            self.assertEqual(worker.guest_media_changes(previous, pins), {"worker"})
+            for action in ("replace-worker", "replace-guest-media", "rollback-guest-media"):
                 with self.subTest(action=action), \
-                        self.assertRaisesRegex(worker.Refused, "requires paired host activation"):
+                        self.assertRaisesRegex(worker.Refused, "Usage"):
                     worker.main([action])
-        with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", previous), \
-                patch.object(worker, "MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST", False), \
-                self.assertRaisesRegex(worker.Refused, "change only"):
-            worker.media_replacement_contract()
+        with self.assertRaisesRegex(worker.Refused, "change only"):
+            worker.guest_media_changes(previous, {**pins, "root.img": "2" * 64})
 
     def test_cold_staging_uses_the_reviewed_scope_not_the_available_media(self):
         helper = SOURCE.with_name("member-worker-stage-cold-inputs.py")
@@ -527,19 +524,22 @@ class WorkerCustodyTest(unittest.TestCase):
             with self.subTest(scope=scope):
                 previous = {**pins, **dict.fromkeys(scope, "0" * 64)}
                 source = SOURCE.read_bytes() + (
-                    f"\nPRODUCTION_PINS = {pins!r}\n"
-                    f"MEDIA_REPLACEMENT_FROM_PINS = {previous!r}\n"
-                    "MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True\n"
-                    f"ROOT = {os.getuid()}\n"
+                    f"\nROOT = {os.getuid()}\n"
+                    f"def installed_guest_pins(): return {previous!r}\n"
                 ).encode()
+                record = build_record(pins, "a" * 40, previous["control.iso"])
+                self.file(worker.GUEST_BUILD, record)
                 installer = self.file("reviewed-installer.py", source)
                 destination = self.path / f"staged-{len(scope)}"
                 subprocess.run([
                     sys.executable, "-B", "-I", "-S", str(helper), str(installer),
-                    hashlib.sha256(source).hexdigest(), str(self.path),
+                    hashlib.sha256(source).hexdigest(), str(self.path.resolve()), hashlib.sha256(record).hexdigest(),
+                    str(self.path),
                     str(artifacts["root.img"]), str(destination),
                 ], check=True, capture_output=True)
                 actual = {path.name: path.read_bytes() for path in destination.iterdir()}
+                self.assertEqual(actual.pop(worker.GUEST_BUILD), record)
+                self.assertEqual(json.loads(actual.pop(worker.GUEST_PREDECESSOR)), previous)
                 self.assertEqual(actual, {
                     name: artifacts[name].read_bytes() for name in scope | {"root.img"}
                 })
@@ -599,7 +599,7 @@ class WorkerCustodyTest(unittest.TestCase):
         archive = self.file("backend.tgz")
         media = self.path / "payload"
         media.mkdir(mode=0o700)
-        previous = worker.MEDIA_REPLACEMENT_FROM_PINS
+        previous = dict.fromkeys(worker.LIMITS, "0" * 64)
         pins = previous.copy()
         for name in ("control.iso", "seed.iso"):
             data = name.encode()
@@ -616,7 +616,8 @@ class WorkerCustodyTest(unittest.TestCase):
                 os.close(fd)
 
         installer.chmod(0o644)
-        self.file("receipt.plist", plistlib.dumps({"pins": previous}))
+        self.file("receipt.plist", plistlib.dumps({"contract": worker.CONTRACT, "pins": previous}))
+        sealed_archive(archive, "a" * 40, build_record(pins, "a" * 40, previous["control.iso"]))
         service = self.path / "service"
         service.mkdir()
         installed = service / "grogu-release.json"
@@ -626,8 +627,6 @@ class WorkerCustodyTest(unittest.TestCase):
         with patch.object(worker, "__file__", str(installer)), \
                 patch.object(worker, "BASE", str(self.path)), \
                 patch.object(worker, "PROTECTED_HOME", str(self.path)), \
-                patch.object(worker, "PRODUCTION_PINS", pins), \
-                patch.object(worker, "MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256", previous["worker"]), \
                 patch.object(worker, "directory", fixture_directory), \
                 patch.object(worker, "paired_release_lock", return_value=contextlib.nullcontext([False])), \
                 patch.object(worker, "locked", return_value=contextlib.nullcontext()), \
@@ -736,9 +735,7 @@ class WorkerCustodyTest(unittest.TestCase):
         installed_installer.write_bytes(b"predecessor installer")
         installed_installer.chmod(0o644)
         archive = hold / "backend.tgz"
-        archive.write_bytes(b"candidate transport")
-        for path in (installer, archive):
-            path.chmod(0o600)
+        installer.chmod(0o600)
         previous, candidate = {}, {}
         for name in worker.LIMITS:
             data = name.encode()
@@ -754,14 +751,23 @@ class WorkerCustodyTest(unittest.TestCase):
             changed.write_bytes(b"candidate control.iso")
             changed.chmod(0o600)
             candidate["control.iso"] = hashlib.sha256(changed.read_bytes()).hexdigest()
+        predecessor = "d" * 40
+        host = "a" * 40
+        build = build_record(candidate, predecessor if host_only else host,
+                             None if host_only else previous["control.iso"])
+        build_sha = hashlib.sha256(build).hexdigest()
+        sealed_archive(archive, host, build)
+        archive.chmod(0o600)
         receipt = base / "receipt.plist"
-        receipt.write_bytes(plistlib.dumps({
+        installed_description = {
             "contract": worker.CONTRACT, "pins": previous, "protectedPeer": self.peer,
             "installerSHA256": hashlib.sha256(installed_installer.read_bytes()).hexdigest(),
-        }))
+        }
+        if host_only:
+            installed_description["guestBuildSha256"] = build_sha
+        receipt.write_bytes(plistlib.dumps(installed_description))
         receipt.chmod(0o600)
-        pair = ("a" * 40, hashlib.sha256(archive.read_bytes()).hexdigest())
-        predecessor = "d" * 40
+        pair = (host, hashlib.sha256(archive.read_bytes()).hexdigest())
         args = (*pair, hashlib.sha256(installer.read_bytes()).hexdigest(), predecessor)
         service, releases = root / "service", root / "releases"
         service.mkdir()
@@ -919,6 +925,8 @@ class WorkerCustodyTest(unittest.TestCase):
             installed = plistlib.loads(receipt.read_bytes())
             expected = candidate if pins is None else pins
             self.assertEqual(installed["pins"], expected)
+            if "guest_build_sha" in kwargs:
+                self.assertEqual(installed["guestBuildSha256"], kwargs["guest_build_sha"])
             with fixture_directory(str(base / "payload")) as payload:
                 self.assertEqual(worker.payload_hashes(payload), worker.payload_pins(expected))
             return installed
@@ -953,8 +961,6 @@ class WorkerCustodyTest(unittest.TestCase):
         with patch.object(worker.fcntl, "flock", side_effect=lock_disk), patch.multiple(
                 worker, __file__=str(installer), BASE=str(base), PROTECTED_HOME=str(root),
                 RELEASE_GROUP=os.getgid(),
-                PRODUCTION_PINS=candidate, MEDIA_REPLACEMENT_FROM_PINS=previous,
-                MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256=previous["worker"],
                 directory=fixture_directory, protected_runtime_loaded=lambda: state["runtime"],
                 protected_entry_in_maintenance=lambda: state["maintenance"],
                 read_prepared_pair=lambda: pair, protected_release_phase=host,
@@ -1284,7 +1290,7 @@ class WorkerCustodyTest(unittest.TestCase):
                     worker.fcntl.flock(independent.fileno(), worker.fcntl.LOCK_EX | worker.fcntl.LOCK_NB)
             calls.append(name)
 
-        def switch_media(*, activate_host, pair, input_path):
+        def switch_media(*, activate_host, pair, input_path, transition):
             activate_host()
             record_switch("guest")
 
@@ -1298,6 +1304,7 @@ class WorkerCustodyTest(unittest.TestCase):
                 patch.object(worker, "FSCK_PATH", str(checker)), \
                 patch.object(worker, "FSCK_SHA256", hashlib.sha256(checker.read_bytes()).hexdigest()), \
                 patch.object(worker, "prepared_pair", return_value=("a" * 40, "b" * 64)), \
+                patch.object(worker, "input_transition", return_value=object()), \
                 patch.object(worker, "protected_release_phase",
                              side_effect=lambda *a, **kw: record_switch("host")), \
                 patch.object(worker, "replace_guest_media", side_effect=switch_media):
@@ -1382,46 +1389,52 @@ class WorkerCustodyTest(unittest.TestCase):
                 with worker.stopped_release_disk(allow_prior_boot=True):
                     self.fail("Recovery accepted a changed disk.")
 
-    def test_production_media_transition_is_forward_only(self):
-        if worker.MEDIA_REPLACEMENT_FROM_PINS is None:
-            with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
-                for action in ("replace-guest-media", "rollback-guest-media"):
-                    with self.subTest(action=action), \
-                            self.assertRaisesRegex(worker.Refused, "reviewed prior installation"):
-                        worker.main([action])
-            return
-        previous, target, changed = worker.media_replacement_contract()
-        with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
-            with self.assertRaisesRegex(worker.Refused, "forward-only"):
-                worker.main(["rollback-guest-media"])
-        stage = self.path / "stage"
-        stage.mkdir()
-        dest = os.open("stage", os.O_RDONLY | os.O_DIRECTORY, dir_fd=self.fd)
-        self.addCleanup(os.close, dest)
-        for name in changed:
-            with self.subTest(name=name):
-                self.file(name)
-                with patch.object(worker, "digest", return_value=previous[name]):
-                    with self.assertRaisesRegex(worker.Refused, "source pin"):
-                        worker.copy_payload(self.fd, dest, name, target[name], 0o440)
-                with patch.object(worker, "digest", return_value=target[name]):
-                    worker.copy_payload(self.fd, dest, name, target[name], 0o440)
-                self.assertTrue((stage / name).is_file())
-
     def test_guest_media_admits_only_directional_root_check_initrd_transition(self):
         source, target = worker.ROOT_CHECK_INITRD_TRANSITION
-        previous = {**worker.PRODUCTION_PINS, "initrd": source, "control.iso": "0" * 64}
-        good = {**worker.PRODUCTION_PINS, "initrd": target}
-        with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", previous), \
-                patch.object(worker, "PRODUCTION_PINS", good):
-            self.assertIn("initrd", worker.media_replacement_contract()[2])
-            with self.assertRaisesRegex(worker.Refused, "rollback cannot change the initrd"):
-                worker.media_replacement_contract(reverse=True)
+        pins = dict.fromkeys(worker.LIMITS, "1" * 64)
+        previous = {**pins, "initrd": source, "control.iso": "0" * 64}
+        good = {**pins, "initrd": target}
+        self.assertIn("initrd", worker.guest_media_changes(previous, good))
         for old, new in ((target, source), (source, "f" * 64)):
-            with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", {**previous, "initrd": old}), \
-                    patch.object(worker, "PRODUCTION_PINS", {**good, "initrd": new}), \
-                    self.assertRaisesRegex(worker.Refused, "exact admitted root-check"):
-                worker.media_replacement_contract()
+            with self.assertRaisesRegex(worker.Refused, "exact admitted root-check"):
+                worker.guest_media_changes({**previous, "initrd": old}, {**good, "initrd": new})
+
+    def test_guest_build_refuses_missing_unsafe_and_malformed_records(self):
+        pins = dict.fromkeys(worker.LIMITS, "1" * 64)
+        data = build_record(pins, "a" * 40)
+        with self.assertRaises(FileNotFoundError):
+            worker.read_guest_build(self.fd, os.getuid())
+        path = self.file(worker.GUEST_BUILD, data)
+        with self.assertRaisesRegex(worker.Refused, "file custody"):
+            worker.read_guest_build(self.fd, os.getuid() + 1)
+        path.chmod(0o644)
+        with self.assertRaisesRegex(worker.Refused, "file custody"):
+            worker.read_guest_build(self.fd, os.getuid())
+        path.chmod(0o600)
+        hardlink = self.path / "copy"
+        os.link(path, hardlink)
+        with self.assertRaisesRegex(worker.Refused, "file custody"):
+            worker.read_guest_build(self.fd, os.getuid())
+        hardlink.unlink()
+        path.write_bytes(data.replace(b'"pins":', b'"other":'))
+        with self.assertRaisesRegex(worker.Refused, "record schema"):
+            worker.read_guest_build(self.fd, os.getuid())
+
+    def test_sealed_guest_refuses_a_substituted_build_record(self):
+        build = build_record(dict.fromkeys(worker.LIMITS, "1" * 64), "a" * 40)
+        archive = self.path / "backend.tgz"
+        sealed_archive(archive, "a" * 40, build)
+        with archive.open("rb") as source:
+            self.assertEqual(worker.sealed_guest(source, "a" * 40)[0], build)
+        with tarfile.open(archive, "r:gz") as tar:
+            manifest = tar.extractfile("grogu-release.json").read()
+        with tarfile.open(archive, "w:gz") as tar:
+            for name, content in (("grogu-release.json", manifest), (worker.GUEST_BUILD, build + b"\n")):
+                member = tarfile.TarInfo(name)
+                member.size = len(content)
+                tar.addfile(member, io.BytesIO(content))
+        with archive.open("rb") as source, self.assertRaisesRegex(worker.Refused, "reviewed backend manifest"):
+            worker.sealed_guest(source, "a" * 40)
 
     def test_regular_file_admission_refuses_links_permissions_and_special_files(self):
         original = self.file("original")
@@ -1731,6 +1744,11 @@ class WorkerCustodyTest(unittest.TestCase):
             path.write_bytes(content)
             path.chmod(0o600)
             pins[name] = hashlib.sha256(content).hexdigest()
+        build = build_record(pins, "a" * 40)
+        build_path = roots["inputs"] / worker.GUEST_BUILD
+        build_path.write_bytes(build)
+        build_path.chmod(0o600)
+        build_sha = hashlib.sha256(build).hexdigest()
         mapping = {
             worker.INPUT: roots["inputs"], "/private/var/db": roots["db"],
             "/Library/PrivilegedHelperTools": roots["helpers"],
@@ -1806,30 +1824,33 @@ class WorkerCustodyTest(unittest.TestCase):
 
         with patch.object(worker, "directory", synthetic_directory), \
                 patch.object(worker, "command", side_effect=native), \
-                patch.object(worker, "PRODUCTION_PINS", pins), \
                 patch.object(worker, "DISK_BYTES", 1024 * 1024):
             existing_socket = roots["db"] / (worker.LABEL + ".sock")
             existing_socket.write_bytes(b"unrelated endpoint custody")
             with self.assertRaisesRegex(worker.Refused, "Existing worker socket"):
-                worker.bootstrap()
+                worker.bootstrap(build_sha)
             self.assertEqual(records, {"Users": {}, "Groups": {}})
             self.assertEqual(existing_socket.read_bytes(), b"unrelated endpoint custody")
             existing_socket.unlink()
             installed = roots["db"] / worker.LABEL
+            with self.assertRaisesRegex(worker.Refused, "does not match the reviewed seal"):
+                worker.bootstrap("0" * 64)
+            self.assertFalse(installed.exists())
             with patch.object(worker.os, "fstatvfs",
                               return_value=SimpleNamespace(f_bavail=1, f_frsize=1)):
                 with self.assertRaisesRegex(worker.Refused, "Not enough free host space"):
-                    worker.bootstrap()
+                    worker.bootstrap(build_sha)
             old_floor = worker.DISK_BYTES + worker.DISK_FREE_FLOOR
             with patch.object(worker.os, "fstatvfs",
                               return_value=SimpleNamespace(f_bavail=old_floor, f_frsize=1)):
                 with self.assertRaisesRegex(worker.Refused, "Not enough free host space"):
-                    worker.bootstrap()
+                    worker.bootstrap(build_sha)
             self.assertFalse(installed.exists())
             self.assertEqual(records, {"Users": {}, "Groups": {}})
-            worker.bootstrap()
+            worker.bootstrap(build_sha)
             receipt = worker.admission()
             self.assertEqual(receipt["pins"], pins)
+            self.assertEqual(receipt["guestBuildSha256"], build_sha)
             self.assertEqual(receipt["protectedPeer"], self.peer)
             self.assertEqual(receipt["userUUID"],
                              records["Users"][worker.ACCOUNT]["GeneratedUID"][0])
@@ -1875,180 +1896,6 @@ class WorkerCustodyTest(unittest.TestCase):
                 worker.lifecycle("start")
             self.assertTrue(service_loaded)
             self.assertFalse(quarantine.exists())
-            service_loaded = True
-            replacement = struct.pack("<II", 0xFEEDFACF, 0x0100000C) + b"repaired binary"
-            (roots["inputs"] / "worker").write_bytes(replacement)
-            disk_before = (installed / "state/disk.img").stat().st_ino
-            changed = {**pins, "kernel": "0" * 64,
-                       "worker": hashlib.sha256(replacement).hexdigest()}
-            with patch.object(worker, "PRODUCTION_PINS", changed):
-                with self.assertRaisesRegex(worker.Refused, "Only the reviewed worker"):
-                    worker.replace_worker()
-            self.assertTrue(service_loaded)
-            self.assertNotEqual((installed / "payload/worker").read_bytes(), replacement)
-            # Existing installations predate the socket directory.
-            definition = roots["daemons"] / (worker.LABEL + ".plist")
-            definition.write_bytes(worker.daemon(
-                self.peer, worker.LEGACY_SOCKET, process_type="Background"))
-            socket_dir.rmdir()
-            repaired = {**pins, "worker": changed["worker"]}
-            with patch.object(worker, "PRODUCTION_PINS", repaired):
-                worker.replace_worker()
-                self.assertEqual(definition.read_bytes(), worker.daemon(self.peer))
-                self.assertEqual(plistlib.loads(definition.read_bytes())["ProcessType"], "Standard")
-                self.assertEqual(oct(socket_dir.stat().st_mode & 0o7777), "0o731")
-                self.assertTrue(service_loaded)
-                self.assertEqual((installed / "payload/worker").read_bytes(), replacement)
-                self.assertEqual(oct((installed / "payload/worker").stat().st_mode & 0o777), "0o550")
-                self.assertEqual(worker.admission()["pins"], repaired)
-            self.assertEqual((installed / "state/disk.img").stat().st_ino, disk_before)
-            self.assertEqual((roots["helpers"] / (worker.LABEL + "-install.py")).read_bytes(),
-                             SOURCE.read_bytes())
-            self.assertEqual(set((installed / "payload").iterdir()),
-                             {installed / "payload" / name for name in pins if name != "root.img"})
-
-            for entry in roots["inputs"].iterdir():
-                entry.unlink()
-            candidate = {**repaired}
-            for name in ("seed.iso", "control.iso"):
-                data = ("replacement " + name).encode()
-                path = roots["inputs"] / name
-                path.write_bytes(data)
-                path.chmod(0o600)
-                candidate[name] = hashlib.sha256(data).hexdigest()
-            control = roots["inputs"] / "control.iso"
-            original_control = control.read_bytes()
-            old_receipt = (installed / "receipt.plist").read_bytes()
-            native_definition = definition.read_bytes()
-            socket_before = socket_dir.stat().st_ino
-            old_installer = (roots["helpers"] / (worker.LABEL + "-install.py")).read_bytes()
-            old_media = {name: (installed / "payload" / name).read_bytes()
-                         for name in ("seed.iso", "control.iso")}
-            next_media = {name: (roots["inputs"] / name).read_bytes() for name in old_media}
-            (roots["adopted"] / SOURCE.name).write_bytes(old_installer + b"\n# Candidate\n")
-            write = worker.write_replacement
-
-            def refuse_candidate_receipt(parent, name, data, mode):
-                if name == "receipt.plist" and plistlib.loads(data)["pins"] == candidate:
-                    raise OSError("synthetic receipt failure")
-                write(parent, name, data, mode)
-
-            with patch.object(worker, "PRODUCTION_PINS", candidate), \
-                    patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", repaired):
-                control.write_bytes(b"wrong control")
-                host_switch = unittest.mock.Mock()
-                pair = ("a" * 40, "b" * 64)
-                with self.assertRaisesRegex(worker.Refused, "source pin"):
-                    worker.replace_guest_media(activate_host=host_switch, pair=pair)
-                host_switch.assert_not_called()
-                self.assertTrue(service_loaded)
-                self.assertFalse((installed / worker.MEDIA_STAGE).exists())
-                control.write_bytes(original_control)
-                verify_disk = worker.verify_disk
-
-                def refuse_lost_headroom(fd, headroom=0):
-                    if headroom and (installed / worker.MEDIA_STAGE / "control.iso").exists():
-                        raise worker.Refused("synthetic staged disk headroom failure")
-                    verify_disk(fd, headroom)
-
-                with patch.object(worker, "verify_disk", side_effect=refuse_lost_headroom):
-                    with self.assertRaisesRegex(worker.Refused, "staged disk headroom"):
-                        worker.replace_guest_media()
-                self.assertTrue(service_loaded)
-                self.assertFalse(service_disabled)
-                self.assertFalse((installed / worker.MEDIA_STAGE).exists())
-                with patch.object(worker, "write_replacement", side_effect=refuse_candidate_receipt):
-                    with self.assertRaisesRegex(worker.Refused, "previous custody restored"):
-                        worker.replace_guest_media()
-                self.assertTrue(service_loaded)
-                self.assertFalse(service_disabled)
-                self.assertEqual((installed / "receipt.plist").read_bytes(), old_receipt)
-                self.assertEqual((roots["helpers"] / (worker.LABEL + "-install.py")).read_bytes(),
-                                 old_installer)
-                self.assertFalse((installed / worker.MEDIA_STAGE).exists())
-                worker.replace_guest_media()
-                self.assertFalse(service_loaded)
-                self.assertTrue(service_disabled)
-                self.assertFalse((installed / worker.MEDIA_STAGE).exists())
-                after = worker.admission()
-                self.assertEqual(after["pins"], candidate)
-                self.assertEqual(after["userUUID"], receipt["userUUID"])
-                self.assertEqual(after["groupUUID"], receipt["groupUUID"])
-                self.assertEqual(after["protectedPeer"], self.peer)
-                self.assertEqual(definition.read_bytes(), native_definition)
-                self.assertEqual(socket_dir.stat().st_ino, socket_before)
-                self.assertEqual((installed / "state/disk.img").stat().st_ino, disk_before)
-                worker.lifecycle("start")
-                self.assertTrue(service_loaded)
-                self.assertFalse(service_disabled)
-                self.assertFalse((installed / worker.MEDIA_START).exists())
-                for pending_start in (False, True):
-                    with self.subTest(rollback_pending_start=pending_start):
-                        if pending_start:
-                            for name, data in next_media.items():
-                                (roots["inputs"] / name).write_bytes(data)
-                            worker.replace_guest_media()
-                            self.assertTrue((installed / worker.MEDIA_START).exists())
-                        for name, data in old_media.items():
-                            (roots["inputs"] / name).write_bytes(data)
-                        prior = roots["inputs"] / worker.MEDIA_ROLLBACK_INSTALLER
-                        prior.write_bytes(b"wrong installer")
-                        prior.chmod(0o600)
-                        with patch.object(worker, "MEDIA_ROLLBACK_INSTALLER_SHA256",
-                                          hashlib.sha256(old_installer).hexdigest()):
-                            with self.assertRaisesRegex(worker.Refused, "rollback installer"):
-                                worker.replace_guest_media(reverse=True)
-                            self.assertEqual(service_loaded, not pending_start)
-                            prior.write_bytes(old_installer)
-                            worker.replace_guest_media(reverse=True)
-                        prior.unlink()
-                        self.assertFalse(service_loaded)
-                        self.assertTrue(service_disabled)
-                        self.assertEqual(worker.admission(repaired)["pins"], repaired)
-                        self.assertEqual((roots["helpers"] / (worker.LABEL + "-install.py")).read_bytes(),
-                                         old_installer)
-                        self.assertEqual((installed / "state/disk.img").stat().st_ino, disk_before)
-                        with patch.object(worker, "PRODUCTION_PINS", repaired):
-                            worker.lifecycle("start")
-                        self.assertTrue(service_loaded)
-                        self.assertFalse(service_disabled)
-                        self.assertFalse((installed / worker.MEDIA_START).exists())
-                worker.lifecycle("stop")
-                for name, data in next_media.items():
-                    (roots["inputs"] / name).write_bytes(data)
-                with patch.object(worker, "swap_media_payload", side_effect=OSError("swap refused")):
-                    with self.assertRaisesRegex(worker.Refused, "Paired guest switch did not settle"):
-                        worker.replace_guest_media(activate_host=host_switch, pair=pair)
-                host_switch.assert_called_once_with()
-                self.assertFalse(service_loaded)
-                self.assertTrue(service_disabled)
-                self.assertTrue((installed / worker.MEDIA_STAGE).exists())
-                with patch.object(worker, "stopped_release_disk",
-                                  return_value=contextlib.nullcontext()), \
-                        patch.object(worker, "require_paired_maintenance"), \
-                        patch.object(worker, "protected_release_phase") as phase:
-                    with self.assertRaisesRegex(worker.Refused, "does not belong"):
-                        worker.resume_paired_media(expected_pair=(pair[0], "0" * 64))
-                    phase.assert_not_called()
-                with patch.object(worker, "stopped_release_disk",
-                                  return_value=contextlib.nullcontext()), \
-                        patch.object(worker, "require_paired_maintenance"), \
-                        patch.object(worker, "protected_release_phase",
-                                     side_effect=worker.Refused("host was not promoted")) as phase:
-                    with self.assertRaisesRegex(worker.Refused, "host was not promoted"):
-                        worker.resume_paired_media()
-                    self.assertEqual(worker.admission(repaired)["pins"], repaired)
-                    phase.side_effect = None
-                    phase.reset_mock()
-                    worker.resume_paired_media(expected_pair=pair)
-                    self.assertEqual([call.args for call in phase.call_args_list],
-                                     [("activate-paired", *pair), ("resume-check", *pair)])
-                self.assertEqual(worker.admission(candidate)["pins"], candidate)
-                self.assertFalse(service_loaded)
-                self.assertTrue(service_disabled)
-                self.assertFalse((installed / worker.MEDIA_STAGE).exists())
-                self.assertFalse((installed / worker.PAIRED_STAGE).exists())
-                self.assertEqual((installed / worker.MEDIA_START).read_bytes(), b"start\n")
 
 
 if __name__ == "__main__":

@@ -181,13 +181,17 @@ directory outside the checkout. The seal command packages the tracked source
 and built outputs. It writes `backend.tgz`, `entry.tar`, and `payload.sha256`.
 
 ```sh
-bash grogu/deploy/seal-protected-backend.sh "$BACKEND_SHA" "$SEAL_DIR"
+bash grogu/deploy/seal-protected-backend.sh "$BACKEND_SHA" "$SEAL_DIR" "$GUEST_BUILD_DIR"
 ```
 
 For the first native installation, pass the absolute path to the reviewed
-app's `dist` directory as the third argument. The command includes the app
+app's `dist` directory as the fourth argument. The command includes the app
 under `protected-client/` and preserves the hashed asset names. Omit that
 argument for later backend releases.
+
+For a host-only release, put `--keep-guest` first. Supply the private
+directory with the guest's installed `guest-build.json`. The installer
+rejects a host-only seal with a different build record.
 
 The packer writes `grogu-release.json` at the archive root:
 
@@ -195,6 +199,8 @@ The packer writes `grogu-release.json` at the archive root:
 {
   "kind": "backend",
   "sourceCommit": "<full reviewed backend commit>",
+  "guestBuildSha256": "<SHA256 of guest-build.json>",
+  "guestPins": "<map of all six guest file hashes>",
   "entry": {
     "entrySha256": "<entry.mjs SHA256 excluding the source banner>",
     "releaseSha256": "<release.mjs SHA256 excluding the source banner>"

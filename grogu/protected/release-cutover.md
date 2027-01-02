@@ -13,14 +13,15 @@ title: "Release cutover"
 ### Release through one command
 
 If the change touches anything the [worker image](../member-runtime/Dockerfile)
-copies, build and qualify a new image. Update the
-[installer pins](../deploy/member-worker-install.py) for the changed media.
-A host-only change needs none of these guest steps.
+copies, build and qualify a new image. Follow [Build the guest files](setup.md#build-the-guest-files)
+for the paired build. Seal the private build record with the backend. Do not edit installer pins.
+If the installed worker receipt has no `guestBuildSha256`, migrate with a paired release.
+After that switch, reuse the exact installed guest build record for host-only seals.
 For a host-only build, pass `--host-only-from FULL_INSTALLED_BACKEND_SHA` after the
 candidate commit to `grogu/deploy/build-protected-backend.sh`.
 The build refuses changes to shipped guest inputs. Host installer edits can ship
-without a paired release only if the parsed media pins and boot contract match.
-Native activation still verifies the installed guest pins.
+without a paired release only if the installer contract still matches.
+Native activation verifies the guest hashes and build record against the installed receipt.
 
 Build in a managed release stage. The stage retires abandoned scratch for its
 account and refuses to start below the build floor. Keep the producer lease

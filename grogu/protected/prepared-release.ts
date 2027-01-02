@@ -42,6 +42,7 @@ function guestPinsMatch(candidate: unknown, installed: unknown): boolean {
   ) {
     return false;
   }
+
   const expected = new Map<string, unknown>(Object.entries(candidate));
   const actual: [string, unknown][] = Object.entries(installed);
   return (
@@ -53,6 +54,19 @@ function guestPinsMatch(candidate: unknown, installed: unknown): boolean {
     )
   );
 }
+
+function forwardGuestMatch(
+  candidate: { guestPins?: unknown; guestBuildSha256?: unknown },
+  failed: { guestPins?: unknown; guestBuildSha256?: unknown },
+): boolean {
+  return (
+    candidate.guestBuildSha256 === failed.guestBuildSha256 &&
+    (candidate.guestPins === undefined && failed.guestPins === undefined
+      ? true
+      : guestPinsMatch(candidate.guestPins, failed.guestPins))
+  );
+}
+
 const readOptions = { encoding: "utf8" } as const;
 const generationOperation = "backend-generation-v1";
 const runtimeLaunchdLabel = "ai.grogu.protected.runtime";
@@ -195,6 +209,26 @@ export async function extractProtectedRelease(
       throw new Error(
         "Artifact source revision or release kind differs from the reviewed release.",
       );
+    }
+    if (manifest.kind === "backend" && "guestBuildSha256" in manifest) {
+      const file = path.join(destination, "guest-build.json");
+      await regular(file);
+      const metadata = await lstat(file);
+      if (metadata.size === 0 || metadata.size > 16 * 1024) {
+        throw new Error("The sealed guest build record exceeds its byte limit.");
+      }
+      const contents = await readFile(file);
+      const build: unknown = JSON.parse(contents.toString("utf8"));
+      if (
+        createHash("sha256").update(contents).digest("hex") !== manifest.guestBuildSha256 ||
+        typeof build !== "object" ||
+        build === null ||
+        !("pins" in build) ||
+        !("guestPins" in manifest) ||
+        !guestPinsMatch(build.pins, manifest.guestPins)
+      ) {
+        throw new Error("The guest build record differs from the reviewed backend manifest.");
+      }
     }
     return manifest;
   } catch (error) {
@@ -370,6 +404,8 @@ export function createProtectedPreparedRelease(
     return {
       kind: "kind" in manifest ? manifest.kind : undefined,
       sourceCommit: manifest.sourceCommit,
+      guestPins: "guestPins" in manifest ? manifest.guestPins : undefined,
+      guestBuildSha256: "guestBuildSha256" in manifest ? manifest.guestBuildSha256 : undefined,
     };
   };
   // Only the record that preparation wrote for this exact generation is accepted. Resume never
@@ -630,14 +666,16 @@ export function createProtectedPreparedRelease(
         await rename(archive, forwardArchive);
         await syncReleaseDirectory();
       }
-      const installed = (await installedManifest(service))?.sourceCommit;
-      if (installed === failedSource && !recordedSuccessor) {
+      const installedManifestNow = await installedManifest(service);
+      if (installedManifestNow?.sourceCommit === failedSource && !recordedSuccessor) {
         // Restart preparation from the pinned input while the failed code is still installed.
         await rm(candidate, { recursive: true, force: true });
         await rm(preflightHome, { recursive: true, force: true });
         await rm(archive, { force: true });
         try {
-          await this.prepare("backend", sourceCommit, sha256, input, { forward: true });
+          await this.prepare("backend", sourceCommit, sha256, input, {
+            forward: installedManifestNow,
+          });
           await check("forward", candidate);
         } catch (error) {
           await rm(candidate, { recursive: true, force: true });
@@ -669,9 +707,12 @@ export function createProtectedPreparedRelease(
         }
         await promote();
       } else if (!(await releaseLayout(service)) && !recordedSuccessor) {
+        const failed = await installedManifest(displaced);
+        const next = await installedManifest(candidate);
         if (
-          (await installedManifest(displaced))?.sourceCommit !== failedSource ||
-          (await installedManifest(candidate))?.sourceCommit !== sourceCommit
+          failed?.sourceCommit !== failedSource ||
+          next?.sourceCommit !== sourceCommit ||
+          !forwardGuestMatch(next, failed)
         ) {
           throw new Error("The interrupted forward swap does not match the retained releases.");
         }
@@ -680,13 +721,17 @@ export function createProtectedPreparedRelease(
           throw new Error("The staged successor archive does not match forward recovery.");
         }
         await rename(candidate, service);
-      } else if (installed !== sourceCommit) {
+      } else if (installedManifestNow?.sourceCommit !== sourceCommit) {
         throw new Error("The installed backend does not match the forward recovery pins.");
       }
       await regular(archive);
+      const failed = await installedManifest(displaced);
+      const next = await installedManifest(service);
       if (
         (await digest(archive)) !== sha256 ||
-        (await installedManifest(displaced))?.sourceCommit !== failedSource ||
+        failed?.sourceCommit !== failedSource ||
+        next?.sourceCommit !== sourceCommit ||
+        !forwardGuestMatch(next, failed) ||
         (await releaseLayout(candidate)) ||
         (await releaseLayout(preflightHome))
       ) {
@@ -705,7 +750,10 @@ export function createProtectedPreparedRelease(
       sourceCommit: string,
       sha256: string,
       input: NodeJS.ReadableStream,
-      options?: { forward?: true; installedGuestPins?: unknown },
+      options?: {
+        forward?: { guestPins?: unknown; guestBuildSha256?: unknown };
+        installedGuestPins?: unknown;
+      },
     ) {
       const frontend = kind === "frontend" ? path.join(home, ".frontend-release") : null;
       const archive = path.join(frontend ?? releases, "candidate.tar");
@@ -764,6 +812,19 @@ export function createProtectedPreparedRelease(
           await publishProtectedClient(unpacked, path.join(home, "client"));
           await rm(frontend, { recursive: true });
           return;
+        }
+        if (
+          options?.forward &&
+          !forwardGuestMatch(
+            {
+              guestPins: "guestPins" in manifest ? manifest.guestPins : undefined,
+              guestBuildSha256:
+                "guestBuildSha256" in manifest ? manifest.guestBuildSha256 : undefined,
+            },
+            options.forward,
+          )
+        ) {
+          throw new Error("Forward recovery cannot change the failed backend's guest build.");
         }
         if (
           options &&

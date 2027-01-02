@@ -13,16 +13,15 @@ RUNTIME = "grogu/member-runtime/"
 DEPLOY = "grogu/deploy/"
 DOCKERIGNORE = RUNTIME + ".dockerignore"
 INSTALLER = DEPLOY + "member-worker-install.py"
-PIN_MAPS = {"PRODUCTION_PINS", "MEDIA_REPLACEMENT_FROM_PINS"}
-PIN_READERS = {"production_pins", "media_replacement_contract"}
-MEDIA_NAMES = {"control.iso", "initrd", "kernel", "root.img", "seed.iso", "worker"}
-INSTALLER_CONTRACT = PIN_MAPS | {
+GUEST_READERS = {
+    "validate_guest_pins", "guest_build", "read_guest_build", "sealed_guest", "guest_media_changes",
+}
+INSTALLER_CONTRACT = {
     "CONTRACT", "DISK_BYTES", "LEGACY_DISK_BYTES", "DISK_FREE_FLOOR", "LIMITS",
-    "FSCK_SHA256", "MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256",
-    "ROOT_CHECK_INITRD_TRANSITION", "MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST",
-    "MEDIA_ROLLBACK_INSTALLER", "MEDIA_ROLLBACK_INSTALLER_SHA256",
+    "FSCK_SHA256", "ROOT_CHECK_INITRD_TRANSITION", "GUEST_BUILD", "GUEST_BUILD_LIMIT",
 }
 MEDIA_INPUTS = {
+    "compose-member-worker-service.py",
     "member-worker-media.py", "member-worker-prepare.py", "member-worker-guest.py",
     "member-worker-health.py", "member-worker-root-check.sh",
     "member-worker-build.sh", "member-worker.entitlements.plist", "member-worker.swift",
@@ -44,13 +43,11 @@ def installer_contract(revision):
     values = {}
     bindings = set()
     readers = {}
-    pin_reads = set()
     for node in source.body:
-        if isinstance(node, ast.FunctionDef) and node.name in PIN_READERS:
+        if isinstance(node, ast.FunctionDef) and node.name in GUEST_READERS:
             if node.name in readers:
                 raise ValueError(f"{node.name} is defined more than once")
             readers[node.name] = ast.dump(node)
-            pin_reads.update(ast.walk(node))
         if (not isinstance(node, ast.Assign) or len(node.targets) != 1
                 or not isinstance(node.targets[0], ast.Name)):
             continue
@@ -60,31 +57,20 @@ def installer_contract(revision):
         if name in values:
             raise ValueError(f"{name} is defined more than once")
         bindings.add(node.targets[0])
-        if name in PIN_MAPS:
-            pins = ast.literal_eval(node.value)
-            if not (isinstance(node.value, ast.Dict) and len(node.value.keys) == len(MEDIA_NAMES)
-                    and isinstance(pins, dict) and set(pins) == MEDIA_NAMES
-                    and all(isinstance(pin, str) and re.fullmatch(r"[a-f0-9]{64}", pin)
-                            for pin in pins.values())):
-                raise ValueError(f"{name} is not a complete literal pin map")
-            values[name] = pins
-        else:
-            # Size and media limits use literal arithmetic in the installer.
-            if any(not isinstance(part, (ast.Constant, ast.Tuple, ast.Load, ast.Dict, ast.BinOp,
-                                         ast.Mult, ast.Pow)) for part in ast.walk(node.value)):
-                raise ValueError(f"{name} is not a static contract value")
-            values[name] = ast.dump(node.value)
+        # Size and media limits use literal arithmetic in the installer.
+        if any(not isinstance(part, (ast.Constant, ast.Tuple, ast.Load, ast.Dict, ast.BinOp,
+                                     ast.Mult, ast.Pow)) for part in ast.walk(node.value)):
+            raise ValueError(f"{name} is not a static contract value")
+        values[name] = ast.dump(node.value)
     if set(values) != INSTALLER_CONTRACT:
         raise ValueError("the installer contract is incomplete")
-    if set(readers) != PIN_READERS:
-        raise ValueError("the installer pin readers are incomplete")
+    if set(readers) != GUEST_READERS:
+        raise ValueError("the guest build readers are incomplete")
     for node in ast.walk(source):
         if not isinstance(node, ast.Name) or node in bindings:
             continue
-        if isinstance(node.ctx, (ast.Store, ast.Del)) and node.id in INSTALLER_CONTRACT | PIN_READERS:
+        if isinstance(node.ctx, (ast.Store, ast.Del)) and node.id in INSTALLER_CONTRACT | GUEST_READERS:
             raise ValueError(f"{node.id} has an unsupported assignment")
-        if node.id in PIN_MAPS and node not in pin_reads:
-            raise ValueError(f"{node.id} is used outside its reviewed readers")
     return values, readers
 
 

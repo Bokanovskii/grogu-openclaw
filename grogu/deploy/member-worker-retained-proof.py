@@ -86,20 +86,16 @@ def digest(path, limit, mode=0o440):
 def admit_media_pair(pins, installer, sealed_worker_media, serve):
     initrd = (pins["old"]["initrd"], pins["next"]["initrd"])
     same_boot_media = all(pins["old"][name] == pins["next"][name] for name in MEDIA)
-    if (sealed_worker_media and pins["old"] == installer.PRODUCTION_PINS
-            and pins["next"] == installer.payload_pins(pins["old"])):
+    if sealed_worker_media and pins["next"] == installer.payload_pins(pins["old"]):
         # A host-only release tests the exact serving guest without a retired payload.
         return
-    if (serve and same_boot_media and pins["old"] == installer.MEDIA_REPLACEMENT_FROM_PINS
-            and pins["next"] == installer.payload_pins(pins["old"])):
+    if serve and same_boot_media and pins["next"] == installer.payload_pins(pins["old"]):
         # Compare the serving predecessor against itself on a disposable disk.
         return
-    if sealed_worker_media and installer.MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST and same_boot_media:
-        previous, target, changed = installer.media_replacement_contract()
-        require(changed == {"worker"} and previous == pins["old"]
-                and installer.payload_pins(target) == pins["next"]
-                and previous["worker"] == installer.MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256,
-                "Native-only proof inputs must match the exact reviewed paired transition.")
+    if sealed_worker_media and same_boot_media:
+        target = {**pins["next"], "root.img": pins["old"]["root.img"]}
+        require(installer.guest_media_changes(pins["old"], target) == {"worker"},
+                "Native-only proof inputs must match the reviewed paired transition.")
         return
     require(pins["old"]["kernel"] == pins["next"]["kernel"]
             and (initrd[0] == initrd[1] or initrd == installer.ROOT_CHECK_INITRD_TRANSITION)

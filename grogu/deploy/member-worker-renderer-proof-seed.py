@@ -134,8 +134,6 @@ def compose_renderer_seed(stage, control_manifest):
     media = renderer_sibling("member-worker-media")
     prepare = renderer_sibling("member-worker-prepare")
     media.private(stage.parent, directory=True)
-    if media.OWNER_SERVICE_OCI[0] != RENDERER_IMAGE:
-        raise ValueError("The current OCI differs from the renderer proof pin.")
     payloads = {}
     for name, digest in RENDERER_FILES.items():
         path = Path(__file__).with_name(name)

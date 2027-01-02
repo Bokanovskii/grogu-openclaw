@@ -71,7 +71,7 @@ package or skip a hash. The two repos do not contain copies of those downloads.
 ```sh
 BACKEND_SHA="$(git rev-parse HEAD)"
 hash_file() { shasum -a 256 < "$1" | cut -d ' ' -f 1; }
-git archive --format=tar "$BACKEND_SHA:grogu/member-runtime" -- . \
+git archive --format=tar --mtime=2020-01-01T00:00:00Z "$BACKEND_SHA:grogu/member-runtime" -- . \
   ':(exclude)copilot-native-prompt-parity.test.mjs' \
   ':(exclude)copilot-native-sparky.test.mjs' \
   ':(exclude)send-path-invariants.test.mjs' > "$STAGE/recipe.tar"
@@ -94,16 +94,13 @@ prepare_guest "$STAGE/image" runtime
 "$STAGE/image/member-worker" "$STAGE/image" 1200 --control runtime
 ```
 
-Record the source revision, recipe and input hashes, build tool versions, and
-the image manifest digest from `image/control-report.json` in private evidence.
-Make sure that the `runtime.oci.tar` SHA-256 matches the report. The archive
-hash is not the image manifest digest.
-
-Set `OCI_DIGEST` to that image manifest digest. Run the image content and
-isolation proof on that exact archive. Stop if it fails.
+Run the image content and isolation proof on the exact archive. The archive
+hash is not the image manifest digest. Stop if the proof fails.
 
 ```sh
 OCI="$STAGE/image/runtime.oci.tar"
+OCI_DIGEST="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["evidence"]["imageDigest"])' \
+  < "$STAGE/image/control-report.json")"
 python3 -B -I -S grogu/deploy/member-worker-prepare.py "$STAGE/image-proof"
 bash grogu/deploy/member-worker-build.sh "$STAGE/image-proof"
 python3 -B -I -S grogu/deploy/member-worker-media.py "$STAGE/image-proof" proof \
@@ -111,30 +108,29 @@ python3 -B -I -S grogu/deploy/member-worker-media.py "$STAGE/image-proof" proof 
 "$STAGE/image-proof/member-worker" "$STAGE/image-proof" 180 --control proof
 ```
 
-Until the installer accepts an external build record, use an operator-owned
-checkout to review and commit the pins. Set `OWNER_SERVICE_OCI` in
-`grogu/deploy/member-worker-media.py` to the reviewed image manifest digest and
-archive SHA-256. Keep the published relay source and its checks unchanged.
-Then compose the six files:
+Compose the six files from the same clean checkout. The composer checks the
+build and proof reports before it writes `guest-build.json`.
 
 ```sh
 python3 -B -I -S grogu/deploy/compose-member-worker-service.py "$STAGE/worker" \
-  --fresh-install --owner-copilot --image-digest "$OCI_DIGEST" \
-  --inputs "$OCI" --inputs-sha256 "$(hash_file "$OCI")"
+  --fresh-install --owner-copilot --build-stage "$STAGE"
 ```
 
-Review the six output digests. Commit them as `PRODUCTION_PINS` in
-`grogu/deploy/member-worker-install.py` in the same operator checkout. Do not
-change `MEDIA_REPLACEMENT_FROM_PINS` for an empty host. Keep this pin commit
-private to the installation. Do not build or seal the backend until this
-commit is ready. The backend archive records those same guest pins.
+For a paired release, replace `--fresh-install` with
+`--predecessor-control-stdin --predecessor-receipt "$PREDECESSOR_RECEIPT"`.
+Redirect the captured active `control.iso` into the command. Both captures
+must come from the same settled worker. Keep them in the private directory.
+
+Review `guest-build.json`. It records the revision, build inputs, tool
+versions, proof hash, and all six file hashes. Keep this record in the private
+directory. Do not commit it.
 
 ## Build the release files
 
 Install the [storage helper](../README.md#install-the-storage-helper-and-sampler)
 before the backend build. Do not load the sampler yet. Use the pinned tools
 from the [build tool setup](../README.md#provision-the-build-cache-tools). Use a clean
-backend checkout at the reviewed pin commit.
+backend checkout at the same reviewed revision as the guest build.
 
 In the app checkout, select its documented Node version. Run
 `pnpm install --frozen-lockfile` and `pnpm build`. Return to the backend checkout
@@ -144,7 +140,7 @@ and select Node 26.12.1.
 pnpm install --frozen-lockfile
 BACKEND_SHA="$(git rev-parse HEAD)"
 bash grogu/deploy/build-protected-backend.sh "$BACKEND_SHA"
-bash grogu/deploy/seal-protected-backend.sh "$BACKEND_SHA" "$STAGE/release" "$APP/dist"
+bash grogu/deploy/seal-protected-backend.sh "$BACKEND_SHA" "$STAGE/release" "$STAGE" "$APP/dist"
 check_setup || :
 ```
 
@@ -224,7 +220,9 @@ sudo install -o root -g wheel -m 600 grogu/deploy/member-worker-install.py "$WOR
 for file in worker kernel initrd seed.iso control.iso root.img; do
   sudo install -o root -g wheel -m 600 "$STAGE/worker/$file" "$WORKER_INPUT/$file"
 done
-sudo /usr/bin/python3 -B -I -S "$WORKER_INSTALLER" bootstrap
+sudo install -o root -g wheel -m 600 "$STAGE/guest-build.json" "$WORKER_INPUT/guest-build.json"
+GUEST_BUILD_SHA="$(awk '$2 == "guest-build.json" {print $1}' "$STAGE/release/payload.sha256")"
+sudo /usr/bin/python3 -B -I -S "$WORKER_INSTALLER" bootstrap "$GUEST_BUILD_SHA"
 sudo "$HELPERS/ai.grogu.member-worker-control" verify
 sudo "$HELPERS/ai.grogu.member-worker-control" start
 check_setup

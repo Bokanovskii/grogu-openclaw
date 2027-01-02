@@ -50,7 +50,7 @@ def compose(stage, manifest, image=None):
     prepare.write_seed(
         stage, operation="service", manifest_sha=manifest,
         relay_sources=sources, relay_revision=revision,
-        owner_image=media.OWNER_SERVICE_OCI[0] if image is None else image,
+        owner_image=image,
     )
     return media.digest(stage / "seed.iso")
 

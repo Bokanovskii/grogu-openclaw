@@ -396,7 +396,11 @@ void test("frontend replay discards its interrupted staging without using backen
 // generation, displaced is its predecessor, candidate.tar is the exact transport archive, the
 // runtime is stopped and the restarted entry holds maintenance.
 // A synthetic installed backend and a reviewed successor archive that preparation admits.
-async function backendSource(home: string, guestPins?: Record<string, string>) {
+async function backendSource(
+  home: string,
+  guestPins?: Record<string, string>,
+  substituteGuestBuild = false,
+) {
   const service = path.join(home, "service");
   const source = path.join(home, "source");
   const node = path.join(home, "runtime/node/bin/node");
@@ -421,6 +425,13 @@ async function backendSource(home: string, guestPins?: Record<string, string>) {
   for (const module of ["entry.mjs", "release.mjs"]) {
     await writeFile(path.join(entryDirectory, module), entryCode);
   }
+  const guestBuild = guestPins === undefined ? undefined : JSON.stringify({ pins: guestPins });
+  if (guestBuild !== undefined) {
+    await writeFile(
+      path.join(source, "guest-build.json"),
+      substituteGuestBuild ? guestBuild + "\n" : guestBuild,
+    );
+  }
   await writeFile(
     path.join(source, "grogu-release.json"),
     JSON.stringify({
@@ -428,6 +439,10 @@ async function backendSource(home: string, guestPins?: Record<string, string>) {
       sourceCommit,
       entry: { entrySha256: entryDigest, releaseSha256: entryDigest },
       guestPins,
+      guestBuildSha256:
+        guestBuild === undefined
+          ? undefined
+          : createHash("sha256").update(guestBuild).digest("hex"),
     }),
   );
   await writeFile(
@@ -450,6 +465,7 @@ async function backendSource(home: string, guestPins?: Record<string, string>) {
   const transport = path.join(home, "backend.tar");
   await createArchive({ file: transport, cwd: source }, [
     "grogu-release.json",
+    ...(guestBuild === undefined ? [] : ["guest-build.json"]),
     "package.json",
     "grogu",
     "scripts",
@@ -460,6 +476,20 @@ async function backendSource(home: string, guestPins?: Record<string, string>) {
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   return { service, node, predecessor, sourceCommit, bytes, sha256 };
 }
+
+void test("backend preparation rejects a substituted guest build record with unchanged media hashes", async (t) => {
+  const home = await realpath(await fixture(t));
+  const guestPins = { worker: "a".repeat(64), "control.iso": "b".repeat(64) };
+  const { sourceCommit, bytes, sha256 } = await backendSource(home, guestPins, true);
+  const release = createProtectedPreparedRelease(home);
+  await assert.rejects(
+    release.prepare("backend", sourceCommit, sha256, Readable.from([bytes]), {
+      installedGuestPins: guestPins,
+    }),
+    /guest build record differs/u,
+  );
+  assert.deepEqual(await readdir(path.join(home, "releases")), []);
+});
 
 void test("host-only backend preparation refuses different guest pins before running release checks", async (t) => {
   const home = await realpath(await fixture(t));
@@ -903,6 +933,7 @@ async function failedGeneration(
   t: TestContext,
   candidateCheck: "pass" | "fail" = "pass",
   failedPhase: "prepared" | "checked" = "prepared",
+  changeGuestBuild = false,
 ) {
   const failed = await promotedGeneration(t);
   if (failedPhase === "checked") {
@@ -912,6 +943,20 @@ async function failedGeneration(
   const successor = "c".repeat(40);
   const source = path.join(home, "source");
   const manifest = JSON.parse(await readFile(path.join(source, "grogu-release.json"), "utf8"));
+  if (changeGuestBuild) {
+    const guestPins = { worker: "a".repeat(64) };
+    const record = (revision: string) =>
+      JSON.stringify({ sourceCommit: revision, pins: guestPins });
+    const originalBuild = createHash("sha256").update(record(failed.sourceCommit)).digest("hex");
+    await writeFile(
+      path.join(home, "service/grogu-release.json"),
+      JSON.stringify({ ...manifest, guestPins, guestBuildSha256: originalBuild }),
+    );
+    const nextBuild = record(successor);
+    await writeFile(path.join(source, "guest-build.json"), nextBuild);
+    manifest.guestPins = guestPins;
+    manifest.guestBuildSha256 = createHash("sha256").update(nextBuild).digest("hex");
+  }
   await writeFile(
     path.join(source, "grogu-release.json"),
     JSON.stringify({ ...manifest, sourceCommit: successor }),
@@ -919,6 +964,7 @@ async function failedGeneration(
   const file = path.join(home, "successor.tar");
   await createArchive({ file, cwd: source }, [
     "grogu-release.json",
+    ...(changeGuestBuild ? ["guest-build.json"] : []),
     "package.json",
     "grogu",
     "scripts",
@@ -970,6 +1016,13 @@ async function failedGeneration(
       ),
   };
 }
+
+void test("forward cannot replace the guest build even when the media pins match", async (t) => {
+  const failed = await failedGeneration(t, "pass", "prepared", true);
+  const before = await failed.snapshot();
+  await assert.rejects(failed.forward(), /cannot change the failed backend's guest build/u);
+  assert.deepEqual(await failed.snapshot(), before);
+});
 
 void test("forward replaces a promoted generation that failed its check without running it", async (t) => {
   const generation = await failedGeneration(t);
@@ -1063,7 +1116,7 @@ void test("forward resumes an interrupted archive move or service swap", async (
       await rename(generation.archive, aside);
       if (phase !== "archive moved") {
         await release.prepare("backend", successor, nextSha256, Readable.from([generation.bytes]), {
-          forward: true,
+          forward: { guestPins: undefined, guestBuildSha256: undefined },
         });
         const forwardDisplaced = path.join(releases, "forward-displaced");
         await mkdir(forwardDisplaced);

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Stage only the media selected by a reviewed paired installer."""
+"""Stage the cold-release media selected by a reviewed guest build record."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -11,15 +12,28 @@ import sys
 import tempfile
 
 
-def stage(installer, installer_sha, media, root_image, destination):
+def stage(installer, installer_sha, build_dir, build_sha, media, root_image, destination):
     source = installer.read_bytes()
     if hashlib.sha256(source).hexdigest() != installer_sha:
         raise ValueError("Paired installer source does not match the reviewed pin.")
     owner = {"__name__": "_reviewed_installer", "__file__": str(installer)}
     exec(compile(source, installer, "exec"), owner)
-    if not owner["MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST"]:
-        raise ValueError("Cold staging requires a paired release.")
-    _, pins, changed = owner["media_replacement_contract"]()
+    info = build_dir.lstat()
+    if build_dir.resolve(strict=True) != build_dir or not stat.S_ISDIR(info.st_mode):
+        raise ValueError("Use the canonical private guest build directory.")
+    fd = os.open(build_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        owner["inspect"](fd, info.st_uid, 0o700, True)
+        data, build = owner["read_guest_build"](fd, info.st_uid)
+    finally:
+        os.close(fd)
+    if hashlib.sha256(data).hexdigest() != build_sha:
+        raise ValueError("Guest build record does not match the reviewed seal.")
+    previous = owner["installed_guest_pins"]()
+    if build["predecessorControlSha256"] != previous["control.iso"]:
+        raise ValueError("Guest build record does not name the installed predecessor.")
+    pins = build["pins"]
+    changed = owner["guest_media_changes"](previous, pins)
 
     parent = destination.parent.lstat()
     if parent.st_uid != owner["ROOT"] or not stat.S_ISDIR(parent.st_mode) or stat.S_IMODE(parent.st_mode) != 0o700:
@@ -47,14 +61,21 @@ def stage(installer, installer_sha, media, root_image, destination):
                 digest = owner["digest"](file.fileno(), owner["LIMITS"][name])
             if digest != pins[name]:
                 raise ValueError(f"Cold release input failed its source pin: {name}")
+        fd = os.open(output, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            owner["write_new"](fd, owner["GUEST_BUILD"], data)
+            owner["write_new"](fd, owner["GUEST_PREDECESSOR"], json.dumps(previous).encode())
+        finally:
+            os.close(fd)
         os.rename(output, destination)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 6:
+    if len(sys.argv) != 8:
         raise SystemExit(
             "Usage: member-worker-stage-cold-inputs.py INSTALLER INSTALLER_SHA "
-            "PROOF_MEDIA RECOVERY_ROOT NEW_PRIVATE_DESTINATION"
+            "PRIVATE_GUEST_BUILD_DIR GUEST_BUILD_SHA PROOF_MEDIA RECOVERY_ROOT NEW_PRIVATE_DESTINATION"
         )
-    _, installer, installer_sha, media, root_image, destination = sys.argv
-    stage(Path(installer), installer_sha, Path(media), Path(root_image), Path(destination))
+    _, installer, installer_sha, build_dir, build_sha, media, root_image, destination = sys.argv
+    stage(Path(installer), installer_sha, Path(build_dir), build_sha, Path(media), Path(root_image),
+          Path(destination))

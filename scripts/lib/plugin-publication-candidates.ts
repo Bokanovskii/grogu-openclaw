@@ -37,8 +37,6 @@ export const PLUGIN_NPM_RELEASE_AUTHORITY_PATHS = [
   "scripts/openclaw-npm-extended-stable-release.mjs",
   "scripts/plugin-npm-publish.sh",
   "scripts/plugin-npm-prepared-release.mjs",
-  "scripts/plugin-npm-release-check.ts",
-  "scripts/plugin-npm-release-plan.ts",
   "scripts/plugin-publication-artifact.mjs",
   "scripts/plugin-npm-bootstrap-approval.mjs",
   "scripts/lib/release-publish-gates.mts",

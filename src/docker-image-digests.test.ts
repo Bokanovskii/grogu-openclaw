@@ -7,9 +7,10 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 const repoRoot = resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
+const guestDockerDirectory = "grogu/member-runtime";
 
 const DIGEST_PINNED_DOCKERFILES = [
-  "Dockerfile",
+  `${guestDockerDirectory}/Dockerfile`,
   "scripts/docker/sandbox/Dockerfile",
   "scripts/docker/sandbox/Dockerfile.browser",
   "scripts/docker/cleanup-smoke/Dockerfile",
@@ -17,7 +18,6 @@ const DIGEST_PINNED_DOCKERFILES = [
   "scripts/docker/install-sh-nonroot/Dockerfile",
   "scripts/docker/install-sh-smoke/Dockerfile",
   "scripts/e2e/Dockerfile",
-  "scripts/e2e/Dockerfile.qr-import",
   "scripts/e2e/plugin-binding-command-escape.Dockerfile",
 ] as const;
 
@@ -112,10 +112,11 @@ function requireFirstFromReference(dockerfile: string, dockerfilePath: string): 
 
 function requireDependabotDockerUpdate(config: DependabotConfig): DependabotUpdate {
   const dockerUpdate = config.updates?.find(
-    (update) => update["package-ecosystem"] === "docker" && update.directory === "/",
+    (update) =>
+      update["package-ecosystem"] === "docker" && update.directory === `/${guestDockerDirectory}`,
   );
   if (!dockerUpdate) {
-    throw new Error("expected Dependabot Docker update entry for root Dockerfiles");
+    throw new Error(`expected Dependabot Docker update entry for ${guestDockerDirectory}`);
   }
   return dockerUpdate;
 }
@@ -151,7 +152,7 @@ describe("docker base image pinning", () => {
     }
   });
 
-  it("keeps Dependabot Docker updates enabled for root Dockerfiles", async () => {
+  it("keeps Dependabot Docker updates enabled for the Alcove guest image", async () => {
     const raw = await readFile(resolve(repoRoot, ".github/dependabot.yml"), "utf8");
     const config = parse(raw) as DependabotConfig;
     const dockerUpdate = requireDependabotDockerUpdate(config);

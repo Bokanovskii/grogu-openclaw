@@ -245,9 +245,6 @@ export const mainLanes: DockerE2eLane[] = [
     resources: ["npm"],
     stateScenario: "empty",
   }),
-  lane("qr", {
-    command: "pnpm test:docker:qr",
-  }),
 ];
 
 export const tailLanes: DockerE2eLane[] = [
@@ -343,7 +340,6 @@ const releasePathPackageUpdateCoreLanes = [
 
 const primaryReleasePathChunks: Record<string, DockerE2eLane[]> = {
   core: [
-    scheduledLane("qr", { command: "OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:qr" }),
     ...scheduledLaneList(
       "gateway-network",
       "config-reload",

@@ -237,8 +237,6 @@ describe("collectPublishablePluginPackages", () => {
     for (const { id, minHostVersion, publishToNpm = true } of [
       { id: "cua-computer", minHostVersion: ">=2026.9.6", publishToNpm: false },
       { id: "logbook", minHostVersion: ">=2026.9.5" },
-      { id: "memory-wiki", minHostVersion: ">=2026.9.4" },
-      { id: "onepassword", minHostVersion: ">=2026.9.4" },
     ]) {
       const packageJson = JSON.parse(
         readFileSync(join("extensions", id, "package.json"), "utf8"),

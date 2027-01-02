@@ -2830,13 +2830,6 @@ function resolveDocsI18nGoTargets(changedPath: string) {
   return targets;
 }
 
-function resolveK8sManifestTargets(changedPath: string) {
-  if (!/^scripts\/k8s\/manifests\/[^/]+\.yaml$/u.test(changedPath)) {
-    return null;
-  }
-  return ["test/scripts/k8s-manifests.test.ts"];
-}
-
 function resolveParallelsToolingTestTargets(changedPath: string) {
   if (
     !/^scripts\/e2e\/parallels\/[^/]+\.ts$/u.test(changedPath) &&
@@ -2966,7 +2959,6 @@ const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
     "scripts/e2e/lib/openai-web-search-minimal/client.mjs",
     ["test/e2e/qa-lab/runtime/openai-web-search-minimal.e2e.test.ts"],
   ],
-  ["scripts/e2e/qr-import-docker.sh", [dockerBuild]],
 ]);
 
 const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
@@ -3241,7 +3233,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     ],
   ],
   [/^scripts\/github\/guard-shared\.mjs$/u, ["security-review-script", "security-review-event"]],
-  [/^scripts\/plugin-clawhub-release-check\.ts$/u, ["release-wrapper-scripts"]],
   [
     /^scripts\/generate-runtime-sidecar-paths-baseline\.ts$/u,
     ["src/plugins/bundled-plugin-metadata.test.ts"],
@@ -3552,7 +3543,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   ],
   [/^scripts\/docker\/sandbox\/Dockerfile\.common$/u, [dockerCache]],
   [/^scripts\/e2e\/Dockerfile$/u, [dockerCache, dockerDigests, dockerBuild, dockerE2e]],
-  [/^scripts\/e2e\/Dockerfile\.qr-import$/u, [dockerCache, dockerDigests, dockerBuild]],
   [
     /^scripts\/e2e\/plugin-binding-command-escape\.Dockerfile$/u,
     [dockerDigests, dockerBuild, dockerE2e],
@@ -3883,7 +3873,6 @@ function resolveToolingTestTargets(
     resolveUpgradeSurvivorConfigRecipeTargets(implementationPath) ??
     resolveDocsI18nBehaviorTargets(implementationPath) ??
     resolveDocsI18nGoTargets(implementationPath) ??
-    resolveK8sManifestTargets(implementationPath) ??
     resolveParallelsToolingTestTargets(implementationPath);
   const githubYamlGuardTargets = resolveGithubYamlGuardTargets(implementationPath);
   const conventionalTargets = resolveConventionalToolingTestTargets(implementationPath, cwd);

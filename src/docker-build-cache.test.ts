@@ -13,11 +13,7 @@ const dockerfilePaths = [
   "scripts/docker/install-sh-smoke/Dockerfile",
   "scripts/docker/install-sh-e2e/Dockerfile",
   "scripts/docker/install-sh-nonroot/Dockerfile",
-  "scripts/e2e/Dockerfile.qr-import",
 ] as const;
-const aptCacheDockerfilePaths = dockerfilePaths.filter(
-  (path) => path !== "scripts/e2e/Dockerfile.qr-import",
-);
 const repoFileCache = new Map<string, Promise<string>>();
 
 async function readRepoFile(path: string): Promise<string> {
@@ -34,23 +30,15 @@ describe("docker build cache layout", () => {
     await Promise.all(dockerfilePaths.map((path) => readRepoFile(path)));
   });
 
-  it("uses pnpm cache mounts in Dockerfiles that install repo dependencies", async () => {
-    for (const path of [
-      "scripts/e2e/Dockerfile.qr-import",
-      "scripts/docker/cleanup-smoke/Dockerfile",
-    ]) {
-      const dockerfile = await readRepoFile(path);
-      expect(
-        dockerfile,
-        `${path} should use a shared pnpm store cache under the active user's home`,
-      ).toMatch(
-        /--mount=type=cache,id=openclaw-pnpm-store,target=\/(?:root|home\/appuser)\/\.local\/share\/pnpm\/store,sharing=locked/,
-      );
-    }
+  it("uses the shared pnpm store cache in the cleanup smoke image", async () => {
+    const dockerfile = await readRepoFile("scripts/docker/cleanup-smoke/Dockerfile");
+    expect(dockerfile).toMatch(
+      /--mount=type=cache,id=openclaw-pnpm-store,target=\/(?:root|home\/appuser)\/\.local\/share\/pnpm\/store,sharing=locked/,
+    );
   });
 
   it("uses apt cache mounts in Dockerfiles that install system packages", async () => {
-    for (const path of aptCacheDockerfilePaths) {
+    for (const path of dockerfilePaths) {
       const dockerfile = await readRepoFile(path);
       expect(dockerfile, `${path} should cache apt package archives`).toContain(
         "target=/var/cache/apt,sharing=locked",
@@ -85,36 +73,13 @@ describe("docker build cache layout", () => {
   });
 
   it("does not leave blank lines after shell continuation markers", async () => {
-    for (const path of aptCacheDockerfilePaths) {
+    for (const path of dockerfilePaths) {
       const dockerfile = await readRepoFile(path);
       expect(
         dockerfile,
         `${path} should not have blank lines after a trailing backslash`,
       ).not.toMatch(/\\\n\s*\n/);
     }
-  });
-
-  it("copies manifests before install in the qr-import image", async () => {
-    const dockerfile = await readRepoFile("scripts/e2e/Dockerfile.qr-import");
-    const installIndex = dockerfile.indexOf(
-      "pnpm --filter 'openclaw...' install --frozen-lockfile",
-    );
-    const manifestCopyIndex = dockerfile.search(
-      /^COPY(?:\s+--chown=\S+)?\s+package\.json pnpm-lock\.yaml pnpm-workspace\.yaml \.\/$/m,
-    );
-    expect(manifestCopyIndex).toBeGreaterThan(-1);
-    expect(manifestCopyIndex).toBeLessThan(installIndex);
-    const workspaceCopyIndex = dockerfile.indexOf(
-      "COPY --parents --chown=appuser:appuser packages/*/package.json extensions/*/package.json ./",
-    );
-    expect(workspaceCopyIndex).toBeGreaterThan(-1);
-    expect(workspaceCopyIndex).toBeLessThan(installIndex);
-    expect(
-      dockerfile.search(
-        /^COPY(?:\s+--chown=\S+)?\s+extensions\/memory-core\/package\.json \.\/extensions\/memory-core\/package\.json$/m,
-      ),
-    ).toBe(-1);
-    expect(dockerfile.search(/^COPY(?:\s+--chown=\S+)?\s+\.\s+\.$/m)).toBeGreaterThan(installIndex);
   });
 
   it("copies .npmrc before install in the cleanup smoke image", async () => {

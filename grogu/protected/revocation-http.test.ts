@@ -412,10 +412,10 @@ void test("personal connection status is member-scoped and fenced by removal", a
     assert.deepEqual(
       apiResponses.groups
         .map(({ reason, reasonLabel, count }) => [reason, reasonLabel, count] as const)
-        .sort(([a], [b]) => a.localeCompare(b)),
+        .toSorted(([a], [b]) => a.localeCompare(b)),
       reconnectCases
         .map(([reason, , label]) => [reason, label, 1] as const)
-        .sort(([a], [b]) => a.localeCompare(b)),
+        .toSorted(([a], [b]) => a.localeCompare(b)),
     );
     const result = await readAdminTelemetry(
       stateDir,

@@ -510,7 +510,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 3
@@ -531,12 +531,13 @@ jobs:
         timeout-minutes: 70
         env:
           SHARD: ${{ matrix.shard }}
+          SHARD_COUNT: ${{ strategy.job-total }}
           ALCOVE_SHIPPED_TEST_FILES_REPORT: ${{ runner.temp }}/shipped-test-files.tsv
         run: |
           npm install --global "pnpm@$(node -p "require('./grogu/toolchain.json').pnpm")"
           pnpm install --frozen-lockfile
           tar -xf "$RUNNER_TEMP/shipped-test-build.tar"
-          node --import ./scripts/tsx.mjs grogu/run-shipped-tests.mts "$RUNNER_TEMP/shipped-tests.txt" "$SHARD/12"
+          node --import ./scripts/tsx.mjs grogu/run-shipped-tests.mts "$RUNNER_TEMP/shipped-tests.txt" "$SHARD/$SHARD_COUNT"
       - name: Upload completed file outcomes
         if: always()
         timeout-minutes: 5

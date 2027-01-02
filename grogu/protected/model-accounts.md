@@ -12,6 +12,12 @@ title: "Model accounts and delegation"
 
 ## Chat fallback and server model accounts
 
+GitHub Copilot models do not need a Sparky account. To enable Sparky, create
+`secrets/sparky.json` under the service home before you start the runtime.
+Set `baseUrl` to the provider's HTTPS base URL and `apiKey` to its credential.
+The service account must own the file with mode `0600`. Leave the file absent
+if you do not use Sparky. The runtime reads it at startup.
+
 `GET /api/protected/v1/model-health` returns `{models: [{provider, id}]}` for
 signed-in members. It lists only server models offered in chat. A model is
 flagged after at least three recorded turns in 15 minutes with a majority

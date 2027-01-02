@@ -10,7 +10,7 @@
     <string>-S</string>
     <string>/Library/PrivilegedHelperTools/ai.grogu.host-storage.py</string>
     <string>sample</string>
-    <string>charlieward</string>
+    <string>OPERATOR</string>
   </array>
   <key>StartInterval</key><integer>300</integer>
   <key>ProcessType</key><string>Background</string>

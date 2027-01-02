@@ -14,7 +14,10 @@ import {
   createWarmLaneFailureCapture,
   openCandidateProofEvidence,
 } from "./candidate-proof-evidence.mjs";
-import { createCandidateLaneClient } from "./candidate-proof-lane-client.mjs";
+import {
+  candidateLoopbackOrigin,
+  createCandidateLaneClient,
+} from "./candidate-proof-lane-client.mjs";
 
 process.title = "grogu-qualification-warm-lane";
 const { values } = parseArgs({
@@ -92,7 +95,7 @@ assert(
   "Supply only the read-only Copilot credential in the leased fixture home.",
 );
 const port = 19889;
-const origin = "https://chat.bokanovski.com";
+const origin = candidateLoopbackOrigin;
 const token = `alcove_loopback_owner_${randomBytes(32).toString("base64url")}`;
 const loopbackOwnerDigest = createHash("sha256")
   .update(`alcove-loopback-owner-v1\0${token}`)

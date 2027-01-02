@@ -12,12 +12,13 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import runpy
 import shutil
 import stat
 import subprocess
 import sys
-import time
 import urllib.request
+from xml.parsers.expat import ExpatError
 
 
 ROOT = Path("/private/var/db/ai.grogu.release")
@@ -33,9 +34,7 @@ NATIVE_RELEASE = "/Library/PrivilegedHelperTools/ai.grogu.protected-release"
 HOST_STORAGE = "/Library/PrivilegedHelperTools/ai.grogu.host-storage.py"
 INSTALLED_WORKER = "/Library/PrivilegedHelperTools/ai.grogu.member-worker-install.py"
 LAUNCH_DAEMONS = Path("/Library/LaunchDaemons")
-OLD_STORAGE_JOB = "ai.grogu.host-storage"
 HOST_SPACE_JOB = "ai.grogu.host-space"
-STORAGE_STATE = ROOT.with_name(OLD_STORAGE_JOB)
 MEDIA = {"control.iso", "initrd", "kernel", "root.img", "seed.iso", "worker"}
 MAX_RECEIPT = 8192
 GIB = 1024**3
@@ -217,8 +216,8 @@ def launchctl(*arguments, check=True, timeout=30):
                           check=check, timeout=timeout, capture_output=not check)
 
 
-def job_loaded(label, *, timeout=10):
-    result = launchctl("print", f"system/{label}", check=False, timeout=timeout)
+def job_loaded(label):
+    result = launchctl("print", f"system/{label}", check=False, timeout=10)
     require(result.returncode in (0, 113), f"Cannot determine whether {label} is loaded.")
     return result.returncode == 0
 
@@ -242,111 +241,68 @@ def install_launch_file(path, contents, mode):
     sync_directory(path.parent)
 
 
-def require_quarantine_owner():
-    # R35 advertises this operation in its no-argument usage error without taking custody.
-    result = subprocess.run(
-        [PYTHON, "-B", "-I", "-S", INSTALLED_WORKER], stdin=subprocess.DEVNULL,
-        env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}, capture_output=True,
-        check=False, timeout=10)
-    require(result.returncode == 1 and
-            result.stderr.rstrip().endswith(b"|expire-quarantine FREE_BYTES"),
-            "The installed worker does not own expire-quarantine. Install a supported paired worker first.")
-
-
-def require_no_legacy_retirement():
-    require(not any(path.name.startswith(".quarantined-disk-") for path in WORKER.iterdir()),
-            "Old worker disk quarantines remain. Leave the old storage daemon enabled "
-            "until it retires the archives after the seven-day grace period.")
-    retiring = STORAGE_STATE / "retiring"
-    if os.path.lexists(retiring):
-        os.close(directory_custody(retiring, private=True))
-        require(not any(retiring.iterdir()),
-                "The old host-storage retiring directory is not empty. Finish its closeout first.")
-    registry = STORAGE_STATE / "candidate-media.json"
-    if os.path.lexists(registry):
-        record = json.loads(small(registry))
-        require(isinstance(record, dict) and record.get("commits") == [],
-                "The old candidate media registration is not empty. Let its release settle first.")
-
-
-@contextlib.contextmanager
-def drained_storage_lock():
-    STORAGE_STATE.mkdir(mode=0o700, exist_ok=True)
-    os.close(directory_custody(STORAGE_STATE, private=True))
-    path = STORAGE_STATE / "daemon.lock"
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+def validate_storage_operator(operator):
+    validate = runpy.run_path(str(Path(__file__).with_name("host-storage-cleanup.py")))["operator_account"]
     try:
-        info = os.fstat(fd)
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid()
-                and stat.S_IMODE(info.st_mode) == 0o600, "Old storage cleanup lock has invalid custody.")
-        no_acl(fd)
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                require(time.monotonic() < deadline, "The old storage cleanup has not drained.")
-                time.sleep(0.25)
-        yield
-    finally:
-        os.close(fd)
+        validate(operator)
+    except (KeyError, OSError, ValueError) as error:
+        raise ValueError("The configured storage operator must own an existing local home under /Users.") from error
 
 
-def legacy_storage_present():
-    return (job_loaded(OLD_STORAGE_JOB)
-            or os.path.lexists(LAUNCH_DAEMONS / (OLD_STORAGE_JOB + ".plist")))
+def host_space_definition():
+    name = HOST_SPACE_JOB + ".plist"
+    sampler = plistlib.loads(small(Path(__file__).with_name(name)))
+    args = [PYTHON, "-I", "-S", HOST_STORAGE, "sample"]
+    require(sampler.get("Label") == HOST_SPACE_JOB
+            and sampler.get("ProgramArguments") == [*args, "OPERATOR"],
+            "The reviewed host-space sampler definition is invalid.")
+    os.close(directory_custody(LAUNCH_DAEMONS))
+    current = LAUNCH_DAEMONS / name
+    try:
+        with regular(current) as file:
+            info = os.fstat(file.fileno())
+            require(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o644,
+                    "The installed host-space sampler must be controller-owned with mode 0644.")
+            no_acl(file.fileno())
+            payload = file.read(MAX_RECEIPT + 1)
+    except FileNotFoundError as error:
+        raise ValueError("Install the host-space sampler with the local operator account.") from error
+    require(len(payload) <= MAX_RECEIPT, "Installed host-space sampler definition is too large.")
+    try:
+        installed = plistlib.loads(payload)
+    except (plistlib.InvalidFileException, ExpatError) as error:
+        raise ValueError("The installed host-space sampler is not a valid plist.") from error
+    installed_args = installed.get("ProgramArguments") if isinstance(installed, dict) else None
+    require(isinstance(installed_args, list) and len(installed_args) == 6,
+            "The installed host-space sampler does not name a configured operator.")
+    operator = installed_args[-1]
+    require(isinstance(operator, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,30}", operator)
+            and operator != "OPERATOR", "The installed host-space sampler does not name a configured operator.")
+    sampler["ProgramArguments"] = [*args, operator]
+    require(installed == sampler, "Installed host-space sampler differs from the reviewed definition.")
+    validate_storage_operator(operator)
+    return current, plistlib.dumps(sampler)
 
 
 def settle_host_space():
     helper = Path(HOST_STORAGE)
-    source = Path(__file__).parent
-    with regular(source / "host-storage-cleanup.py") as file:
+    with regular(Path(__file__).with_name("host-storage-cleanup.py")) as file:
         updated_helper = file.read(256 * 1024 + 1)
     require(0 < len(updated_helper) <= 256 * 1024, "The reviewed storage helper is invalid.")
-    name = HOST_SPACE_JOB + ".plist"
-    replacement = small(source / name)
-    sampler = plistlib.loads(replacement)
-    require(sampler.get("Label") == HOST_SPACE_JOB
-            and sampler.get("ProgramArguments") == [PYTHON, "-I", "-S", HOST_STORAGE, "sample", "charlieward"],
-            "The reviewed host-space sampler definition is invalid.")
-    os.close(directory_custody(LAUNCH_DAEMONS))
+    current, replacement = host_space_definition()
     os.close(directory_custody(helper.parent))
-    current = LAUNCH_DAEMONS / name
-    old = LAUNCH_DAEMONS / (OLD_STORAGE_JOB + ".plist")
-    if os.path.lexists(current):
-        require(small(current) == replacement,
-                "Installed host-space sampler differs from the reviewed definition.")
-    if os.path.lexists(old):
-        previous = plistlib.loads(small(old))
-        require(previous.get("Label") == OLD_STORAGE_JOB
-                and previous.get("ProgramArguments") == [PYTHON, "-I", "-S", HOST_STORAGE, "apply", "charlieward"],
-                "The installed storage job is not the fixed cleanup daemon.")
-    legacy_present = legacy_storage_present()
-    old_target = f"system/{OLD_STORAGE_JOB}"
-    if legacy_present or not job_loaded(HOST_SPACE_JOB):
-        require_quarantine_owner()
-    if legacy_present:
-        require_no_legacy_retirement()
-        launchctl("disable", old_target)
-        with drained_storage_lock():
-            require_no_legacy_retirement()
-            if job_loaded(OLD_STORAGE_JOB):
-                launchctl("bootout", old_target)
-                deadline = time.monotonic() + 30
-                while True:
-                    remaining = deadline - time.monotonic()
-                    require(remaining > 0, "The old storage cleanup job is still loaded.")
-                    if not job_loaded(OLD_STORAGE_JOB, timeout=remaining):
-                        break
-                    time.sleep(min(0.25, remaining))
-            (STORAGE_STATE / "candidate-media.json").unlink(missing_ok=True)
-            sync_directory(STORAGE_STATE)
-            old.unlink(missing_ok=True)
-            sync_directory(LAUNCH_DAEMONS)
+    loaded = job_loaded(HOST_SPACE_JOB)
+    if not loaded:
+        result = subprocess.run(
+            [PYTHON, "-B", "-I", "-S", INSTALLED_WORKER], stdin=subprocess.DEVNULL,
+            env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}, capture_output=True,
+            check=False, timeout=10)
+        require(result.returncode == 1 and
+                result.stderr.rstrip().endswith(b"|expire-quarantine FREE_BYTES"),
+                "The installed worker does not own expire-quarantine. Install a supported paired worker first.")
     install_launch_file(helper, updated_helper, 0o555)
     install_launch_file(current, replacement, 0o644)
-    if not job_loaded(HOST_SPACE_JOB):
+    if not loaded:
         launchctl("enable", f"system/{HOST_SPACE_JOB}")
         launchctl("bootstrap", "system", str(current))
         require(job_loaded(HOST_SPACE_JOB), "The host-space sampler did not load.")
@@ -490,9 +446,8 @@ def apply(root, expected=None, *, resume=False):
                 raise ValueError("The reviewed predecessor is not ready or another release owns native custody.")
         try:
             transfer(staged, packet, staged=True)
-            if backend and not resume and legacy_storage_present():
-                require_quarantine_owner()
-                require_no_legacy_retirement()
+            if backend and not resume:
+                host_space_definition()
             if not recover:
                 if os.path.lexists(WORKER / ".quarantined-disk"):
                     reclaim_quarantine(HOST_FLOOR + RELEASE_HEADROOM)

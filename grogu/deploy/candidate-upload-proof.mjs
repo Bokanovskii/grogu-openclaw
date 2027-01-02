@@ -6,7 +6,10 @@ import { open, readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { createCandidateLaneClient } from "./candidate-proof-lane-client.mjs";
+import {
+  candidateLoopbackOrigin,
+  createCandidateLaneClient,
+} from "./candidate-proof-lane-client.mjs";
 import { assertLiveLane, laneIdentity } from "./candidate-tool-rerun-proof.mjs";
 
 const uploadFile = "release-a-read.txt";
@@ -142,7 +145,7 @@ async function main() {
   const identity = laneIdentity({ host, hostCommit, inputs, pin });
   const client = createCandidateLaneClient({
     base: "http://127.0.0.1:19889/api/protected/v1",
-    origin: "https://chat.bokanovski.com",
+    origin: candidateLoopbackOrigin,
     token,
   });
   const file = await open(receipt, "wx", 0o600);

@@ -273,15 +273,16 @@ session. Without the header, requests keep the isolated test profile. Either
 way, the lane cannot change sign-ins or the platform model setting, and it can
 truncate only turns it sent.
 
-During approved maintenance, stop the protected listener. From the MacBook
-checkout, issue (or rotate) the one grant directly into the MacBook Keychain:
+During approved maintenance, stop the protected listener. Set `ALCOVE_HOST`
+to the approved SSH destination and `ALCOVE_ORIGIN` to the installed HTTPS
+origin. From the operator checkout, send the grant directly into the Keychain:
 
 ```bash
-(set -o pipefail; ssh -T -o BatchMode=yes grogubot 'sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run owner-test issue' | node scripts/alcove-owner-test.mjs --origin https://chat.bokanovski.com store)
+(set -o pipefail; ssh -T -o BatchMode=yes -- "$ALCOVE_HOST" 'sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run owner-test issue' | node scripts/alcove-owner-test.mjs --origin "$ALCOVE_ORIGIN" store)
 ```
 
 The listener stores only a digest. The helper writes generic-password service
-`ai.grogu.alcove-owner-test`, account `https://chat.bokanovski.com`. Do not run
+`ai.grogu.alcove-owner-test`, with the exact HTTPS origin as its account. Do not run
 issuance with a terminal recorder, shell tracing, or a pipeline that copies
 stdout. Restart the listener to apply the grant. To revoke it, stop the listener,
 run the same maintenance command with `owner-test revoke`, then restart. Reissue

@@ -72,10 +72,9 @@ sudo -n /usr/bin/python3 -B -I -S "$CONTROLLER" apply "$CANDIDATE_COMMIT"
 ```
 
 `$CONTROLLER` is the absolute path to the reviewed `grogu/deploy/alcove-release.py`.
-While the old storage daemon remains installed, backend `apply` checks the
-worker owner and legacy retirement state before publishing. If it refuses,
-the predecessor keeps serving and the fixed slots are cleared. Leave the old
-daemon enabled to retire legacy disk archives after their seven-day grace period.
+Before publishing a backend, `apply` checks the installed host-space sampler
+and its operator. If it refuses, the predecessor keeps serving and the
+fixed slots are cleared.
 An interrupted frontend publication does not enter backend maintenance.
 After a reboot, run controller `resume` to republish the retained archive.
 The installed backend must still match `previous`.

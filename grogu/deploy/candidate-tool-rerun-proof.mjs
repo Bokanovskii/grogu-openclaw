@@ -14,10 +14,11 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { candidateLoopbackOrigin } from "./candidate-proof-lane-client.mjs";
 
 export const MODEL = { provider: "github-copilot", id: "gpt-6-luna" };
 const BASE = "http://127.0.0.1:19889/api/protected/v1";
-const ORIGIN = "https://chat.bokanovski.com";
+const ORIGIN = candidateLoopbackOrigin;
 // Release stop summary and codes at the restored rule (29091345f5e^ grogu/protected/http.ts).
 export const RELEASE_STOP_SUMMARY =
   "Stopped by an Alcove update before the automation could finish.";

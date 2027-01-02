@@ -56,12 +56,13 @@ from `/private/var/db/ai.grogu.member-worker/payload/control.iso` into
 `--predecessor-control-stdin`. Do not read from the separate
 `ai.grogu.member-worker-payload` installer ingress. Compose before updating
 `PRODUCTION_PINS`, from source whose production pins match the serving worker.
-The host build entry point verifies the ISO against that pin before it reads
+Set `ALCOVE_ADMIN_HOST` to the approved administrator SSH destination. The
+host build entry point verifies the ISO against that pin before it reads
 the image digest. It refuses stale media before it calls the composer.
 
 ```sh
 set -o pipefail
-ssh -T -o BatchMode=yes root@grogubot \
+ssh -T -o BatchMode=yes -- "$ALCOVE_ADMIN_HOST" \
   'cat /private/var/db/ai.grogu.member-worker/payload/control.iso' |
   python3 -B -I -S grogu/deploy/compose-member-worker-service.py "$STAGE" \
     --owner-copilot --inputs "$OCI_ARCHIVE" --inputs-sha256 "$OCI_SHA256" \
@@ -1321,7 +1322,7 @@ bash grogu/deploy/member-worker-build.sh "$stage" --retained-proof
 /usr/bin/python3 -B -I grogu/deploy/member-worker-retained-proof.py "$stage" "$reviewed_inputs" "$pins_sha"
 ```
 
-On Grogubot, the retained-disk driver checks live `/healthz` before each
+On the deployment host, the retained-disk driver checks live `/healthz` before each
 disposable boot and once per second while that boot runs. An unhealthy response
 stops that child, not the installed worker. Do not bypass the driver with a
 direct diagnostic launch on the live host.
@@ -1378,7 +1379,7 @@ receipt with `diskRemoved: true`. Real-account
 [release proof](release-verification.md#candidate-proof-lane) is separate and runs through
 the public origin after cutover, not through this socket.
 
-Use `member-worker-warm-lane.mjs` for each pre-cutover timing arm on Grogubot.
+Use `member-worker-warm-lane.mjs` for each pre-cutover timing arm on the deployment host.
 Pass `--member-files` only on arms that ship the read-only chat upload mount.
 The lane boots the replacement VM with the host's disposable member-files share
 and checks a warm first Send using Bash before exposing the lane token. The

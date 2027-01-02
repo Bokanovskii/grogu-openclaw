@@ -544,8 +544,8 @@ export function notifyProtectedWorkerOutage({
         reason === "filesystem-unavailable"
           ? "The chat worker disk failed its startup check and has been left stopped. Recover it through the worker installer."
           : reason === "turn-failures"
-            ? "The chat worker failed multiple turns despite readiness checks. Check the worker service on Grogubot."
-            : "The chat worker has not stayed ready for at least three minutes. Check the worker service on Grogubot.",
+            ? "The chat worker failed multiple turns despite readiness checks. Check the worker service on the deployment host."
+            : "The chat worker has not stayed ready for at least three minutes. Check the worker service on the deployment host.",
       tag: `worker-${reason}`,
       url: "/",
     },
@@ -579,8 +579,8 @@ export function notifyProtectedHostStorage(params: {
     tag: `host-storage-low:${params.thresholdGiB}`,
     ...(params.quarantined
       ? {
-          title: "Grogubot host storage is low",
-          body: `Grogubot has less than ${params.thresholdGiB} GiB free. A quarantined worker disk is retained at /private/var/db/ai.grogu.member-worker/.quarantined-disk.`,
+          title: "Alcove host storage is low",
+          body: `The Alcove host has less than ${params.thresholdGiB} GiB free. A quarantined worker disk is retained at /private/var/db/ai.grogu.member-worker/.quarantined-disk.`,
         }
       : {}),
   });

@@ -126,6 +126,9 @@ function createConfigIO(options: ConfigIoOptions = {}) {
 describe("config io write", () => {
   const suiteRootTracker = createSuiteTempRootTracker({ prefix: "openclaw-config-io-" });
   const workers = createConfigIoWorkerFixture();
+  const configSizeFixtureTools = {
+    deny: Array.from({ length: 80 }, (_, index) => `tool-${index}`),
+  };
   const silentLogger = {
     warn: () => {},
     error: () => {},
@@ -953,12 +956,7 @@ describe("config io write", () => {
       const original = {
         meta: { lastTouchedVersion: "2026.4.23" },
         gateway: { mode: "local" },
-        channels: {
-          telegram: {
-            enabled: true,
-            allowFrom: Array.from({ length: 80 }, (_, index) => `telegram:${index}`),
-          },
-        },
+        tools: configSizeFixtureTools,
       } satisfies ConfigFileSnapshot["config"];
       const powerShellRaw = `\uFEFF${JSON.stringify(original, null, 12)}\n`;
       await fs.writeFile(configPath, powerShellRaw, "utf-8");
@@ -1011,12 +1009,7 @@ describe("config io write", () => {
       const original = {
         meta: { lastTouchedVersion: "2026.4.30" },
         gateway: { mode: "local" },
-        channels: {
-          telegram: {
-            enabled: true,
-            allowFrom: Array.from({ length: 80 }, (_, index) => `telegram:${index}`),
-          },
-        },
+        tools: configSizeFixtureTools,
       } satisfies ConfigFileSnapshot["config"];
       const originalRaw = formatConfig(original);
       await fs.writeFile(configPath, originalRaw, "utf-8");

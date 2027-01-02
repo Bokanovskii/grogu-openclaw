@@ -20,7 +20,7 @@ import { resolveProviderPolicySurface } from "./provider-public-artifacts.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 
-describe("installed Arcee catalog identity", () => {
+describe("installed provider catalog identity", () => {
   function installed(
     trustedOfficialInstall: boolean,
     run: (root: string, snapshot: PluginMetadataSnapshot) => void,
@@ -30,12 +30,26 @@ describe("installed Arcee catalog identity", () => {
     const pluginRoot = path.join(root, "installed", "arcee");
     fs.mkdirSync(bundled);
     fs.mkdirSync(pluginRoot, { recursive: true });
-    for (const file of ["provider-policy-api.ts", "package.json", "openclaw.plugin.json"]) {
-      fs.copyFileSync(
-        path.join(process.cwd(), "extensions", "arcee", file),
-        path.join(pluginRoot, file),
-      );
-    }
+    fs.writeFileSync(path.join(pluginRoot, "package.json"), JSON.stringify({ type: "module" }));
+    fs.writeFileSync(
+      path.join(pluginRoot, "provider-policy-api.js"),
+      `export function normalizeModelCatalogId({ provider, modelId }) {
+        return provider.trim().toLowerCase() === "arcee"
+          ? modelId.trim().replace(/^arcee-ai\\//, "")
+          : undefined;
+      }`,
+    );
+    fs.writeFileSync(
+      path.join(pluginRoot, "openclaw.plugin.json"),
+      JSON.stringify({
+        id: "arcee",
+        providers: ["arcee"],
+        providerAuthAliases: {
+          arcee: { provider: "openrouter", baseUrls: ["https://openrouter.ai/api/v1"] },
+        },
+        configSchema: { type: "object", additionalProperties: false, properties: {} },
+      }),
+    );
     const loaded = loadPluginManifest(pluginRoot);
     if (!loaded.ok) {
       throw new Error(loaded.error);
@@ -62,7 +76,7 @@ describe("installed Arcee catalog identity", () => {
     );
   }
 
-  it("loads the actual Arcee policy through the existing trusted installed owner", () => {
+  it("loads catalog policy through the trusted installed owner", () => {
     installed(true, (rootDir) => {
       const snapshot = createPluginMetadataSnapshotFixture({
         plugins: [

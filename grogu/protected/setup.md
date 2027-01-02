@@ -1,61 +1,162 @@
 # Set up an Alcove host
 
-Install Alcove on a dedicated Apple silicon Mac.
-Use [local development](../development.md) for work that needs no live accounts.
+Use a dedicated Apple silicon Mac and your own accounts. Run these steps only
+on a new service Mac. For an installed host, use [release cutover](release-cutover.md).
 
-Run the write steps only on the new service Mac. For an existing installation,
-use [release cutover](release-cutover.md).
+Run the commands in Bash. Start in the backend checkout. Set `APP` to the
+absolute path of the Alcove web app checkout. Use both reviewed source revisions.
+Get access to the [private app repository](https://github.com/Bokanovskii/Alcove)
+before you clone it. Use [local development](../development.md) for work that
+does not need an installed service.
 
-## 1. Prepare the Mac and accounts
+## Prepare the Mac
 
-Install macOS and the Xcode Command Line Tools. Use a named administrator
-for installation. Keep the service account separate. The
-[bootstrap](../deploy/protected-bootstrap-macos.sh) creates `groguProtected`,
-its private home, its storage key, and the fixed service helpers. Do not create
-that account by hand. The [member worker installer](member-worker-installation.md)
-owns the worker identity, group access, and Linux guest.
+Install the Xcode Command Line Tools, Node 26.12.1, pnpm 12.15.0, and Python
+3.11 or later with pip. Use the app checkout's documented Node version for
+the app build. Keep at least 65 GiB free after staging the build files.
+Use a named administrator account. Keep the service Mac awake while Alcove runs.
 
-Keep the Mac awake while the service must run. If you need remote maintenance,
-restrict SSH to approved operators on a private network. Tailscale is one
-option. It is not part of app ingress. Set a process for macOS security updates
-and power recovery. If you enable FileVault, plan for disk unlock after a reboot.
-
-## 2. Create external configuration
-
-Create a Cloudflare Tunnel, a DNS hostname for the private app, and a
-Cloudflare Access application for that hostname. Route ingress to
-`http://127.0.0.1:19789`. Start with an allow policy for only the intended owner.
-Leave any public exception off until you enable the
-[access request route](runtime-access.md). If you serve saved files on a second
-origin, protect it as described in the [file serving contract](chat-files.md).
-
-Use a private staging directory with mode `0700`. Put each input in an
-operator-owned regular file with mode `0600`.
-
-| Input                          | Where it comes from                                                                                                                                                                                                                                                                                            |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cloudflared-tunnel-token`     | The Cloudflare Tunnel connector token.                                                                                                                                                                                                                                                                         |
-| `cloudflare-deploy.json`       | Set `origin` to the app HTTPS origin, without a path or trailing slash. Use `filesOrigin` only for a separate files hostname. Add `accessIssuer`, `accessAudience`, `tunnelId`, `accountId`, `accessAppId`, and `port: 19789`. Obtain the issuer, audience, and IDs from Cloudflare.                           |
-| `sparky-api-key`               | The credential from the configured Sparky provider. The launcher reads the installed copy as `SPARKY_API_KEY`.                                                                                                                                                                                                 |
-| `copilot-requests-pat`         | The scoped GitHub credential described in [model accounts and delegation](model-accounts.md). Put it in the service account's `secrets` directory after bootstrap. Runtime startup tests that this credential cannot read the designated private repository. This is separate from a member's Copilot sign-in. |
-| `protected-policy-config.json` | For owner-managed admission, prepare the dedicated policy and token described in [Cloudflare policy helper](policy-helper.md).                                                                                                                                                                                 |
-
-Never commit these files. The hostname, Access subject IDs, and account IDs
-also belong to the installation. Do not copy them from another host.
-
-## 3. Prepare and install the reviewed artifacts
-
-Start with the [release artifact instructions](release-entry.md#prepare-exact-artifacts).
-Use the backend checkout's pinned Node and pnpm versions. Build the client from a reviewed [Alcove revision](https://github.com/Bokanovskii/Alcove).
-Pass its absolute `dist` path to the backend seal command for the first install.
-Do not put credentials or state in either archive.
-
-Set `STAGE` to the private staging directory and `RUNTIME_ARCHIVE` to the
-absolute path of the reviewed backend archive. Run these commands from the
-backend checkout as the named administrator:
+Create a private staging directory outside both checkouts. Run `check_setup`
+after each section. It reports the next action and does not install anything.
+It returns zero when the local entry and tunnel answer and the worker job is
+loaded. It cannot prove an external sign-in or a model reply.
 
 ```sh
+set -e
+umask 077
 OPERATOR="$(id -un)"
+STAGE="$HOME/.config/grogu-protected/staging"
+mkdir -p "$STAGE"
+chmod 700 "$STAGE"
+check_setup() {
+  /bin/bash grogu/deploy/protected-bootstrap-macos.sh \
+    --operator "$OPERATOR" --staging-dir "$STAGE" --check-setup
+}
+check_setup || :
+```
+
+## Prepare private configuration
+
+Create a Cloudflare Tunnel and a DNS hostname for the private app. Route the
+tunnel to `http://127.0.0.1:19789`. Create a Cloudflare Access application for
+the app hostname. Allow only the intended owner at first.
+
+Copy the [example configuration](../deploy/cloudflare-deploy.example.json) to
+`$STAGE/cloudflare-deploy.json`. Replace each placeholder with the value from
+Cloudflare. Use an HTTPS origin with no path or trailing slash.
+The Access audience is 64 hexadecimal digits.
+Create these separate files in `$STAGE`:
+
+| File                       | Contents                                                                                                                                                                                 |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cloudflared-tunnel-token` | The Cloudflare Tunnel connector token.                                                                                                                                                   |
+| `sparky-api-key`           | The credential for the configured Sparky provider.                                                                                                                                       |
+| `copilot-requests-pat`     | A [fine-grained GitHub credential](model-accounts.md#chat-fallback-and-server-model-accounts) for delegated requests. It must not read the private repository used for the denial check. |
+
+Use mode `0600` with no extended ACLs for all four files. Run `check_setup`
+before and after entering credentials. Do not put secrets or installation values
+in Git, build archives, or chat. Ask the operator to enter them in the
+private files. Choose a real private GitHub repository that the scoped
+credential cannot read. The server tests that denial at startup. A member's
+own Copilot sign-in is separate.
+
+## Build the guest files
+
+Run as the operator, without sudo. First build the Linux image in a disposable
+native Linux guest. The guest uses pinned public packages and has no network.
+The source commands below assume that the pinned downloads are available.
+If a download is missing or its hash differs, stop. Do not substitute a new
+package or skip a hash. The two repos do not contain copies of those downloads.
+
+```sh
+BACKEND_SHA="$(git rev-parse HEAD)"
+hash_file() { shasum -a 256 < "$1" | cut -d ' ' -f 1; }
+git archive --format=tar "$BACKEND_SHA:grogu/member-runtime" -- . \
+  ':(exclude)copilot-native-prompt-parity.test.mjs' \
+  ':(exclude)copilot-native-sparky.test.mjs' \
+  ':(exclude)send-path-invariants.test.mjs' > "$STAGE/recipe.tar"
+python3 grogu/member-runtime/prepare-artifacts.py "$STAGE/inputs"
+COPYFILE_DISABLE=1 tar -cf "$STAGE/inputs.tar" -C "$STAGE/inputs" .
+prepare_guest() {
+  python3 -B -I -S grogu/deploy/member-worker-prepare.py "$1" &&
+    bash grogu/deploy/member-worker-build.sh "$1" &&
+    python3 -B -I -S grogu/deploy/member-worker-media.py "$1" "$2" \
+      --inputs "$STAGE/inputs.tar" --inputs-sha256 "$(hash_file "$STAGE/inputs.tar")" \
+      --recipe "$STAGE/recipe.tar"
+}
+prepare_guest "$STAGE/plan" apt-plan
+"$STAGE/plan/member-worker" "$STAGE/plan" 600 --control apt-plan
+python3 -B -I -S grogu/deploy/member-worker-media.py "$STAGE/plan" apt-plan --export-plan
+python3 grogu/member-runtime/prepare-artifacts.py "$STAGE/inputs" \
+  --apt-plan "$STAGE/plan/apt-plan.txt"
+COPYFILE_DISABLE=1 tar -cf "$STAGE/inputs.tar" -C "$STAGE/inputs" .
+prepare_guest "$STAGE/image" runtime
+"$STAGE/image/member-worker" "$STAGE/image" 1200 --control runtime
+```
+
+Record the source revision, recipe and input hashes, build tool versions, and
+the image manifest digest from `image/control-report.json` in private evidence.
+Make sure that the `runtime.oci.tar` SHA-256 matches the report. The archive
+hash is not the image manifest digest.
+
+Set `OCI_DIGEST` to that image manifest digest. Run the image content and
+isolation proof on that exact archive. Stop if it fails.
+
+```sh
+OCI="$STAGE/image/runtime.oci.tar"
+python3 -B -I -S grogu/deploy/member-worker-prepare.py "$STAGE/image-proof"
+bash grogu/deploy/member-worker-build.sh "$STAGE/image-proof"
+python3 -B -I -S grogu/deploy/member-worker-media.py "$STAGE/image-proof" proof \
+  --inputs "$OCI" --inputs-sha256 "$(hash_file "$OCI")" --image-digest "$OCI_DIGEST"
+"$STAGE/image-proof/member-worker" "$STAGE/image-proof" 180 --control proof
+```
+
+Until the installer accepts an external build record, use an operator-owned
+checkout to review and commit the pins. Set `OWNER_SERVICE_OCI` in
+`grogu/deploy/member-worker-media.py` to the reviewed image manifest digest and
+archive SHA-256. Keep the published relay source and its checks unchanged.
+Then compose the six files:
+
+```sh
+python3 -B -I -S grogu/deploy/compose-member-worker-service.py "$STAGE/worker" \
+  --fresh-install --owner-copilot --image-digest "$OCI_DIGEST" \
+  --inputs "$OCI" --inputs-sha256 "$(hash_file "$OCI")"
+```
+
+Review the six output digests. Commit them as `PRODUCTION_PINS` in
+`grogu/deploy/member-worker-install.py` in the same operator checkout. Do not
+change `MEDIA_REPLACEMENT_FROM_PINS` for an empty host. Keep this pin commit
+private to the installation. Do not build or seal the backend until this
+commit is ready. The backend archive records those same guest pins.
+
+## Build the release files
+
+Install the [storage helper](../README.md#install-the-storage-helper-and-sampler)
+before the backend build. Do not load the sampler yet. Use the pinned tools
+from the [build tool setup](../README.md#provision-the-build-cache-tools). Use a clean
+backend checkout at the reviewed pin commit.
+
+In the app checkout, select its documented Node version. Run
+`pnpm install --frozen-lockfile` and `pnpm build`. Return to the backend checkout
+and select Node 26.12.1.
+
+```sh
+pnpm install --frozen-lockfile
+BACKEND_SHA="$(git rev-parse HEAD)"
+bash grogu/deploy/build-protected-backend.sh "$BACKEND_SHA"
+bash grogu/deploy/seal-protected-backend.sh "$BACKEND_SHA" "$STAGE/release" "$APP/dist"
+check_setup || :
+```
+
+Continue only if the check says that the staged inputs passed. Keep the
+checksums from the reviewed build. Do not edit them to admit different files.
+
+## Install the host and admit the owner
+
+Ask the administrator to authorize the install on this Mac. The bootstrap
+creates the service account and storage key. Do not create either by hand.
+
+```sh
 SERVICE_HOME=/Users/groguProtected
 HELPERS=/Library/PrivilegedHelperTools
 sudo /bin/bash grogu/deploy/protected-bootstrap-macos.sh \
@@ -64,68 +165,93 @@ maintain() {
   sudo -n -u groguProtected "$HELPERS/ai.grogu.protected-maintain" "$@"
 }
 maintain provision-node
-maintain receive < "$RUNTIME_ARCHIVE"
+maintain receive < "$STAGE/release/backend.tgz"
 maintain install
 maintain dependencies
 maintain run init --deploy-json "$SERVICE_HOME/config/cloudflare-deploy.json"
+sudo install -o groguProtected -g groguProtected -m 600 \
+  "$STAGE/copilot-requests-pat" "$SERVICE_HOME/secrets/copilot-requests-pat"
 ```
 
-As the administrator, install the private `copilot-requests-pat` file into
-`$SERVICE_HOME/secrets/` with service ownership and mode `0600`.
-Set `ownerCopilotDelegationPrivateRepository` in `config/protected.json` to
-your designated private repository. Preserve the file's service ownership
-and mode `0600`. Install the [policy helper](policy-helper.md#fixed-policy-helper)
-if the owner will manage access from the app.
+Set `ownerCopilotDelegationPrivateRepository` in `config/protected.json`
+under the service home to the private repository chosen above.
+Keep the file owned by the service account with mode `0600`.
+Initialize the encrypted databases before you start the runtime:
 
-## 4. Admit the owner and prove service readiness
+```sh
+maintain run provision-storage-key
+```
 
-Start the tunnel and sign in to Cloudflare Access as the owner. Alcove
-does not yet admit any app requests. Get the subject UUID from the
-verified Access JWT's `sub` claim on your own device. Do not copy the token
-to an online decoder or use an email address in place of the UUID.
-Set `OWNER_SUBJECT` to that UUID.
+Start the tunnel. In the browser, open `https://<app-hostname>/cdn-cgi/access/get-identity`.
+Sign in to Cloudflare Access as the owner. Read the `user_uuid` field from
+Cloudflare's identity response. This is the Access subject, not an email address.
+Do not copy the full response into chat.
 
 ```sh
 sudo -n "$HELPERS/ai.grogu.protected-control" start tunnel
+```
+
+Set `OWNER_SUBJECT` to the verified UUID. Admit the owner and start the runtime.
+Wait for `http://127.0.0.1:19789/healthz` to return 200.
+
+```sh
 maintain run add-subject "$OWNER_SUBJECT"
 maintain run set-owner "$OWNER_SUBJECT"
 sudo -n "$HELPERS/ai.grogu.protected-control" start runtime
 ```
 
-Wait for `http://127.0.0.1:19789/healthz` to return `200`. Follow
-[stable entry adoption](release-entry.md#adopt-the-stable-entry-once) with
-the entry archive from the same backend revision. Do not install the worker
-before adoption. It changes the service home's group and permissions.
+Set `ENTRY_SHA` to the reviewed `entry.tar` digest from `payload.sha256`.
+Install the stable entry before the worker. The worker changes the group and
+permissions of the service home.
 
-Install the reviewed member worker using the
-[member worker installation guide](member-worker-installation.md). Install
-the [host storage helper and sampler](../README.md#install-the-storage-helper-and-sampler) before operating
-release and proof workloads.
+```sh
+sudo /bin/bash grogu/deploy/protected-release-bootstrap-macos.sh \
+  "$OPERATOR" "$STAGE/release/entry.tar" "$ENTRY_SHA"
+```
 
-Make sure the entry answers `/healthz` on port 19789 and the tunnel answers
-`/ready` on port 19790. Sign in as the owner through the app hostname. Check
-that a session without an Access login cannot open the private API. Send one
-synthetic chat as the owner and make sure the reply saves after reload.
-Use [access invites](invites-and-accounts.md) to admit a test member.
-Do not treat a loopback health response as proof of sign-in or a model reply.
-For later updates, use the [release cutover](release-cutover.md) helper.
-The entry serves the app. It needs no separate Cloudflare Pages deployment.
+## Install the worker and prove the app
 
-## 5. Decide what to enable or retain
+Read the [native worker install requirements](member-worker-installation.md#native-administrator-operation).
+Make sure the worker account, group, and numeric ID are unused. Review the
+installer digest before the administrator installs it. If either staging path
+already exists, stop and inspect it instead of overwriting it.
 
-Web Push creates VAPID keys, which identify the push sender, when needed. Treat
-them as service state. Do not reuse another host's keys. On a custom app origin,
-leave owner Gmail disabled: its OAuth callback is tied to the original
-deployment. On that deployment, follow
-[Gmail sign-in and credential custody](personal-gmail-connection.md).
-For Apple Messages or Calendar, follow the
-[personal reader release guide](personal-reader-release.md). It owns Developer
-ID signing, host enrollment, and macOS permissions. These integrations are
-not needed for a basic chat.
+```sh
+WORKER_INPUT=/private/var/db/ai.grogu.member-worker-payload
+WORKER_INSTALLER=/private/var/db/ai.grogu.member-worker-install.py
+sudo mkdir -m 700 "$WORKER_INPUT"
+sudo install -o root -g wheel -m 600 grogu/deploy/member-worker-install.py "$WORKER_INSTALLER"
+for file in worker kernel initrd seed.iso control.iso root.img; do
+  sudo install -o root -g wheel -m 600 "$STAGE/worker/$file" "$WORKER_INPUT/$file"
+done
+sudo /usr/bin/python3 -B -I -S "$WORKER_INSTALLER" bootstrap
+sudo "$HELPERS/ai.grogu.member-worker-control" verify
+sudo "$HELPERS/ai.grogu.member-worker-control" start
+check_setup
+```
 
-The current host policy keeps no backups on the host. Release rollback does not
-restore deleted member data. If an operator needs disaster recovery, agree on
-an off-host retention policy first. Any recovery plan must keep the matching
-storage key and state available in separate protected custody. Reinstalling
-with a new storage key cannot decrypt the old state. See
-[encrypted storage](encrypted-storage.md) and [release recovery](release-recovery.md).
+Sign in through the app hostname. Make sure that an unsigned browser cannot
+read the private API. Connect your model account in the app. Send a synthetic
+chat and make sure that its reply persists after reload. For the separation
+test, add a test identity to the Cloudflare policy and record its Access subject.
+Admit that subject through the fixed helper:
+
+```sh
+/bin/bash grogu/deploy/protected-bootstrap-macos.sh --operator "$OPERATOR" \
+  --add-subject "$TEST_SUBJECT"
+```
+
+This step restarts the runtime on the new test installation. Make sure that the
+test member cannot read the owner's chat. Remove the test identity after proof.
+Use [access invites](invites-and-accounts.md) only after the matching policy
+helper is installed.
+
+Install the [storage sampler](../README.md#install-the-storage-helper-and-sampler)
+after the services are ready. Remove the private staging copies of secrets and
+settled build files. Keep the service storage key under its installed custody.
+Do not reuse another host's key or restore data under a new key.
+
+Use [local development](../development.md) to make a change. Use
+[release cutover](release-cutover.md) to deploy a reviewed change.
+The stable entry serves the app. It needs no separate Cloudflare Pages site.
+Keep [optional integrations](connections-and-readiness.md) out of basic setup.

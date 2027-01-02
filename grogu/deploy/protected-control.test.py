@@ -1,7 +1,9 @@
 import os
 import hashlib
 import io
+import json
 from pathlib import Path
+import platform
 import subprocess
 import tarfile
 import tempfile
@@ -9,6 +11,123 @@ import unittest
 
 
 class ProtectedControlTest(unittest.TestCase):
+    @unittest.skipUnless(platform.system() == "Darwin" and platform.machine() == "arm64"
+                         and os.getuid() != 0, "Requires the native operator preflight")
+    def test_setup_checks_private_staging_without_writes(self):
+        script = Path(__file__).with_name("protected-bootstrap-macos.sh").resolve()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stage = root / "private"
+            operator = subprocess.check_output(["id", "-un"], text=True).strip()
+            revision = subprocess.check_output(["git", "-C", str(script.parent), "rev-parse", "HEAD"],
+                                               text=True).strip()
+            # Use a fixture service name in the source copy to avoid inspecting a real installation.
+            fixture = root / script.name
+            fixture.write_text(script.read_text().replace("groguProtected", "alcoveSetupFixture")
+                               .replace('revision="$(/usr/bin/git -C "$source_dir" rev-parse HEAD 2>/dev/null)"',
+                                        f'revision="{revision}"'))
+            installer = root / "member-worker-install.py"
+            worker_files = ("control.iso", "initrd", "kernel", "root.img", "seed.iso", "worker")
+            good = hashlib.sha256(b"synthetic").hexdigest()
+            installer.write_text(
+                f"LIMITS = dict.fromkeys({worker_files!r}, 20)\n"
+                f"def production_pins(): return dict.fromkeys(LIMITS, {good!r})\n"
+            )
+            command = ["/bin/bash", str(fixture), "--operator", operator,
+                       "--staging-dir", str(stage), "--check-setup"]
+
+            def write(path, data=b"synthetic"):
+                path.write_bytes(data)
+                path.chmod(0o600)
+
+            def snapshot():
+                return {p.relative_to(root): (p.lstat().st_mode, p.lstat().st_mtime_ns,
+                                             p.read_bytes() if p.is_file() and not p.is_symlink() else None)
+                        for p in root.rglob("*")}
+
+            def run_check(code, message, *args):
+                before = snapshot()
+                result = subprocess.run(command + list(args), text=True, capture_output=True)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertIn(message, result.stdout + result.stderr)
+                self.assertNotIn("synthetic", result.stdout + result.stderr)
+                self.assertEqual(snapshot(), before)
+
+            run_check(64, "Usage:", "--verify")
+            run_check(77, "Create the operator-owned staging directory")
+            stage.mkdir(mode=0o700)
+            run_check(66, "Missing cloudflare-deploy.json")
+            deploy = stage / "cloudflare-deploy.json"
+            write(deploy, script.with_name("cloudflare-deploy.example.json").read_bytes())
+            tunnel = stage / "cloudflared-tunnel-token"
+            write(tunnel)
+            write(stage / "sparky-api-key")
+            tunnel.chmod(0o644)
+            run_check(77, "Unsafe cloudflared-tunnel-token")
+            tunnel.chmod(0o600)
+            subprocess.run(["/bin/chmod", "+a", "everyone allow read", str(tunnel)], check=True)
+            run_check(77, "Unsafe cloudflared-tunnel-token")
+            subprocess.run(["/bin/chmod", "-N", str(tunnel)], check=True)
+            run_check(65, "Set origin in cloudflare-deploy.json")
+            data = {k: "https://example.test" if k in ("origin", "accessIssuer") else "value"
+                    for k in json.loads(deploy.read_bytes())}
+            data["port"] = 19789
+            write(deploy, json.dumps(data).encode())
+            run_check(65, "Invalid accessIssuer")
+            data["accessIssuer"] = "https://example.cloudflareaccess.com"
+            write(deploy, json.dumps(data).encode())
+            run_check(65, "Invalid accessAudience")
+            data["accessAudience"] = "0" * 64
+            write(deploy, json.dumps(data).encode())
+            run_check(66, "Missing copilot-requests-pat")
+            write(stage / "copilot-requests-pat")
+            run_check(66, "Build the reviewed backend and app")
+            release = stage / "release"
+            release.mkdir(mode=0o700)
+            write(release / "payload.sha256", f"{good}  backend.tgz\n{good}  entry.tar\n".encode())
+            write(release / "backend.tgz", b"tampered")
+            run_check(65, "Wrong SHA-256 for backend.tgz")
+            write(release / "backend.tgz")
+            write(release / "entry.tar")
+            run_check(65, "Release archives do not match")
+
+            def archive(name, mode, entries):
+                path = release / name
+                with tarfile.open(path, mode) as stream:
+                    for member, body in entries.items():
+                        item = tarfile.TarInfo(member)
+                        item.size = len(body)
+                        stream.addfile(item, io.BytesIO(body))
+                path.chmod(0o600)
+                return hashlib.sha256(path.read_bytes()).hexdigest()
+
+            entry = archive("entry.tar", "w", {
+                name: f"// grogu-entry-source: {revision}\nsynthetic".encode()
+                for name in ("entry.mjs", "release.mjs")
+            })
+            manifest = {"kind": "backend", "sourceCommit": revision,
+                        "entry": {"entrySha256": good, "releaseSha256": good},
+                        "guestPins": dict.fromkeys(worker_files, "0" * 64)}
+
+            def write_backend():
+                backend = archive("backend.tgz", "w:gz",
+                                  {"grogu-release.json": json.dumps(manifest).encode()})
+                write(release / "payload.sha256", f"{backend}  backend.tgz\n{entry}  entry.tar\n".encode())
+
+            write_backend()
+            run_check(65, "Release archives do not match")
+            manifest["guestPins"] = dict.fromkeys(worker_files, good)
+            write_backend()
+            run_check(66, "Build the six guest files")
+            worker = stage / "worker"
+            worker.mkdir(mode=0o700)
+            for name in worker_files:
+                write(worker / name)
+            write(worker / "root.img", b"tampered")
+            run_check(65, "Wrong size or SHA-256 for root.img")
+            write(worker / "root.img")
+            run_check(75, "Staged inputs passed")
+
     def test_update_refuses_before_replacing_service_when_release_check_fails(self):
         source = Path(__file__).with_name("protected-bootstrap-macos.sh").read_text()
         maintain = source.split('\nSCRIPT\n} > "$stage/maintain"', 1)[0].rsplit("cat <<'SCRIPT'\n", 1)[1]

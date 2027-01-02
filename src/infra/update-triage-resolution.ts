@@ -1,5 +1,5 @@
 import { resolveGatewayRestartProbeContext } from "../cli/daemon-cli/restart-health-probe.js";
-import { verifyPreviousGatewayForUpdate } from "../cli/update-cli/update-command-verification.js";
+import { verifyPreviousGatewayForUpdate } from "../cli/update-cli/update-command-readiness.js";
 import type { TriageUpdateFailure } from "../commands/triage-update.js";
 import { runUtf8CommandWithTimeout } from "../process/exec.js";
 import {

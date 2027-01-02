@@ -200,7 +200,7 @@ Extended-stable is a Gateway distribution and does not publish native apps.
 
 ## Release notes and verification
 
-The [release notes](/releases) describe user-facing changes. GitHub releases
+The [release notes](https://github.com/openclaw/openclaw/releases) describe user-facing changes. GitHub releases
 also carry validation results, dependency reports, and checks of the published
 packages. These records identify the tested version and the files that shipped.
 Later documentation updates may improve the release notes without rebuilding

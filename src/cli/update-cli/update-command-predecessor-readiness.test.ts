@@ -12,8 +12,8 @@ import {
   restoreRestartHealthMocks,
   sleep,
 } from "../daemon-cli/restart-health.test-helpers.js";
+import { verifyPreviousGatewayForUpdate } from "./update-command-readiness.js";
 import * as servicePlan from "./update-command-service-plan.js";
-import { verifyPreviousManagedGatewayForUpdate } from "./update-command-verification.js";
 
 vi.mock("../../infra/package-json.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/package-json.js")>()),
@@ -22,10 +22,6 @@ vi.mock("../../infra/package-json.js", async (importOriginal) => ({
 vi.mock("../../infra/update-git-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/update-git-runtime.js")>()),
   readBuiltGatewayBuildId: async () => "previous-build",
-}));
-vi.mock("../../infra/update-run-ledger.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../infra/update-run-ledger.js")>()),
-  recordUpdateRunStep: vi.fn(),
 }));
 beforeEach(() => {
   vi.clearAllMocks();
@@ -78,24 +74,18 @@ describe("previous Gateway readiness before update activation", () => {
             response.writeHead(request.url === "/readyz" ? readyz : 200).end();
           }),
       });
-      const onVerification = vi.fn();
       try {
-        await verifyPreviousManagedGatewayForUpdate({
-          root: "/synthetic-installation",
-          config: {},
-          env: { HOME: "/synthetic-home" },
-          opts: { json: true, run: { runId: "previous-observation", env: {} } },
-          timeoutMs: 60_000,
-          service: {
-            stopped: false,
-            inspected: true,
-            runtimeInspected: true,
-            running: true,
-            servicePort: listener.claim.port,
-          },
-          onVerification,
-        });
-        expect(onVerification).toHaveBeenLastCalledWith(verified);
+        await expect(
+          verifyPreviousGatewayForUpdate({
+            root: "/synthetic-installation",
+            config: {},
+            env: { HOME: "/synthetic-home" },
+            opts: { json: true },
+            timeoutMs: 60_000,
+            gatewayPort: listener.claim.port,
+            waitForStartup: false,
+          }),
+        ).resolves.toBe(verified);
         expect(requests.toSorted()).toEqual(["/healthz", "/readyz"]);
         expect(sleep).not.toHaveBeenCalled();
       } finally {

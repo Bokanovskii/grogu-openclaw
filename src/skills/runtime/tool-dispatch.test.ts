@@ -54,16 +54,16 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("resolveSkillDispatchTools", () => {
   it.each([
-    { tools: { profile: "coding" }, actions: ["update.run"] },
+    { tools: { profile: "coding" }, actions: undefined },
     {
       tools: { profile: "full" },
-      actions: ["config.get", "config.schema.lookup", "update.run"],
+      actions: ["config.get", "config.schema.lookup"],
     },
     {
       tools: { profile: "messaging", alsoAllow: ["gateway"] },
-      actions: ["config.get", "config.schema.lookup", "update.run"],
+      actions: ["config.get", "config.schema.lookup"],
     },
-  ] satisfies Array<{ tools: OpenClawConfig["tools"]; actions: string[] }>)(
+  ] satisfies Array<{ tools: OpenClawConfig["tools"]; actions: string[] | undefined }>)(
     "limits gateway actions to the skill dispatch policy: $tools",
     async ({ tools: toolPolicy, actions }) => {
       const tools = await resolveSkillDispatchTools(
@@ -80,10 +80,12 @@ describe("resolveSkillDispatchTools", () => {
         { createOpenClawToolsAsync },
       );
 
-      expect(tools.find((tool) => tool.name === "gateway")?.parameters).toHaveProperty(
-        "properties.action.enum",
-        actions,
-      );
+      const gateway = tools.find((tool) => tool.name === "gateway");
+      if (actions) {
+        expect(gateway?.parameters).toHaveProperty("properties.action.enum", actions);
+      } else {
+        expect(gateway).toBeUndefined();
+      }
     },
   );
 

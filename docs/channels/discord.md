@@ -154,7 +154,7 @@ Discord model-picker preferences and thread bindings use SQLite. Their old
 `discord/model-picker-preferences.json` and `discord/thread-bindings.json` files
 predate the July 2026 upgrade support window. Doctor preserves these files and
 reports recovery guidance instead of importing them. Keep a pre-update backup,
-[upgrade through OpenClaw 2026.9.5](/install/updating#upgrading-very-old-versions),
+[upgrade through OpenClaw 2026.9.5](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#upgrading-very-old-versions),
 and run `openclaw doctor --fix` before installing the latest version.
 July SQLite state and the July command-deployment cache remain supported.
 

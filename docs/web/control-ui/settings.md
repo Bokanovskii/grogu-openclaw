@@ -374,8 +374,8 @@ Every completed run keeps a report, including success. Failed runs retain
 card shows the active phase and opens the same view. A completed run can appear
 there for up to 24 hours until you acknowledge it in that browser.
 
-The report is shared with chat and the CLI. See [Updating](/install/updating)
-for installation-specific behavior and [Run history and reports](/cli/update#run-history-and-reports)
+The report is shared with chat and the CLI. See [Updating](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md)
+for installation-specific behavior and [Run history and reports](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/cli/update.md#run-history-and-reports)
 for inspecting a run from the Gateway host. In the signed macOS app, an app-owned
 local Gateway still uses **Update Mac app + Gateway** and the native update flow.
 

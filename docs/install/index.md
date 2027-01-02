@@ -28,7 +28,7 @@ Both desktop apps can provision a local Gateway during first-run setup, or conne
 
 ## Recommended: installer script
 
-The installer detects your OS, installs Node if needed, and installs the CLI. For a fresh CLI installation, run `openclaw configure` afterward. To set up the Alcove service, follow the [protected setup guide](../../grogu/protected/setup.md) instead.
+The installer detects your OS, installs Node if needed, and installs the CLI. For a fresh CLI installation, run `openclaw configure` afterward. To set up the Alcove service, follow the [protected setup guide](https://github.com/Bokanovskii/grogu-openclaw/blob/main/grogu/protected/setup.md) instead.
 
 <Note>
 Windows desktop users can also install the native [Windows Hub](https://github.com/openclaw/openclaw/blob/main/docs/platforms/windows.md#recommended-windows-hub) companion app, which includes setup, tray status, chat, node mode, and local MCP mode.
@@ -65,7 +65,7 @@ prefix flow. Full reference: [Installer internals](/install/installer#install-cl
 
 Already installed? Switch between package and git installs with
 `openclaw update --channel dev` and `openclaw update --channel stable`. See
-[Updating](/install/updating#switch-between-npm-and-git-installs).
+[Updating](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#switch-between-npm-and-git-installs).
 
 ### npm, pnpm, or bun
 
@@ -239,14 +239,11 @@ template.
   </Card>
 </CardGroup>
 
-## Back up, update, migrate, or uninstall
+## Back up, migrate, or uninstall
 
 <CardGroup cols={3}>
   <Card title="Backups" href="/install/backups" icon="archive">
     Create, verify, and restore state archives.
-  </Card>
-  <Card title="Updating" href="/install/updating" icon="refresh-cw">
-    Keep OpenClaw up to date.
   </Card>
   <Card title="Migrating" href="/install/migrating" icon="arrow-right">
     Move to a new machine.

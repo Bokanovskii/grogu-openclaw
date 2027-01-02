@@ -2,6 +2,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import type { GatewayScheduler } from "./gateway-scheduler.js";
 import type { UpdateCampaignController } from "./update-campaign.js";
+import { resolveStartupInstallStatus } from "./update-install-status.js";
 import type { StartupInstallStatus } from "./update-install-status.types.js";
 
 export type UpdateCheckLifecycle = {
@@ -39,7 +40,6 @@ export function createGatewayUpdateLifecycle(scheduler: GatewayScheduler): Updat
     }
     if (!initialization) {
       const task = run(async () => {
-        const { resolveStartupInstallStatus } = await import("./update-install-status.js");
         signal.throwIfAborted();
         const result = await resolveStartupInstallStatus(false, signal);
         signal.throwIfAborted();

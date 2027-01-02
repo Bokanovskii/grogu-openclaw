@@ -232,11 +232,6 @@ const subCliCommandDescriptors = [
     machineOutput: ({ argv }) => isSkillsMachineOutput(argv),
   },
   {
-    name: "update",
-    description: "Update OpenClaw and inspect update channel status",
-    hasSubcommands: true,
-  },
-  {
     name: "completion",
     description: "Generate shell completion script",
     hasSubcommands: false,

@@ -161,7 +161,6 @@ export function registerPreActionHooks(program: Command, programVersion: string)
         import("../plugin-install-config-policy.js"),
       ]);
     let allowInvalid =
-      commandPath[0] === "update" ||
       resolvePluginInstallInvalidConfigPolicy(
         resolvePluginInstallPreactionRequest({ actionCommand, commandPath, argv: process.argv }),
       ) === "allow-plugin-recovery";

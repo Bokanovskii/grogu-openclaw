@@ -240,29 +240,6 @@ restart it with fresh config and credentials. While device pairing is pending,
 the node keeps reconnecting with exponential backoff capped at 30 seconds and
 connects automatically after approval.
 
-## Automatic updates
-
-Long-running packaged `node run` processes and installed node services check
-hourly for updates by default. A new version is prepared in a separate node
-runtime, leaving the global CLI package and a co-located Gateway in place.
-Activation waits until commands, terminals, workers, plugin work, pending output,
-and cleanup are idle. The node then restarts with its existing identity, pairing,
-settings, and launch options. Automatic activations are at least 12 hours apart;
-there is no deadline that interrupts busy work.
-
-Disable this on the node machine with:
-
-```bash
-openclaw config set nodeHost.autoUpdate.enabled false
-```
-
-`update.checkOnStart: false` and `OPENCLAW_NO_AUTO_UPDATE=1` also disable node
-automatic updates. The Gateway's `update.auto.enabled` preference is separate.
-Source checkouts, native app nodes, private workers, `dev`, and
-`extended-stable` installs do not auto-apply. Releases requiring database
-migrations defer to the normal update workflow. See
-[Headless node updates](/install/updating/automatic-updates#headless-node-updates).
-
 ## Pairing
 
 The first connection creates a pending device pairing request (`role: node`) on the Gateway.

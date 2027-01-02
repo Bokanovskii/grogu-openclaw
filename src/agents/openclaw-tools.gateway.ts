@@ -19,11 +19,7 @@ export function createHostedGatewayTools(
   }
   return [
     createPresenceTool({ runId: options?.runId }),
-    createGatewayTool({
-      allowConfigReads: options?.gatewayConfigReadAllowed === true,
-      senderIsOwner: options?.senderIsOwner,
-      requesterSenderId: options?.requesterSenderId,
-    }),
+    ...(options?.gatewayConfigReadAllowed === true ? [createGatewayTool()] : []),
     createPluginsTool({
       sessionId: options?.sessionId,
       runId: options?.runId,

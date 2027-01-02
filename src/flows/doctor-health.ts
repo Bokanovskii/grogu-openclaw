@@ -180,23 +180,17 @@ async function runDoctorHealthFlowWithResult(
   };
   const repairMode = resolveDoctorRepairMode(options);
   let interactiveRepair = false;
-  let updateAdmissionComplete = false;
   if (repairMode.canPrompt && !repairMode.shouldRepair) {
     const admission = await prepareDoctorInteractiveMaintenance({
       runtime: effectiveRuntime,
       options,
       databasePreflight,
-      root,
-      outro,
     });
     if (admission !== "accepted") {
-      if (admission !== "handled") {
-        requestExit(effectiveRuntime, admission.diagnosticExitCode);
-      }
+      requestExit(effectiveRuntime, admission.diagnosticExitCode);
       return;
     }
     interactiveRepair = true;
-    updateAdmissionComplete = true;
   }
   try {
     const { assertDoctorRetiredStateAdmission } =
@@ -241,22 +235,8 @@ async function runDoctorHealthFlowWithResult(
         options,
         signal: maintenance?.signal,
       });
-      // Explicit repair never offers an update. Its current-state preflight remains
-      // inside maintenance; diagnostic Doctor checks state before update admission.
-      if (!maintenance && !updateAdmissionComplete) {
-        if (!databasePreflight) {
-          await prepareDoctorDatabasePreflight({ scope: "state" });
-        }
-        const { maybeOfferUpdateBeforeDoctor } = await import("../commands/doctor-update.js");
-        const offeredUpdate = await maybeOfferUpdateBeforeDoctor({
-          options,
-          root,
-          confirm: (p) => prompter.confirm(p),
-          outro,
-        });
-        if (offeredUpdate.handled) {
-          return undefined;
-        }
+      if (!maintenance && !interactiveRepair && !databasePreflight) {
+        await prepareDoctorDatabasePreflight({ scope: "state" });
       }
       // An update may supply discovery from before maintenance excluded config publishers.
       const refreshRecoveryInventory =

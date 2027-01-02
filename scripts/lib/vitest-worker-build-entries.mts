@@ -93,7 +93,6 @@ import { benchSessionHistoryEntrypoint } from "../bench-session-history-runtime.
 import { runtimeProcessBuildEntrypoints } from "./runtime-process-build-entries.mts";
 import { createRuntimeProcessBuildEntries } from "./runtime-process-core-build-entries.mts";
 import { nativeSchtasksIntegrationEnabled } from "./vitest-worker-declarations.mts";
-
 // These fixture hooks require physical module boundaries and complete namespaces.
 export const preservedModuleBuildSources = [
   "scripts/lib/tsdown-declaration-boundary.mts",
@@ -108,7 +107,6 @@ export const preservedModuleBuildSources = [
   "scripts/watch-node.mts",
   "scripts/lib/plugin-npm-runtime-build.mts",
   "scripts/lib/plugin-npm-package-manifest.mts",
-
   "packages/gateway-client/src/websocket-data.ts",
   "scripts/anthropic-prompt-probe.ts",
   "scripts/write-cli-startup-metadata.ts",
@@ -176,7 +174,6 @@ export const preservedModuleBuildSources = [
   "src/plugins/tools.ts",
   "src/plugins/loader.ts",
   "src/mcp/channel-server.ts",
-  "src/cli/update-finalization-output.test-support.ts",
   "src/cli/program/register.maintenance.ts",
   "src/cli/one-shot-exit.ts",
   "src/cli/runtime-cleanup-scope.ts",
@@ -193,27 +190,19 @@ export const preservedModuleBuildSources = [
   "src/cli/update-cli/update-command-config-snapshot.ts",
   "src/cli/update-cli/update-command-config.ts",
   "src/cli/update-cli/update-command-plugins.ts",
-  "src/cli/update-cli/update-finalization-lifecycle.ts",
   "src/cli/update-cli/update-command-report.ts",
   "src/commands/doctor-service-repair-policy.ts",
   "src/cli/update-cli/update-command-service-maintenance.ts",
   "src/daemon/service.ts",
   "src/cli/daemon-cli/restart-health.ts",
   "src/commands/doctor/shared/legacy-config-binding-repair.runtime.ts",
-  "src/cli/update-cli/update-command-legacy-finalize.test-support.ts",
-  "src/cli/update-cli/update-command-migrated-fixture.test-support.ts",
-  "src/infra/update-migrated-finalize.worker.ts",
   "src/infra/runtime-process-entrypoints.ts",
   "src/cli/update-cli/update-command-service-plan.ts",
   "src/infra/tmp-openclaw-dir.ts",
-  "src/cli/update-cli/update-command-convergence.ts",
-  "src/cli/update-cli/update-command-restart-context.ts",
   "src/daemon/gateway-entrypoint.ts",
-  "src/cli/update-cli/update-command-verification.ts",
   "src/cli/update-cli/shared.ts",
   "src/cli/update-cli/update-command-service-command.ts",
 ];
-
 // Source-relative script readers retain their exact input bytes in the prepared layout.
 export const preservedModuleBuildAssets = [
   "test/fixtures/acp/owner-agent.mjs",
@@ -236,7 +225,6 @@ export const preservedModuleBuildAssets = [
   "scripts/e2e/lib/upgrade-survivor/config-recipe/tools-tool-search.json",
   "scripts/lib/vitest-worker-bootstrap.mts",
 ];
-
 // Test-only roots share the invocation generation without changing package entries.
 export const vitestWorkerBuildEntries = {
   "legacy-config-binding-repair.runtime":

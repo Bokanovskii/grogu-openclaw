@@ -537,19 +537,16 @@ describe("Tool Search", () => {
       scenario: "policy removed delegation",
       agentId: "main",
       denyOpenClaw: true,
-      expected:
-        "Read gateway config/schema. update.run: owner request or operator schedule; automatic restart + completion notice. Never via shell.",
     },
     {
       scenario: "delegation remains authorized",
       agentId: "main",
       denyOpenClaw: false,
-      expected:
-        "Read gateway config/schema. update.run: owner request or operator schedule; automatic restart + completion notice. Never via shell. Other system changes: use openclaw tool.",
     },
   ])(
     "keeps gateway guidance consistent across final and deferred surfaces when $scenario",
-    ({ agentId, denyOpenClaw, expected }) => {
+    ({ agentId, denyOpenClaw }) => {
+      const expected = "Read the Gateway configuration or look up a configuration field.";
       const authorizedTools = filterToolsByPolicy(
         [createGatewayTool(), ...createOpenClawDelegateToolsForRun({ sessionAgentId: agentId })],
         denyOpenClaw ? { deny: ["openclaw"] } : undefined,
@@ -564,9 +561,7 @@ describe("Tool Search", () => {
         "finalized gateway tool",
       );
 
-      expect(finalizedTools.some((tool) => tool.name === "openclaw")).toBe(
-        expected.includes("openclaw"),
-      );
+      expect(finalizedTools.some((tool) => tool.name === "openclaw")).toBe(!denyOpenClaw);
       expect(gateway.description).toBe(expected);
 
       for (const mode of ["tools", "directory"] as const) {

@@ -174,23 +174,6 @@ Disabled-host reasons are published only when the Gateway advertises
 the node log retains the reason. Workspace transfers also report the same
 remediation if permissions change after startup.
 
-### Automatic node updates
-
-Packaged headless nodes check for updates hourly by default, in both foreground
-and service mode. They prepare a separate runtime, wait until all node work is
-idle, then restart and reconnect with the same identity, pairing, and launch
-options. A node update does not replace the global CLI package or a co-located
-Gateway. Automatic activations are at least 12 hours apart, and busy work can
-defer an update indefinitely.
-
-Set `nodeHost.autoUpdate.enabled: false` on the node to opt out. The shared
-`update.checkOnStart: false` and `OPENCLAW_NO_AUTO_UPDATE=1` opt-outs also apply.
-Source checkouts, native app nodes, private workers, `dev`, and
-`extended-stable` installs do not auto-apply. Releases requiring database
-migrations defer to the normal update workflow. See
-[Headless node updates](/install/updating/automatic-updates#headless-node-updates)
-for the idle-work rules and configuration.
-
 ### Pair + name
 
 On the Gateway host, approve the device request:

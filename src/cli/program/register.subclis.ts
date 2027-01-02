@@ -147,7 +147,6 @@ const entrySpecs: readonly CommandGroupDescriptorSpec<
   ],
   [["secrets"], async (program) => (await import("../secrets-cli.js")).registerSecretsCli(program)],
   [["skills"], async (program) => (await import("../skills-cli.js")).registerSkillsCli(program)],
-  [["update"], async (program) => (await import("../update-cli.js")).registerUpdateCli(program)],
   [
     ["completion"],
     async (program) => (await import("../completion-cli.js")).registerCompletionCli(program),

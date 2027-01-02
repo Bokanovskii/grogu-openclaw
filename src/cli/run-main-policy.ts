@@ -17,7 +17,7 @@ import type {
   resolveManifestToolOwner,
 } from "../plugins/manifest-command-aliases.runtime.js";
 import { resolveCliArgvInvocation } from "./argv-invocation.js";
-import { isSimpleCommandHelpInvocation, rewriteUpdateFlagArgv } from "./argv.js";
+import { isSimpleCommandHelpInvocation } from "./argv.js";
 import {
   resolveCliCommandPathPolicy,
   resolveCliNetworkProxyPolicy,
@@ -157,16 +157,15 @@ export function shouldHandleBareRoot(argv: string[]): boolean {
 }
 
 export function shouldStartProxyForCli(argv: string[]): boolean {
-  const policyArgv = rewriteUpdateFlagArgv(argv);
-  const invocation = resolveCliArgvInvocation(policyArgv);
+  const invocation = resolveCliArgvInvocation(argv);
   const [primary] = invocation.commandPath;
   if (invocation.hasHelpOrVersion || !primary) {
     return false;
   }
-  if (isBareParentDefaultHelpArgv(policyArgv)) {
+  if (isBareParentDefaultHelpArgv(argv)) {
     return false;
   }
-  return resolveCliNetworkProxyPolicy(policyArgv) === "default";
+  return resolveCliNetworkProxyPolicy(argv) === "default";
 }
 
 export function isDebugProxyCaptureEnvEnabled(env: NodeJS.ProcessEnv = process.env): boolean {

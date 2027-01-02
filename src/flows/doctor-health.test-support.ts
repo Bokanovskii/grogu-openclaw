@@ -210,10 +210,6 @@ vi.mock("../cli/daemon-cli/restart-health.js", async (importOriginal) => ({
   renderRestartDiagnostics: () => ["synthetic readiness failure"],
 }));
 
-vi.mock("../commands/doctor-update.js", () => ({
-  maybeOfferUpdateBeforeDoctor: async () => ({ updated: false }),
-}));
-
 vi.mock("../commands/doctor-lint.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../commands/doctor-lint.js")>()),
   runDoctorLintCli: mocks.lint,

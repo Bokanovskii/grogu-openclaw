@@ -727,7 +727,6 @@ src/cli/skills-cli.ts	2
 src/cli/startup-metadata.ts	1
 src/cli/subprocess-exit-code.ts	1
 src/cli/test-runtime-capture.ts	1
-src/cli/update-cli.ts	2
 src/cli/update-cli/update-command-config.ts	5
 src/cli/update-cli/update-command-plugins.ts	1
 src/cli/users-cli.ts	1
@@ -810,7 +809,6 @@ src/commands/message-format.ts	15
 src/commands/models/list.probe.ts	1
 src/commands/onboard-config.ts	3
 src/commands/onboard-helpers.ts	2
-src/commands/onboard-non-interactive/local/auth-choice-inference.ts	1
 src/commands/sessions-compact.ts	1
 src/commands/sessions-lifecycle.ts	3
 src/commands/status-all/gateway.ts	1

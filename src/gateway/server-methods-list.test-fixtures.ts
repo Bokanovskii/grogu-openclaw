@@ -41,7 +41,7 @@ skills.curator.restore skills.proposals.list skills.proposals.inspect
 skills.proposals.historyStatus skills.proposals.historyScan skills.proposals.create
 skills.proposals.update skills.proposals.revise skills.proposals.requestRevision
 skills.proposals.apply skills.proposals.reject skills.proposals.quarantine update.status
-update.run voicewake.get voicewake.set secrets.reload secrets.resolve voicewake.routing.get
+voicewake.get voicewake.set secrets.reload secrets.resolve voicewake.routing.get
 sessions.list sessions.subscribe sessions.messages.subscribe sessions.messages.unsubscribe
 sessions.viewers.set sessions.preview sessions.describe sessions.branches.list
 sessions.branches.switch sessions.rewind sessions.fork sessions.create sessions.recover

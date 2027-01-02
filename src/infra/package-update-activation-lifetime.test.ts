@@ -652,29 +652,8 @@ describe.skipIf(process.platform === "win32")(
       });
       expect(() => assertNoPendingPackageActivation(f.packageRoot)).not.toThrow();
       expect(fs.readFileSync(f.launcher, "utf8")).toBe("old launcher\n");
-      const shared = await import("../cli/update-cli/shared.js");
-      const config = await import("../config/config.js");
-      const diagnostics = await import("../commands/node-runtime-diagnostics.js");
-      const checks = await import("./update-check.js");
-      const runs = await import("./update-run-status.js");
-      const { defaultRuntime } = await import("../runtime.js");
-      vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(f.packageRoot);
-      vi.spyOn(config, "readSourceConfigBestEffort").mockResolvedValue({});
-      vi.spyOn(diagnostics, "collectNodeRuntimeFindings").mockResolvedValue([]);
-      vi.spyOn(checks, "checkUpdateStatus").mockResolvedValue({
-        root: f.packageRoot,
-        installKind: "package",
-        packageManager: "npm",
-      });
-      vi.spyOn(runs, "readUpdateRunStatus").mockResolvedValue({});
-      const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
-      const { updateStatusCommand } = await import("../cli/update-cli/status.js");
-      await updateStatusCommand({ json: true });
-      expect(output).toHaveBeenCalledWith(
-        expect.objectContaining({
-          packageActivation: expect.objectContaining({ phase: "complete" }),
-        }),
-      );
+      const { readPackageActivationReceipt } = await import("./package-update-activation.js");
+      expect(readPackageActivationReceipt(f.packageRoot)).toMatchObject({ phase: "complete" });
       expect(fs.existsSync(resolvePackageActivationHelper(f.anchor))).toBe(false);
     });
 

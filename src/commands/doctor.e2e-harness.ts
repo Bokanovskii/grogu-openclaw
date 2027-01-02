@@ -36,8 +36,6 @@ const note = vi.fn();
 export const transformConfigFile =
   vi.fn<typeof import("../config/config.js").transformConfigFile>();
 export const resolveOpenClawPackageRoot = vi.fn().mockResolvedValue(null);
-export const updateCommand =
-  vi.fn<typeof import("../cli/update-cli/update-command.js").updateCommand>();
 const listPluginDoctorLegacyConfigRules = vi.fn(() => []);
 const runDoctorHealthContributions = vi.fn(defaultRunDoctorHealthContributions);
 const maybeRepairMemoryRecallHealth = vi.fn().mockResolvedValue(undefined);
@@ -388,10 +386,6 @@ vi.mock("../infra/openclaw-root.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../cli/update-cli/update-command.js", () => ({
-  updateCommand,
-}));
-
 vi.mock("../flows/doctor-health-contributions.js", () => ({
   runDoctorHealthContributions,
 }));
@@ -572,7 +566,6 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(createDoctorConfigTransform(readConfigFileSnapshot));
   resolveOpenClawPackageRoot.mockReset().mockResolvedValue(null);
-  updateCommand.mockReset().mockResolvedValue(undefined);
   listPluginDoctorLegacyConfigRules.mockReset().mockReturnValue([]);
   runDoctorHealthContributions.mockReset().mockImplementation(defaultRunDoctorHealthContributions);
   maybeRepairMemoryRecallHealth.mockReset().mockResolvedValue(undefined);

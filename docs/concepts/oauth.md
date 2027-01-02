@@ -95,7 +95,7 @@ records a migration receipt, and renames the original file to a timestamped
 archive.
 
 The older shared `credentials/oauth.json` importer has retired. Doctor leaves
-that file untouched and reports the [upgrade through `2026.9.5`](/install/updating#upgrading-very-old-versions)
+that file untouched and reports the [upgrade through `2026.9.5`](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#upgrading-very-old-versions)
 needed to import it before installing the latest release.
 
 Runtime never uses credentials from these retired files. What happens when one

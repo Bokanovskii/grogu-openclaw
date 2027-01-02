@@ -14,7 +14,6 @@ import {
 const mocks = vi.hoisted(() => ({
   telemetry: vi.fn(async () => null),
   writeState: vi.fn(),
-  runAutoUpdate: vi.fn(),
 }));
 vi.mock("./telemetry.js", () => ({ checkTelemetryUpdate: mocks.telemetry }));
 vi.mock("../state/config-machine-state.js", () => ({ readConfigMachineState: () => null }));
@@ -62,7 +61,6 @@ it.each(["stable", "dev"] as const)(
         log: { info: vi.fn() },
         isNixMode: false,
         allowInTests: true,
-        runAutoUpdate: mocks.runAutoUpdate,
       },
       lifecycle,
     );
@@ -73,7 +71,6 @@ it.each(["stable", "dev"] as const)(
       install: { kind: "immutable", immutable },
     });
     expect(getUpdateAvailable()).toBeNull();
-    expect(mocks.runAutoUpdate).not.toHaveBeenCalled();
     expect(mocks.telemetry).not.toHaveBeenCalled();
     expect(mocks.writeState).not.toHaveBeenCalled();
   },

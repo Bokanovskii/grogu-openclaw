@@ -24,7 +24,6 @@ import {
   normalizeRootHelpTargetArgv,
   normalizeRootLogLevelArgv,
   normalizeRootNoColorArgv,
-  rewriteUpdateFlagArgv,
 } from "./argv.js";
 import {
   isReservedNonPluginCommandRoot,
@@ -66,7 +65,6 @@ import {
   shouldUseRootHelpFastPath,
   shouldUseConfigureHelpFastPath,
 } from "./run-main-policy.js";
-import { tryRunUpdateAdmissionBeforeStartup } from "./run-main-update-admission.js";
 import type {
   BareRootLaunchTarget,
   GatewayLaunchTarget,
@@ -627,7 +625,7 @@ async function resolveCliCommandSurfaceOwner(params: {
 }
 
 function resolveUnownedCliPrimaryCandidate(argv: string[]): string | null {
-  const invocation = resolveCliArgvInvocation(rewriteUpdateFlagArgv(argv));
+  const invocation = resolveCliArgvInvocation(argv);
   const { primary } = invocation;
   if (
     !primary ||
@@ -729,9 +727,6 @@ export async function runCli(
   const runtimeRecoveryEnv = options.runtimeRecoveryEnv ?? { ...process.env };
   const originalArgv = normalizeWindowsArgv(argv);
   const originalInvocation = resolveCliArgvInvocation(originalArgv);
-  if (await tryRunUpdateAdmissionBeforeStartup(originalInvocation)) {
-    return;
-  }
   const builtInMachineOutput = resolveBuiltInMachineOutput(originalInvocation);
   const invoke = () =>
     withConsoleLogsRoutedToStderrForJson(
@@ -781,9 +776,7 @@ export async function runCli(
         retainRoutingUntilProcessExit: options.retainConsoleRoutingUntilProcessExit,
       },
     );
-  const invocation = resolveCliArgvInvocation(rewriteUpdateFlagArgv(originalArgv));
-  return !invocation.hasHelpOrVersion &&
-    (invocation.primary === "update" || invocation.primary === "doctor")
+  return !originalInvocation.hasHelpOrVersion && originalInvocation.primary === "doctor"
     ? await withDeferredDebugProxyCapture(invoke)
     : await invoke();
 }
@@ -864,9 +857,7 @@ async function runCliWithPreparedOutputMode(
     }
     return;
   }
-  const normalizedArgv = rewriteUpdateFlagArgv(
-    normalizeRootHelpTargetArgv(normalizeRootNoColorArgv(parsedProfile.argv)),
-  );
+  const normalizedArgv = normalizeRootHelpTargetArgv(normalizeRootNoColorArgv(parsedProfile.argv));
   const normalizedInvocation = resolveCliArgvInvocation(normalizedArgv);
   const isHelpOrVersionInvocation = normalizedInvocation.hasHelpOrVersion;
   const isGatewayRunInvocation = isGatewayRunInvocationArgv(normalizedArgv);
@@ -977,9 +968,7 @@ async function runCliWithPreparedOutputMode(
     env: process.env,
   });
   const useSourceOnlyBestEffortConfig =
-    !(await isCurrentRuntimeSupported()) ||
-    normalizedInvocation.primary === "update" ||
-    normalizedInvocation.primary === "doctor";
+    !(await isCurrentRuntimeSupported()) || normalizedInvocation.primary === "doctor";
   const readBestEffortCliConfig = async (): Promise<OpenClawConfig> => {
     if (!bestEffortConfigPromise) {
       bestEffortConfigPromise = import("../config/io.js").then(async (configIo) => {

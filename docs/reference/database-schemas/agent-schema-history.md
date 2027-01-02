@@ -199,7 +199,7 @@ updaters run the candidate's Doctor under the existing maintenance owner. The
 2026.9.2 package updater rehearses on private copies before its post-core Doctor
 verifies recovery-backup coverage and performs the live migration. Unverified
 authority or backup coverage retains the refusal and
-[manual recovery instructions](/install/updating#updating-from-2026.9.2-across-a-schema-bump).
+[manual recovery instructions](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#updating-from-2026.9.2-across-a-schema-bump).
 Interrupted conversion rolls back its transaction. Earlier prerequisite migrations
 can already be committed; keep writers stopped and resume Doctor with the
 compatible build. Older builds refuse schema 23. Rollback requires the
@@ -342,7 +342,7 @@ downgrade.
 After an interrupted update, the agent database maintenance lease can remain
 valid for up to 60 seconds. If Doctor reports a maintenance lease timeout,
 keep writers stopped, allow that lease to expire, then run
-[`openclaw update repair`](/cli/update/repair-and-recovery#update-repair)
+[`openclaw update repair`](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/cli/update/repair-and-recovery.md#update-repair)
 from the compatible installation. The package may already have been replaced
 even when the schema transaction rolled back. Do not delete lease records or
 change schema markers to bypass recovery.

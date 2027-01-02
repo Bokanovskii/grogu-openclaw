@@ -337,7 +337,6 @@ const COMPACT_HOSTED_MAIN_MAX_FILES = new Map([
   ["agentic-control-plane-agent-chat", 30],
   ["agentic-gateway-methods", 96],
 ]);
-const HOSTED_MAIN_UPDATE_TEST = "src/cli/update-cli.test.ts";
 // Trusted forks can use the GitHub profile on Blacksmith. Every compact
 // profile must fit the same runner-registration allowance.
 const COMPACT_NODE_TEST_JOB_CAP = 90;
@@ -786,7 +785,6 @@ const STORAGE_MODULE_WORK_SECONDS = new Map<string, number>([
   ["src/agents/subagents/registry/subagent-registry.persistence.test.ts", 23.639],
   ["src/auto-reply/reply/session.acp-reset-routing.test.ts", 8.938],
   ["src/claws/package-update.test.ts", 4.164],
-  ["src/cli/update-cli.git-service.test.ts", 24.578],
   ["src/flows/doctor-health.fleet-preflight.test.ts", 8.648],
   ["src/agents/embedded-agent-runner/compact.delegate.test.ts", 16.151],
   ["src/cli/plugins-cli.update.test.ts", 9.511],
@@ -3754,10 +3752,6 @@ function splitOversizedCompactGroup(
       : undefined);
   const exceedsHostedFileLimit =
     hostedFileLimit !== undefined && (group.includePatterns?.length ?? 0) > hostedFileLimit;
-  const splitHostedUpdate =
-    hostedMain &&
-    (group.includePatterns?.length ?? 0) > 1 &&
-    group.includePatterns!.includes(HOSTED_MAIN_UPDATE_TEST);
   const measuredProfileSeconds = Math.max(
     estimateCompactGroupSeconds(group, runnerBackend),
     observedSeconds,
@@ -3810,7 +3804,6 @@ function splitOversizedCompactGroup(
   if (
     !isCliProcess &&
     !exceedsHostedFileLimit &&
-    !splitHostedUpdate &&
     !runtimePartition &&
     !hasSplitTimingHistory &&
     Math.max(measuredProfileSeconds, measuredHostedSeconds) <= COMPACT_GITHUB_MAX_PREDICTED_SECONDS
@@ -3977,26 +3970,13 @@ function splitOversizedCompactGroup(
     const partitioned = runtimePartition ? [runtimePartition.runtimeFiles, ...stripes] : stripes;
     // Preserve prerequisite ownership and the existing weighted stripes. The
     // family guard prevents cost packing from joining these serial chunks again.
-    const bounded =
-      hostedFileLimit === undefined
-        ? partitioned
-        : partitioned.flatMap((stripeFiles) =>
-            Array.from({ length: Math.ceil(stripeFiles.length / hostedFileLimit) }, (_, index) =>
-              stripeFiles.slice(index * hostedFileLimit, (index + 1) * hostedFileLimit),
-            ),
-          );
-    // The update file alone contributed 827 seconds of serial case time.
-    // Preserve the other storage files' existing order, workers and ownership.
-    return splitHostedUpdate
-      ? bounded.flatMap((stripeFiles) =>
-          stripeFiles.includes(HOSTED_MAIN_UPDATE_TEST) && stripeFiles.length > 1
-            ? [
-                [HOSTED_MAIN_UPDATE_TEST],
-                stripeFiles.filter((file) => file !== HOSTED_MAIN_UPDATE_TEST),
-              ]
-            : [stripeFiles],
-        )
-      : bounded;
+    return hostedFileLimit === undefined
+      ? partitioned
+      : partitioned.flatMap((stripeFiles) =>
+          Array.from({ length: Math.ceil(stripeFiles.length / hostedFileLimit) }, (_, index) =>
+            stripeFiles.slice(index * hostedFileLimit, (index + 1) * hostedFileLimit),
+          ),
+        );
   };
   const timingEnv = parallelCommands ? { ...group.env, ...PINNED_COMPACT_GROUP_ENV } : group.env;
   let stripes = createStripes(splitSeconds);
@@ -4069,7 +4049,6 @@ function splitOversizedCompactGroup(
   if (
     !runtimePartition &&
     !exceedsHostedFileLimit &&
-    !splitHostedUpdate &&
     (!parallelGateway || completeMeasuredSeconds === 0) &&
     Math.max(splitSeconds, completeMeasuredSeconds) <= COMPACT_GITHUB_MAX_PREDICTED_SECONDS
   ) {
@@ -4911,8 +4890,7 @@ function createCompactNodeTestShardBundles(
         options.runnerBackend === "github" &&
         (/^agentic-control-plane-agent-chat(?:-hosted-\d+)?$/u.test(planned.group.shard_name) ||
           (/^agentic-gateway-methods(?:-hosted-\d+)?$/u.test(planned.group.shard_name) &&
-            (planned.group.includePatterns?.length ?? 0) > 32) ||
-          planned.group.includePatterns?.includes(HOSTED_MAIN_UPDATE_TEST));
+            (planned.group.includePatterns?.length ?? 0) > 32));
       const key = JSON.stringify([
         sharesOrdinaryCapacity ? "ordinary" : planned.group.runner,
         shard.requiresDist,

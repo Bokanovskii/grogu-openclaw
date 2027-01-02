@@ -58,7 +58,6 @@ it.each(["stable", "beta", "dev", "extended-stable"] as const)(
       }),
     );
     vi.mocked(resolveOpenClawPackageRoot).mockResolvedValue(root);
-    const runAutoUpdate = vi.fn();
 
     await runGatewayUpdateCheck(
       {
@@ -66,7 +65,6 @@ it.each(["stable", "beta", "dev", "extended-stable"] as const)(
         log: { info: vi.fn() },
         allowInTests: true,
         isNixMode: false,
-        runAutoUpdate,
       },
       lifecycle,
     );
@@ -74,7 +72,6 @@ it.each(["stable", "beta", "dev", "extended-stable"] as const)(
     expect(checkTelemetryUpdate).not.toHaveBeenCalled();
     expect(resolveNpmChannelTag).not.toHaveBeenCalled();
     expect(runCommandWithTimeout).not.toHaveBeenCalled();
-    expect(runAutoUpdate).not.toHaveBeenCalled();
     expect(getUpdateAvailable()).toBeNull();
     expect(getUpdateSchedule()).toEqual({ channel, autoEnabled: false });
     expect(lifecycle.campaign?.getState()).toBeUndefined();

@@ -137,7 +137,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
       }
       const schedule = currentConfig
         ? effectiveChannel
-          ? getGatewayUpdateSchedule(currentConfig, effectiveChannel)
+          ? getGatewayUpdateSchedule(effectiveChannel)
           : undefined
         : getUpdateSchedule();
       mark("response");

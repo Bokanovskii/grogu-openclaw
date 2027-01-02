@@ -182,12 +182,7 @@ const bunCompatibleScopedOwners = new Map([
     "test/vitest/vitest.cli-process.config.ts",
     {
       dir: "",
-      files: [
-        "src/cli/help-exit.process.test.ts",
-        "src/cli/update-cli/update-command-fresh-doctor-authority.test.ts",
-        "src/cli/update-cli/update-command-lease.test.ts",
-        "src/cli/update-cli/update-command-migrated.test.ts",
-      ],
+      files: ["src/cli/help-exit.process.test.ts"],
     },
   ],
   [
@@ -264,7 +259,6 @@ const runtimePartitions = new Map<
         "src/process/spawn-broker/transports.test.ts",
         // Preserve native Node process and SQLite lifecycle semantics for this benchmark.
         "test/scripts/bench-session-history.test.ts",
-        "test/scripts/update-restart-module-outcome.test.ts",
       ]),
     },
   ],

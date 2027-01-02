@@ -1,10 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { restoreFailedUpdateDatabases } from "../cli/update-cli/update-command-database-backup.js";
 import { recordUpdateDatabaseWrites } from "../cli/update-cli/update-command-database-receipts.js";
 import type { UpdateDatabaseBackup } from "../infra/update-database-backup.js";
 import { readUpdateDatabaseGenerations } from "../infra/update-database-generations.js";
-import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -61,23 +59,6 @@ it("refuses rollback attribution for a foreign write during Doctor maintenance",
           exitCode: 1,
         });
         expect(backup.restoreRefusal).toContain("the writer is unknown");
-        const result: UpdateRunResult = {
-          status: "error",
-          mode: "npm",
-          steps: [],
-          durationMs: 0,
-        };
-        expect(
-          await restoreFailedUpdateDatabases({
-            backup,
-            result,
-            runId: "foreign-write",
-            env: state.env,
-            assertCurrent() {},
-          }),
-        ).toBe(false);
-        expect(result.reason).toBe("state-migrated-no-rollback");
-        expect(result.steps[0]?.stderrTail).toContain("run openclaw doctor from the candidate");
         const preserved = new DatabaseSync(pathname, { readOnly: true });
         try {
           expect(preserved.prepare("SELECT value FROM evidence WHERE value = 99").get()).toEqual({

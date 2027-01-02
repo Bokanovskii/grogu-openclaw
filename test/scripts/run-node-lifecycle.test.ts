@@ -18,7 +18,6 @@ import {
   writeRuntimePostBuildStamp,
 } from "../../scripts/lib/local-build-metadata.mts";
 import { hasUnjoinedWork } from "../../scripts/lib/managed-child-process.mts";
-import { writeUpdateCompatibilityChunks } from "../../scripts/lib/update-compat-chunks.mts";
 import { resolveVitestNodeArgs } from "../../scripts/lib/vitest-process-env.mts";
 import { listCoreRuntimePostBuildOutputs } from "../../scripts/runtime-postbuild.mts";
 import { scriptModuleEntrypoints } from "../../scripts/script-module-runtime.test-support.mts";
@@ -35,10 +34,6 @@ import { runNodeScript } from "../helpers/run-node-script.js";
 import { formatShimResult, withShimFixture } from "./direct-run-entrypoints.test-support.js";
 import { preparedScriptWrapperEnv } from "./prepared-script-wrapper.test-support.js";
 import { toolingMtsEntrypoints } from "./tooling-mts-runtime.test-support.mts";
-import {
-  previousReleaseInventory,
-  writeUpdateCompatibilityBuildFixture,
-} from "./update-compat-chunks.test-support.js";
 
 let receipts: FixtureReceiptChannel;
 beforeAll(async () => {
@@ -117,12 +112,6 @@ function prepareRunnerEnv(env: NodeJS.ProcessEnv, implementations: string[] = []
 }
 
 function writePrebuiltRuntime(root: string) {
-  writeUpdateCompatibilityBuildFixture(root);
-  writeUpdateCompatibilityChunks({
-    distDir: path.join(root, "dist"),
-    sourceDir: root,
-    inventory: previousReleaseInventory,
-  });
   const requiredOutputs = listCoreRuntimePostBuildOutputs({ rootDir: root });
   for (const relativePath of requiredOutputs) {
     const outputPath = path.join(root, relativePath);

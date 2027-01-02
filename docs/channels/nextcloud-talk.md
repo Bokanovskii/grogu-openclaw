@@ -121,7 +121,7 @@ Minimal config:
 
 Pre-July-2026 JSON replay caches under `<state-dir>/nextcloud-talk/replay-dedupe/`
 are outside the supported upgrade window. Doctor leaves these files unchanged and
-stops with recovery guidance. [Upgrade through `2026.9.5`](/install/updating#upgrading-very-old-versions)
+stops with recovery guidance. [Upgrade through `2026.9.5`](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#upgrading-very-old-versions)
 and run its Doctor before installing the latest version. Supported SQLite replay
 state continues to migrate into durable webhook deduplication.
 

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isReportableUpdateRun } from "../shared/update-outcome.js";
+import { createUpdatePreflightDiagnostics } from "./update-failure-facts.js";
 import { prepareUpdateFailureReport } from "./update-failure-report-prepare.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
 import * as reportHealth from "./update-run-report-health.js";
@@ -47,6 +48,44 @@ function failureReport(record: UpdateRunRecord, result: Partial<UpdateRunResult>
 afterEach(() => vi.restoreAllMocks());
 
 describe("update run report", () => {
+  it.each([
+    [">=24.22.1 <25 || >=26.12.1", "2026.9.4", "2026.9.4"],
+    [null, "2026.9.4", "2026.9.4"],
+    ["invalid", "2026.9.4", "2026.9.4"],
+    [">=24.22.1", "2026.9.4-beta.1", "2026.9.4-beta.1"],
+    [">=24.22.1", "2026.9.4-private-customer", "[redacted-version]"],
+  ] as const)(
+    "keeps recorded package runtime refusals useful and redacts private details (%s / %s)",
+    async (engine, version, publicVersion) => {
+      const { failureFacts } = createUpdatePreflightDiagnostics({
+        check: "node-runtime",
+        code: "node-runtime-preflight",
+        affectedKey: "engines.node",
+        required: `openclaw@${version} ${engine ? `Node ${engine}` : "a working Node runtime"}`,
+        detected: "Node unknown at /fixture/private/node",
+        remedy: "Select a compatible runtime.",
+      });
+      const report = await failureReport(run({ status: "failed" }), {
+        steps: [
+          {
+            name: "node-runtime-preflight",
+            command: "",
+            cwd: "",
+            durationMs: 0,
+            exitCode: 1,
+            failureFacts: failureFacts.slice(0, 1),
+          },
+        ],
+      });
+      expect(report.body).not.toContain("private-customer");
+      expect(report.body).toContain(`Target package: openclaw@${publicVersion}`);
+      expect(report.body).toContain(
+        `Required runtime: ${engine === "invalid" ? "[redacted-requirement]" : engine ? `Node ${engine}` : "a working Node runtime"}`,
+      );
+      expect(report.body).not.toContain("/fixture/private");
+    },
+  );
+
   it("reports repeated database-path advisories once across Doctor phases", () => {
     const detail =
       "Skipped agent database path repair during update Doctor. Run openclaw doctor --fix to repair agent database paths.";

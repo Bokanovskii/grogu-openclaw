@@ -206,10 +206,10 @@ reader job. Open the page that matches your task and stay there.
 ## Related
 
 - [Backups](/install/backups) — archives, per-database snapshots, scheduling, and offsite copies for the databases described here
-- [Updating](/install/updating) — updating safely, including the verified backup to take before a schema bump, and the rollback strategy
+- [Updating](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md) — updating safely, including the verified backup to take before a schema bump, and the rollback strategy
 - [Doctor](/gateway/doctor) — the repair and migration tool that fixes stale config/state and reports health problems
 - [`openclaw doctor`](/cli/doctor) — CLI reference for the command that runs those migrations
-- [`openclaw update`](/cli/update) — CLI reference for the updater that preflights schema support
+- [`openclaw update`](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/cli/update.md) — CLI reference for the updater that preflights schema support
 
 ## Where each section moved
 

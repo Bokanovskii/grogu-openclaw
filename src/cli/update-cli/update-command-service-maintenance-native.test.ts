@@ -1,6 +1,5 @@
 // Install service observations before loading the real native stop owner.
 import "./update-command-service-maintenance.test-support.js";
-import "./update-command-service-maintenance-native.test-support.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -36,11 +35,47 @@ import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import { withUpdateCommandExecutor } from "./update-command-executor.js";
+import { maybeStopManagedServiceBeforeMutableUpdate } from "./update-command-service-maintenance.js";
 
 const { mocks, withServiceHome } =
   await import("./update-command-service-maintenance.test-support.js");
-const { runNativeMaintenanceUpdate } =
-  await import("./update-command-service-maintenance-native.test-support.js");
+
+async function prepareNativeService(root: string, runId: string, serviceRoot?: string) {
+  await withUpdateCommandExecutor(runId, async (executor) => {
+    const executorFence = await executor.enter(root, { serviceRoot });
+    const updateRun = { runId, env: process.env, executorFence };
+    const assertCurrent = () => executorFence.assertCurrent();
+    const recordPhase = async (phase: "activating") => {
+      await phaseWrites.recordUpdateRunPhaseAsync(
+        runId,
+        phase,
+        {},
+        {
+          env: updateRun.env,
+          assertCurrent,
+        },
+      );
+    };
+    await recordPhase("activating");
+    await withGatewayServiceUpdateAuthority(
+      assertCurrent,
+      () =>
+        maybeStopManagedServiceBeforeMutableUpdate({
+          root: serviceRoot ?? root,
+          handoffRoot: serviceRoot ? root : undefined,
+          updateRun,
+          recordPhase,
+          assertCurrent,
+          updateInstallKind: "package",
+          shouldRestart: true,
+          jsonMode: true,
+          phase: "prepare",
+        }),
+      { originalRoot: root },
+    );
+  });
+}
 
 it
   .runIf(process.platform === "darwin" || process.platform === "linux")
@@ -356,12 +391,7 @@ it
           };
           const stop = () =>
             productionCaller
-              ? runNativeMaintenanceUpdate(
-                  callerRoot,
-                  runId,
-                  claim.lease.owner,
-                  retainedService ? root : undefined,
-                )
+              ? prepareNativeService(callerRoot, runId, retainedService ? root : undefined)
               : scenario === "tuple-only caller"
                 ? service.stop(nativeArgs)
                 : withGatewayServiceOperationLock(process.env, (assertCurrent) =>
@@ -411,7 +441,7 @@ it
             } else {
               await expect(pending).rejects.toThrow(
                 productionCaller
-                  ? /Update executor ownership is no longer current/
+                  ? /UPDATE_NATIVE_AUTHORITY: Update executor ownership is no longer current/
                   : `Refusing to stop LaunchAgent ${label} from inside the same launchd service`,
               );
             }

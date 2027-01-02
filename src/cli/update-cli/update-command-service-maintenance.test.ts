@@ -20,9 +20,9 @@ import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.j
 import * as openClawTmp from "../../infra/tmp-openclaw-dir.js";
 import { createManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
 import { createUpdateRun, getUpdateRun } from "../../infra/update-run-ledger.js";
+import { recordUpdateRunPhaseAsync } from "../../infra/update-run-write.async.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
-import { createUpdateCommandExecutionGuards } from "./update-command-execution-guards.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
 import {
   collectServiceInspectionFailureFacts,
@@ -166,7 +166,11 @@ it.each([
       await stop();
     });
     const updateRun = runId ? { runId, env: process.env } : undefined;
-    const { recordPhase } = createUpdateCommandExecutionGuards({ run: updateRun }, process.cwd());
+    const recordPhase = async (phase: "activating") => {
+      if (updateRun) {
+        await recordUpdateRunPhaseAsync(updateRun.runId, phase, {}, { env: updateRun.env });
+      }
+    };
     const params = {
       root: process.cwd(),
       updateInstallKind: "package" as const,
@@ -687,11 +691,17 @@ it.each(["before stop", "after stop"] as const)(
           withUpdateCommandExecutor(runId, async (executor) => {
             const executorFence = await executor.enter(root);
             const updateRun = { runId, env: { ...process.env }, executorFence };
-            const { recordPhase } = createUpdateCommandExecutionGuards({ run: updateRun }, root);
             try {
               await maybeStopManagedServiceBeforeMutableUpdate({
                 updateRun,
-                recordPhase,
+                recordPhase: async (phase) => {
+                  await recordUpdateRunPhaseAsync(
+                    runId,
+                    phase,
+                    {},
+                    { env: updateRun.env, assertCurrent: () => executorFence.assertCurrent() },
+                  );
+                },
                 updateInstallKind: "package",
                 root,
                 shouldRestart: true,

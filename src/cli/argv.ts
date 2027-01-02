@@ -202,22 +202,18 @@ function scanHelpNormalizationArgv(argv: string[]) {
   return { ok: true as const, positionals, rootOptions, helpFlagIndex };
 }
 
-export function rewriteUpdateFlagArgv(argv: string[]): string[] {
-  // Preserve the old root --update spelling by rewriting before Commander registration.
-  // Only rewrite --update while scanning the root-option prefix; once a command
-  // or `--` appears, later --update tokens belong to that command's arguments.
-  const updateIndex = argv.indexOf("--update");
-  if (updateIndex === -1) {
-    return argv;
+export function hasRootFlag(argv: readonly string[], flag: string): boolean {
+  const flagIndex = argv.indexOf(flag, 2);
+  if (flagIndex < 0) {
+    return false;
   }
-
-  for (let i = 2; i < argv.length; i++) {
+  for (let i = 2; i <= flagIndex; i++) {
     const arg = argv[i];
     if (!arg || arg === FLAG_TERMINATOR) {
-      return argv;
+      return false;
     }
-    if (i === updateIndex) {
-      return argv.toSpliced(updateIndex, 1, "update");
+    if (i === flagIndex) {
+      return true;
     }
     const consumed = consumeRootOptionToken(argv, i);
     if (consumed > 0) {
@@ -225,10 +221,10 @@ export function rewriteUpdateFlagArgv(argv: string[]): string[] {
       continue;
     }
     if (!arg.startsWith("-")) {
-      return argv;
+      return false;
     }
   }
-  return argv;
+  return false;
 }
 
 export function normalizeGeneratedHelpCommandArgv(argv: string[]): string[] {

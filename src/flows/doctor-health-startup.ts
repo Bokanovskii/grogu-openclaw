@@ -74,29 +74,14 @@ export async function prepareDoctorInteractiveMaintenance(params: {
   runtime: RuntimeEnv;
   options: DoctorOptions;
   databasePreflight: DoctorDatabasePreflight | undefined;
-  root: string | null;
-  outro: (message: string) => void;
-}): Promise<"handled" | "accepted" | { diagnosticExitCode: number }> {
+}): Promise<"accepted" | { diagnosticExitCode: number }> {
   const { createDoctorPrompter } = await import("../commands/doctor-prompter.js");
   const { prepareDoctorDatabasePreflight } =
     await import("../commands/doctor-database-preflight.js");
   const prompter = createDoctorPrompter({ runtime: params.runtime, options: params.options });
-  // Preserve the installed Doctor's update escape hatch before taking service
-  // custody. A newer state schema refuses before any prompt or native effect.
   if (!params.databasePreflight) {
+    // Refuse an incompatible state schema before reading config for agent discovery.
     await prepareDoctorDatabasePreflight({ scope: "state" });
-  }
-  const { maybeOfferUpdateBeforeDoctor } = await import("../commands/doctor-update.js");
-  const offeredUpdate = await maybeOfferUpdateBeforeDoctor({
-    options: params.options,
-    root: params.root,
-    confirm: (p) => prompter.confirm(p),
-    outro: params.outro,
-  });
-  if (offeredUpdate.handled) {
-    return "handled";
-  }
-  if (!params.databasePreflight) {
     // Refuse incompatible agent schemas before consent can pause the service.
     // Maintenance still rediscovers current facts after excluding publishers.
     await prepareDoctorDatabasePreflight();

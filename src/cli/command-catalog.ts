@@ -2,7 +2,6 @@
 import { hasFlag } from "./argv.js";
 import { PASSIVE_STARTUP_POLICY } from "./command-catalog-policies.js";
 import type { CliCommandCatalogEntry } from "./command-catalog-types.js";
-import { updateCommandCatalog } from "./command-catalog-update.js";
 
 function hasCliOption(argv: readonly string[], name: string): boolean {
   for (const arg of argv.slice(2)) {
@@ -447,7 +446,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   { commandPath: ["terminal"], policy: { networkProxy: "bypass" } },
   { commandPath: ["tui"], policy: { networkProxy: "bypass" } },
   { commandPath: ["uninstall"], policy: { networkProxy: "bypass" } },
-  ...updateCommandCatalog,
   {
     commandPath: ["config", "validate"],
     exact: true,

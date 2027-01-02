@@ -37,7 +37,9 @@ vi.mock("../model-catalog/remote-refresh.js", () => ({
   refreshRemoteModelCatalog: async () => ({ status: "disabled" }),
 }));
 
-it("returns cleanup before slow dev git discovery schedules a campaign", async ({ signal }) => {
+it("returns cleanup before slow dev git discovery publishes an available target", async ({
+  signal,
+}) => {
   const remoteFetchDelayMs = 65_653;
   const entered = createDeferred();
   const remoteFinished = createDeferred();
@@ -98,12 +100,17 @@ it("returns cleanup before slow dev git discovery schedules a campaign", async (
       includeRegistry: false,
       useDetachedDevUpstream: true,
     });
-    expect(getUpdateSchedule()?.campaign).toBeUndefined();
+    expect(getUpdateSchedule()?.target).toBeUndefined();
 
     await clock.advanceBy(remoteFetchDelayMs);
     remoteFinished.resolve();
     await checking;
-    expect(getUpdateSchedule()?.campaign?.state).toBe("countdown");
+    expect(getUpdateSchedule()?.target).toEqual({
+      kind: "git",
+      upstreamRef: "origin/main",
+      upstreamSha: "upstream-sha",
+      commitsBehind: 2,
+    });
     expect(getUpdateSchedule()?.install?.git).toMatchObject({
       status: "behind",
       commitsBehind: 2,

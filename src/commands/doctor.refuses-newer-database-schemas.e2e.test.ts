@@ -14,9 +14,6 @@ import {
   createDoctorRuntime,
   mockDoctorConfigSnapshot,
   readConfigFileSnapshot,
-  resolveOpenClawPackageRoot,
-  runCommandWithTimeout,
-  updateCommand,
 } from "./doctor.e2e-harness.js";
 
 let doctorCommand: typeof import("./doctor.js").doctorCommand;
@@ -28,10 +25,9 @@ describe("doctor database schema preflight", () => {
     vi.clearAllMocks();
   });
 
-  it("refuses a newer shared database before offering an interactive update", async () => {
+  it("refuses a newer shared database before asking to change state", async () => {
     writeStateSchemaVersion(OPENCLAW_STATE_SCHEMA_VERSION + 1);
     mockDoctorConfigSnapshot();
-    mockInteractiveGitUpdate({ status: "ok" });
     const statePath = resolveOpenClawStateSqlitePath(process.env);
     const original = fs.readFileSync(statePath);
 
@@ -40,35 +36,21 @@ describe("doctor database schema preflight", () => {
     );
 
     expect(confirm).not.toHaveBeenCalled();
-    expect(updateCommand).not.toHaveBeenCalled();
     expect(autoMigrateLegacyStateDir).not.toHaveBeenCalled();
     expect(readConfigFileSnapshot).not.toHaveBeenCalled();
     expect(fs.readFileSync(statePath)).toEqual(original);
     expect(fs.readdirSync(path.dirname(statePath))).toEqual([path.basename(statePath)]);
   });
 
-  it("lets a successful interactive update replace Doctor with newer agent schemas", async () => {
+  it("refuses newer agent schemas before trying to migrate them", async () => {
     writeNewerAgentSchema();
     mockDoctorConfigSnapshot();
-    mockInteractiveGitUpdate({ status: "ok" });
-
-    await expect(doctorCommand(createDoctorRuntime())).resolves.toBeUndefined();
-
-    expect(updateCommand).toHaveBeenCalledOnce();
-    expect(autoMigrateLegacyStateDir).not.toHaveBeenCalled();
-    expect(readConfigFileSnapshot).not.toHaveBeenCalled();
-  });
-
-  it("refuses newer agent schemas after an interactive update reports already-current", async () => {
-    writeNewerAgentSchema();
-    mockDoctorConfigSnapshot();
-    mockInteractiveGitUpdate({ status: "skipped", reason: "already-current" });
 
     await expect(doctorCommand(createDoctorRuntime())).rejects.toThrow(
       /Doctor refused to continue.*database schema.*newer than this build/iu,
     );
 
-    expect(updateCommand).toHaveBeenCalledOnce();
+    expect(confirm).not.toHaveBeenCalled();
     expect(autoMigrateLegacyStateDir).not.toHaveBeenCalled();
     expect(readConfigFileSnapshot).not.toHaveBeenCalled();
   });
@@ -96,29 +78,6 @@ describe("doctor database schema preflight", () => {
     expect(readConfigFileSnapshot).not.toHaveBeenCalled();
   });
 });
-
-function mockInteractiveGitUpdate(
-  outcome: { status: "ok" } | { status: "skipped"; reason: "already-current" },
-): void {
-  delete process.env.OPENCLAW_UPDATE_IN_PROGRESS;
-  resolveOpenClawPackageRoot.mockResolvedValue("/repo");
-  runCommandWithTimeout.mockResolvedValue({
-    stdout: "/repo\n",
-    stderr: "",
-    code: 0,
-    signal: null,
-    killed: false,
-  });
-  updateCommand.mockImplementation(async ({ onResult }) => {
-    onResult?.({
-      ...outcome,
-      mode: "git",
-      root: "/repo",
-      steps: [],
-      durationMs: 0,
-    });
-  });
-}
 
 function writeStateSchemaVersion(version: number): void {
   writeSchemaVersion(resolveOpenClawStateSqlitePath(process.env), version);

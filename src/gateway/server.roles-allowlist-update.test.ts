@@ -1,23 +1,16 @@
-// Role allowlist update tests cover operator-driven gateway updates, node lists,
-// device/node pairing state, restart sentinels, and runtime plugin visibility.
+// Role allowlist tests cover update history, node lists, pairing, and plugin visibility.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { readConfigFileSnapshot, writeConfigFile } from "../config/config.js";
 import type { DeviceIdentity } from "../infra/device-identity.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { approveNodePairing, requestNodePairing } from "../infra/device-pairing-node.js";
 import { listDevicePairing } from "../infra/device-pairing.js";
-import { readRestartSentinel } from "../infra/restart-sentinel.js";
-import { SUPERVISOR_HINT_ENV_VARS } from "../infra/supervisor-markers.js";
-import { getUpdateRun } from "../infra/update-run-ledger.js";
 import { getActiveRuntimePluginRegistry } from "../plugins/active-runtime-registry.js";
-import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
-import { captureEnv, deleteTestEnvValue } from "../test-utils/env.js";
 import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
@@ -124,25 +117,11 @@ afterEach(async () => {
   }
 });
 installGatewayTestHooks({ scope: "suite" });
-const updateDirs = useAutoCleanupTempDirTracker(afterEach);
 const FAST_WAIT_OPTS = { timeout: 5_000, interval: 10 } as const;
 type PollWaitOptions = { timeout: number; interval: number };
 
 let ws: WebSocket;
 let port: number;
-
-async function withoutSupervisorHints<T>(fn: () => Promise<T>): Promise<T> {
-  const envSnapshot = captureEnv([...SUPERVISOR_HINT_ENV_VARS]);
-  for (const key of SUPERVISOR_HINT_ENV_VARS) {
-    deleteTestEnvValue(key);
-  }
-
-  try {
-    return await fn();
-  } finally {
-    envSnapshot.restore();
-  }
-}
 
 function installCanvasNodePolicyForTest() {
   const registry = getActiveRuntimePluginRegistry();
@@ -438,136 +417,6 @@ describe("gateway role enforcement", () => {
 });
 
 registerGatewayUpdateHistoryTests(() => port, readonlyPreparation);
-
-describe("gateway update.run", () => {
-  test("persists the accepted handoff before parking and restarting its foreground owner", async () => {
-    await withoutSupervisorHints(async () => {
-      const [installStatus, gatewayOwner, handoff, restart] = await Promise.all([
-        import("../infra/update-install-status.js"),
-        import("../infra/gateway-owner-lease.js"),
-        import("../infra/update-managed-service-handoff.js"),
-        import("../infra/restart.js"),
-      ]);
-      const startedAt = getFileLockProcessStartTime(process.pid);
-      if (startedAt === null) {
-        throw new Error("the foreground fixture requires the current process start identity");
-      }
-      const root = updateDirs.make("openclaw-update-role-");
-      const entrypoint = path.join(root, "dist", "index.js");
-      const installation = vi
-        .spyOn(installStatus, "resolveStartupInstallStatus")
-        .mockResolvedValue({
-          root,
-          status: { root, installKind: "git", packageManager: "pnpm" },
-          installReceipt: null,
-        });
-      // The shared server starts below the CLI run loop that publishes its owner.
-      const readOwner = vi.spyOn(gatewayOwner, "readGatewayOwnerLease").mockReturnValue({
-        owner: "role-update-owner",
-        pid: process.pid,
-        host: os.hostname(),
-        startedAt,
-        port,
-        mode: "foreground",
-        supervisor: null,
-        state: "live",
-        expired: false,
-      });
-      const start = vi
-        .spyOn(handoff, "startManagedServiceUpdateHandoff")
-        .mockImplementation(async (params) => {
-          if (!params.handoffId) {
-            throw new Error("expected an admitted update handoff identity");
-          }
-          return {
-            status: "started",
-            command: "openclaw update --yes --json",
-            logPath: path.join(root, "handoff.log"),
-            handoffId: params.handoffId,
-            installRoot: params.root,
-          };
-        });
-      const transfer = vi
-        .spyOn(handoff, "transferManagedServiceUpdateHandoff")
-        .mockImplementation(async (identity) => {
-          const accepted = start.mock.calls[0]?.[0];
-          expect(identity).toEqual({
-            kind: "managed-update-handoff",
-            handoffId: accepted?.handoffId,
-            installRoot: root,
-          });
-          expect((await readRestartSentinel())?.payload).toMatchObject({
-            kind: "update",
-            status: "skipped",
-            stats: {
-              mode: "git",
-              root,
-              runId: accepted?.runId,
-              handoffId: identity.handoffId,
-              reason: "managed-service-handoff-started",
-            },
-          });
-          return true;
-        });
-      const claim = vi.spyOn(handoff, "claimManagedServiceUpdateHandoff").mockReturnValue(true);
-      const schedule = vi.spyOn(restart, "scheduleGatewayRestart");
-      const restartSignal = vi.fn();
-      process.on("SIGUSR2", restartSignal);
-
-      try {
-        await fs.mkdir(path.dirname(entrypoint));
-        await fs.writeFile(entrypoint, "export {};\n");
-        await fs.writeFile(
-          path.join(root, "package.json"),
-          '{"name":"openclaw","version":"1.0.0"}',
-        );
-        const res = await rpcReq<{ runId: string; ok: boolean }>(ws, "update.run", {
-          sessionKey: "agent:main:whatsapp:dm:+15555550123",
-          restartDelayMs: 0,
-        });
-        expect(res.ok).toBe(true);
-        expect(res.payload).toMatchObject({
-          ok: true,
-          sentinel: { persisted: true },
-          handoff: { status: "started" },
-        });
-        expect(start).toHaveBeenCalledOnce();
-        expect(transfer).toHaveBeenCalledOnce();
-        const accepted = start.mock.calls[0]?.[0];
-        if (!res.payload || !accepted?.beforePark) {
-          throw new Error("expected the accepted handoff's parking callback");
-        }
-        expect(accepted).toMatchObject({
-          root,
-          argv1: entrypoint,
-          runId: res.payload.runId,
-          supervisor: null,
-          foregroundOrigin: { owner: "role-update-owner", pid: process.pid, startedAt, port },
-          meta: { completionOwner: "gateway-restart", runId: res.payload.runId },
-        });
-        expect(getUpdateRun(res.payload.runId)?.status).toBe("running");
-        expect(schedule).not.toHaveBeenCalled();
-        expect(restartSignal).not.toHaveBeenCalled();
-
-        await accepted.beforePark();
-        await vi.waitFor(() => expect(restartSignal).toHaveBeenCalledOnce(), FAST_WAIT_OPTS);
-        expect(restart.consumeGatewayRestartIntent()).toMatchObject({
-          reason: "update.run",
-          successorOwner: transfer.mock.calls[0]?.[0],
-        });
-      } finally {
-        restart.resetGatewayRestartStateForInProcessRestart();
-        process.off("SIGUSR2", restartSignal);
-        schedule.mockRestore();
-        claim.mockRestore();
-        transfer.mockRestore();
-        start.mockRestore();
-        readOwner.mockRestore();
-        installation.mockRestore();
-      }
-    });
-  });
-});
 
 function nodeFixture(
   displayName: string,

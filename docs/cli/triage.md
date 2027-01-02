@@ -48,7 +48,7 @@ The archive's config summary counts agent, plugin, and channel entries declared 
 ## Failed update recovery
 
 Before a failed update reaches triage, the updater may run
-[bounded unattended repair](/install/updating#unattended-repair-on-your-own-inference)
+[bounded unattended repair](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#unattended-repair-on-your-own-inference)
 for candidate validation failures or failed post-activation verification when
 rollback is unsafe or fails. Those attempts use configured inference and appear
 in the update run report. The updater owns any service restart and decides
@@ -86,7 +86,7 @@ Pending package activation also prevents triage from reporting resolution, even
 when Doctor passes, the last run succeeded, and no recovery sets are listed.
 For a missing or changed handoff lease database after a reboot, triage directs you
 to `openclaw update repair` before retrying the update. Run repair from a CLI
-containing the [lease recovery fix](/cli/update/repair-and-recovery#update-repair);
+containing the [lease recovery fix](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/cli/update/repair-and-recovery.md#update-repair);
 an older blocked CLI may need the manual installation hop described there.
 If triage has no resolution predicate for a recorded failure, it says so and names
 `openclaw update repair` as the next step.

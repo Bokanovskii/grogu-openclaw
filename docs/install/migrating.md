@@ -154,6 +154,6 @@ In-place plugin upgrades preserve the same plugin id and config keys but may mov
 - [`openclaw migrate`](/cli/migrate): CLI reference for cross-system imports.
 - [Install overview](/install): all installation methods.
 - [Doctor](/gateway/doctor): post-migration health check.
-- [Updating](/install/updating): updating an existing install in place, plus rollback strategy.
+- [Updating](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md): updating an existing install in place, plus rollback strategy.
 - [Uninstall](https://github.com/openclaw/openclaw/blob/main/docs/install/uninstall.md): removing OpenClaw cleanly.
 - [`openclaw backup`](/cli/backup) — create the archive this migration restores

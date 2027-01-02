@@ -25,12 +25,6 @@ import {
   discoverStaticExtensionAssets,
   shouldCopyStaticExtensionAssets,
 } from "./lib/static-extension-assets.mts";
-import {
-  isUpdateCompatibilityChunk,
-  listUpdateCompatibilityChunkPaths,
-  readUpdateCompatibilityInventory,
-  writeUpdateCompatibilityChunks,
-} from "./lib/update-compat-chunks.mts";
 import { buildUpdateConfigRuntimeAlias } from "./lib/update-config-runtime-compat.mts";
 import { CLI_DIAGNOSTIC_COMPANIONS, writeTextFileIfChanged } from "./runtime-postbuild-shared.mjs";
 import { stageBundledPluginRuntime } from "./stage-bundled-plugin-runtime.mts";
@@ -49,11 +43,7 @@ type RuntimePostBuildParams = {
 type RuntimeFsParams = Pick<RuntimePostBuildParams, "rootDir" | "fs">;
 type RuntimeAliasCandidate = { candidate: string; source: string };
 
-const LEGACY_UPDATE_NODE_RUNNER_COMPAT_CHUNK =
-  'export { resolveNodeRunner } from "./cli/update-cli/node-runner.js";\n';
-
 const ROOT = resolveRepoRoot(import.meta.url);
-const UPDATE_COMPATIBILITY_INVENTORY = path.join(ROOT, "scripts/lib/update-compat-inventory.json");
 const ROOT_RUNTIME_ALIAS_PATTERN = /^(?<base>.+\.(?:runtime|contract))-[A-Za-z0-9_-]+\.m?js$/u;
 const ROOT_STABLE_RUNTIME_ALIAS_PATTERN = /^.+\.(?:runtime|contract)\.js$/u;
 const ROOT_RUNTIME_IMPORT_SPECIFIER_PATTERN =
@@ -100,24 +90,6 @@ const PLUGIN_INSTALL_RUNTIME_ALIAS = {
     "scanBundleInstallSource",
   ],
 };
-/** Compatibility chunks for old updater and CLI exit modules after package replacement. */
-const LEGACY_CLI_EXIT_COMPAT_CHUNKS = [
-  // v2026.8.2 and the exact d413210 and 0229a108 builds load these after replacing dist/.
-  // Remove only after the source artifacts fall outside the supported upgrade window.
-  {
-    dest: "dist/shared-Y6bNiw2w.js",
-    contents: LEGACY_UPDATE_NODE_RUNNER_COMPAT_CHUNK,
-  },
-  {
-    dest: "dist/shared-DTaQo6Hi.js",
-    contents: LEGACY_UPDATE_NODE_RUNNER_COMPAT_CHUNK,
-  },
-  {
-    dest: "dist/shared-1Uyqkfns.js",
-    contents: LEGACY_UPDATE_NODE_RUNNER_COMPAT_CHUNK,
-  },
-];
-
 function collectStableRootRuntimeAliasCandidates(distDir: string, fsImpl: typeof fs) {
   const candidatesByAlias = new Map<string, RuntimeAliasCandidate[]>();
   const pluginInstallCandidates: RuntimeAliasCandidate[] = [];
@@ -147,9 +119,6 @@ function collectStableRootRuntimeAliasCandidates(distDir: string, fsImpl: typeof
     if (aliasFileName === PLUGIN_INSTALL_RUNTIME_ALIAS.aliasFileName) {
       // Marker disambiguation also inspects compatibility facades.
       pluginInstallCandidates.push(candidate);
-    }
-    if (isUpdateCompatibilityChunk(source)) {
-      continue;
     }
     const candidates = candidatesByAlias.get(aliasFileName) ?? [];
     candidates.push(candidate);
@@ -242,10 +211,6 @@ export function listCoreRuntimePostBuildOutputs(params: RuntimeFsParams = {}) {
     ...listCliDiagnosticCompanionOutputs(params),
     ...listStableRootRuntimeAliasOutputs(params),
     ...listLegacyRootRuntimeCompatOutputs(params),
-    ...LEGACY_CLI_EXIT_COMPAT_CHUNKS.map(({ dest }) => dest),
-    ...listUpdateCompatibilityChunkPaths(
-      readUpdateCompatibilityInventory(UPDATE_COMPATIBILITY_INVENTORY),
-    ).map((fileName) => `dist/${fileName}`),
   ].toSorted((left, right) => left.localeCompare(right));
 }
 
@@ -522,17 +487,6 @@ export function writeLegacyRootRuntimeCompatAliases(params: RuntimeFsParams = {}
 }
 
 /**
- * Writes small compatibility chunks for old CLI exit imports.
- * @internal Directly tested script implementation detail.
- */
-export function writeLegacyCliExitCompatChunks(params: { rootDir?: string } = {}) {
-  const rootDir = params.rootDir ?? ROOT;
-  for (const { dest, contents } of LEGACY_CLI_EXIT_COMPAT_CHUNKS) {
-    writeTextFileIfChanged(path.join(rootDir, dest), contents);
-  }
-}
-
-/**
  * Runs every runtime postbuild phase after the main dist build.
  */
 export function runRuntimePostBuild(params: RuntimePostBuildParams = {}) {
@@ -603,14 +557,6 @@ export function runRuntimePostBuild(params: RuntimePostBuildParams = {}) {
   runPhase("stable root runtime aliases", () => writeStableRootRuntimeAliases(phaseParams));
   runPhase("legacy root runtime compat aliases", () =>
     writeLegacyRootRuntimeCompatAliases(phaseParams),
-  );
-  runPhase("legacy CLI exit compat chunks", () => writeLegacyCliExitCompatChunks(phaseParams));
-  runPhase("previous release update compat chunks", () =>
-    writeUpdateCompatibilityChunks({
-      distDir: path.join(rootDir, "dist"),
-      sourceDir: rootDir,
-      inventory: readUpdateCompatibilityInventory(UPDATE_COMPATIBILITY_INVENTORY),
-    }),
   );
   runPhase("built plugin control-plane loads", () =>
     verifyBuiltPluginControlPlaneModules(phaseParams),

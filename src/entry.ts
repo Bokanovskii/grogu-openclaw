@@ -4,16 +4,11 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { format } from "node:util";
 import { disableExitUnsafeCompilers } from "./bootstrap/node-exit-safe-compilers.js";
-import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
 import { isRootHelpInvocation } from "./cli/argv.js";
 import { parseCliContainerArgs, resolveCliContainerTarget } from "./cli/container-target.js";
 import { tryOutputPrecomputedCommandHelp } from "./cli/precomputed-help.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./cli/profile.js";
 import { isNativeHookRelayArgv } from "./cli/respawn-policy.js";
-import {
-  isUpdateAdmissionInvocation,
-  tryRunUpdateAdmissionBeforeStartup,
-} from "./cli/run-main-update-admission.js";
 import {
   configureGatewayStartupTraceConsoleFormatting,
   createGatewayDispatchStartupTrace,
@@ -125,8 +120,6 @@ if (isEntryMain) {
 }
 if (!isEntryMain) {
   // Imported as a dependency — skip all entry-point side effects.
-} else if (isUpdateAdmissionInvocation(resolveCliArgvInvocation(process.argv))) {
-  await tryRunUpdateAdmissionBeforeStartup(resolveCliArgvInvocation(process.argv));
 } else {
   const entryFile = fileURLToPath(import.meta.url);
   const installRoot = resolveEntryInstallRoot(entryFile);

@@ -94,8 +94,8 @@ describe("runtime-guard", () => {
       hasNodeSqlite: true,
       sqliteVersion: null,
     };
-    await assertSupportedRuntime(runtime, details, ["node", "openclaw", "update", "status"]);
-    await assertSupportedRuntime(runtime, details, ["node", "openclaw", "update", "status"]);
+    await assertSupportedRuntime(runtime, details, ["node", "openclaw", "doctor", "--lint"]);
+    await assertSupportedRuntime(runtime, details, ["node", "openclaw", "doctor", "--lint"]);
     expect(runtime.exit).not.toHaveBeenCalled();
     expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
       "Running on an unsupported Node (22.23.2); diagnostics may show truncated text",
@@ -138,8 +138,6 @@ describe("runtime-guard", () => {
     ["doctor"],
     ["doctor", "--lint"],
     ["doctor", "--lint", "--json"],
-    ["update", "status"],
-    ["update"],
     ["triage", "--json"],
     ["triage", "--non-interactive"],
     ["--profile", "fixture", "gateway", "status", "--deep"],
@@ -173,6 +171,8 @@ describe("runtime-guard", () => {
     ["triage"],
     ["triage", "--json", "--run"],
     ["triage", "--non-interactive", "--agent", "codex"],
+    ["update"],
+    ["update", "status"],
     ["update", "repair"],
     ["database", "vacuum"],
     ["--profile", "--help", "gateway", "start"],
@@ -211,7 +211,7 @@ describe("runtime-guard", () => {
           sqliteVersion: null,
           ...details,
         },
-        ["node", "openclaw", "update", "status"],
+        ["node", "openclaw", "doctor", "--lint"],
       );
       expect(runtime.exit).toHaveBeenCalledWith(1);
     },

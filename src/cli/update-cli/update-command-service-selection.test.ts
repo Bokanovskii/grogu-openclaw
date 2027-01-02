@@ -12,13 +12,8 @@ import { writePackageRoot } from "../../infra/package-update-steps.test-support.
 import { CONTROL_PLANE_UPDATE_SENTINEL_META_ENV } from "../../infra/update-control-plane-sentinel.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
-import * as shared from "./shared.js";
-import {
-  prepareUpdateCommand,
-  resolveUpdateCommandAdmissionEnv,
-  resolveUpdateCommandAdmissionRoot,
-} from "./update-command-run.js";
 import { maybeStopManagedServiceBeforeMutableUpdate } from "./update-command-service-maintenance.js";
+import { resolveManagedServicePackageUpdatePlan } from "./update-command-service-plan.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -60,7 +55,6 @@ it.each([
       async () => {
         mockProcessPlatform(platform);
         mockSystemAccountHome();
-        vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(requested);
         const native = createMockGatewayService({
           isLoaded: async () => true,
           readCommand: async () => ({
@@ -90,32 +84,22 @@ it.each([
         });
         vi.spyOn(service, "resolveGatewayService").mockReturnValue(native);
 
-        const prepared = await prepareUpdateCommand({ dryRun: true });
-        const root = prepared.servicePlan?.rootRedirect?.root ?? prepared.discoveredRoot;
-        const admissionRoot = resolveUpdateCommandAdmissionRoot(prepared);
-        const env = await resolveUpdateCommandAdmissionEnv({ root: admissionRoot, opts: {} });
+        const plan = await resolveManagedServicePackageUpdatePlan({ root: requested });
         const sealed = fault === "sealed definition";
         const selected = fault === "none" || sealed;
-        const state = selected ? recordedState : path.join(home, ".openclaw");
         expect
           .soft({
-            root,
-            admissionRoot,
-            rebindRoot: prepared.servicePlan?.serviceRoot,
-            node: prepared.servicePlan?.nodeRunner,
-            state: resolveStateDir(env),
-            config: resolveConfigPath(env),
+            root: plan.rootRedirect?.root ?? requested,
+            rebindRoot: plan.serviceRoot,
+            node: plan.nodeRunner,
           })
           .toEqual({
             root: sealed ? recorded : requested,
-            admissionRoot: selected ? recorded : requested,
             rebindRoot: selected && !sealed ? recorded : undefined,
             node: selected ? recordedNode : undefined,
-            state,
-            config: path.join(state, "openclaw.json"),
           });
         const inspection = await maybeStopManagedServiceBeforeMutableUpdate({
-          root: admissionRoot,
+          root: selected ? recorded : requested,
           updateInstallKind: "package",
           shouldRestart: true,
           phase: "inspect",
@@ -126,6 +110,11 @@ it.each([
           foreign ? "foreign" : selected ? "owned" : "unavailable",
         );
         if (selected) {
+          expect(inspection.serviceEnv).toBeDefined();
+          expect(resolveStateDir(inspection.serviceEnv)).toBe(recordedState);
+          expect(resolveConfigPath(inspection.serviceEnv)).toBe(
+            path.join(recordedState, "openclaw.json"),
+          );
           expect(inspection.serviceUpdateVerdict).toMatchObject({
             root: recorded,
             refreshDefinition: !sealed,

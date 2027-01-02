@@ -25,7 +25,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   // Watch source edits conservatively: the absent inventory entry cannot own its guard.
   ...[
     "test/scripts/eager-import-closure.test.ts",
-    "test/scripts/update-restart-module-outcome.test.ts",
     "test/scripts/type-suppression-inventory.test.ts",
     "test/scripts/plugin-sdk-surface-report.test.ts",
   ].map((testFile): PolicyTestWatch => ({
@@ -1236,13 +1235,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   },
   {
     testFile: "src/cli/update-dry-run-state.process.test.ts",
-    watchGlobs: [
-      "src/cli/update-cli.ts",
-      "src/cli/update-cli/cleanup.ts",
-      "src/cli/update-cli/update-command-migration-plan.ts",
-      "src/cli/node-cli/register.ts",
-      "src/node-host/worker.ts",
-    ],
+    watchGlobs: ["src/cli/node-cli/register.ts", "src/node-host/worker.ts"],
   },
   ...[
     "src/config/sessions/session-accessor.sqlite-archive-session.test.ts",

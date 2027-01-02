@@ -313,7 +313,7 @@ them with a `.migrated` suffix. Normal startup leaves legacy files unchanged.
 ## Related docs
 
 - Security model + prompt injection: [Security](/gateway/security)
-- Updating safely (run doctor): [Updating](/install/updating)
+- Updating safely (run doctor): [Updating](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md)
 - Channel configs:
   - Telegram: [Telegram](/channels/telegram)
   - WhatsApp: [WhatsApp](/channels/whatsapp)

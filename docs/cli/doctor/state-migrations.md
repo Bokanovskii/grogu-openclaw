@@ -25,7 +25,7 @@ durable receipt so later Doctor runs do not repeat them.
 Pre-June iMessage caches, Active Memory session toggles, Nostr bus
 and profile state, and Microsoft Teams conversations, polls, SSO tokens, and
 feedback learnings are no longer imported from JSON files. If those sources
-remain, Doctor preserves them and directs you to [upgrade through `2026.9.5`](/install/updating#upgrading-very-old-versions)
+remain, Doctor preserves them and directs you to [upgrade through `2026.9.5`](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#upgrading-very-old-versions)
 and run its migrations first. Existing SQLite state remains authoritative.
 
 Pre-July Telegram bot-info, sticker, thread-binding, update-offset, message,

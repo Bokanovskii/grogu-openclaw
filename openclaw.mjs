@@ -76,11 +76,6 @@ const ensureSupportedRuntimeVersion = async () => {
       `  nvm use ${RECOMMENDED_NODE_MAJOR}\n` +
       `  nvm alias default ${RECOMMENDED_NODE_MAJOR}\n`,
   );
-  if (unsupportedCommand === "update" && canRunDiagnostics) {
-    // A later CLI startup respawn must not repeat this invocation's recovery offer.
-    process.env.OPENCLAW_NODE_UPDATE_RESPAWNED = "1";
-    return false;
-  }
   return process.exit(1);
 };
 

@@ -111,11 +111,11 @@ describe("gateway control-plane write rate limit", () => {
     const client = buildClient();
 
     for (let attempt = 0; attempt < CONTROL_PLANE_RATE_LIMIT_MAX_REQUESTS; attempt += 1) {
-      await runRequest({ method: "update.run", context, client, handler });
+      await runRequest({ method: "config.patch", context, client, handler });
     }
 
     const blocked = await runRequest({
-      method: "update.run",
+      method: "config.patch",
       context,
       client,
       handler,
@@ -130,7 +130,7 @@ describe("gateway control-plane write rate limit", () => {
     vi.advanceTimersByTime(CONTROL_PLANE_RATE_LIMIT_WINDOW_MS + 1);
 
     const allowed = await runRequest({
-      method: "update.run",
+      method: "config.patch",
       context,
       client,
       handler,

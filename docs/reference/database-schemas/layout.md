@@ -106,7 +106,7 @@ copies eligible, owner-stamped native child recovery facts into existing parent
 binding metadata, while leaving source Task rows byte-identical. This is a
 migration-only read, with no replacement ledger or runtime Task reader. Their
 historical UI and API are removed while the database layout remains unchanged. Retired pre-June sidecar
-imports stay retired; [upgrading very old versions](/install/updating#upgrading-very-old-versions)
+imports stay retired; [upgrading very old versions](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#upgrading-very-old-versions)
 describes the bridge-release path. Run the current Doctor after a direct binary
 replacement before starting the new Gateway.
 
@@ -405,7 +405,7 @@ as `run.admission`. `origin.candidateAdmission` records the candidate's verdict,
 reasons, warnings, and facts within the existing redaction and byte limits.
 These observations do not grant execution authority. No column, table, or schema
 version changes; older records can omit them. See
-[candidate-owned admission](/cli/update#candidate-owned-admission).
+[candidate-owned admission](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/cli/update.md#candidate-owned-admission).
 
 Asynchronous history lookup, listing, and status projections run their queries
 and record decoding in the shared-state read worker. They preserve source
@@ -533,7 +533,7 @@ It preserves the refusal detail and finish time and records the existing
 acknowledgement marker; subsequent repairs use normal finalization.
 The restart sentinel carries `stats.runId` and remains the continuation owner;
 consuming it does not delete the run row. Chat, CLI, and status reports read that
-row. See [Run history and reports](/cli/update#run-history-and-reports).
+row. See [Run history and reports](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/cli/update.md#run-history-and-reports).
 
 ### Update installation control
 

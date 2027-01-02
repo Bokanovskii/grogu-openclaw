@@ -344,13 +344,13 @@ describe("buildAgentSystemPrompt", () => {
       ["ACP needs agentId", 'sessions_spawn(runtime:"acp", thread:true)'],
     ],
     [
-      "keeps update and delegated controls distinct when both tools are present",
+      "offers delegated controls without advertising the retired updater",
       { toolNames: ["openclaw", "gateway"] },
       [
         "Gateway restart, config, channels, plugins, agents, models/providers: ask `openclaw`.",
-        "Update OpenClaw: `gateway` action update.run",
+        "Never update or replace the installation",
       ],
-      ["models/providers, updates: ask `openclaw`"],
+      ["update.run", "/update", "openclaw update --yes"],
     ],
     [
       "preserves Workshop guidance for deferred Code Mode tools",

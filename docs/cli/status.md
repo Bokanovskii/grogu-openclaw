@@ -252,7 +252,7 @@ If local session state requires Doctor, status prints any installation drift to 
   manager is unavailable; its runtime status stays unknown.
 - Overview includes update channel + git SHA (for source checkouts).
 - Update info surfaces in the Overview; if an update is available, status
-  prints a hint to run `openclaw update` (see [Updating](/install/updating)).
+  prints a hint to run `openclaw update` (see [Updating](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md)).
 - `status` and `status --all` keep current availability in **Update** and show
   active or recent update history separately in **Update run**. A distinct
   **Update restart** report remains visible unless it names that same run ID.

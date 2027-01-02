@@ -4,8 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import YAML from "yaml";
-import { runPackageUpdateDoctor } from "../cli/update-cli/update-command-package.js";
-import * as processExec from "../process/exec.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { hasErrnoCode } from "./errno.js";
 import { resolveExecutableFromPathEnv } from "./executable-path.js";
@@ -19,7 +17,6 @@ import {
   registerGitRuntimeRestorationTests,
   runFixtureGit as git,
   resolveCandidateNodeRuntimeForTest,
-  runtimeImports,
   writeGitFixtureManifest,
   writeRuntime,
   type VirtualStoreLayout,
@@ -93,20 +90,15 @@ describe("Git candidate activation", () => {
       expect(stopped).toBe(true);
       const sha = await git(doctorRoot, "rev-parse", "HEAD");
       expect(inspectedTargets).toContain(sha);
-      const doctor = await runPackageUpdateDoctor({
-        root: doctorRoot,
-        timeoutMs: opts.timeoutMs,
-        progress: {},
-        managedServiceEnv: {
-          OPENCLAW_STATE_DIR: path.join(directory, "state"),
-          OPENCLAW_CONFIG_PATH: path.join(directory, "state", "openclaw.json"),
-        },
-        nodeRunner: (await resolveCandidateNodeRuntimeForTest()).path,
-      });
-      expect(doctor?.exitCode, doctor?.stderrTail ?? undefined).toBe(0);
-      expect(doctor?.stdoutTail?.trim().split("\n")).toEqual(runtimeImports.map(() => sha));
+      await expectRuntime(doctorRoot, sha);
       events.push("migrate");
-      return doctor;
+      return {
+        name: "openclaw doctor",
+        command: "fixture runtime validation",
+        cwd: doctorRoot,
+        durationMs: 0,
+        exitCode: 0,
+      };
     };
     return updateGitCheckout({
       gitRoot: root,
@@ -154,18 +146,12 @@ describe("Git candidate activation", () => {
     const timeoutMs = undefined;
     await advanceRemote();
     const commands: Array<{ argv: string[]; timeoutMs: number | undefined }> = [];
-    const doctorCommands = vi.spyOn(processExec, "runCommandWithTimeout");
     const execute = runCommand;
     runCommand = (argv, options) => {
       commands.push({ argv, timeoutMs: options.timeoutMs });
       return execute(argv, options);
     };
     expect((await update({ timeoutMs })).status).toBe("ok");
-    const doctorOptions = doctorCommands.mock.calls.find(([argv]) => argv.includes("doctor"))?.[1];
-    expect(doctorOptions).toBeDefined();
-    expect(typeof doctorOptions === "number" ? doctorOptions : doctorOptions?.timeoutMs).toBe(
-      timeoutMs,
-    );
     for (const work of ["install", "build", "fetch", "checkout"]) {
       const command = commands.find(({ argv }) => argv.includes(work));
       expect(command, work).toBeDefined();

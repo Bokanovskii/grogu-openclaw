@@ -20,7 +20,6 @@ import {
   writeBuildStamp,
   writeRuntimePostBuildStamp,
 } from "../../scripts/lib/local-build-metadata.mts";
-import { writeUpdateCompatibilityChunks } from "../../scripts/lib/update-compat-chunks.mts";
 import { withTestDir } from "../../src/test-helpers/temp-dir.js";
 import { runNodeMain } from "./run-node-boundary.test-support.js";
 // These launcher fixtures have no service. Publication custody is covered at its owner.
@@ -30,10 +29,6 @@ vi.mock("../../src/cli/update-cli/update-command-service-publication.js", () => 
     publish: () => Promise<unknown>,
   ) => publish(),
 }));
-import {
-  previousReleaseInventory,
-  writeUpdateCompatibilityBuildFixture,
-} from "./update-compat-chunks.test-support.js";
 export const it = baseIt.extend<{ tmp: string }>({
   tmp: async ({ task: _task }, use) => {
     await withTestDir({ prefix: "openclaw-run-node-" }, use);
@@ -62,10 +57,6 @@ export const RUNTIME_POSTBUILD_STAMP = `dist/${RUNTIME_POSTBUILD_STAMP_FILE}`;
 export const DIST_PLUGIN_SDK_CORE = "dist/plugin-sdk/core.js";
 export const DIST_CHANNEL_CATALOG = "dist/channel-catalog.json";
 export const DIST_BUILD_INFO = "dist/build-info.json";
-export const DIST_LEGACY_UPDATE_NODE_RUNNER_COMPAT = "dist/shared-Y6bNiw2w.js";
-export const DIST_LEGACY_UPDATE_NODE_RUNNER_COMPAT_ALT = "dist/shared-DTaQo6Hi.js";
-export const DIST_LEGACY_UPDATE_NODE_RUNNER_COMPAT_0229A108 = "dist/shared-1Uyqkfns.js";
-export const DIST_LEGACY_UPDATE_NODE_RUNNER_COMPAT_2026_9_1 = "dist/shared-DFJEouXv.js";
 export const DIST_STABLE_ROOT_RUNTIME_SOURCE = "dist/model-catalog.runtime-AbCd1234.js";
 export const DIST_STABLE_ROOT_RUNTIME_SOURCE_ALT = "dist/model-catalog.runtime-EfGh5678.js";
 export const DIST_STABLE_ROOT_RUNTIME_ALIAS = "dist/model-catalog.runtime.js";
@@ -178,18 +169,9 @@ export async function writeRuntimePostBuildScaffold(tmp: string): Promise<void> 
     [DIST_PLUGIN_SDK_CORE]: "export const core = true;\n",
     [DIST_CHANNEL_CATALOG]: '{"entries":[]}\n',
     [DIST_BUILD_INFO]: '{"buildId":"test-build"}\n',
-    [DIST_LEGACY_UPDATE_NODE_RUNNER_COMPAT]: "export function resolveNodeRunner() {}\n",
-    [DIST_LEGACY_UPDATE_NODE_RUNNER_COMPAT_ALT]: "export function resolveNodeRunner() {}\n",
-    [DIST_LEGACY_UPDATE_NODE_RUNNER_COMPAT_0229A108]: "export function resolveNodeRunner() {}\n",
     [DIST_OPENCLAW_ALIAS_PACKAGE]:
       '{"name":"openclaw","type":"module","exports":{"./plugin-sdk/core":"./plugin-sdk/core.js"}}\n',
     [DIST_OPENCLAW_ALIAS_PLUGIN_SDK_CORE]: "export * from '../../../../plugin-sdk/core.js';\n",
-  });
-  writeUpdateCompatibilityBuildFixture(tmp);
-  writeUpdateCompatibilityChunks({
-    distDir: path.join(tmp, "dist"),
-    sourceDir: tmp,
-    inventory: previousReleaseInventory,
   });
   await touchProjectFiles(
     tmp,
@@ -197,12 +179,6 @@ export async function writeRuntimePostBuildScaffold(tmp: string): Promise<void> 
       DIST_CHANNEL_CATALOG,
       DIST_BUILD_INFO,
       DIST_PLUGIN_SDK_CORE,
-      DIST_LEGACY_UPDATE_NODE_RUNNER_COMPAT,
-      DIST_LEGACY_UPDATE_NODE_RUNNER_COMPAT_ALT,
-      DIST_LEGACY_UPDATE_NODE_RUNNER_COMPAT_0229A108,
-      ...previousReleaseInventory.releases.flatMap((release) =>
-        release.chunks.map((chunk) => `dist/${chunk.path}`),
-      ),
       DIST_OPENCLAW_ALIAS_PACKAGE,
       DIST_OPENCLAW_ALIAS_PLUGIN_SDK_CORE,
     ],

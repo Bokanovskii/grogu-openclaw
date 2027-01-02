@@ -347,15 +347,7 @@ user skill directly.
     | `/plugins list\|inspect\|show\|get\|install\|enable\|disable` | `commands.plugins: true` | Inspect or mutate plugin state. Owner-only for writes. Alias: `/plugin` |
     | `/debug show\|set\|unset\|reset` | `commands.debug: true` | Runtime-only config overrides. Owner-only |
     | `/restart` | `commands.restart: true` (default) | Restart OpenClaw |
-    | `/update` | `commands.restart: true` (default), owner | Update OpenClaw using its configured update channel; works with default tool profiles and sends a completion or failure notice in the same chat |
     | `/send on\|off\|inherit` | owner | Set send policy |
-
-    Natural-language update requests use the `gateway` tool's `update.run`
-    action. `/update` provides the same update operation without requiring a
-    functioning model or access to that tool. Both use the Gateway update
-    handler, also used by the Control UI. Chat access alone does not grant
-    permission to update. See
-    [Updating from chat](/install/updating#from-chat).
 
   </Accordion>
 

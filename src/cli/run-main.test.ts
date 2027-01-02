@@ -8,7 +8,7 @@ import {
 } from "../plugins/manifest-command-aliases.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { captureEnv } from "../test-utils/env.js";
-import { rewriteUpdateFlagArgv } from "./argv.js";
+import { hasRootFlag } from "./argv.js";
 import {
   resolveGatewayCatalogCommandPath,
   resolveGatewayRunPreBootstrapOptions,
@@ -184,14 +184,14 @@ describe("Gateway argv boundaries", () => {
 
 describe("root startup policy", () => {
   it.each([
-    { args: ["--profile", "p", "--update"], expected: ["--profile", "p", "update"] },
-    { args: ["--", "--update"], expected: ["--", "--update"] },
+    { args: ["--profile", "p", "--update"], expected: true },
+    { args: ["--", "--update"], expected: false },
     {
       args: ["config", "set", "update.channel", "--update"],
-      expected: ["config", "set", "update.channel", "--update"],
+      expected: false,
     },
-  ])("rewrites only a root update flag: $args", ({ args, expected }) => {
-    expect(rewriteUpdateFlagArgv(cliArgs(...args))).toEqual(cliArgs(...expected));
+  ])("recognizes the legacy update flag only at the root: $args", ({ args, expected }) => {
+    expect(hasRootFlag(cliArgs(...args), "--update")).toBe(expected);
   });
 
   it("skips proxy startup before SQLite maintenance", () => {

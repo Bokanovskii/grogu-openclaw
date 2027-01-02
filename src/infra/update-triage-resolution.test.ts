@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveGatewayRestartProbeContext } from "../cli/daemon-cli/restart-health-probe.js";
-import { verifyPreviousGatewayForUpdate } from "../cli/update-cli/update-command-verification.js";
+import { verifyPreviousGatewayForUpdate } from "../cli/update-cli/update-command-readiness.js";
 import type { TriageUpdateFailure } from "../commands/triage-update.js";
 import { runUtf8CommandWithTimeout } from "../process/exec.js";
 import { readDeferredPluginMigrations } from "./deferred-plugin-migrations.js";
@@ -23,7 +23,8 @@ import { validateTriageUpdateResolution } from "./update-triage-resolution.js";
 vi.mock("../cli/daemon-cli/restart-health-probe.js", () => ({
   resolveGatewayRestartProbeContext: vi.fn(),
 }));
-vi.mock("../cli/update-cli/update-command-verification.js", () => ({
+vi.mock("../cli/update-cli/update-command-readiness.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/update-cli/update-command-readiness.js")>()),
   verifyPreviousGatewayForUpdate: vi.fn(),
 }));
 vi.mock("../process/exec.js", () => ({ runUtf8CommandWithTimeout: vi.fn() }));

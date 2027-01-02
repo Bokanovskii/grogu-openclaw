@@ -772,7 +772,6 @@ export async function startGatewayPostAttachRuntime(
     getClientConnIds: params.getClientConnIds,
     waitForPostReadyWork: params.waitForPostReadyWork,
     isClosing: params.isClosing,
-    activeWorkInspectors: params.activeWorkInspectors,
   });
   // Startup failure can precede publication of the post-attach return handle.
   params.onGatewayLifetimeSidecars(updateCheck);

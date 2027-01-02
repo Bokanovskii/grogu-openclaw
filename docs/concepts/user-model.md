@@ -240,7 +240,7 @@ required authorization check before parking the Gateway. Once parking is
 accepted, the native updater owns completion or recovery of that update while
 profile, role, and configuration checks remain current. A restarted policy service
 or renewed invitation does not authorize a new request on the original grant.
-See [Restart handoff](/cli/update/how-updates-run#restart-handoff).
+See [Restart handoff](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/cli/update/how-updates-run.md#restart-handoff).
 
 Channel policies and explicit command allowlists still apply, including to native commands. Cosmetic profile changes do not cancel an authorized request; changing its identity link or role requires a fresh request.
 

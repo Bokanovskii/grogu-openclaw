@@ -632,7 +632,7 @@ built-in envelope and time formatting, `plugins.entries.openai.config.personalit
 and per-model `models[ref].agentRuntime`. This is a type-only SDK change; run
 `openclaw doctor --fix` to migrate stored configs. A stored `agents.defaults.agentRuntime`
 is a retired format that current Doctor refuses;
-[upgrade through OpenClaw 2026.9.5](/install/updating#upgrading-very-old-versions) first.
+[upgrade through OpenClaw 2026.9.5](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#upgrading-very-old-versions) first.
 
 Plugins built against stable SDK releases through 2026.9.x may still read the
 deprecated, non-enumerable runtime `agents.list` projection introduced in

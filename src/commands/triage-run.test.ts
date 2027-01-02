@@ -309,7 +309,7 @@ describe("triage --run", () => {
     const packages = await import("../infra/update-global.js");
     const inventory = await import("../infra/package-dist-inventory.js");
     const probe = await import("../cli/daemon-cli/restart-health-probe.js");
-    const verification = await import("../cli/update-cli/update-command-verification.js");
+    const verification = await import("../cli/update-cli/update-command-readiness.js");
     vi.spyOn(packages, "collectInstalledGlobalPackageErrors").mockResolvedValue([]);
     vi.spyOn(inventory, "collectPackageDistContentInventoryErrors").mockResolvedValue([]);
     vi.spyOn(probe, "resolveGatewayRestartProbeContext").mockResolvedValue({
@@ -682,7 +682,7 @@ describe("triage --run", () => {
     {
       status: "unavailable",
       reason: "The configured model is unavailable",
-      error: "Run `openclaw onboard` or use a suggested handoff command.",
+      error: "Run `openclaw configure` or use a suggested handoff command.",
     },
     {
       status: "unavailable",

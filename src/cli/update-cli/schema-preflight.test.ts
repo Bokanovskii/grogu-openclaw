@@ -32,7 +32,6 @@ import {
   checkTargetDatabaseSchemasForContexts,
   hasSchemaRefusal,
 } from "./schema-preflight.js";
-import { inspectUpdateDatabaseContexts } from "./update-command-database-context.js";
 import {
   captureOwnedManagedUpdatePreflightContext,
   revalidateUpdateDatabaseContext,
@@ -408,19 +407,7 @@ describe("planned legacy configuration admission", () => {
             reason: "invalid-config",
             message: expect.stringMatching(/gateway\.bind:[\s\S]*openclaw doctor --fix/),
           });
-          // Exercise the real caller admission forwarding, without inspecting a live service.
-          const { contexts } = await withEnvAsync({ OPENCLAW_CONFIG_PATH: configPath }, () =>
-            inspectUpdateDatabaseContexts({
-              roots: [],
-              updateInstallKind: "package",
-              shouldRestart: false,
-              jsonMode: true,
-              timeoutMs: 1_000,
-              managedServiceRootRedirect: null,
-              legacyConfigPlan,
-            }),
-          );
-          const context = contexts[0]!;
+          const context = await captureTargetDatabaseSchemaContext(env, { legacyConfigPlan });
           expect(context.config.gateway?.bind).toBe("loopback");
           expect(context.configSnapshot.valid).toBe(false);
           expect(context.configSnapshot.raw).toBe(original.toString());

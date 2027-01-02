@@ -12,16 +12,6 @@ export const updateExecutorNativeEntrypoints = {
     sourceWorkerName: "../../infra/update-database-generations",
     distWorkerPath: "infra/update-database-generations.js",
   },
-  postUpdate: {
-    currentModuleUrl,
-    sourceWorkerName: "update-command-post-update",
-    distWorkerPath: "cli/update-cli/update-command-post-update.js",
-  },
-  terminal: {
-    currentModuleUrl,
-    sourceWorkerName: "update-command-terminal",
-    distWorkerPath: "cli/update-cli/update-command-terminal.js",
-  },
   packageSwapFixture: {
     currentModuleUrl,
     sourceWorkerName: "../../infra/package-update-swap.test-support",
@@ -67,11 +57,6 @@ export const updateExecutorNativeEntrypoints = {
     sourceWorkerName: "update-command-service-maintenance",
     distWorkerPath: "cli/update-cli/update-command-service-maintenance.js",
   },
-  artifact: {
-    currentModuleUrl,
-    sourceWorkerName: "update-command-artifact",
-    distWorkerPath: "cli/update-cli/update-command-artifact.js",
-  },
   commandCleanup: {
     currentModuleUrl,
     sourceWorkerName: "../../process/exec-result",
@@ -92,25 +77,10 @@ export const updateExecutorNativeEntrypoints = {
     sourceWorkerName: "../../infra/sealed-runtime-registry",
     distWorkerPath: "infra/sealed-runtime-registry.js",
   },
-  commandRun: {
-    currentModuleUrl,
-    sourceWorkerName: "update-command-run",
-    distWorkerPath: "cli/update-cli/update-command-run.js",
-  },
   candidateStepWriter: {
     currentModuleUrl,
     sourceWorkerName: "../../infra/update-run-write.async",
     distWorkerPath: "infra/update-run-write.async.js",
-  },
-  executionGuards: {
-    currentModuleUrl,
-    sourceWorkerName: "update-command-execution-guards",
-    distWorkerPath: "cli/update-cli/update-command-execution-guards.js",
-  },
-  commandTarget: {
-    currentModuleUrl,
-    sourceWorkerName: "update-command-target",
-    distWorkerPath: "cli/update-cli/update-command-target.js",
   },
   retainedRecovery: {
     currentModuleUrl,
@@ -121,11 +91,6 @@ export const updateExecutorNativeEntrypoints = {
     currentModuleUrl,
     sourceWorkerName: "update-command-executor",
     distWorkerPath: "cli/update-cli/update-command-executor.js",
-  },
-  migratedFinalize: {
-    currentModuleUrl,
-    sourceWorkerName: "../../infra/update-migrated-finalize.worker",
-    distWorkerPath: "infra/update-migrated-finalize.worker.js",
   },
   doctorResult: {
     currentModuleUrl,

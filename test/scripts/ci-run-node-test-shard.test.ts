@@ -80,7 +80,7 @@ const workerClosingWindowTarget = "src/worker/worker-connection-closing-window.t
 const bunTarget = nativeQualificationFixtures.first;
 const vitestBunTarget = "src/agents/sandbox/docker.execDockerRaw.enoent.test.ts";
 const nativeBunTarget = nativeQualificationFixtures.second;
-const nodeTarget = "test/scripts/update-restart-module-outcome.test.ts";
+const nodeTarget = "test/scripts/bench-session-history.test.ts";
 const agentsSupportConfig = "test/vitest/vitest.agents-support.config.ts";
 const worktreeRecoveryTarget = "src/agents/worktrees/service.removal-recovery.test.ts";
 const embeddedRunConfig = "test/vitest/vitest.agents-embedded-agent-run.config.ts";
@@ -1052,7 +1052,7 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       config: "test/vitest/vitest.cli.config.ts",
       ownerIncludePatterns: ["**/*.test.ts"],
       targets: [
-        "src/cli/update-cli/update-command-mutable-signals.test.ts",
+        "src/cli/update-cli/update-command-executor-deadline.test.ts",
         "src/cli/daemon-cli/probe.test.ts",
       ],
       otherOwner: "src/cli/cli-process-child.test-helpers.test.ts",
@@ -1214,13 +1214,8 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     {
       config: "test/vitest/vitest.cli-process.config.ts",
       dir: "",
-      targets: [
-        "src/cli/help-exit.process.test.ts",
-        "src/cli/update-cli/update-command-fresh-doctor-authority.test.ts",
-        "src/cli/update-cli/update-command-lease.test.ts",
-        "src/cli/update-cli/update-command-migrated.test.ts",
-      ],
-      sibling: "src/cli/update-cli/update-command-candidate-exit.test.ts",
+      targets: ["src/cli/help-exit.process.test.ts"],
+      sibling: "src/cli/doctor-output.process.test.ts",
       glob: "**/*.test.ts",
     },
     {

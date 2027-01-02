@@ -1,7 +1,6 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { applyRemoteModelCatalogUpdate } from "../agents/prepared-model-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { GatewayActiveWorkInspectors } from "../infra/gateway-active-work.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
 import type { createGatewayUpdateCheck } from "../infra/update-startup.js";
@@ -17,7 +16,7 @@ import {
 import type { GatewayBroadcastToConnIdsFn } from "./server-broadcast-types.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 import { measureStartup, type GatewayStartupTrace } from "./server-startup-trace.js";
-import { startUpdateRunWatcher, wakeUpdateRunWatcher } from "./update-run-watcher.js";
+import { startUpdateRunWatcher } from "./update-run-watcher.js";
 
 export function createDeferredGatewayUpdateCheck(params: {
   scheduler: GatewayScheduler;
@@ -39,7 +38,6 @@ export function createDeferredGatewayUpdateCheck(params: {
   getClientConnIds: (filter?: (client: GatewayClient) => boolean) => ReadonlySet<string>;
   waitForPostReadyWork?: () => Promise<void>;
   isClosing?: () => boolean;
-  activeWorkInspectors?: Partial<GatewayActiveWorkInspectors>;
 }): { start: () => void; stop: () => Promise<void> } {
   // Reserve cancellation before an early RPC can start install discovery.
   const lifecycle = createGatewayUpdateLifecycle(params.scheduler);
@@ -115,12 +113,8 @@ export function createDeferredGatewayUpdateCheck(params: {
               withPluginRuntimeRegistryScope(params.getPluginRegistry(), () =>
                 applyRemoteModelCatalogUpdate(params.getConfig, signal),
               ),
-            onUpdateRunCreated: wakeUpdateRunWatcher,
             log: params.log,
             isNixMode: params.isNixMode,
-            ...(params.activeWorkInspectors
-              ? { activeWorkInspectors: params.activeWorkInspectors }
-              : {}),
             onUpdateAvailableChange: (updateAvailable) => {
               latestUpdateAvailable = updateAvailable;
               const payload: GatewayUpdateAvailableEventPayload = {

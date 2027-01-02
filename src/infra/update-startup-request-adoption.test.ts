@@ -4,7 +4,6 @@ import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { UpdateCheckResult } from "./update-check.js";
-import { createUpdateRun } from "./update-run-ledger.js";
 
 const checkUpdateStatus = vi.hoisted(() =>
   vi.fn<typeof import("./update-check.js").checkUpdateStatus>(),
@@ -21,7 +20,7 @@ vi.mock("./update-check.js", async (importOriginal) => ({
 }));
 
 it.each(["complete", "close"] as const)(
-  "preserves early status and update admission discovery when the scheduler attaches (%s)",
+  "preserves early status discovery when the scheduler attaches (%s)",
   async (outcome) => {
     const state = await createOpenClawTestState({ label: "update-request-adoption" });
     const {
@@ -93,10 +92,12 @@ it("aborts and joins early update requests before the post-ready scheduler loads
   const state = await createOpenClawTestState({ label: "update-request-before-ready" });
   const { createDeferredGatewayUpdateCheck } =
     await import("../gateway/server-startup-update-check.js");
-  const { resolveGatewayUpdateAdmission } =
-    await import("../gateway/server-methods/update-admission.js");
-  const { createGatewayUpdateCheck, getUpdateEffectiveChannel, resetUpdateAvailableStateForTest } =
-    await import("./update-startup.js");
+  const {
+    createGatewayUpdateCheck,
+    getUpdateEffectiveChannel,
+    initializeGatewayUpdateStatus,
+    resetUpdateAvailableStateForTest,
+  } = await import("./update-startup.js");
   const scheduler = createTestGatewayScheduler();
   resetUpdateAvailableStateForTest(scheduler);
   const ready = createDeferred();
@@ -122,7 +123,7 @@ it("aborts and joins early update requests before the post-ready scheduler loads
   owner.start();
   const requests = Promise.allSettled([
     getUpdateEffectiveChannel(),
-    resolveGatewayUpdateAdmission(createUpdateRun({ trigger: "api" }).runId),
+    initializeGatewayUpdateStatus(),
   ]);
   let stopping: Promise<void> | undefined;
   try {
@@ -143,7 +144,7 @@ it("aborts and joins early update requests before the post-ready scheduler loads
     ]);
     await stopping;
     expect(stopped).toBe(true);
-    expect(checkUpdateStatus).toHaveBeenCalledTimes(2);
+    expect(checkUpdateStatus).toHaveBeenCalledOnce();
     expect(factory).not.toHaveBeenCalled();
   } finally {
     probe.resolve(status);

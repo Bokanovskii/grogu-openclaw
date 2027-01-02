@@ -120,7 +120,7 @@ to repair. Back up the file, keep any existing canonical values, and replace:
 
 Remove superseded keys after moving their values. OpenClaw `2026.9.7`
 retains the former settings reader if a staged upgrade is needed; see
-[upgrading very old versions](/install/updating#upgrading-very-old-versions) before
+[upgrading very old versions](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#upgrading-very-old-versions) before
 using an older release with existing state. These embedded session files are
 separate from `openclaw.json`: current `doctor --fix` owns supported July-and-later
 config migrations, but does not rewrite these retired session settings.
@@ -276,7 +276,7 @@ Doctor also refuses these retired config inputs:
 Configs containing these keys must be repaired before current validation can
 succeed. Doctor preserves the config and stops with recovery guidance instead
 of stripping these settings or replacing them with a backup. For an older installation,
-[upgrade through `2026.9.5`](/install/updating#upgrading-very-old-versions)
+[upgrade through `2026.9.5`](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#upgrading-very-old-versions)
 and run its Doctor migrations before installing the latest version.
 
 An empty `plugins.installs: {}` contains no install records. `openclaw doctor --fix`
@@ -748,7 +748,7 @@ Managed updates retain the shipped helper's original handoff record unchanged.
 Doctor reports `update-schema-bump-unfenced` when this handoff cannot be verified,
 backup coverage is missing, the required shared-state metadata table is absent,
 or a migration fails. Follow the
-[manual update sequence](/install/updating#updating-from-2026.9.2-across-a-schema-bump)
+[manual update sequence](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#updating-from-2026.9.2-across-a-schema-bump)
 from the refusal. See [Database schemas](/reference/database-schemas#schema-bumps-and-older-updaters)
 for the publication contract and the remaining risk for an old CLI stalled
 beyond the grace period.
@@ -899,7 +899,7 @@ against the current SQLite owners before the import can rename profiles.
 
 <AccordionGroup>
   <Accordion title="0. Optional update (git installs)">
-    If this is a git checkout and Doctor is running interactively, it offers to update before running its checks. Accepting uses the normal `openclaw update` lifecycle for that checkout, including validation, recovery, and Gateway restart. The source update keeps your saved update channel unchanged. Externally managed installs continue Doctor without offering self-update; update them through their deployment owner.
+    Doctor does not start an update. Update Alcove through its deployment workflow.
   </Accordion>
   <Accordion title="1. Config normalization">
     GitHub Copilot now requires explicit provider config, a saved Copilot auth profile, or `COPILOT_GITHUB_TOKEN`. Generic `GH_TOKEN` and `GITHUB_TOKEN` no longer activate it. Doctor reports this change once when only a generic GitHub token is present. Doctor removes the retired `plugins.entries.github-copilot.config.discovery.enabled` setting, including malformed values, before validating and saving the config. Ordinary config reads require the repaired config.

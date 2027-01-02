@@ -1,7 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { createUpdateCommandExecutionGuards } from "../cli/update-cli/update-command-execution-guards.js";
 import * as existingWrites from "../state/openclaw-state-db-existing-write.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -61,21 +60,13 @@ function busyError() {
 function retentionCommand(
   handedOff = true,
 ): Extract<UpdateRunWriteCommand, { type: "updateRuns.recordStep" }> {
-  const guards = createUpdateCommandExecutionGuards(
-    { run: { runId, env: options.env } },
-    options.env.HOME,
-  );
-  if (handedOff) {
-    guards.onStateHandoff();
-  }
-  const captured = guards.captureWriteOptions();
   return {
     type: "updateRuns.recordStep",
     input: {
       runId,
       redactionFacts: captureUpdateRunRedactionFacts(options.env),
-      requireNoRecovery: captured.requireNoRecovery,
-      busyTimeoutMs: captured.busyTimeoutMs,
+      ...(!handedOff ? { requireNoRecovery: true } : {}),
+      busyTimeoutMs: 120_000,
       step: { step: "updater-runtime-retention", status: "completed" },
     },
   };

@@ -3,7 +3,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import { UpdateFinalizationLifecycle } from "../cli/update-cli/update-finalization-lifecycle.js";
 import { GatewayServiceStopUnsafeError } from "../daemon/service-inspection-error.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
@@ -24,7 +23,6 @@ import { projectPublicUpdateFailureIdentifiers } from "../infra/update-failure-p
 import { redactPublicSupportDiagnosticLine } from "../logging/diagnostic-support-redaction.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
-import { defaultRuntime } from "../runtime.js";
 import { OpenClawAgentDatabaseLeaseActiveError } from "../state/openclaw-agent-db-lease.js";
 import { beginDoctorMaintenance } from "./doctor-maintenance.js";
 import * as nocow from "./doctor-sqlite-nocow.js";
@@ -839,7 +837,7 @@ it("preserves held-owner unreadable-state guidance after an external diagnostic 
   expect(boundary.stop).not.toHaveBeenCalled();
 });
 
-it("carries an actual typed lease refusal through Doctor IPC, finalization and public projection", async () => {
+it("carries an actual typed lease refusal through Doctor IPC and public projection", async () => {
   const cause = new OpenClawAgentDatabaseLeaseActiveError(privateCause);
   boundary.lease.mockImplementation(() => {
     throw cause;
@@ -876,34 +874,9 @@ it("carries an actual typed lease refusal through Doctor IPC, finalization and p
   if (!result?.failureFacts) {
     throw new Error("Missing Doctor refusal result");
   }
-  // Model the existing parent conversion after reading the child's error result.
-  const parentError = new UpdateDoctorError(leaseGuidance, result.failureFacts, { exitCode: 1 });
-  vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
-  const lifecycle = new UpdateFinalizationLifecycle(false, 5_000, () => {});
-  lifecycle.attachLedger();
-  await expect(
-    lifecycle.run("doctor", async () => {
-      throw parentError;
-    }),
-  ).rejects.toBe(parentError);
-  lifecycle.fail();
-  expect(boundary.finish).toHaveBeenCalledWith(
-    "typed-refusal-run",
-    { status: "failed" },
-    expect.anything(),
-  );
-  const failed = boundary.step.mock.calls
-    .map((call) => call[1])
-    .find((step) => step.status === "failed");
-  expect(failed).toMatchObject({
-    step: "finalize:doctor",
-    reason: leaseCode,
-    exitCode: 1,
-    failureFacts: facts,
-  });
-  const fact = failed?.failureFacts?.[0];
+  const fact = result.failureFacts[0];
   if (!fact?.message) {
-    throw new Error("Finalization lost the refusal fact");
+    throw new Error("Doctor IPC lost the refusal fact");
   }
   const publicFact = {
     ...(await projectPublicUpdateFailureIdentifiers(fact)),
@@ -913,7 +886,7 @@ it("carries an actual typed lease refusal through Doctor IPC, finalization and p
     }),
   };
   expect(publicFact).toEqual({ check: "doctor", code: leaseCode, message: leaseGuidance });
-  expect(JSON.stringify({ result, failed, publicFact })).not.toContain(privateCause);
+  expect(JSON.stringify({ result, publicFact })).not.toContain(privateCause);
 });
 
 it("retains the typed refusal and restoration failure in the aggregate", async () => {

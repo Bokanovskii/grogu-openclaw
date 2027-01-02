@@ -1,7 +1,6 @@
 import type { UpdateScheduleState } from "../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { VERSION } from "../version.js";
-import { isTruthyEnvValue } from "./env.js";
 import {
   normalizeUpdateChannel,
   resolveEffectiveUpdateChannel,
@@ -16,14 +15,9 @@ import {
 } from "./update-status-state.js";
 
 /** Projects scheduler facts independently of optional checkout discovery. */
-export function getGatewayUpdateSchedule(
-  cfg: OpenClawConfig,
-  channel: UpdateChannel,
-): UpdateScheduleState {
+export function getGatewayUpdateSchedule(channel: UpdateChannel): UpdateScheduleState {
   const schedule = getUpdateSchedule();
 
-  // Read policy, not discovery success. External supervision must not rewrite
-  // the authored auto-update preference, and status must never clear a campaign.
   const campaign = currentUpdateCheckLifecycle().campaign?.getState();
   const facts =
     schedule &&
@@ -32,10 +26,7 @@ export function getGatewayUpdateSchedule(
       : { channel };
   const result = {
     ...facts,
-    autoEnabled:
-      Boolean(cfg.update?.auto?.enabled) &&
-      cfg.update?.checkOnStart !== false &&
-      !isTruthyEnvValue(process.env.OPENCLAW_NO_AUTO_UPDATE),
+    autoEnabled: false,
     ...(campaign ? { campaign } : {}),
   };
   const install = currentUpdateCheckLifecycle().installStatus;
@@ -91,10 +82,7 @@ export function refreshGatewayUpdateStatus(cfg: OpenClawConfig): Promise<void> {
         lifecycle.installStatus = { root, status, installReceipt };
       }
       const schedule = getUpdateSchedule();
-      const current =
-        schedule?.channel === channel
-          ? schedule
-          : { channel, autoEnabled: Boolean(cfg.update?.auto?.enabled) };
+      const current = schedule?.channel === channel ? schedule : { channel, autoEnabled: false };
       setUpdateScheduleCache({
         next: withUpdateInstallStatus(current, status, true, installReceipt, root),
       });

@@ -14,11 +14,10 @@ import {
   resetConfigRuntimeState,
 } from "../../config/io.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { POST_CORE_UPDATE_REQUESTED_CHANNEL_ENV } from "../../infra/update-post-core-context.js";
 import { createPluginManifestRecordFixture } from "../../plugins/plugin-metadata.test-support.js";
 import * as pluginModuleLoader from "../../plugins/plugin-module-loader-cache.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../../plugins/runtime.js";
-import { defaultRuntime } from "../../runtime.js";
+import { resolveAgentRoute } from "../../routing/resolve-route.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
 import {
   createChannelTestPluginBase,
@@ -91,24 +90,12 @@ vi.mock("./shared.js", async (importOriginal) => ({
   readPackageVersion: async () => "2026.9.2",
   resolveUpdateRoot: async () => controls.root,
 }));
-vi.mock("./update-command-fresh-doctor.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./update-command-fresh-doctor.js")>()),
-  runUpdateFinalizationDoctorInFreshProcess: vi.fn(async () => {}),
-  completePostCorePluginUpdate: async ({ pluginUpdate }: { pluginUpdate: unknown }) => ({
-    pluginUpdate,
-    configSnapshot: await readConfigFileSnapshot(),
-  }),
-}));
-
 import {
   planLegacyConfigForUpdateChannel,
   repairLegacyConfigForUpdateChannel,
 } from "../../commands/doctor/legacy-config-repair.js";
 import { applyLegacyCompatibilityStep } from "../../commands/doctor/shared/config-flow-steps.js";
-import { convergeUpdatePlugins } from "./update-command-convergence.js";
-import { updateFinalizeCommand } from "./update-command-finalize.js";
 import { updatePluginsAfterCoreUpdate } from "./update-command-plugins.js";
-import { resumePostCoreUpdate } from "./update-command-resume.js";
 
 const bindingRepairRuntimePath = fileURLToPath(
   new URL("../../commands/doctor/shared/legacy-config-binding-repair.runtime.ts", import.meta.url),
@@ -199,9 +186,23 @@ describe("update config provenance", () => {
         vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
         const narrowerRoute = {
           agentId: "research",
-          match: { channel: "discord", peer: { kind: "direct", id: "research-user" } },
+          match: { channel: "discord", peer: { kind: "direct" as const, id: "research-user" } },
         };
-        await fs.mkdir(stateDir, { recursive: true });
+        const pluginDir = path.join(stateDir, "extensions", "discord");
+        await fs.mkdir(pluginDir, { recursive: true });
+        await fs.writeFile(
+          path.join(pluginDir, "openclaw.plugin.json"),
+          JSON.stringify({
+            id: "discord",
+            channels: ["discord"],
+            configSchema: { type: "object" },
+            channelConfigs: { discord: { schema: { type: "object" } } },
+          }),
+        );
+        await fs.writeFile(
+          path.join(pluginDir, "index.js"),
+          'export default { id: "discord", register() {} };\n',
+        );
         await fs.writeFile(
           configPath,
           JSON.stringify({
@@ -248,124 +249,69 @@ describe("update config provenance", () => {
           });
         }
         const persisted = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
-        expect(persisted.bindings).toEqual([
-          narrowerRoute,
-          { agentId: "ops", match: { channel: "discord", accountId: "default" } },
-          { agentId: "ops", match: { channel: "discord", accountId: "*" } },
-        ]);
+        const route = { cfg: persisted, channel: "discord", accountId: "default" };
+        expect(resolveAgentRoute(route).agentId).toBe("ops");
+        expect(resolveAgentRoute({ ...route, peer: narrowerRoute.match.peer }).agentId).toBe(
+          "research",
+        );
       });
     },
   );
 
-  it.each([
-    { flow: "plugins", requestedChannel: undefined },
-    { flow: "legacy", requestedChannel: undefined },
-    ...["converge", "resume", "finalize"].flatMap((flow) =>
-      [undefined, "beta" as const].map((requestedChannel) => ({ flow, requestedChannel })),
-    ),
-  ])(
-    "retains env refs through $flow (channel: $requestedChannel)",
-    async ({ flow, requestedChannel }) => {
-      await withTempHome(async (home) => {
-        controls.root = home;
-        const stateDir = path.join(home, ".openclaw");
-        const configPath = path.join(stateDir, "openclaw.json");
-        vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-        vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-        vi.stubEnv("UPDATE_PROVENANCE_TOKEN", "synthetic-before");
-        await fs.mkdir(stateDir, { recursive: true });
-        await fs.writeFile(
-          configPath,
-          JSON.stringify({
-            gateway: {
-              mode: "local",
-              ...(flow === "legacy" ? { bind: "localhost" } : {}),
-              auth: { mode: "token", token: "${UPDATE_PROVENANCE_TOKEN}" },
-            },
-          }),
-        );
-        vi.stubEnv(POST_CORE_UPDATE_REQUESTED_CHANNEL_ENV, requestedChannel);
-        resetConfigRuntimeState();
-        const prepared = await createConfigIO({
-          pluginValidation: "skip",
-        }).readConfigFileSnapshotForWrite();
-        expect(prepared.snapshot.sourceConfig.gateway?.auth?.token).toBe("synthetic-before");
-        if (flow === "plugins") {
-          expect(prepared.snapshot.valid).toBe(true);
-          await updatePluginsAfterCoreUpdate({
-            root: home,
-            channel: "stable",
-            configSnapshot: prepared.snapshot,
-            configWriteOptions: prepared.writeOptions,
-            timeoutMs: 1000,
-            json: true,
-            pluginInstallRecords: {},
-          });
-        } else if (flow === "legacy") {
-          vi.stubEnv("UPDATE_PROVENANCE_TOKEN", "synthetic-after");
-          const result = await repairLegacyConfigForUpdateChannel({
-            configSnapshot: prepared.snapshot,
-            configWriteOptions: prepared.writeOptions,
-            jsonMode: true,
-          });
-          expect(result.repaired).toBe(true);
-        } else if (flow === "converge") {
-          await convergeUpdatePlugins({
-            candidateRuntime: true,
-            result: {
-              status: "ok",
-              mode: "git",
-              root: home,
-              before: { sha: "same", version: "2026.9.2" },
-              after: { sha: "same", version: "2026.9.2" },
-              steps: [],
-              durationMs: 0,
-            },
-            root: home,
-            installKindChanged: false,
-            configSnapshot: prepared.snapshot,
-            requestedChannel: requestedChannel ?? null,
-            storedChannel: null,
-            channel: "stable",
-            downgradeRisk: false,
-            opts: { json: true },
-            preUpdatePluginInstallRecords: {},
-            startedAt: Date.now(),
-            updateStepTimeoutMs: 1000,
-          });
-        } else if (flow === "resume") {
-          // The real exit is a process boundary, not part of config persistence.
-          vi.spyOn(defaultRuntime, "exit").mockImplementation(() => undefined as never);
-          vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
-          await resumePostCoreUpdate({
-            root: home,
-            channel: "stable",
-            opts: { json: true },
-            timeoutMs: 1000,
-          });
-        } else {
-          vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
-          await updateFinalizeCommand({
-            channel: requestedChannel,
-            json: true,
-            deferCompletionCache: true,
-          });
-        }
-        const saved = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
-        expect(saved.gateway?.auth?.token).toBe("${UPDATE_PROVENANCE_TOKEN}");
-        if (flow !== "legacy") {
-          expect(saved.gateway?.port).toBe(19001);
-        } else {
-          expect(saved.gateway?.bind).toBe("loopback");
-        }
-        if (requestedChannel) {
-          expect(saved.update?.channel).toBe(requestedChannel);
-        } else {
-          expect(saved.update?.channel).toBeUndefined();
-        }
-        const after = await readConfigFileSnapshot();
-        expect(after.sourceConfig.gateway?.auth?.token).toBe("synthetic-after");
-      });
-    },
-  );
+  it.each(["plugins", "legacy"] as const)("retains env refs through %s", async (flow) => {
+    await withTempHome(async (home) => {
+      controls.root = home;
+      const stateDir = path.join(home, ".openclaw");
+      const configPath = path.join(stateDir, "openclaw.json");
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+      vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+      vi.stubEnv("UPDATE_PROVENANCE_TOKEN", "synthetic-before");
+      await fs.mkdir(stateDir, { recursive: true });
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({
+          gateway: {
+            mode: "local",
+            ...(flow === "legacy" ? { bind: "localhost" } : {}),
+            auth: { mode: "token", token: "${UPDATE_PROVENANCE_TOKEN}" },
+          },
+        }),
+      );
+      resetConfigRuntimeState();
+      const prepared = await createConfigIO({
+        pluginValidation: "skip",
+      }).readConfigFileSnapshotForWrite();
+      expect(prepared.snapshot.sourceConfig.gateway?.auth?.token).toBe("synthetic-before");
+      if (flow === "plugins") {
+        expect(prepared.snapshot.valid).toBe(true);
+        await updatePluginsAfterCoreUpdate({
+          root: home,
+          channel: "stable",
+          configSnapshot: prepared.snapshot,
+          configWriteOptions: prepared.writeOptions,
+          timeoutMs: 1000,
+          json: true,
+          pluginInstallRecords: {},
+        });
+      } else if (flow === "legacy") {
+        vi.stubEnv("UPDATE_PROVENANCE_TOKEN", "synthetic-after");
+        const result = await repairLegacyConfigForUpdateChannel({
+          configSnapshot: prepared.snapshot,
+          configWriteOptions: prepared.writeOptions,
+          jsonMode: true,
+        });
+        expect(result.repaired).toBe(true);
+      }
+      const saved = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
+      expect(saved.gateway?.auth?.token).toBe("${UPDATE_PROVENANCE_TOKEN}");
+      if (flow !== "legacy") {
+        expect(saved.gateway?.port).toBe(19001);
+      } else {
+        expect(saved.gateway?.bind).toBe("loopback");
+      }
+      expect(saved.update?.channel).toBeUndefined();
+      const after = await readConfigFileSnapshot();
+      expect(after.sourceConfig.gateway?.auth?.token).toBe("synthetic-after");
+    });
+  });
 });

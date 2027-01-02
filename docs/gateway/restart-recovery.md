@@ -534,12 +534,12 @@ Staging and validation run while the old Gateway serves. The candidate runs
 Doctor lint, config and plugin planning, and an isolated canary boot against
 copied configuration and verified database snapshots. Migrations on these
 copies rehearse the upgrade without changing live state. A validation failure
-can enter [bounded unattended repair](/install/updating#unattended-repair-on-your-own-inference)
+can enter [bounded unattended repair](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#unattended-repair-on-your-own-inference)
 while the old Gateway keeps serving. Activation requires the failed check to
 pass. Otherwise the candidate is discarded. An `already-current` no-op never
 stops the Gateway.
 Older targets that predate migration continuation record runtime validation as
-unavailable and use the [existing downgrade finalization path](/install/updating#roll-back-a-package-install).
+unavailable and use the [existing downgrade finalization path](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#roll-back-a-package-install).
 The detached helper also waits for the `activating` phase before parking its
 parent Gateway. The first activation window contains the swap, required live
 migrations, and service start. Plugin package download and sync run while the
@@ -561,7 +561,7 @@ running, uses the five-minute startup watchdog instead of the standalone
 bound. The old updater's subprocess timeout also remains in force. An exhausted
 wait reports the last observed startup phase. Standalone restarts use the [progress-gated readiness wait](https://github.com/openclaw/openclaw/blob/main/docs/cli/gateway/restart-and-supervision.md#restart-the-gateway).
 Verification facts and measured downtime are retained in the
-[update run report](/cli/update#run-history-and-reports).
+[update run report](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/cli/update.md#run-history-and-reports).
 
 When a package fails verification, the updater compares the shared and affected
 per-agent SQLite `user_version` values and configuration content with their
@@ -573,7 +573,7 @@ and finishes `rolled-back`, with the failing check kept as the reason and
 downtime covering service stop through verified recovery. The writer-stamp guard
 does not block this intentional recovery. Its allowance is scoped to rollback
 service commands and never persisted. See
-[Automatic rollback](/install/updating#automatic-schema-neutral-rollback).
+[Automatic rollback](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#automatic-schema-neutral-rollback).
 If configuration content or a schema version changed, automatic rollback is
 refused (`state-migrated-no-rollback`) and the updater attempts bounded repair on
 the installed candidate. The same repair slot can run when rollback itself fails.
@@ -653,7 +653,7 @@ final CLI result and the handoff log for the recovery outcome.
 Repair the failed Doctor or installation check before restarting. Triage can
 inspect `openclaw gateway status --deep` and the update diagnostics. Avoid blindly installing
 older code after a newer release has migrated configuration or databases. See
-[Updating and recovery](/install/updating). Restart sentinels report the outcome.
+[Updating and recovery](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md). Restart sentinels report the outcome.
 Copying one does not grant permission to restart a service.
 
 ## How interrupted work is detected

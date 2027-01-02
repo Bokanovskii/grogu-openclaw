@@ -7,7 +7,6 @@ import {
 } from "../../test/vitest/vitest.ui-paths.mjs";
 import { UI_E2E_SMOKE_TEST_FILES } from "./ci-ui-e2e-owner-inventory.mts";
 import { listTrackedTestFiles } from "./list-test-files.mts";
-
 function isOwnerSelectedUiE2eTest(file: string): boolean {
   return (
     controlUiE2eTestGlobs.some((glob) => matchesGlob(file, glob)) &&
@@ -15,7 +14,6 @@ function isOwnerSelectedUiE2eTest(file: string): boolean {
     !UI_E2E_SMOKE_TEST_FILES.includes(file)
   );
 }
-
 // Complete process/lifecycle proofs stay outside PR CI. Main retains runtime
 // owners; manual/release validation also retains the tooling owner.
 // Keep this explicit: E2E-named package and browser boundary tests stay on PRs.
@@ -24,13 +22,10 @@ export const CI_PROOF_TEST_FILES = [
   "test/scripts/sqlite-sessions-transcripts-flip-proof.built-cli.e2e.test.ts",
   "test/scripts/sqlite-sessions-transcripts-flip-proof.e2e.test.ts",
 ] as const;
-
 const proofTestFiles = new Set<string>(CI_PROOF_TEST_FILES);
-
 export function isCiProofTestFile(file: string): boolean {
   return proofTestFiles.has(file);
 }
-
 // Runtime integration and released-state matrices retain their canonical Vitest
 // owners, but automatic CI runs them only when the test itself changes.
 export const RELEASE_ONLY_RUNTIME_TEST_FILES = [
@@ -91,7 +86,6 @@ export const RELEASE_ONLY_RUNTIME_TEST_FILES = [
   "src/infra/outbound/delivery-queue.recovery.test.ts",
   "src/infra/state-migrations.media-persistence.large-corpus.test.ts",
   "src/infra/state-migrations.test.ts",
-  "src/infra/update-candidate-canary.integration.test.ts",
   "src/infra/update-managed-service-handoff-foreground.test.ts",
   "src/infra/update-managed-service-handoff-native-lifecycle.test.ts",
   "src/infra/update-managed-service-handoff-recovery-launchd.test.ts",
@@ -111,13 +105,10 @@ export const RELEASE_ONLY_RUNTIME_TEST_FILES = [
   "test/scripts/test-projects-empty-native.test.ts",
   ...stateStartupCorpusTestFiles,
 ] as const;
-
 const releaseOnlyRuntimeTestFiles = new Set<string>(RELEASE_ONLY_RUNTIME_TEST_FILES);
-
 export function isReleaseOnlyRuntimeTestFile(file: string): boolean {
   return releaseOnlyRuntimeTestFiles.has(file);
 }
-
 // TV1 high-value inventory from 2026-09-27, plus verified post-window regressions.
 // Owner-area changes retain these tests alongside ordinary targeted PR coverage.
 export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
@@ -779,7 +770,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/auto-reply/reply/commands-status.test.ts",
   "src/auto-reply/reply/commands-subagents/action-agents.test.ts",
   "src/auto-reply/reply/commands-system-prompt.test.ts",
-  "src/auto-reply/reply/commands-update.test.ts",
   "src/auto-reply/reply/directive-handling.mixed-inline.test.ts",
   "src/auto-reply/reply/directive-handling.model.test.ts",
   "src/auto-reply/reply/directive-handling.session-list.test.ts",
@@ -1034,109 +1024,29 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/cli/skills-cli.workshop.test.ts",
   "src/cli/skills-library-cli.test.ts",
   "src/cli/state-dir-gateway-check.server.test.ts",
-  "src/cli/update-cli.admission-ledger.test.ts",
-  "src/cli/update-cli.already-current.test.ts",
-  "src/cli/update-cli.candidate-activation.test.ts",
-  "src/cli/update-cli.deferred-completion.test.ts",
-  "src/cli/update-cli.fresh-doctor.test.ts",
-  "src/cli/update-cli.option-collisions.test.ts",
-  "src/cli/update-cli.package-lifecycle.test.ts",
-  "src/cli/update-cli.plugin-convergence.test.ts",
-  "src/cli/update-cli.post-core-handoff.test.ts",
-  "src/cli/update-cli.service-authority.test.ts",
-  "src/cli/update-cli.target-schema.test.ts",
-  "src/cli/update-cli.test.ts",
-  "src/cli/update-cli.windows-lifecycle.test.ts",
   "src/cli/update-cli/schema-preflight.test.ts",
   "src/cli/update-cli/shared.command-runner.test.ts",
-  "src/cli/update-cli/status.recovery.test.ts",
-  "src/cli/update-cli/update-command-activation.test.ts",
-  "src/cli/update-cli/update-command-admission.test.ts",
-  "src/cli/update-cli/update-command-candidate-authority.process.test.ts",
-  "src/cli/update-cli/update-command-candidate-exit.test.ts",
-  "src/cli/update-cli/update-command-config-fence.test.ts",
-  "src/cli/update-cli/update-command-convergence-authority.test.ts",
-  "src/cli/update-cli/update-command-database-rollback.test.ts",
-  "src/cli/update-cli/update-command-doctor-authority-callers.test.ts",
-  "src/cli/update-cli/update-command-doctor-capability.test.ts",
-  "src/cli/update-cli/update-command-doctor-delegation.test.ts",
-  "src/cli/update-cli/update-command-doctor-writer-order.test.ts",
-  "src/cli/update-cli/update-command-execution-validation.test.ts",
-  "src/cli/update-cli/update-command-execution.test.ts",
-  "src/cli/update-cli/update-command-executor-auxiliary.test.ts",
   "src/cli/update-cli/update-command-executor-legacy.test.ts",
   "src/cli/update-cli/update-command-executor-native.test.ts",
   "src/cli/update-cli/update-command-executor-retained.test.ts",
   "src/cli/update-cli/update-command-executor.test.ts",
-  "src/cli/update-cli/update-command-failure-recovery.test.ts",
-  "src/cli/update-cli/update-command-finalize-refusal.test.ts",
-  "src/cli/update-cli/update-command-foreground.test.ts",
-  "src/cli/update-cli/update-command-fresh-doctor.test.ts",
-  "src/cli/update-cli/update-command-fresh-inspection.test.ts",
-  "src/cli/update-cli/update-command-fresh-overrides.test.ts",
-  "src/cli/update-cli/update-command-fresh-preview.test.ts",
-  "src/cli/update-cli/update-command-git-snapshot.test.ts",
   "src/cli/update-cli/update-command-include-channel.test.ts",
-  "src/cli/update-cli/update-command-initial-admission.test.ts",
-  "src/cli/update-cli/update-command-initialization.test.ts",
-  "src/cli/update-cli/update-command-inspection-failure.test.ts",
-  "src/cli/update-cli/update-command-install-layout.test.ts",
-  "src/cli/update-cli/update-command-invalid-config.test.ts",
-  "src/cli/update-cli/update-command-lease.test.ts",
   "src/cli/update-cli/update-command-legacy-finalize.test.ts",
-  "src/cli/update-cli/update-command-lifecycle.test.ts",
   "src/cli/update-cli/update-command-managed-context.test.ts",
-  "src/cli/update-cli/update-command-metadata-diagnostics.test.ts",
-  "src/cli/update-cli/update-command-migrated-windows.test.ts",
-  "src/cli/update-cli/update-command-migrated.test.ts",
-  "src/cli/update-cli/update-command-native-recovery.test.ts",
   "src/cli/update-cli/update-command-native-start.test.ts",
-  "src/cli/update-cli/update-command-original-service.test.ts",
-  "src/cli/update-cli/update-command-package.test.ts",
-  "src/cli/update-cli/update-command-pending-recovery.test.ts",
-  "src/cli/update-cli/update-command-plugin-caller.test.ts",
   "src/cli/update-cli/update-command-plugins.degradation.test.ts",
   "src/cli/update-cli/update-command-plugins.persistence.test.ts",
-  "src/cli/update-cli/update-command-post-update-recovery.test.ts",
-  "src/cli/update-cli/update-command-post-update-repair.test.ts",
-  "src/cli/update-cli/update-command-post-update.test.ts",
-  "src/cli/update-cli/update-command-recovery.test.ts",
   "src/cli/update-cli/update-command-retained-custody.test.ts",
   "src/cli/update-cli/update-command-retained-restart.test.ts",
   "src/cli/update-cli/update-command-rollback-report.test.ts",
-  "src/cli/update-cli/update-command-rollback.test.ts",
-  "src/cli/update-cli/update-command-run-service-ownership.test.ts",
-  "src/cli/update-cli/update-command-run.test.ts",
-  "src/cli/update-cli/update-command-runtime-continuation.test.ts",
-  "src/cli/update-cli/update-command-runtime-preview.test.ts",
-  "src/cli/update-cli/update-command-service-admission.test.ts",
   "src/cli/update-cli/update-command-service-command.process.test.ts",
   "src/cli/update-cli/update-command-service-custody.test.ts",
-  "src/cli/update-cli/update-command-service-maintenance-handoff.test.ts",
   "src/cli/update-cli/update-command-service-maintenance-native.test.ts",
   "src/cli/update-cli/update-command-service-maintenance.test.ts",
-  "src/cli/update-cli/update-command-service-publication.test.ts",
   "src/cli/update-cli/update-command-service-reader-settlement.test.ts",
   "src/cli/update-cli/update-command-service-selection.test.ts",
-  "src/cli/update-cli/update-command-service.integration.test.ts",
-  "src/cli/update-cli/update-command-service.test.ts",
-  "src/cli/update-cli/update-command-target-settlement.test.ts",
-  "src/cli/update-cli/update-command-target.n1-prefix.test.ts",
-  "src/cli/update-cli/update-command-task-delivery.test.ts",
-  "src/cli/update-cli/update-command-terminal-outcome.test.ts",
-  "src/cli/update-cli/update-command-terminal-triage.test.ts",
-  "src/cli/update-cli/update-command-timeouts.test.ts",
-  "src/cli/update-cli/update-command-verification-package-replacement.test.ts",
-  "src/cli/update-cli/update-command-verification.test.ts",
   "src/cli/update-cli/update-config-provenance.integration.test.ts",
-  "src/cli/update-cli/update-execution.runtime.test.ts",
-  "src/cli/update-cli/update-finalization-lifecycle.test.ts",
-  "src/cli/update-cli/update-load-path-finalization.integration.test.ts",
-  "src/cli/update-cli/update-recovery-guidance.test.ts",
-  "src/cli/update-cli/update-repair-history.test.ts",
   "src/cli/update-dry-run-state.process.test.ts",
-  "src/cli/update-finalization-output.process.test.ts",
-  "src/cli/update-result-output.process.test.ts",
   "src/commands/agent-exec.auth.test.ts",
   "src/commands/agent-exec.configless.test.ts",
   "src/commands/agent-exec.construction.test.ts",
@@ -1268,7 +1178,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/commands/doctor-update-rehearsal-producer.test.ts",
   "src/commands/doctor-update-run.test.ts",
   "src/commands/doctor-update-schema-guard.test.ts",
-  "src/commands/doctor-update.test.ts",
   "src/commands/doctor-usage-cost-cache.test.ts",
   "src/commands/doctor/auth-alias-import-recovery.test.ts",
   "src/commands/doctor/auth-alias-migration.test.ts",
@@ -1979,15 +1888,8 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/gateway/server-methods/transcripts.test.ts",
   "src/gateway/server-methods/tts.test.ts",
   "src/gateway/server-methods/update-effective-channel.test.ts",
-  "src/gateway/server-methods/update-freebsd-pkg.test.ts",
-  "src/gateway/server-methods/update-handoff-failure.test.ts",
   "src/gateway/server-methods/update-hold.test.ts",
-  "src/gateway/server-methods/update-owner.test.ts",
-  "src/gateway/server-methods/update-report-run.test.ts",
-  "src/gateway/server-methods/update-run-campaign.test.ts",
   "src/gateway/server-methods/update-status.test.ts",
-  "src/gateway/server-methods/update-unexpected-error.test.ts",
-  "src/gateway/server-methods/update.test.ts",
   "src/gateway/server-methods/usage.test.ts",
   "src/gateway/server-methods/users-enumeration.worker.test.ts",
   "src/gateway/server-methods/users-github.test.ts",
@@ -2165,7 +2067,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/gateway/server/ws-connection/connect-hello.setup-completion.test.ts",
   "src/gateway/server/ws-connection/connect-hello.update-scope.test.ts",
   "src/gateway/server/ws-connection/message-handler.post-connect-health.test.ts",
-  "src/gateway/server/ws-connection/update-report-authority.server.test.ts",
   "src/gateway/session-access-authority.test.ts",
   "src/gateway/session-activity-summaries.test.ts",
   "src/gateway/session-archive.imports.test.ts",
@@ -2485,9 +2386,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/infra/tls/gateway.test.ts",
   "src/infra/tmp-openclaw-dir.test.ts",
   "src/infra/triage-continuation.test.ts",
-  "src/infra/update-candidate-canary.cleanup.test.ts",
-  "src/infra/update-candidate-canary.integration.test.ts",
-  "src/infra/update-candidate-canary.test.ts",
   "src/infra/update-candidate-plugin-tree.test.ts",
   "src/infra/update-candidate-rehearsal.resources.test.ts",
   "src/infra/update-candidate-rehearsal.test.ts",
@@ -2518,8 +2416,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/infra/update-run-step-key.test.ts",
   "src/infra/update-runner-git-candidate.test.ts",
   "src/infra/update-runner.test.ts",
-  "src/infra/update-startup-campaign-run.test.ts",
-  "src/infra/update-startup.campaign-apply-error.test.ts",
   "src/infra/update-startup.test.ts",
   "src/infra/vitest-e2e-config.test.ts",
   "src/infra/vitest-live-config.test.ts",
@@ -2559,7 +2455,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/model-picker/apply-session-model-selection-placement.test.ts",
   "src/model-picker/apply-session-model-selection.test.ts",
   "src/music-generation/runtime.resources.test.ts",
-  "src/node-host/auto-update-compatibility.test.ts",
   "src/node-host/config.test.ts",
   "src/node-host/desktop-stream-command.test.ts",
   "src/node-host/invoke-agent-cli-claude.test.ts",
@@ -2920,7 +2815,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "test/scripts/tsdown-declaration-resolution.test.ts",
   "test/scripts/tsgo-core-test-shards.test.ts",
   "test/scripts/type-suppression-inventory.test.ts",
-  "test/scripts/update-restart-module-outcome.test.ts",
   "test/scripts/vitest-process-cache.test.ts",
   "test/scripts/vitest-report-owner.test.ts",
   "test/scripts/vitest-worker-artifacts.ci.test.ts",
@@ -2934,7 +2828,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "test/test-env.test.ts",
   "test/test-helper-extension-import-boundary.test.ts",
 ].filter((file) => !isOwnerSelectedUiE2eTest(file));
-
 // Measured integration proofs and slower owner matrices run hourly on main and
 // in full release validation. PRs opt in for edited tests or resolved source owners.
 const PR_EXEMPT_RUNTIME_TEST_FILES = [
@@ -3082,8 +2975,6 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "src/cli/plugins-control-ui-build.test.ts",
   "src/cli/program/register.transcripts.test.ts",
   "src/cli/state-dir-gateway-check.process.test.ts",
-  "src/cli/update-cli/update-command-admission-schema.test.ts",
-  "src/cli/update-cli/update-command-rollback-executor.test.ts",
   "src/cli/update-cli/update-command-triage.test.ts",
   "src/commands/agent-exec.test.ts",
   "src/commands/agent.delivery-format.test.ts",
@@ -3393,9 +3284,7 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "test/scripts/run-vitest-profile.test.ts",
   "test/scripts/vitest-fork-shutdown.test.ts",
 ] as const;
-
 const prExemptRuntimeTestFiles = new Set<string>(PR_EXEMPT_RUNTIME_TEST_FILES);
-
 export function listPrExemptRuntimeTestFiles(cwd = process.cwd()): string[] {
   const uiE2eFiles = listTrackedTestFiles(cwd)
     .map((file) => (isAbsolute(file) ? relative(cwd, file) : file))
@@ -3404,7 +3293,6 @@ export function listPrExemptRuntimeTestFiles(cwd = process.cwd()): string[] {
     statSync(resolve(cwd, file), { throwIfNoEntry: false })?.isFile(),
   );
 }
-
 export function isPrExemptRuntimeTestFile(file: string): boolean {
   return prExemptRuntimeTestFiles.has(file) || isOwnerSelectedUiE2eTest(file);
 }

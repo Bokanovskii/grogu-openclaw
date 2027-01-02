@@ -598,5 +598,5 @@ Use non-interactive flags/env vars for predictable runs.
 ## Related
 
 - [Install overview](/install)
-- [Updating](/install/updating)
+- [Updating](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md)
 - [Uninstall](https://github.com/openclaw/openclaw/blob/main/docs/install/uninstall.md)

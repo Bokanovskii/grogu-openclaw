@@ -2,7 +2,6 @@ import {
   getCommandPositionalsWithRootOptions,
   getRootOptionAwareCommandPath,
 } from "../infra/cli-root-options.js";
-import { UPDATE_OPTION_SPECS } from "./update-option-specs.js";
 
 const AGENT_PARENT_BOOLEAN_FLAGS = ["--local", "--deliver", "--json"];
 const AGENT_PARENT_VALUE_FLAGS = [
@@ -25,12 +24,6 @@ const AGENT_PARENT_VALUE_FLAGS = [
 ];
 export const MODELS_PARENT_BOOLEAN_FLAGS = ["--json", "--status-json", "--status-plain"];
 export const MODELS_PARENT_VALUE_FLAGS = ["--agent"];
-const UPDATE_PARENT_BOOLEAN_FLAGS = UPDATE_OPTION_SPECS.filter(
-  ([flags]) => !flags.includes("<"),
-).map(([flags]) => flags);
-const UPDATE_PARENT_VALUE_FLAGS = UPDATE_OPTION_SPECS.filter(([flags]) => flags.includes("<")).map(
-  ([flags]) => flags.slice(0, flags.indexOf(" ")),
-);
 
 type ParentCommandFlags = readonly [booleanFlags: readonly string[], valueFlags: readonly string[]];
 
@@ -40,7 +33,6 @@ const PARENT_COMMAND_FLAGS: ReadonlyMap<string, ParentCommandFlags> = new Map([
   ["config", [[], ["--section"]]],
   ["skills", [["--json"], ["--agent"]]],
   ["channels", [[], ["--agent"]]],
-  ["update", [UPDATE_PARENT_BOOLEAN_FLAGS, UPDATE_PARENT_VALUE_FLAGS]],
 ]);
 
 export function resolveCliParentCommandPath(

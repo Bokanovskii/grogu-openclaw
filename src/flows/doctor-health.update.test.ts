@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { UpdateCommandRecoveryPendingError } from "../cli/update-cli/update-command-recovery-error.js";
 import { transformConfigFile } from "../config/mutate.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatDeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
@@ -15,21 +14,14 @@ import {
   createUpdatePostInstallDoctorResultPath,
   UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV,
 } from "../infra/update-doctor-result.js";
-import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import { ExitError } from "../runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { DoctorHealthFlowContext } from "./doctor-health-contributions.js";
 import { runDoctorHealthFlow } from "./doctor-health.js";
 
 const mocks = vi.hoisted(() => ({
-  offerUpdate: vi.fn<typeof import("../commands/doctor-update.js").maybeOfferUpdateBeforeDoctor>(),
-  updateCommand: vi.fn<typeof import("../cli/update-cli/update-command.js").updateCommand>(),
-  triageCommand: vi.fn(async () => undefined),
-  outro: vi.fn(),
-  confirmCustody: vi.fn<() => Promise<boolean>>(),
   config: vi.fn<() => OpenClawConfig>(),
   runContributions: vi.fn<(ctx: DoctorHealthFlowContext) => Promise<void>>(),
-  packageRoot: vi.fn<() => string | undefined>(),
   pendingPluginMigrations:
     vi.fn<
       typeof import("../infra/deferred-plugin-migrations.js").readDeferredPluginMigrationsAsync
@@ -41,42 +33,18 @@ vi.mock("@clack/prompts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@clack/prompts")>()),
   intro: vi.fn(),
   note: vi.fn(),
-  outro: mocks.outro,
+  outro: vi.fn(),
 }));
-
-vi.mock("../commands/doctor-prompter.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../commands/doctor-prompter.js")>();
-  return {
-    ...actual,
-    createDoctorPrompter: (params: Parameters<typeof actual.createDoctorPrompter>[0]) => ({
-      ...actual.createDoctorPrompter(params),
-      confirm: async () => true,
-      confirmRuntimeRepair: mocks.confirmCustody,
-    }),
-  };
-});
 
 vi.mock("../infra/openclaw-root.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/openclaw-root.js")>()),
-  resolveOpenClawPackageRoot: async () => mocks.packageRoot(),
+  resolveOpenClawPackageRoot: async () => undefined,
 }));
 
 // The shared-state ledger needs the host broker, which this worker-thread lane lacks.
 vi.mock("../infra/deferred-plugin-migrations.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/deferred-plugin-migrations.js")>()),
   readDeferredPluginMigrationsAsync: mocks.pendingPluginMigrations,
-}));
-
-vi.mock("../cli/update-cli/update-command.js", () => ({
-  updateCommand: mocks.updateCommand,
-}));
-
-vi.mock("../commands/doctor-update.js", () => ({
-  maybeOfferUpdateBeforeDoctor: mocks.offerUpdate,
-}));
-
-vi.mock("../commands/triage.js", () => ({
-  triageCommand: mocks.triageCommand,
 }));
 
 vi.mock("../commands/doctor-ui.js", () => ({
@@ -128,13 +96,7 @@ describe("runDoctorHealthFlow update outcomes", () => {
     vi.stubEnv("OPENCLAW_SERVICE_REPAIR_POLICY", undefined);
     vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", undefined);
     vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
-    mocks.offerUpdate.mockReset().mockResolvedValue({ updated: false });
-    mocks.confirmCustody.mockReset().mockResolvedValue(true);
-    mocks.updateCommand.mockReset();
-    mocks.triageCommand.mockReset().mockResolvedValue(undefined);
     mocks.config.mockReset().mockReturnValue({});
-    mocks.packageRoot.mockReturnValue(undefined);
-    mocks.outro.mockClear();
     mocks.runContributions.mockReset().mockResolvedValue(undefined);
     mocks.pendingPluginMigrations.mockReset().mockResolvedValue([]);
     mocks.stateMigrationReceipts = [];
@@ -358,75 +320,6 @@ describe("runDoctorHealthFlow update outcomes", () => {
           await consumeUpdatePostInstallDoctorResult(resultPath);
         }
       });
-    },
-  );
-
-  it.each(["ok", "pending"] as const)(
-    "preserves the canonical %s update outcome before further Doctor checks",
-    async (outcome) => {
-      const { maybeOfferUpdateBeforeDoctor } = await vi.importActual<
-        typeof import("../commands/doctor-update.js")
-      >("../commands/doctor-update.js");
-      mocks.offerUpdate.mockImplementation(maybeOfferUpdateBeforeDoctor);
-      // Custody and real SQLite settlement are covered by the managed flow fixture.
-      // This owner exercises update handoff and consent ordering without another repair boot.
-      const maintenance = await import("../commands/doctor-maintenance.js");
-      const beginMaintenance = vi
-        .spyOn(maintenance, "beginDoctorMaintenance")
-        .mockResolvedValue(undefined);
-      const stdinIsTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
-      Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
-      try {
-        await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-          const cfg: OpenClawConfig = { gateway: { mode: "local" } };
-          await state.writeConfig(cfg);
-          mocks.config.mockReturnValue(cfg);
-          mocks.packageRoot.mockReturnValue(process.cwd());
-          const updateResult: UpdateRunResult = {
-            status: outcome === "pending" ? "error" : outcome,
-            mode: "git",
-            root: process.cwd(),
-            reason: outcome,
-            steps: [],
-            durationMs: 1,
-          };
-          const failure = new UpdateCommandRecoveryPendingError(
-            "native settlement remains pending",
-          );
-          mocks.updateCommand.mockImplementation(async ({ onResult }) => {
-            onResult?.(updateResult);
-            if (outcome === "pending") {
-              throw failure;
-            }
-          });
-          const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
-          const doctor = runDoctorHealthFlow(runtime);
-          if (outcome === "pending") {
-            await expect(doctor).rejects.toBe(failure);
-          } else {
-            await doctor;
-          }
-          expect(mocks.updateCommand).toHaveBeenCalledOnce();
-          expect(mocks.offerUpdate).toHaveBeenCalledOnce();
-          expect(mocks.confirmCustody).not.toHaveBeenCalled();
-          expect(beginMaintenance).not.toHaveBeenCalled();
-          expect(mocks.config).not.toHaveBeenCalled();
-          expect(mocks.runContributions).not.toHaveBeenCalled();
-          expect(mocks.outro).not.toHaveBeenCalledWith("Doctor complete.");
-          if (outcome === "ok") {
-            expect(mocks.outro).toHaveBeenCalledWith(
-              "Update completed (doctor already ran as part of the update).",
-            );
-          }
-          expect(mocks.triageCommand).not.toHaveBeenCalled();
-        });
-      } finally {
-        if (stdinIsTty) {
-          Object.defineProperty(process.stdin, "isTTY", stdinIsTty);
-        } else {
-          delete (process.stdin as Partial<typeof process.stdin>).isTTY;
-        }
-      }
     },
   );
 });

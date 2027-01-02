@@ -157,12 +157,6 @@ export const adminStateOwnerFixtureEntrypoint = {
   distWorkerPath: "cli/admin-state-owner.child.test-support.js",
 } as const;
 
-export const updateFinalizationOutputEntrypoint = {
-  currentModuleUrl: import.meta.url,
-  sourceWorkerName: "update-finalization-output.test-support",
-  distWorkerPath: "legacy-finalizer/src/cli/update-finalization-output.test-support.js",
-} as const;
-
 // Direct-stop children use the invocation's prepared graph before readiness starts.
 export const gatewayDirectStopEntrypoints = {
   forcedCronFixture: {

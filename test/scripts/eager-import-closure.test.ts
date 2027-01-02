@@ -106,15 +106,9 @@ it.each([
       "src/daemon/exec-file.ts",
     ],
     deferredOwners: [
-      "src/cli/update-cli/update-command-recovery.ts",
       "src/cli/update-cli/update-command-result.ts",
       "src/infra/update-managed-service-handoff.ts",
     ],
-  },
-  {
-    name: "migrated finalization",
-    entrypoints: ["src/infra/update-migrated-finalize.worker.ts"],
-    deferredOwners: ["src/cli/daemon-cli.ts", "src/cli/daemon-cli/register.ts"],
   },
 ])("keeps $name free of eager validation imports", ({ entrypoints, deferredOwners }) => {
   const closure = collectRuntimeImportClosure(process.cwd(), entrypoints);

@@ -289,9 +289,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
         });
 
   let consecutivePermanentGatewayRejections = 0;
-  const autoUpdateAbort = new AbortController();
-  let autoUpdateStart: Promise<void> | undefined;
-  let autoUpdater: { stop: () => Promise<void> } | undefined;
+  let stopping = false;
   const persistWinningGateway = (winningGateway: NodeHostGatewayConfig) => {
     void configureNodeHost({
       nodeId,
@@ -435,7 +433,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
   });
 
   async function announceLauncherReady(url: string, tlsFingerprint?: string) {
-    if (!isNodeHostLauncherChild() || opts.ephemeral || autoUpdateAbort.signal.aborted) {
+    if (!isNodeHostLauncherChild() || opts.ephemeral || stopping) {
       return;
     }
     const endpoint = new URL(url);
@@ -476,26 +474,12 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
     }
     // One-use pairing credentials are replaced by the authenticated device state.
     await setNodeHostLauncherRestartArguments(args);
-    if (autoUpdateAbort.signal.aborted) {
+    if (stopping) {
       return;
     }
     await notifyNodeHostLauncherReady(VERSION);
-    autoUpdateStart ??= import("./auto-update.js").then(({ startNodeHostAutoUpdate }) => {
-      if (!autoUpdateAbort.signal.aborted) {
-        autoUpdater = startNodeHostAutoUpdate({
-          runtime: activeRuntime,
-          signal: autoUpdateAbort.signal,
-          log: writeStderrLine,
-          onRestartAccepted: () => {
-            void finish(0);
-          },
-        });
-      }
-    });
-    await autoUpdateStart;
   }
 
-  let stopping = false;
   const { promise: stopped, resolve: resolveStopped } = createDeferredCore();
   // A pending Promise alone does not keep Node alive. Pairing pauses can close
   // the last socket, so retain a handle until a signal finishes the foreground host.
@@ -509,11 +493,6 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
   const stopClientAndMcp = async () => {
     stopping = true;
     try {
-      autoUpdateAbort.abort();
-      // A failed lazy import was already reported by the hello handler; shutdown
-      // still owns client and runtime cleanup.
-      await autoUpdateStart?.catch(() => undefined);
-      await autoUpdater?.stop();
       const failures: unknown[] = [];
       for (const close of [() => client.stop(), () => activeRuntime.close()]) {
         try {

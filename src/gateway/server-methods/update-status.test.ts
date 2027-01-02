@@ -12,11 +12,7 @@ import { readUpdateRunDriver } from "../../infra/update-run-driver.js";
 import * as ledger from "../../infra/update-run-ledger.js";
 import { createUpdateRun, finishUpdateRun, getUpdateRun } from "../../infra/update-run-ledger.js";
 import { readUpdateRunStatus } from "../../infra/update-run-status.js";
-import {
-  getUpdateSchedule,
-  resetUpdateStatusState,
-  setUpdateScheduleCache,
-} from "../../infra/update-status-state.js";
+import { resetUpdateStatusState, setUpdateScheduleCache } from "../../infra/update-status-state.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   beginGatewayRestartSignalAdmission,
@@ -43,8 +39,8 @@ vi.mock("../../infra/update-startup.js", () => ({
   getUpdateEffectiveChannel: async () => "stable",
 }));
 
-vi.mock("../../infra/update-status-schedule.js", () => ({
-  getGatewayUpdateSchedule: () => getUpdateSchedule(),
+vi.mock("../../infra/update-status-schedule.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/update-status-schedule.js")>()),
   refreshGatewayUpdateStatus: async () => {},
 }));
 
@@ -152,7 +148,7 @@ describe("update history RPCs", () => {
         true,
         expect.objectContaining({
           lastRun: expect.objectContaining({ runId: newer.runId }),
-          schedule: { channel: "stable", autoEnabled: true, campaign },
+          schedule: { channel: "stable", autoEnabled: false, campaign },
         }),
       );
       expect(campaignOwner.getState()).toEqual(campaign);
@@ -171,7 +167,7 @@ describe("update history RPCs", () => {
         }),
         schedule: {
           channel: "stable",
-          autoEnabled: true,
+          autoEnabled: false,
           ...(keepCampaign ? { campaign } : {}),
         },
       }),
@@ -199,7 +195,7 @@ describe("update history RPCs", () => {
     expect(respond).toHaveBeenCalledWith(
       true,
       expect.objectContaining({
-        schedule: { channel: "stable", autoEnabled: true, campaign: replacement },
+        schedule: { channel: "stable", autoEnabled: false, campaign: replacement },
       }),
     );
   });
@@ -228,6 +224,7 @@ describe("update history RPCs", () => {
       lastRun: publicRun,
       updateAvailable: null,
       effectiveChannel: "stable",
+      schedule: { channel: "stable", autoEnabled: false },
     });
     expect(await requestUpdateRead("update.runs.get", { runId: run.runId })).toHaveBeenCalledWith(
       true,
@@ -377,6 +374,7 @@ describe("update history RPCs", () => {
       lastRun: completed,
       updateAvailable: null,
       effectiveChannel: "stable",
+      schedule: { channel: "stable", autoEnabled: false },
     });
     expect(backup).not.toHaveBeenCalled();
   });
@@ -452,6 +450,7 @@ describe("update history RPCs", () => {
       sentinel: null,
       updateAvailable: null,
       effectiveChannel: "stable",
+      schedule: { channel: "stable", autoEnabled: false },
     });
     expect(await requestUpdateRead("update.runs.list")).toHaveBeenCalledWith(true, { runs: [] });
 
@@ -469,6 +468,7 @@ describe("update history RPCs", () => {
       lastRun: latest,
       updateAvailable: null,
       effectiveChannel: "stable",
+      schedule: { channel: "stable", autoEnabled: false },
     });
     expect(
       await requestUpdateRead("update.runs.get", { runId: active.runId }),
@@ -484,6 +484,7 @@ describe("update history RPCs", () => {
       lastRun: latest,
       updateAvailable: null,
       effectiveChannel: "stable",
+      schedule: { channel: "stable", autoEnabled: false },
     });
     const nativeCalls = observeMainThreadSql();
     expect(await requestUpdateRead("update.runs.list")).toHaveBeenCalledWith(true, {

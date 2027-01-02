@@ -112,27 +112,6 @@ export function classifyUnsupportedNodeCommand(argv) {
     );
     return flags && (flags.has("--json") || flags.has("--non-interactive")) ? "diagnostic" : null;
   }
-  if (command === "update") {
-    while (index < args.length) {
-      const consumed = consumeOption(args, index, ROOT_BOOLEAN_OPTIONS, ROOT_VALUE_OPTIONS);
-      if (!consumed) {
-        break;
-      }
-      index += consumed;
-    }
-    if (args[index] === "status") {
-      return diagnosticOptions(args.slice(index + 1), ["--json"], ["--timeout"])
-        ? "diagnostic"
-        : null;
-    }
-    return diagnosticOptions(
-      tail,
-      ["--json", "--yes", "--dry-run", "--no-restart", "--accept-capabilities"],
-      ["--channel", "--tag", "--timeout"],
-    )
-      ? "update"
-      : null;
-  }
   return null;
 }
 

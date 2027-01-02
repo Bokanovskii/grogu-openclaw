@@ -35,39 +35,26 @@ function createTools(config: OpenClawConfig, options: AssemblyOptions = {}) {
   });
 }
 
-function requireGateway(tools: AnyAgentTool[]) {
-  const tool = tools.find((candidate) => candidate.name === "gateway");
-  if (!tool) {
-    throw new Error("Expected gateway tool in the assembled profile");
-  }
-  return tool;
-}
-
-function gatewayParameters(tools: AnyAgentTool[]) {
-  return requireGateway(tools).parameters as {
-    properties: { action: { enum: string[] } };
-  };
-}
-
 function gatewayActions(tools: AnyAgentTool[]) {
-  return gatewayParameters(tools).properties.action.enum;
+  const parameters = tools.find((tool) => tool.name === "gateway")?.parameters as
+    | {
+        properties: { action: { enum: string[] } };
+      }
+    | undefined;
+  return parameters?.properties.action.enum ?? [];
 }
 
-describe("assembled Gateway update capability", () => {
+describe("assembled Gateway configuration read capability", () => {
   beforeEach(() => {
     setActivePluginRegistry(createEmptyPluginRegistry());
   });
 
   it.each(["coding"] as const)(
-    "makes the existing update action available in the %s profile without config reads",
+    "omits the gateway tool in the %s profile without config reads",
     (profile) => {
       const tools = createTools({ tools: { profile } });
 
-      expect(gatewayActions(tools)).toEqual(["update.run"]);
-      expect(Object.keys(gatewayParameters(tools).properties).toSorted()).toEqual([
-        "action",
-        "note",
-      ]);
+      expect(tools.map((tool) => tool.name)).not.toContain("gateway");
     },
   );
 
@@ -77,7 +64,6 @@ describe("assembled Gateway update capability", () => {
       expect(gatewayActions(createTools({ tools: { profile } }))).toEqual([
         "config.get",
         "config.schema.lookup",
-        "update.run",
       ]);
     },
   );
@@ -94,9 +80,7 @@ describe("assembled Gateway update capability", () => {
   it.each([{ alsoAllow: ["session_status"] }])(
     "does not widen config reads from alsoAllow $alsoAllow",
     ({ alsoAllow }) => {
-      expect(gatewayActions(createTools({ tools: { profile: "coding", alsoAllow } }))).toEqual([
-        "update.run",
-      ]);
+      expect(gatewayActions(createTools({ tools: { profile: "coding", alsoAllow } }))).toEqual([]);
     },
   );
 
@@ -122,7 +106,6 @@ describe("assembled Gateway update capability", () => {
         }),
       );
 
-      expect(actions).toContain("update.run");
       expect(actions.includes("config.get")).toBe(configRead);
     },
   );
@@ -151,8 +134,7 @@ describe("assembled Gateway update capability", () => {
         ),
       );
 
-      expect(actions).toContain("update.run");
-      expect(actions).not.toContain("config.get");
+      expect(actions).toEqual([]);
     },
   );
 

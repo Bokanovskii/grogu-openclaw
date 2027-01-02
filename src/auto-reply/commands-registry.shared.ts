@@ -460,9 +460,6 @@ export function buildBuiltinChatCommands(
     defineBuiltinCommand("restart", "Restart OpenClaw.", "tools", "power", {
       modelIndependent: "no-args",
     }),
-    defineBuiltinCommand("update", "Update OpenClaw and restart.", "tools", "power", {
-      modelIndependent: "no-args",
-    }),
     defineBuiltinCommand("activation", "Set group activation mode.", "management", "power", {
       modelIndependent: (args) => parseActivationCommand(`/activation ${args}`).hasCommand,
       ...choiceMenu("mode", "mention or always", ["mention", "always"]),

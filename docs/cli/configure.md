@@ -9,7 +9,7 @@ title: "Configure"
 
 Interactive prompts for targeted changes to an existing setup: credentials, devices, agent defaults, gateway, channels, plugins, skills, and health checks.
 
-To set up an Alcove service, follow the [protected setup guide](../../grogu/protected/setup.md). To add a channel account to a configured CLI, run `openclaw channels add`.
+To set up an Alcove service, follow the [protected setup guide](https://github.com/Bokanovskii/grogu-openclaw/blob/main/grogu/protected/setup.md). To add a channel account to a configured CLI, run `openclaw channels add`.
 
 <Tip>
 `openclaw config` with no subcommand opens the same wizard. Use `openclaw config get|set|unset` for non-interactive edits.

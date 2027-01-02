@@ -281,10 +281,7 @@ describe("resolveGatewayScopedTools", () => {
       senderIsOwner: true,
     });
     expect(result.agentId).toBe("main");
-    expect(result.tools.find((tool) => tool.name === "gateway")?.parameters).toHaveProperty(
-      "properties.action.enum",
-      ["update.run"],
-    );
+    expect(result.tools.map((tool) => tool.name)).not.toContain("gateway");
   });
 
   it("rejects a runtime policy agent that conflicts with its session key", async () => {

@@ -136,7 +136,15 @@ describe("native worker failure receipts", () => {
     exercise(false, undefined, false, false, true));
 });
 
-for (const [suite, name, warmOnly, workspaceFailureOnly, sharedOnly, telemetryOnly] of [
+for (const [
+  suite,
+  name,
+  warmOnly,
+  workspaceFailureOnly,
+  sharedOnly,
+  telemetryOnly,
+  toolInventoryOnly,
+] of [
   [
     "native warm worker fixture",
     "prepared native workers serve fresh, resumed, provider, model, reasoning, context, side and Main turns",
@@ -170,6 +178,15 @@ for (const [suite, name, warmOnly, workspaceFailureOnly, sharedOnly, telemetryOn
     false,
     true,
   ],
+  [
+    "native tool inventory fixture",
+    "owner and member native turns do not expose classic delegation",
+    false,
+    false,
+    false,
+    false,
+    true,
+  ],
 ] as const) {
   describe(suite, () => {
     const cleanup = new AsyncDisposableStack();
@@ -182,7 +199,16 @@ for (const [suite, name, warmOnly, workspaceFailureOnly, sharedOnly, telemetryOn
       );
     });
     after(() => cleanup.disposeAsync());
-    test(name, () => exercise(workspaceFailureOnly, undefined, sharedOnly, telemetryOnly));
+    test(name, (t) =>
+      exercise(
+        workspaceFailureOnly,
+        undefined,
+        sharedOnly,
+        telemetryOnly,
+        false,
+        toolInventoryOnly ? (message) => t.diagnostic(message) : undefined,
+      ),
+    );
   });
 }
 
@@ -485,6 +511,7 @@ async function prepareNativeTurns(
 
   const prompts: string[] = [];
   const parityLanes = new Set<string>();
+  const toolInventory = new Map<string, string[]>();
   const relayValidatedLanes = new Set<string>();
   const setupFrames = new Map<string, { prefix: string; tools: string[] }>();
   const pending = new Map<
@@ -1975,6 +2002,20 @@ for request in json.load(sys.stdin):
                 };
               }
               if (frame?.type === "turn") {
+                const inventoryRole = ["owner", "member"].find((role) =>
+                  frame.prompt.includes(`Synthetic ${role} tool inventory.`),
+                );
+                if (inventoryRole) {
+                  toolInventory.set(inventoryRole, [
+                    ...nativeBaseToolNames(frame.model),
+                    ...frame.tools.map(({ name }) => name),
+                  ]);
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: { type: "complete", turnId: frame.turnId, text: "Inventory recorded." },
+                  };
+                }
                 if (scheduledModelIds) {
                   const proposal = frame.tools.find(({ name }) => name === "automations_propose");
                   assert.partialDeepStrictEqual(proposal?.parameters, {
@@ -3371,7 +3412,33 @@ for request in json.load(sys.stdin):
     sharedOnly = false,
     telemetryOnly = false,
     searchStartupOnly = false,
+    reportTools?: (message: string) => void,
   ) {
+    if (reportTools) {
+      for (const [subject, role] of [
+        ["admin", "owner"],
+        ["recipient", "member"],
+      ] as const) {
+        const { chat } = await ok(await call(subject, "/chats", { method: "POST", body: {} }));
+        const response = await call(subject, `/chats/${chat.id}/turns`, {
+          method: "POST",
+          body: {
+            provider: model.provider,
+            model: model.id,
+            text: `Synthetic ${role} tool inventory.`,
+            requestId: randomUUID(),
+          },
+        });
+        assert.match(await response.text(), /Inventory recorded\./u);
+        assert.ifError(failure);
+        const offered = toolInventory.get(role);
+        assert.ok(offered && offered.includes("file"), `${role} native tool inventory is missing`);
+        assert.ok(!offered.includes("sessions_spawn"), `${role} can spawn sessions`);
+        assert.ok(!offered.includes("subagents"), `${role} can control subagents`);
+        reportTools(`${role} tools: ${[...new Set(offered)].toSorted().join(", ")}`);
+      }
+      return;
+    }
     if (searchStartupOnly) {
       const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
       const sendTerminal = async (text: string, requestId: string = randomUUID()) => {

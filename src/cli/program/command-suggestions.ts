@@ -27,12 +27,6 @@ export function formatCliCommandSuggestions(
         ? [...getCoreCliCommandNamesCore(), ...getSubCliEntriesCore().map((entry) => entry.name)]
         : []),
   );
-  if (
-    (normalizedInput === "upgrade" || normalizedInput === "udpate") &&
-    knownCommands.includes("update")
-  ) {
-    return formatCliSuggestionLines(["update"], commandPath);
-  }
   const suggestions = findCliCommandSuggestions(normalizedInput, knownCommands);
   if (suggestions.length === 0) {
     return undefined;

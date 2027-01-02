@@ -269,7 +269,7 @@ verified SQLite copies beside the originals as
 databases use the same backup ID. Config backups and retired workspace-file
 archives follow the normal Doctor repair rules. Keep these files with your
 pre-upgrade backup; a rollback must restore the matching state as well as the old
-image. See [rollback](/install/updating#rollback).
+image. See [rollback](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#rollback).
 
 Retries with the same candidate build, database files, and target schemas verify and reuse the
 first completed backup group for the full database inventory, including after a
@@ -509,5 +509,5 @@ docker compose exec openclaw-gateway sh -lc 'node dist/index.js gateway health -
 - [Kubernetes](https://github.com/openclaw/openclaw/blob/main/docs/install/kubernetes.md) — a minimal Kustomize starting point for running the Gateway on a cluster
 - [Ansible](https://github.com/openclaw/openclaw/blob/main/docs/install/ansible.md) — automated server deployment with Tailscale VPN and firewall isolation
 - [Cloudflare Containers](https://github.com/openclaw/openclaw/blob/main/docs/install/cloudflare.md) — experimental Worker plus container deployment with Litestream backups to R2
-- [Updating](/install/updating) — keeping OpenClaw up to date
+- [Updating](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md) — keeping OpenClaw up to date
 - [Configuration](/gateway/configuration) — Gateway configuration after install

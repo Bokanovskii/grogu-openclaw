@@ -571,7 +571,7 @@ The integrity child and both asynchronous and synchronous read-only snapshot wor
 
 A 2 GiB database gets 2,860 seconds, and workers finish as soon as their work completes. The size-derived allowance has only the runtime's timer-representability ceiling. Budgets above the startup allowance are logged once per call at debug level with the operation, path, measured size, and applied budget. If the snapshot worker cannot stat the source, it uses the startup allowance and lets the child report the underlying error.
 
-Update schema inspection and candidate snapshots use this same allowance as an inactivity watchdog. Larger caller budgets remain available, and observed private-copy progress renews the deadline. See [How updates run](/cli/update/how-updates-run).
+Update schema inspection and candidate snapshots use this same allowance as an inactivity watchdog. Larger caller budgets remain available, and observed private-copy progress renews the deadline. See [How updates run](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/cli/update/how-updates-run.md).
 
 Live snapshots use the online-backup worker. Artifact-preserving scopes and synchronous snapshot copies keep source bytes unchanged, including WAL coordination state.
 
@@ -937,7 +937,7 @@ target is refused while the current installation remains in place.
 Downgrading the binary never downgrades the data. Use the managed recovery path
 or restore the verified pre-update backup with its matching release. Retain
 migration recovery originals until you have verified the upgrade; they do not
-replace a complete backup. See [Downgrade](/install/updating#downgrade).
+replace a complete backup. See [Downgrade](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#downgrade).
 
 ### The Gateway refuses to start with a newer schema version error
 
@@ -1001,7 +1001,7 @@ Do not reverse migrations with SQL or lower `PRAGMA user_version`,
 `schema_meta.schema_version`, or the config writer stamp. Those markers describe
 persistent formats; editing them does not restore the older data contract.
 
-Follow [Downgrade](/install/updating#downgrade) for the managed rollback path,
+Follow [Downgrade](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#downgrade) for the managed rollback path,
 retained-originals limits, and restoring a verified pre-update backup. A complete
 recovery point includes the matching package, config, shared state, and every
 agent database. Keep writers stopped while activating restored state.

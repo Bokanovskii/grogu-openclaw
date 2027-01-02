@@ -109,8 +109,7 @@ export async function ensureConfigReady(params: {
     commandName !== "sessions" &&
     // A newer restart client may be controlling an older live Gateway. Validate
     // config without advancing the persistent schema owned by that process.
-    !isRestartController &&
-    !(commandName === "update" && subcommandName === "status");
+    !isRestartController;
   if (!didRunStartupConfigPreflight && shouldRunStartupPreflight) {
     didRunStartupConfigPreflight = true;
     const runStartupConfigPreflight = async () =>

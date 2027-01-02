@@ -6,10 +6,10 @@ import { expect, it, vi } from "vitest";
 import * as schtasksExec from "../../daemon/schtasks-exec.js";
 import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
+import { UpdateRequesterRevokedError } from "../../infra/update-requester-authority.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { waitForSignalExitBarriers } from "../signal-exit-barrier.js";
 import type { UpdateCommandOptions } from "./shared.js";
-import { createUpdateCommandExecutionGuards } from "./update-command-execution-guards.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
 import {
   maybeStopManagedServiceBeforeMutableUpdate,
@@ -282,8 +282,7 @@ it.each(["before-disable", "after-disable", "invocation-replaced"] as const)(
       let failure: unknown;
       try {
         await withUpdateCommandExecutor(run.runId, async (executor) => {
-          const guards = createUpdateCommandExecutionGuards(opts, root);
-          guards.admitExecutor(await executor.enter(root));
+          run.executorFence = await executor.enter(root);
           const platform = mockProcessPlatform("win32");
           try {
             await maybeStopManagedServiceBeforeMutableUpdate({
@@ -292,8 +291,14 @@ it.each(["before-disable", "after-disable", "invocation-replaced"] as const)(
               shouldRestart: false,
               jsonMode: true,
               updateRun: run,
-              recordPhase: guards.recordPhase,
-              assertCurrent: guards.assertCurrent,
+              recordPhase: async () => {
+                throw new Error("An interrupted update must not enter activation.");
+              },
+              assertCurrent: (phase) => {
+                if (opts.run !== run || (phase !== "restore" && run.interrupted)) {
+                  throw new UpdateRequesterRevokedError();
+                }
+              },
             });
           } finally {
             platform.mockRestore();

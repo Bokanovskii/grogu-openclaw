@@ -1,16 +1,13 @@
 // Dependency-free scheduling facts shared by native CI planning and local project runs.
 import { createHash } from "node:crypto";
 import type { VitestPretestBuildMode } from "./vitest-build-prerequisites.mts";
-
 export const COMPACT_GITHUB_GROUP_SECONDS_SCALE = 1.6;
 export const COMPACT_HYBRID_GROUP_SECONDS_SCALE = 0.87;
-
 // Five broad PR runs 36208291831..36208949888: 52 runtime builds on the
 // 8-class took 41–55s (median 47s). Retain five seconds above that maximum.
 export const VITEST_PRETEST_BUILD_SECONDS: Record<VitestPretestBuildMode, number> = {
   runtime: 60,
 };
-
 export type VitestShardTimingSpec = {
   config: string;
   env?: NodeJS.ProcessEnv;
@@ -21,27 +18,22 @@ export type VitestShardTimingSpec = {
   timingIncludePatterns?: readonly string[];
   watchMode?: boolean;
 };
-
 const SHARD_NAME_ENV_KEY = "OPENCLAW_VITEST_SHARD_NAME";
-
 function sanitizeTimingLabel(value: unknown): string {
   return String(value)
     .trim()
     .replace(/[^a-zA-Z0-9_.-]+/g, "-")
     .replace(/^-+|-+$/g, "");
 }
-
 function hashIncludePatterns(patterns: readonly string[]): string {
   return createHash("sha1").update(JSON.stringify(patterns.toSorted())).digest("hex").slice(0, 12);
 }
-
 type CompactSplitTimingGenerationSpec = {
   configs: readonly string[];
   env?: Readonly<Record<string, string>>;
   parentShardName: string;
   stripes: readonly (readonly string[])[];
 };
-
 export type CompactSplitTimingKey = {
   expectedParts: number;
   generationKey: string;
@@ -49,7 +41,6 @@ export type CompactSplitTimingKey = {
   part: number;
   selectorKey: string;
 };
-
 export function parseCompactSplitTimingKey(value: string): CompactSplitTimingKey | undefined {
   const match =
     /^(.+#selector-\d+-[a-f0-9]{12})#generation-([a-f0-9]{12})#part-(\d+)-of-(\d+)#include-\d+-[a-f0-9]{12}$/u.exec(
@@ -71,7 +62,6 @@ export function parseCompactSplitTimingKey(value: string): CompactSplitTimingKey
     selectorKey: match[1]!,
   };
 }
-
 export function createCompactSplitTimingGeneration(params: CompactSplitTimingGenerationSpec): {
   selectorKey: string;
   timingKeys: string[];
@@ -110,7 +100,6 @@ export function createCompactSplitTimingGeneration(params: CompactSplitTimingGen
     ),
   };
 }
-
 export function resolveShardTimingKey(spec: VitestShardTimingSpec): string {
   const targets = spec.timingTargets ?? spec.includePatterns;
   if (spec.timingIncludePatterns) {
@@ -121,15 +110,12 @@ export function resolveShardTimingKey(spec: VitestShardTimingSpec): string {
   if (!Array.isArray(targets) || targets.length === 0) {
     return spec.config;
   }
-
   const shardName = sanitizeTimingLabel(spec.env?.[SHARD_NAME_ENV_KEY] ?? "");
   if (shardName && !spec.timingTargets) {
     return `${spec.config}#${shardName}`;
   }
-
   return `${spec.config}#include-${targets.length}-${hashIncludePatterns(targets)}`;
 }
-
 // Advisory per-file cost hints (seconds) for stripe balancing, from file walls,
 // serial case costs, and static import-graph size. Packing
 // only: a stale entry skews stripe balance but never correctness. Unlisted
@@ -174,7 +160,6 @@ const STRIPE_FILE_SECONDS_HINTS = new Map<string, number>([
   // and 37.1s. Keep conservative serial floors; group weights retain import overhead.
   ["src/gateway/server.sessions.fixture-lifecycle.test.ts", 30],
   ["src/gateway/server.startup-fixture-lifetime.test.ts", 42],
-
   // Main run 35468218069: command test-body seconds, lower bounds for each
   // indivisible file when projecting the former serial groups onto two forks.
   ["src/commands/agent.acp.test.ts", 37.2],
@@ -237,8 +222,6 @@ const STRIPE_FILE_SECONDS_HINTS = new Map<string, number>([
   ["src/cli/doctor-output.process.test.ts", 90],
   ["src/cli/mcp-cli.probe-exit.process.test.ts", 7],
   ["src/cli/one-shot-exit.test.ts", 25],
-  ["src/cli/update-cli/update-command-lease.test.ts", 86],
-  ["src/cli/update-finalization-output.process.test.ts", 25],
   // The few CI-derived slow-file hints needed for the three new stripes are
   // rounded checkmark durations from canonical-main run 31691151297.
   ["src/auto-reply/reply/commands-export-session.test.ts", 8],
@@ -307,9 +290,6 @@ const STRIPE_FILE_SECONDS_HINTS = new Map<string, number>([
   // Serial case-cost sums from PR run 37678385185, rounded up. These process
   // suites were packed together at the default weight; imports/setup remain separate.
   ["src/cli/local-state-owner.process.test.ts", 296],
-  ["src/cli/update-cli.candidate-activation.test.ts", 149],
-  ["src/cli/update-cli.git-service.test.ts", 116],
-  ["src/cli/update-cli.target-schema.test.ts", 186],
   ["src/gateway/managed-image-attachments.test.ts", 24],
   ["src/gateway/session-message-events.test.ts", 26],
   ["src/gateway/tool-resolution.test.ts", 43],
@@ -354,7 +334,6 @@ const STRIPE_FILE_SECONDS_HINTS = new Map<string, number>([
 const DEFAULT_STRIPE_FILE_SECONDS = 3;
 // Run 33364935118: 494 unlisted tooling files used 945.94s including imports/setup.
 const DEFAULT_TOOLING_STRIPE_FILE_SECONDS = 2;
-
 export function estimateVitestToolingFileSeconds(
   file: string,
   measuredSeconds?: Readonly<Record<string, number>>,
@@ -365,7 +344,6 @@ export function estimateVitestToolingFileSeconds(
     DEFAULT_TOOLING_STRIPE_FILE_SECONDS
   );
 }
-
 export function estimateVitestTestFileSeconds(file: string): number {
   return STRIPE_FILE_SECONDS_HINTS.get(file) ?? DEFAULT_STRIPE_FILE_SECONDS;
 }

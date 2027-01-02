@@ -7,6 +7,10 @@ an explicit, verified cutover.
 Alcove replaced the personal Grogu Gateway. Keep the Gateway's data. Do not
 start it.
 
+Alcove releases use [the protected release procedure](protected/release-entry.md).
+The old `openclaw update` command, chat command, and updater recovery do not run
+Alcove releases.
+
 For coding agents, start with the [Alcove and Grogu workflow](agent-workflow.md).
 It maps repository owners, shared protocol updates, isolated checks, and host
 debugging without replacing this maintenance runbook.
@@ -245,8 +249,7 @@ admitted `GROGU_PROFILE_FILE` skip optional full-state copies for manual recover
 Configuration writes also skip the rotating `.bak` copies for the root and included
 files. The `.pre-update` configuration copy remains available to update recovery.
 Temporary snapshots required for transactional rollback remain under their
-update or repair owner until that operation finishes. Already-admitted recovery
-lineage remains valid when an older installed updater starts the operation.
+update or repair owner until that operation finishes.
 Git preserves source, not conversations, credentials, or databases.
 Removing recovery copies permanently loses the ability to restore those earlier
 states.

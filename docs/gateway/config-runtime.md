@@ -143,22 +143,14 @@ Setup: `openclaw dns setup --apply`.
   update: {
     channel: "stable", // stable | extended-stable | beta | dev
     checkOnStart: true,
-
-    auto: {
-      enabled: false,
-    },
   },
 }
 ```
 
-- `channel`: release channel - `"stable"`, `"extended-stable"`, `"beta"`, or `"dev"`. Extended-stable is package-only: foreground commands own installation, while the Gateway may emit read-only update hints.
-- `checkOnStart`: check for updates through `https://telemetry.openclaw.ai/api/latest-version` when the Gateway starts and at most once every 24 hours afterward (default: `true`). The default request shares only the OpenClaw version and platform information in its `User-Agent`; anonymous feature statistics are included only when `telemetry.enabled` is `true`. Setting this to `false`, or setting `OPENCLAW_NO_AUTO_UPDATE=1`, prevents all automatic update requests, feature statistics, and update notices, even when `auto.enabled` is `true`. Stored extended-stable selections use the same read-only hint and 24-hour hint schedule.
-- `auto.enabled`: enable background auto-update campaigns for stable and beta package installs and dev git installs when `checkOnStart` is also enabled (default: `false`). Extended-stable never applies automatically.
+- `channel`: release channel for read-only update checks. Available values are `"stable"`, `"extended-stable"`, `"beta"`, and `"dev"`.
+- `checkOnStart`: check for updates through `https://telemetry.openclaw.ai/api/latest-version` when the Gateway starts and at most once every 24 hours after that. The default is `true`. The request shares the OpenClaw version and platform in its `User-Agent`. It includes anonymous feature statistics only if `telemetry.enabled` is `true`. Set `checkOnStart` to `false` or set `OPENCLAW_NO_AUTO_UPDATE=1` to disable these checks, statistics, and notices.
 
-Headless nodes have a separate default-on `nodeHost.autoUpdate.enabled` policy
-with hourly checks and idle-only activation. `update.checkOnStart: false` and
-`OPENCLAW_NO_AUTO_UPDATE=1` disable that policy too. See
-[Headless node updates](/install/updating/automatic-updates#headless-node-updates).
+The Gateway reports update availability. It does not install updates.
 
 ---
 

@@ -533,7 +533,7 @@ either preserve its configured `agentDir` or update that setting to its new
 location. On a new machine or under a different home directory, also use the
 manifest to map config, credentials, and workspace assets to their new paths.
 Run `openclaw doctor` before restarting the Gateway. See
-[Updating](/install/updating#rollback) for the rollback workflow.
+[Updating](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#rollback) for the rollback workflow.
 
 Selective extraction of raw tar members is an expert, offline last resort when a
 full staged restore cannot fit, not the recommended recovery path. It bypasses
@@ -569,4 +569,4 @@ first with `openclaw database preflight`; see
 - [Database schemas](/reference/database-schemas)
 - [Migrating between machines](/install/migrating)
 - [Storage locations](/concepts/storage-locations)
-- [Updating](/install/updating)
+- [Updating](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md)

@@ -56,7 +56,7 @@ const { runManagedCommand: runCliCommand } = await vi.importActual<
 >("../../scripts/lib/managed-child-process.mts");
 
 const modelTarget = "src/agents/embedded-agent-runner/model-resolution-consistency.test.ts";
-const targets = [modelTarget, "src/infra/update-candidate-canary.integration.test.ts"];
+const targets = [modelTarget, "src/cli/acp-cli-exit.process.test.ts"];
 const lifecycle = targets[1]!;
 const ordinaryInfra = "src/infra/run-node.test.ts";
 const patternFiles = createPatternFileHelper("plugin-build-selection-");

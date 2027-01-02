@@ -119,39 +119,6 @@ describe("command-startup-policy", () => {
     }
   });
 
-  it("defers startup migrations for every update invocation", () => {
-    for (const testCase of [
-      { argv: ["node", "openclaw", "update"], commandPath: ["update"] },
-      { argv: ["node", "openclaw", "--update"], commandPath: ["update"] },
-      {
-        argv: ["node", "openclaw", "--profile", "work", "update"],
-        commandPath: ["update"],
-      },
-      {
-        argv: ["node", "openclaw", "update", "--dry-run"],
-        commandPath: ["update"],
-      },
-      {
-        argv: ["node", "openclaw", "update", "status"],
-        commandPath: ["update", "status"],
-      },
-      {
-        argv: ["node", "openclaw", "update", "repair"],
-        commandPath: ["update", "repair"],
-      },
-      {
-        argv: ["node", "openclaw", "update", "finalize"],
-        commandPath: ["update", "finalize"],
-      },
-      {
-        argv: ["node", "openclaw", "update", "wizard"],
-        commandPath: ["update", "wizard"],
-      },
-    ]) {
-      expect(resolvePolicy(testCase).skipConfigGuard, testCase.argv.join(" ")).toBe(true);
-    }
-  });
-
   it("declares the config guard for every routed command", () => {
     for (const entry of cliCommandCatalog.filter((candidate) => candidate.route)) {
       expect(entry.policy?.configGuard, entry.commandPath.join(" ")).toBeDefined();
@@ -218,7 +185,6 @@ describe("command-startup-policy", () => {
   });
 
   it("matches banner suppression policy", () => {
-    expect(resolvePolicy({ commandPath: ["update", "status"], env: {} }).hideBanner).toBe(true);
     expect(resolvePolicy({ commandPath: ["completion"], env: {} }).hideBanner).toBe(true);
     expect(
       resolvePolicy({

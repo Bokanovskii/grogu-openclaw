@@ -5,13 +5,6 @@ export const cliProcessTestFiles = [
   "src/worker/native-worker.integration.test.ts",
   "src/worker/native-worker.bundle.integration.test.ts",
   "src/cli/directory-cli.test.ts",
-  "src/cli/update-cli/update-command-candidate-exit.test.ts",
-  "src/cli/update-cli/update-command-candidate-authority.process.test.ts",
-  "src/cli/update-cli/update-command-post-core-admission.process.test.ts",
-  "src/cli/update-cli/update-command-fresh-doctor-authority.test.ts",
-  "src/cli/update-cli/update-command-fresh-inspection.test.ts",
-  "src/cli/update-cli/update-command-fresh-preview.test.ts",
-  "src/cli/update-cli/update-command-runtime-preview.test.ts",
   "src/cli/update-cli/update-command-plugins.persistence.test.ts",
   "src/cli/plugins-cli.install.test.ts",
   "src/cli/acp-cli-exit.process.test.ts",
@@ -41,18 +34,9 @@ export const cliProcessTestFiles = [
   "src/cli/skills-cli.sag.process.test.ts",
   "src/cli/update-cli/update-command-executor-native.test.ts",
   "src/cli/update-cli/update-command-handoff.test.ts",
-  "src/cli/update-cli/update-command-lease.test.ts",
-  "src/cli/update-cli/update-command-resume-completion.test.ts",
-  "src/cli/update-cli/update-command-migrated.test.ts",
-  "src/cli/update-cli/update-command-rollback.test.ts",
-  "src/cli/update-cli/update-command-doctor-writer-order.test.ts",
-  "src/cli/update-cli/update-command-post-update-recovery.test.ts",
-  "src/cli/update-cli/update-command-post-update-repair.test.ts",
-  "src/cli/update-cli/update-command-service.integration.test.ts",
   "src/cli/update-cli/update-command-service-custody.test.ts",
   "src/cli/one-shot-exit.test.ts",
   "src/cli/runtime-cleanup-scope.windows.process.test.ts",
-  "src/cli/update-finalization-output.process.test.ts",
   "src/cli/cold-command-plugin-imports.process.test.ts",
   "src/cli/mcp-cli.probe-exit.process.test.ts",
   "src/cli/claws-authoring-state.process.test.ts",
@@ -65,9 +49,7 @@ export const cliProcessTestFiles = [
   "src/daemon/schtasks-process.windows.test.ts",
   "src/infra/sqlite-readonly-worker.compile-cache.process.test.ts",
 ];
-
 const cliProcessTestFileSet = new Set(cliProcessTestFiles);
-
 export function isCliProcessTestFile(value) {
   return cliProcessTestFileSet.has(value.replaceAll("\\", "/"));
 }

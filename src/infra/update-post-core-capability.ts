@@ -1,7 +1,6 @@
 import path from "node:path";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { runUtf8CommandWithTimeout } from "../process/exec.js";
-import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 
 export const POST_CORE_EXECUTOR_CAPABILITY = "stdin-pid-start-v1";
 export const POST_CORE_MUTATION_PROTOCOL = "original-cancellation-v1";
@@ -9,11 +8,7 @@ export const POST_CORE_MUTATION_PROTOCOL = "original-cancellation-v1";
 /** Compatibility only: authority still comes from the original live executor. */
 export async function supportsPostCoreExecutor(root: string, nodeRunner: string): Promise<boolean> {
   const check = await runUtf8CommandWithTimeout(
-    [
-      nodeRunner,
-      path.join(root, "dist", runtimeProcessEntrypoints.updateMigratedFinalize.distWorkerPath),
-      "--check",
-    ],
+    [nodeRunner, path.join(root, "dist", "infra/update-migrated-finalize.worker.js"), "--check"],
     {
       cwd: root,
       baseEnv: {},

@@ -413,7 +413,7 @@ sampled conversations through Gateway RPC, runs an idempotent Doctor pass, and
 repeats the history and preservation checks after a Gateway restart.
 
 This is a package-update test inside Docker. It does not prove container image
-replacement or background update campaigns; see [Updating](/install/updating)
+replacement or background update campaigns; see [Updating](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md)
 for those separate entry points. A required plugin capability consent remains
 an explicit recovery step and is recorded in the survivor summary.
 
@@ -547,7 +547,7 @@ npm-published releases. Exact versions, `all-since-2026.6.1`, and
 Current tooling executes baselines from `2026.6.1` onward. `release-history`
 selects the six most recent supported stable releases without adding older
 March or April anchors. To replay pre-June upgrades, select matching historical
-tooling; for an old installation, [upgrade through `2026.9.5`](/install/updating#upgrading-very-old-versions)
+tooling; for an old installation, [upgrade through `2026.9.5`](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md#upgrading-very-old-versions)
 before installing the latest release.
 Use those overrides when replaying migrations outside the bounded supported
 baseline set.
@@ -604,7 +604,7 @@ historical candidates requires their historical `workflow_ref` tooling.
 For retained upgrade contracts, keep migrations in Doctor and prove changes with
 `upgrade-survivor`, `published-upgrade-survivor`, or `update-restart-auth` when the
 update command owns the restart. Pre-June task and flow sidecar imports are
-retired; use the [intermediate upgrade procedure](/install/updating) to preserve
+retired; use the [intermediate upgrade procedure](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md) to preserve
 those records.
 
 ## Adding coverage

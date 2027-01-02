@@ -3,7 +3,7 @@ import { isIP } from "node:net";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveCliArgvInvocation } from "./argv-invocation.js";
-import { rewriteUpdateFlagArgv } from "./argv.js";
+import { hasRootFlag } from "./argv.js";
 import { scanCliRootOptions } from "./root-option-scan.js";
 import { takeCliRootOptionValue } from "./root-option-value.js";
 import { resolveSubprocessExitCode } from "./subprocess-exit-code.js";
@@ -175,8 +175,8 @@ function isBlockedContainerCommand(argv: string[]): boolean {
   const invocationArgv = ["node", "openclaw", ...argv];
   return (
     resolveCliArgvInvocation(invocationArgv).primary === "update" ||
-    // A shorthand is blocked even when malformed root options hide the rewritten primary.
-    rewriteUpdateFlagArgv(invocationArgv) !== invocationArgv
+    // The target can still be an older image that accepts the root shorthand.
+    hasRootFlag(invocationArgv, "--update")
   );
 }
 

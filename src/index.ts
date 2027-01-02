@@ -5,8 +5,6 @@ import { existsSync } from "node:fs";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { disableExitUnsafeCompilers } from "./bootstrap/node-exit-safe-compilers.js";
-import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
-import { tryRunUpdateAdmissionBeforeStartup } from "./cli/run-main-update-admission.js";
 import {
   configureGatewayStartupTraceConsoleFormatting,
   createGatewayDispatchStartupTrace,
@@ -20,11 +18,8 @@ const isMain = isMainModule({
 if (isMain) {
   disableExitUnsafeCompilers();
 }
-const handledAdmission =
-  isMain && (await tryRunUpdateAdmissionBeforeStartup(resolveCliArgvInvocation(process.argv)));
 const packageRootUrl = new URL("../", import.meta.url);
 if (
-  !handledAdmission &&
   !existsSync(new URL("entry.ts", import.meta.url)) &&
   (existsSync(new URL(".openclaw-lifecycle-pending", packageRootUrl)) ||
     existsSync(new URL("dist/openclaw-install-guard", packageRootUrl)))
@@ -96,7 +91,6 @@ export async function runLegacyCliEntry(
 
 const handledRootVersion =
   isMain &&
-  !handledAdmission &&
   (await import("./entry.version-fast-path.js")).tryHandleRootVersionFastPath(process.argv);
 if (!isMain) {
   ({
@@ -121,7 +115,7 @@ if (!isMain) {
   } = await import("./library.js"));
 }
 
-if (isMain && !handledRootVersion && !handledAdmission) {
+if (isMain && !handledRootVersion) {
   const [
     { formatCliFailureLines, formatCliJsonFailure, isExpectedCliError },
     { isJsonOutputModeActive },

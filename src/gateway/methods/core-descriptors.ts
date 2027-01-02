@@ -206,7 +206,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["skills.proposals.reject", "skills", "operator.admin", "<=2026.7"],
   ["skills.proposals.quarantine", "skills", "operator.admin", "<=2026.7"],
   ["update.status", "update", "operator.admin", "<=2026.7"],
-  ["update.run", "update", "operator.admin", "<=2026.7", CONTROL_PLANE_WRITE],
   ["voicewake.get", "voicewake", "operator.read", "<=2026.7"],
   ["voicewake.set", "voicewake", "operator.write", "<=2026.7"],
   ["secrets.reload", null, "operator.admin", "<=2026.7"],
@@ -515,7 +514,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["hooks.status", "hooks-status", "operator.read", "2026.7"],
   ["audit.run.inspect", "audit", "operator.read", "2026.7"],
   ["sessions.patchMany", "sessions-mutations", "dynamic", "2026.8"],
-  // Update campaign mutations share update.run's admin and control-plane write policy.
   ["update.hold", "update", "operator.admin", "2026.8", CONTROL_PLANE_WRITE],
   ["sessions.catalog.startTerminal", "session-catalog", "operator.admin", "2026.8"],
   ["worker.desktop.observe", "environments", "operator.admin", "2026.8", { startup: true }],
@@ -617,7 +615,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["gateway.suspend.handoff", "suspend", "operator.admin", "2026.9", CONTROL_PLANE_WRITE],
   ["transcripts.export", "transcripts", "operator.read", "2026.9"],
   ["transcripts.status", "transcripts", "operator.read", "2026.9"],
-  ["update.report", "update", "operator.admin", "2026.9", CONTROL_PLANE_WRITE],
   ["skills.workshop.read", "skills", "operator.read", "2026.9"],
   ["session.publicShare.set", "sessions-sharing", "operator.write", "2026.9"],
   ["claws.monitors", "claws-monitors", "operator.admin", "2026.9", CONTROL_PLANE_WRITE],

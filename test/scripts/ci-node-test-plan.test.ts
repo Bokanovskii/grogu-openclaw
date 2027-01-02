@@ -3029,7 +3029,7 @@ describe("scripts/lib/ci-node-test-plan.mts", () => {
     (runnerBackend) => {
       const targets = [
         "src/infra/update-managed-service-handoff-lifecycle.test.ts",
-        "src/infra/update-candidate-canary.integration.test.ts",
+        "src/plugin-state/plugin-state-store.runtime.test.ts",
       ];
       vi.spyOn(testTimings, "readCompactGroupTimings").mockReturnValue(
         Object.fromEntries(defaultShards.map((shard) => [shard.shardName, 1])),

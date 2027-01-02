@@ -5,8 +5,6 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { runPackageUpdateDoctor } from "../cli/update-cli/update-command-package.js";
-import { resolveCandidateNodeRuntimeForTest } from "./update-runner-git-candidate.test-support.js";
 import { updateGitCheckout } from "./update-runner-git.js";
 import type { CommandRunner, UpdateRunnerOptions } from "./update-runner-types.js";
 
@@ -154,22 +152,24 @@ export function createGitAdmissionFixture(
             expect(mutationAdmitted).toBe(true);
             const installedSha = git(installedRoot, "rev-parse", "HEAD");
             expect(inspected.has(installedSha)).toBe(true);
-            const doctor = await runPackageUpdateDoctor({
-              root: installedRoot,
-              timeoutMs: 15_000,
-              progress: {},
-              managedServiceEnv: {
-                OPENCLAW_STATE_DIR: path.join(root, "state"),
-                OPENCLAW_CONFIG_PATH: path.join(root, "state", "openclaw.json"),
-              },
-              nodeRunner: (await resolveCandidateNodeRuntimeForTest()).path,
+            const entry = path.join(installedRoot, "dist", "entry.js");
+            const child = spawnSync(process.execPath, [entry], {
+              cwd: installedRoot,
+              encoding: "utf8",
+              timeout: 15_000,
             });
-            expect(doctor?.exitCode, doctor?.stderrTail ?? undefined).toBe(0);
-            expect(JSON.parse(doctor?.stdoutTail ?? "")).toMatchObject({
+            expect(child.status, child.stderr).toBe(0);
+            expect(JSON.parse(child.stdout)).toMatchObject({
               version: targets.get(installedSha)?.version,
               openclaw: { schemaVersions: targets.get(installedSha)?.schemaVersions },
             });
-            return doctor;
+            return {
+              name: "openclaw doctor",
+              command: "fixture runtime validation",
+              cwd: installedRoot,
+              durationMs: 0,
+              exitCode: 0,
+            };
           }),
       },
     });

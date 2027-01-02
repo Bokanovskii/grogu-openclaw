@@ -201,6 +201,6 @@ Beta and dev builds may **not** include a macOS app release. That is fine:
 
 ## Related
 
-- [Updating](/install/updating)
+- [Updating](https://github.com/Bokanovskii/grogu-openclaw/blob/0eb74144dc6f7e353bda65d9ce67a1def57ad851/docs/install/updating.md)
 - [Installer internals](/install/installer)
 - [Release policy](/reference/RELEASING) - how releases are cut and published into these channels

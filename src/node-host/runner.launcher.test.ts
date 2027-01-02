@@ -1,10 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { GatewayClientOptions } from "../gateway/client.js";
 import { VERSION } from "../version.js";
-import type { PreparedNodeRuntimeUpdate } from "./auto-update-install.js";
-import "./auto-update.js";
 import {
   lastCapturedOptions,
   mocks,
@@ -12,56 +9,15 @@ import {
   runNodeHost,
 } from "./runner.test-support.js";
 
-const updateMocks = vi.hoisted(() => ({
-  prepare: vi.fn<typeof import("./auto-update-install.js").prepareNodeRuntimeUpdate>(),
-  discover: vi.fn(async () => ({ version: "9999.1.0" })),
-  assertCompatible: vi.fn(async () => undefined),
-  send: vi.fn((_message: unknown, callback: (error: Error | null) => void) => {
-    callback(null);
-    return true;
-  }),
-}));
-
-vi.mock("../config/io.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../config/io.js")>()),
-  createConfigIO: () => ({
-    readConfigFileSnapshot: async () => ({
-      valid: true,
-      config: { update: { channel: "stable" } },
-    }),
-  }),
-}));
-
-vi.mock("../infra/openclaw-root.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../infra/openclaw-root.js")>()),
-  resolveOpenClawPackageRoot: async () => "/installed/openclaw",
-}));
-
-vi.mock("../infra/update-check.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../infra/update-check.js")>()),
-  resolveUpdateInstallKind: async () => "package",
-  resolveNpmChannelTag: updateMocks.discover,
-}));
-
-vi.mock("./auto-update-install.js", () => ({
-  prepareNodeRuntimeUpdate: updateMocks.prepare,
-}));
-
-vi.mock("./auto-update-compatibility.js", () => ({
-  assertNodeRuntimeUpdateCompatible: updateMocks.assertCompatible,
-}));
+const send = vi.fn((_message: unknown, callback: (error: Error | null) => void) => {
+  callback(null);
+  return true;
+});
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 const launcherChildMarker = Symbol.for("openclaw.node-host.launcher-child");
 const launcherProperties = [launcherChildMarker, "connected", "send"] as const;
 let originalLauncherProperties: Map<PropertyKey, PropertyDescriptor | undefined>;
-
-const candidate: PreparedNodeRuntimeUpdate = {
-  runtimeRoot: "/node-runtime/releases/9999.1.0",
-  packageRoot: "/node-runtime/releases/9999.1.0/lib/node_modules/openclaw",
-  version: "9999.1.0",
-  integrity: "sha512-test",
-};
 
 function hello() {
   const response: Parameters<NonNullable<GatewayClientOptions["onHelloOk"]>>[0] = {
@@ -95,15 +51,9 @@ async function withRunningNodeHost(
     await vi.waitFor(() =>
       expect(mocks.startGatewayClientWhenEventLoopReady).toHaveBeenCalledOnce(),
     );
-    expect(updateMocks.discover).not.toHaveBeenCalled();
-    expect(updateMocks.send).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
     await runTest({ running, stop });
   } finally {
-    process.emit("message", {
-      type: "openclaw.node.restart-result",
-      ok: false,
-      error: "test cleanup",
-    });
     stop();
     try {
       await running;
@@ -119,11 +69,10 @@ async function withRunningNodeHost(
   }
 }
 
-describe("node runner auto-update handoff", () => {
+describe("node runner launcher readiness", () => {
   beforeEach(() => {
     resetRunnerTestState();
     mocks.useFakeRuntime = true;
-    mocks.activeRuntime.tryPauseForUpdate.mockReset().mockResolvedValue(true);
     mocks.startGatewayClientWhenEventLoopReady.mockResolvedValueOnce({
       ready: true,
       aborted: false,
@@ -131,9 +80,8 @@ describe("node runner auto-update handoff", () => {
       maxDriftMs: 0,
       checks: 1,
     });
-    updateMocks.prepare.mockReset().mockResolvedValue(candidate);
-    vi.stubEnv("OPENCLAW_STATE_DIR", temporary.make("node-runner-update-"));
-    vi.stubEnv("OPENCLAW_NO_AUTO_UPDATE", undefined);
+    send.mockClear();
+    vi.stubEnv("OPENCLAW_STATE_DIR", temporary.make("node-runner-launcher-"));
     vi.stubEnv("OPENCLAW_NO_RESPAWN", undefined);
     originalLauncherProperties = new Map(
       launcherProperties.map((key) => [key, Object.getOwnPropertyDescriptor(process, key)]),
@@ -141,7 +89,7 @@ describe("node runner auto-update handoff", () => {
     Object.defineProperties(process, {
       [launcherChildMarker]: { configurable: true, value: true },
       connected: { configurable: true, value: true },
-      send: { configurable: true, value: updateMocks.send },
+      send: { configurable: true, value: send },
     });
   });
 
@@ -208,7 +156,6 @@ describe("node runner auto-update handoff", () => {
       commands: entry.commands,
     };
     mocks.configureNodeHost.mockResolvedValueOnce(effectiveConfig);
-    mocks.activeRuntime.tryPauseForUpdate.mockResolvedValueOnce(false);
 
     await withRunningNodeHost(
       {
@@ -223,10 +170,13 @@ describe("node runner auto-update handoff", () => {
       async () => {
         hello();
         await vi.waitFor(() =>
-          expect(mocks.activeRuntime.tryPauseForUpdate).toHaveBeenCalledOnce(),
+          expect(send).toHaveBeenCalledWith(
+            { type: "openclaw.node.ready", version: VERSION },
+            expect.any(Function),
+          ),
         );
 
-        expect(updateMocks.send.mock.calls.map(([message]) => message)).toEqual([
+        expect(send.mock.calls.map(([message]) => message)).toEqual([
           {
             type: "openclaw.node.restart-args",
             argv: [
@@ -246,75 +196,13 @@ describe("node runner auto-update handoff", () => {
     );
   });
 
-  it("does not schedule updates for service enrollment", async () => {
+  it("does not signal launcher readiness for service enrollment", async () => {
     await withRunningNodeHost({ stopAfterFirstConnect: true }, async ({ running, stop }) => {
       hello();
       stop();
       await running;
 
-      expect(updateMocks.send).not.toHaveBeenCalled();
-      expect(updateMocks.discover).not.toHaveBeenCalled();
-      expect(updateMocks.prepare).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
     });
   });
-
-  it.each(["parent acceptance", "shutdown signal"] as const)(
-    "joins the in-flight update before closing after %s",
-    async (completion) => {
-      const installing = createDeferred<PreparedNodeRuntimeUpdate>();
-      updateMocks.prepare.mockReturnValueOnce(installing.promise);
-      await withRunningNodeHost({}, async ({ running, stop }) => {
-        try {
-          hello();
-          await vi.waitFor(() => expect(updateMocks.prepare).toHaveBeenCalledOnce());
-          const updateSignal = updateMocks.prepare.mock.calls[0]?.[0].signal;
-
-          let onSigterm: (() => void) | undefined;
-          if (completion === "shutdown signal") {
-            onSigterm = stop();
-            expect(onSigterm).toBeDefined();
-            expect(process.listeners("SIGTERM")).toContain(onSigterm);
-            stop();
-            expect(process.listeners("SIGTERM")).toContain(onSigterm);
-            expect(updateSignal?.aborted).toBe(true);
-          } else {
-            installing.resolve(candidate);
-            await vi.waitFor(() =>
-              expect(updateMocks.send).toHaveBeenCalledWith(
-                {
-                  type: "openclaw.node.restart",
-                  runtimeRoot: candidate.runtimeRoot,
-                  version: candidate.version,
-                },
-                expect.any(Function),
-              ),
-            );
-          }
-          expect(mocks.capturedGatewayClients[0]?.stopAndWait).not.toHaveBeenCalled();
-          expect(mocks.activeRuntime.close).not.toHaveBeenCalled();
-
-          installing.resolve(candidate);
-          if (completion === "parent acceptance") {
-            process.emit("message", { type: "openclaw.node.restart-result", ok: true });
-          }
-          await running;
-
-          expect(mocks.capturedGatewayClients[0]?.stopAndWait).toHaveBeenCalledOnce();
-          expect(mocks.activeRuntime.close).toHaveBeenCalledOnce();
-          if (completion === "shutdown signal") {
-            expect(process.listeners("SIGTERM")).not.toContain(onSigterm);
-            expect(mocks.activeRuntime.tryPauseForUpdate).not.toHaveBeenCalled();
-            expect(updateMocks.send.mock.calls.map(([message]) => message)).not.toContainEqual(
-              expect.objectContaining({ type: "openclaw.node.restart" }),
-            );
-          } else {
-            expect(mocks.activeRuntime.resumeAfterUpdate).not.toHaveBeenCalled();
-          }
-          expect(process.exitCode).toBe(completion === "shutdown signal" ? 143 : 0);
-        } finally {
-          installing.resolve(candidate);
-        }
-      });
-    },
-  );
 });

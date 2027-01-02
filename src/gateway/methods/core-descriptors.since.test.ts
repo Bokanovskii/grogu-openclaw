@@ -190,7 +190,6 @@ describe("core gateway method release trains", () => {
       "plugins.controlUi.status",
       "update.runs.get",
       "update.runs.list",
-      "update.report",
       "plugins.reload",
     ]) {
       expect(methods.find((candidate) => candidate.name === method)?.since).toBe("2026.9");

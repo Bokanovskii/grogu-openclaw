@@ -84,7 +84,6 @@ export const runtimeProcessEntrypoints = {
     "agents/embedded-agent-runner/provider-prompt-state.worker",
   ),
   updateRepair: runtimeProcessEntrypoint("infra/update-repair.worker"),
-  updateMigratedFinalize: runtimeProcessEntrypoint("infra/update-migrated-finalize.worker"),
   updateCandidateState: runtimeProcessEntrypoint("infra/update-candidate-state.worker"),
   doctorLint: runtimeProcessEntrypoint("commands/doctor-lint.worker"),
   doctor: runtimeProcessEntrypoint("commands/doctor.worker"),

@@ -19,12 +19,6 @@ function replaceDescription<Tool extends DescribedTool>(tool: Tool, description:
 
 const TOOL_FOLLOWUPS = [
   [
-    "gateway",
-    "openclaw",
-    "Never via shell.",
-    "Never via shell. Other system changes: use openclaw tool.",
-  ],
-  [
     "sessions_search",
     "sessions_history",
     "Search visible past sessions for matching user and assistant text.",

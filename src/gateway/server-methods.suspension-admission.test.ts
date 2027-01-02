@@ -118,7 +118,7 @@ describe("gateway request suspension admission", () => {
         expect(handler).toHaveBeenCalledOnce();
       }
 
-      for (const method of ["update.status", "update.run", "update.hold"]) {
+      for (const method of ["update.status", "update.hold"]) {
         const blocked = dispatch({ method, scope: "operator.admin", core: true, handler });
         await blocked.request;
         expect(blocked.respond).toHaveBeenCalledWith(

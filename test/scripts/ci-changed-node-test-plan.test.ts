@@ -198,7 +198,7 @@ describe("CI changed Node test plan", () => {
     const cwd = argvTempDirs.make("changed-protected-owner-contracts-");
     const source = "src/cli/fixture-command.ts";
     const sibling = "src/cli/fixture-command.test.ts";
-    const caught = "src/cli/update-cli.test.ts";
+    const caught = "src/cli/command-execution-startup.test.ts";
     const deferred = "src/cli/claws-cli-legacy-resume.test.ts";
     const unrelated = "src/other/unprotected.test.ts";
     writeFileSync(path.join(cwd, "package.json"), "{}\n");

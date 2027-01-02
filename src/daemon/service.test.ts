@@ -3,10 +3,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { admitUpdateCommandRun } from "../cli/update-cli/update-command-run.js";
 import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
 import * as containerEnvironment from "../infra/container-environment.js";
-import { getUpdateRun } from "../infra/update-run-ledger.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { makeTempWorkspace } from "../test-helpers/workspace.js";
@@ -371,14 +369,6 @@ describe("readGatewayServiceState", () => {
             expect(result.runtime?.missingUnit).toBe(true);
           }
           return;
-        }
-        if (condition === "absent") {
-          const run = await admitUpdateCommandRun({
-            opts: { restart: shouldRestart },
-            root: home,
-          });
-          expect(run.env.HOME).toBe(home);
-          expect(getUpdateRun(run.runId, { env: run.env })?.status).toBe("running");
         }
         const result = await maybeStopManagedServiceBeforeMutableUpdate({
           root: home,

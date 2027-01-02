@@ -431,10 +431,6 @@
       "destination": "/reference/templates/USER"
     },
     {
-      "source": "/updating",
-      "destination": "/install/updating"
-    },
-    {
       "source": "/voicewake",
       "destination": "/nodes/voicewake"
     },
@@ -600,16 +596,6 @@
                 "group": "Maintenance",
                 "pages": [
                   "install/backups",
-                  "install/updating",
-                  {
-                    "group": "Updating",
-                    "pages": [
-                      "install/updating/update-methods",
-                      "install/updating/automatic-updates",
-                      "install/updating/rollback-and-recovery"
-                    ]
-                  },
-                  "install/update-troubleshooting",
                   {
                     "group": "Migrating",
                     "pages": [
@@ -1284,16 +1270,7 @@
                       "cli/migrate",
                       "cli/openclaw",
                       "cli/reset",
-                      "cli/uninstall",
-                      "cli/update",
-                      {
-                        "group": "Update",
-                        "pages": [
-                          "cli/update/status-and-history",
-                          "cli/update/repair-and-recovery",
-                          "cli/update/how-updates-run"
-                        ]
-                      }
+                      "cli/uninstall"
                     ]
                   },
                   {

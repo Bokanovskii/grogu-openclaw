@@ -1,7 +1,7 @@
 // Update hold tests cover campaign deferral and its validated schedule response.
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { updateHandlers } from "./update.js";
+import { updateStatusHandlers } from "./update-status.js";
 
 type UpdateScheduleState =
   import("../../../packages/gateway-protocol/src/index.js").UpdateScheduleState;
@@ -50,8 +50,8 @@ async function invokeUpdateHold(
   logInfo = vi.fn(),
 ): Promise<void> {
   await expectDefined(
-    updateHandlers["update.hold"],
-    'updateHandlers["update.hold"] test invariant',
+    updateStatusHandlers["update.hold"],
+    'updateStatusHandlers["update.hold"] test invariant',
   )({
     params: {},
     respond,

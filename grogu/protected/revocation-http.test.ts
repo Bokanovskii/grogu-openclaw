@@ -410,8 +410,12 @@ void test("personal connection status is member-scoped and fenced by removal", a
     assert.ok(apiResponses && typeof apiResponses === "object" && "groups" in apiResponses);
     assert.ok(Array.isArray(apiResponses.groups));
     assert.deepEqual(
-      apiResponses.groups.map(({ reason, reasonLabel, count }) => [reason, reasonLabel, count]),
-      reconnectCases.map(([reason, , label]) => [reason, label, 1]),
+      apiResponses.groups
+        .map(({ reason, reasonLabel, count }) => [reason, reasonLabel, count] as const)
+        .sort(([a], [b]) => a.localeCompare(b)),
+      reconnectCases
+        .map(([reason, , label]) => [reason, label, 1] as const)
+        .sort(([a], [b]) => a.localeCompare(b)),
     );
     const result = await readAdminTelemetry(
       stateDir,
@@ -1885,13 +1889,16 @@ void test("standalone foreground recent Messages releases only approved metadata
       }
     },
   });
-  const ownerProfile = await resolveProtectedProfile(identity(owner), {
-    env: {
-      OPENCLAW_STATE_DIR: stateDir,
-      OPENCLAW_PROTECTED_STORAGE_KEY_FILE: encryptionKeyFile,
-    },
-    assertCurrent() {},
-  });
+  const resolveProfile = (subject: string) =>
+    resolveProtectedProfile(identity(subject), {
+      env: {
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_PROTECTED_STORAGE_KEY_FILE: encryptionKeyFile,
+      },
+      assertCurrent() {},
+    });
+  const ownerProfile = await resolveProfile(owner);
+  const otherProfile = await resolveProfile(other);
   const connector = new AbortController();
   const input = { sinceTs: 1_790_000_000, beforeTs: 1_790_086_400, limit: 1 };
   const nativeMessage = {
@@ -2080,9 +2087,14 @@ void test("standalone foreground recent Messages releases only approved metadata
   await advertised(await disabled.fetch(request("/me")));
   await privateBody(await disabled.fetch(request(route, input)), 404);
   const me = await advertised(await fetch(request("/me")), true);
-  const outsider = { "x-test-subject": other };
+  const outsider = { "x-test-subject": other, "x-grogu-profile": otherProfile.id };
   await advertised(await fetch(request("/me", undefined, outsider)));
   await privateBody(await fetch(request(route, input, outsider)), 404);
+  const mismatchedProfile = await privateBody(
+    await fetch(request(route, input, { ...outsider, "x-grogu-profile": ownerProfile.id })),
+    403,
+  );
+  assert.equal(JSON.parse(mismatchedProfile).error.code, "profile_mismatch");
   await privateBody(await fetch(request(route, input, { "x-grogu-profile": "wrong" })), 403);
   for (const invalid of [
     { ...input, tool: "get_conversation" },
@@ -2170,10 +2182,7 @@ void test("standalone foreground recent Messages releases only approved metadata
         return text;
       };
       await read(await disabled.fetch(request(choicesRoute)), 404);
-      const foreignHeaders: Record<string, string>[] = [
-        { "x-test-subject": other },
-        { "x-test-login": "second" },
-      ];
+      const foreignHeaders: Record<string, string>[] = [outsider, { "x-test-login": "second" }];
       for (const foreign of foreignHeaders) {
         await read(await fetch(request(choicesRoute, undefined, foreign)), 404);
       }

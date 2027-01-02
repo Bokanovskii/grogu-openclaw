@@ -405,6 +405,8 @@ elif name == "node":
             source = source.replace('"/var/run/$label.bootstrap"', f'"{root}/bootstrap.lock"')
             for executable in ("/usr/bin/sudo", "/bin/launchctl", "/usr/bin/install", "/bin/mv"):
                 source = source.replace(executable, str(tools / Path(executable).name))
+            if platform.system() == "Linux":
+                source = source.replace("/bin/ls -blde", "/bin/ls -bld")
             source = source.replace("old_control=77ad55d13d05eaea08fb454ae34a19f22425c54e25789ed32d5c3ca566c2a290",
                                     "old_control=" + hashlib.sha256(old_control).hexdigest())
             source = source.replace("old_maintain=0b20d9bd2dce52b9714b6a198508ff778efbab300eb563dd5ad413c2c15e5926",

@@ -22,7 +22,6 @@ import {
   getTurnToolEvidenceRunId,
 } from "./deployment-control.js";
 import { readProtectedTurnToolEvidence } from "./feedback-store.js";
-import { sparkyRef } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { JournalProjectionMismatch, journalPublishFailure } from "./turn-diagnostics.js";
 
@@ -720,7 +719,6 @@ void test("member script maintenance reports only its setting and restores each 
     accessAudience: "a".repeat(64),
     stateDir,
     allowedSubjects: [],
-    sparkySecret: sparkyRef,
     ownerCopilotDelegationCredentialFile: path.join(stateDir, "copilot-requests-pat"),
     browser: "fresh",
     otherOwnerSetting: { value: "synthetic-preserved" },

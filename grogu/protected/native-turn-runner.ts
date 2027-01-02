@@ -128,9 +128,10 @@ export function createNativeProtectedTurns(options: {
       const { provider, model } = turn.input;
       if (
         !isProtectedTurnProvider(provider) ||
-        (turn.input.fallback && !isProtectedTurnProvider(turn.input.fallback.provider))
+        (turn.input.fallback && !isProtectedTurnProvider(turn.input.fallback.provider)) ||
+        (!sparkyBaseUrl && (provider === "sparky" || turn.input.fallback?.provider === "sparky"))
       ) {
-        throw new ProtectedError(422, "model_unavailable", "Choose Sparky or GitHub Copilot.");
+        throw new ProtectedError(422, "model_unavailable", "Choose a configured model.");
       }
       const { config } = options;
       const journal = turn.prepareMainJournal;

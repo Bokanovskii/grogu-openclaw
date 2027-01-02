@@ -76,9 +76,9 @@ Research uses the same public web tools as other Grogu turns. It does not
 register or require separate budgets for public search and fetch. Existing
 topic links and explicitly configured source budgets are unchanged.
 
-`GET /api/protected/v1/me` lists Sparky and the default GitHub Copilot model
-with their supported reasoning levels. The protected service supports only
-Sparky and GitHub Copilot for chat and automation turns.
+`GET /api/protected/v1/me` lists the default GitHub Copilot model.
+It lists Sparky only when the operator enables it.
+Each listed model includes its supported reasoning levels.
 A signed-in profile can send its Copilot access token to
 `POST /api/protected/v1/providers/github-copilot/models` to list the chat models
 available to that account. Models include the optional account-reported

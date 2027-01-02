@@ -35,9 +35,9 @@ import { readScriptTurnEvidence } from "./script-turn-evidence.js";
 import {
   parseRuntimeSettings,
   protectedOpenClawConfig,
+  readOptionalSparkySettings,
   readOwnerCopilotDelegationCredential,
   verifyOwnerCopilotDelegationRepositoryDenial,
-  sparkyRef,
   subjectPattern,
   testClientIdPattern,
 } from "./settings.js";
@@ -328,13 +328,6 @@ async function main() {
     arg === "--json" &&
     rest.length === 0
   ) {
-    const operation: (
-      settings: ReturnType<typeof parseRuntimeSettings>,
-      input: unknown,
-    ) => Promise<unknown> =
-      action === "automations"
-        ? (await import("./maintain-automations.js")).maintainProtectedAutomations
-        : (await import("./maintain-main-alert-journals.js")).maintainMainAlertJournals;
     const { publicError } = await import("./errors.js");
     const { withConsoleLogsRoutedToStderr } = await import("../../src/cli/json-output-mode.js");
     try {
@@ -358,7 +351,19 @@ async function main() {
       if (settings.stateDir !== stateDir) {
         throw new MaintenanceRefused("Alcove config state directory mismatch.");
       }
-      const result = await withConsoleLogsRoutedToStderr(() => operation(settings, input));
+      const result = await withConsoleLogsRoutedToStderr(async () => {
+        if (action === "automations") {
+          const { maintainProtectedAutomations } = await import("./maintain-automations.js");
+          const sparky = await readOptionalSparkySettings(
+            path.resolve(configDir, "../secrets/sparky.json"),
+          );
+          return maintainProtectedAutomations(settings, input, {
+            sparkyEnabled: sparky !== undefined,
+          });
+        }
+        const { maintainMainAlertJournals } = await import("./maintain-main-alert-journals.js");
+        return maintainMainAlertJournals(settings, input);
+      });
       process.stdout.write(`${JSON.stringify(result)}\n`);
     } catch (error) {
       const failure = publicError(error);
@@ -760,11 +765,6 @@ async function main() {
       stateDir,
       fileURLToPath(new URL("../..", import.meta.url)),
     );
-    const provider = config.models?.providers?.sparky;
-    if (!provider) {
-      throw new Error("Missing isolated Sparky configuration.");
-    }
-    provider.apiKey = sparkyRef;
     // The initial release check runs before the listener can create this directory.
     await (await root(stateDir)).mkdir("users", { private: true });
     await configRoot.create("openclaw.json", `${JSON.stringify(config, null, 2)}\n`, {
@@ -778,7 +778,6 @@ async function main() {
           ...deploy,
           stateDir,
           allowedSubjects: [],
-          sparkySecret: sparkyRef,
           ownerCopilotDelegationCredentialFile: path.resolve(
             configDir,
             "../secrets/copilot-requests-pat",

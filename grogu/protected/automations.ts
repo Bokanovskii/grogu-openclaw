@@ -155,9 +155,10 @@ export function createProtectedAutomationCatalog(input: {
 }): ProtectedAutomationCatalog | undefined {
   const sparky = input.models.find((model) => model.provider === "sparky");
   if (
-    !sparky?.thinking ||
-    sparky.thinking.levels.length === 0 ||
-    !sparky.thinking.levels.includes(sparky.thinking.default)
+    sparky &&
+    (!sparky.thinking ||
+      sparky.thinking.levels.length === 0 ||
+      !sparky.thinking.levels.includes(sparky.thinking.default))
   ) {
     return undefined;
   }
@@ -175,7 +176,9 @@ export function createProtectedAutomationCatalog(input: {
       ? input.models.filter(
           (model) => model.provider === "sparky" || model.provider === "github-copilot",
         )
-      : [sparky],
+      : sparky
+        ? [sparky]
+        : [],
     schedule: {
       kinds: input.calendarDraftValidationAvailable ? ["every", "cron"] : ["every"],
       everyMs: { minimum: 1, maximum: MAX_DATE_TIMESTAMP_MS },
@@ -195,12 +198,6 @@ export function validateProtectedAutomationDraft(
     retained?: { primaryModel: boolean; fallbackModel: boolean; schedule: boolean };
   },
 ): ProtectedAutomationDraftValidation {
-  if (!catalog.models[0]?.thinking) {
-    return {
-      valid: false,
-      errors: [error("model", "catalog_unavailable", "The Sparky catalog is unavailable.")],
-    };
-  }
   if (typeof input !== "object" || input === null || Array.isArray(input)) {
     return {
       valid: false,

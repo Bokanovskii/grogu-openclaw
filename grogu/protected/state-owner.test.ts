@@ -10,7 +10,6 @@ import { assertStateDatabaseAccessAllowed } from "../../src/infra/gateway-state-
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { listProtectedAdmissions } from "./admission-store.js";
-import { sparkyRef } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 
@@ -62,7 +61,6 @@ void test("the service owner excludes foreign-process state writes until release
     accessAudience: "a".repeat(64),
     stateDir,
     allowedSubjects: [],
-    sparkySecret: sparkyRef,
     ownerCopilotDelegationCredentialFile: "/private/isolated/secrets/copilot-requests-pat",
     storageLimits: { userBytes: 1024, globalBytes: 4096, freeFloorBytes: 1 },
   };

@@ -7,7 +7,6 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
-import { sparkyRef } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
@@ -105,7 +104,6 @@ void test("owner test issuance persists only a digest under the stopped-listener
       accessAudience: "a".repeat(64),
       stateDir: service.stateDir,
       allowedSubjects: [],
-      sparkySecret: sparkyRef,
       ownerCopilotDelegationCredentialFile: "/private/isolated/secrets/copilot-requests-pat",
       storageLimits: { userBytes: 1024, globalBytes: 2048, freeFloorBytes: 1024 },
       ownerSubject: "11111111-1111-1111-1111-111111111111",

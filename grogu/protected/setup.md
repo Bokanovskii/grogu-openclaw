@@ -256,7 +256,8 @@ Set up [local development](../development.md). Start a coordinator and recurring
 [the software factory workflow](../agent-workflow.md#start-the-software-factory).
 Use [release cutover](release-cutover.md) to deploy a reviewed change.
 The stable entry serves the app. It needs no separate Cloudflare Pages site.
-Keep [optional integrations](connections-and-readiness.md) out of basic setup.
+Keep [optional integrations](connections-and-readiness.md) and
+[Sparky setup](model-accounts.md#chat-fallback-and-server-model-accounts) out of basic setup.
 
 ## Compose for a paired release
 

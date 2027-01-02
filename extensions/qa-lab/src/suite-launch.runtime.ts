@@ -66,7 +66,6 @@ import {
   type QaSuiteScenarioResult,
   writeQaSuiteProgress,
 } from "./suite.js";
-import * as dockerBatch from "./test-file-scenario-docker-batch.js";
 import {
   isQaTestFileScenario,
   runQaTestFileScenarios,
@@ -945,8 +944,6 @@ async function runUnifiedQaSuite(params: {
     evidenceOwners.push(owner);
     return owner;
   };
-  let preparedScriptEnv: Readonly<NodeJS.ProcessEnv> | undefined;
-  let preparedDockerEvidence: dockerBatch.QaPreparedDockerEvidence | undefined;
   if (params.plan.channelGroups.length > 0) {
     const channelGroups = params.plan.channelGroups;
     const runFlowSuite = await loadQaFlowSuiteRuntime();
@@ -1185,13 +1182,12 @@ async function runUnifiedQaSuite(params: {
           const result = await runQaTestFileScenarios({
             ...owner.input(),
             evidenceMode: params.runParams?.evidenceMode,
-            ...(kind === "script"
-              ? preparedScriptEnv && { env: preparedScriptEnv, envMode: "replace" as const }
-              : {
+            ...(kind !== "script"
+              ? {
                   // Native children consume the runtime prepared before partition dispatch.
                   env: { OPENCLAW_E2E_USE_PREBUILT_DIST: "1" },
-                }),
-            preparedDockerEvidence: kind === "script" ? preparedDockerEvidence : undefined,
+                }
+              : {}),
             ...(params.runParams?.failFast ? { failFast: true } : {}),
             ...(shouldLogQaSuiteProgress()
               ? { progress: (message: string) => writeQaSuiteProgress(true, message) }
@@ -1343,39 +1339,13 @@ async function runUnifiedQaSuite(params: {
   }
   const concurrentPartitionResults = await runPartitionTasks(concurrentPartitionTasks, concurrency);
   const concurrentFailed = failFast && concurrentPartitionResults.some(partitionFailed);
-  let scriptPreparationFailure: QaUnifiedPartitionResult | undefined;
-  if (!concurrentFailed && scriptScenarios?.some(dockerBatch.dockerLaneName)) {
-    try {
-      preparedScriptEnv = await dockerBatch.prepareDockerE2eEnvironment({
-        env: process.env,
-        outputDir,
-        repoRoot,
-        scenarios: scriptScenarios,
-        onPrepared: (evidence) => {
-          preparedDockerEvidence = evidence;
-        },
-      });
-    } catch (error) {
-      scriptPreparationFailure = capturePartitionFailure(
-        {
-          evidenceOwners: [...serialScriptPartitionTasks, ...parallelScriptPartitionTasks].flatMap(
-            (task) => task.evidenceOwners,
-          ),
-        },
-        new Error(`Docker candidate preparation failed: ${formatErrorMessage(error)}`),
-        false,
-      );
-      progress?.recordResults(progressEntries(scriptPreparationFailure.scenarioResults));
-    }
-  }
   // Unmarked scripts may rebuild shared checkout state. Run them exclusively
   // after every flow and native partition settles, then start only audited peers.
-  const serialScriptPartitionResults =
-    concurrentFailed || scriptPreparationFailure
-      ? []
-      : await runPartitionTasks(serialScriptPartitionTasks, 1);
+  const serialScriptPartitionResults = concurrentFailed
+    ? []
+    : await runPartitionTasks(serialScriptPartitionTasks, 1);
   const parallelScriptPartitionResults =
-    scriptPreparationFailure || (failFast && serialScriptPartitionResults.some(partitionFailed))
+    failFast && serialScriptPartitionResults.some(partitionFailed)
       ? []
       : await runPartitionTasks(
           parallelScriptPartitionTasks,
@@ -1383,7 +1353,6 @@ async function runUnifiedQaSuite(params: {
         );
   const partitionResults = [
     ...concurrentPartitionResults,
-    ...(scriptPreparationFailure ? [scriptPreparationFailure] : []),
     ...serialScriptPartitionResults,
     ...parallelScriptPartitionResults,
   ];

@@ -14,7 +14,6 @@ import path from "node:path";
 import { setTimeout as waitForProcessTick } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { detectChangedScope } from "../../scripts/ci-changed-scope.mjs";
 import { isDirectRunPath } from "../../scripts/lib/direct-run.mjs";
 import * as managedChild from "../../scripts/lib/managed-child-process.mts";
 import { scriptModuleEntrypoints } from "../../scripts/script-module-runtime.test-support.mjs";
@@ -430,23 +429,6 @@ process.exitCode = child.status ?? 1;
     });
   });
 
-  it("runs scripts/verify-docker-attestations.mjs through its guarded CLI", () => {
-    const result = spawnSync(
-      process.execPath,
-      ["scripts/verify-docker-attestations.mjs", "--help"],
-      {
-        cwd: process.cwd(),
-        encoding: "utf8",
-        timeout: 30_000,
-      },
-    );
-    expect(result.error).toBeUndefined();
-    expect(result.status).toBe(0);
-    expect(`${result.stdout}${result.stderr}`).toContain(
-      "Usage: node scripts/verify-docker-attestations.mjs",
-    );
-  });
-
   it("runs the checked-out Crabbox wrapper through its managed child", async () => {
     await withShimFixture("scripts/crabbox-wrapper.mjs", async ({ fixtureRoot, runNode }) => {
       const fixtureVersion = "999.0.0";
@@ -575,7 +557,7 @@ record("stdout-write-returned");
     });
   });
 
-  it("boots scripts/e2e/kitchen-sink-rpc-walk.mjs from a relative PNPM_CONFIG_MODULES_DIR", async () => {
+  it("boots a script from a relative PNPM_CONFIG_MODULES_DIR", async () => {
     const nodeArgs = ["--no-maglev", "--maglev", "--no-concurrent-sparkplug"];
     const result = await runShimFixture(
       TSX_SHIM_WRAPPERS[2],
@@ -629,13 +611,6 @@ record("stdout-write-returned");
       expect(
         source.match(/isDirectRunUrl\(process\.argv\[1\], import\.meta\.url\)/gu),
       ).toHaveLength(1);
-    },
-  );
-
-  it.each(["scripts/verify-docker-attestations.mjs"])(
-    "routes %s through Windows CI",
-    (changedPath) => {
-      expect(detectChangedScope([changedPath]).runWindows).toBe(true);
     },
   );
 });

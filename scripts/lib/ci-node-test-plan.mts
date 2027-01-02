@@ -1494,7 +1494,6 @@ function expandCompactGroup(
     applyCompactGroupWorkerPins(expandedGroup, runnerBackend),
   );
 }
-const TOOLING_DOCKER_TEST_FILE = "test/scripts/docker-build-helper.test.ts";
 const TOOLING_UNIFIED_DECLARATIONS_TEST_FILE = "test/scripts/write-unified-entry-dts.test.ts";
 const TOOLING_ISOLATED_CONFIG = "test/vitest/vitest.tooling-isolated.config.ts";
 // The full matrix is capped at 28 jobs. Admit the consistently slow serial
@@ -1767,9 +1766,6 @@ function listToolingGroupFiles(configs: readonly string[]): string[] | undefined
   const files = [
     ...(configs.includes(TOOLING_CONFIG) ? listCompactToolingTestFiles() : []),
     ...(configs.includes(TOOLING_ISOLATED_CONFIG) ? toolingIsolatedTestFiles : []),
-    ...(configs.includes("test/vitest/vitest.tooling-docker.config.ts")
-      ? [TOOLING_DOCKER_TEST_FILE]
-      : []),
     ...(configs.includes("test/vitest/vitest.unit-fast-isolated.config.ts")
       ? getUnitFastIsolatedTestFiles()
       : []),
@@ -2352,7 +2348,7 @@ function createToolingSplitShards(): NodeTestSplitShard[] {
     })),
     {
       shardName: "core-tooling-isolated",
-      configs: ["test/vitest/vitest.tooling-docker.config.ts", TOOLING_ISOLATED_CONFIG],
+      configs: [TOOLING_ISOLATED_CONFIG],
       requiresDist: false,
     },
   ];
@@ -3217,7 +3213,6 @@ function listCompactToolingTestFiles(): string[] {
     ...gatewayPluginTestFiles,
     ...gatewayDatabaseWorkerTestFiles,
     ...unitFastFiles,
-    TOOLING_DOCKER_TEST_FILE,
     ...toolingIsolatedTestFiles,
     ...databaseWorkerCoreTestFiles,
   ]);
@@ -4420,11 +4415,6 @@ export function createSelectedNodeTestShardBundles(
       ? createCompactNodeTestShardBundles(shards, { ...options, groupSeconds }, "pull-request")
       : [];
   const canonicalGroups = full.flatMap((shard) => shard.groups);
-  const isWholeToolingPair = (group: NodeTestShardGroup) =>
-    group.shard_name === "core-tooling-isolated" &&
-    group.configs.length === 2 &&
-    group.configs[0] === "test/vitest/vitest.tooling-docker.config.ts" &&
-    group.configs[1] === TOOLING_ISOLATED_CONFIG;
   const selectedGroups = new Map<NodeTestShardGroup, string[]>();
   for (const target of selected) {
     if (tooling.has(target)) {
@@ -4457,8 +4447,8 @@ export function createSelectedNodeTestShardBundles(
       if (!files?.length) {
         return [];
       }
-      // Artifact descriptors and opaque paired configs retain their complete owner.
-      if (group.requiresDist || isWholeToolingPair(group)) {
+      // Artifact descriptors retain their complete owner.
+      if (group.requiresDist) {
         retainedSeconds += seconds;
         canonicalFamilies.set(group, compactStripeFamily(group));
         return [group];

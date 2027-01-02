@@ -405,7 +405,6 @@ describe("CI changed Node test plan", () => {
         "src/state/openclaw-database-preflight.lifecycle.test.ts",
         "src/config/state-startup-corpus.part-2.test.ts",
         "test/scripts/ci-linux-git.test.ts",
-        "test/scripts/full-release-validation-at-sha.test.ts",
         "test/scripts/package-acceptance-workflow.test.ts",
         "test/scripts/pr-merge-admission.test.ts",
         "test/scripts/pr-merge-outcome.test.ts",
@@ -1093,7 +1092,7 @@ describe("CI changed Node test plan", () => {
       [],
       ["test/scripts/unknown-tooling.test.ts"],
       ["test/vitest/vitest.tooling.config.ts"],
-      ["test/scripts/docker-build-helper.test.ts", "test/scripts/unknown-tooling.test.ts"],
+      ["test/scripts/ci-linux-git.test.ts", "test/scripts/unknown-tooling.test.ts"],
     ].map((targets) => ({ targets })),
   )("refuses incomplete or unsupported canonical selection $targets", ({ targets }) => {
     expect(createSelectedNodeTestShardBundles(targets)).toBeNull();

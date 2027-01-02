@@ -512,6 +512,7 @@ describe("CI changed Node test plan", () => {
       target,
       "test/scripts/ci-changed-node-test-plan.config-fallback.test.ts",
       "test/scripts/ci-node-test-plan.test.ts",
+      "test/scripts/test-projects-build-admission.test.ts",
     ]);
     const qaOwners = shards?.filter((shard) =>
       shard.groups?.some((group) => group.includePatterns?.includes(target)),
@@ -525,16 +526,14 @@ describe("CI changed Node test plan", () => {
       configs: ["test/vitest/vitest.infra.config.ts"],
       pretestBuildMode: "private-qa",
     });
-    // Each config in the pair keeps its complete, separate include inventory.
-    const paired = groups.filter((group) => group.shard_name === "core-tooling-isolated");
-    expect(paired).toHaveLength(1);
-    expect(paired[0]?.configs).toEqual([
-      "test/vitest/vitest.tooling-docker.config.ts",
-      "test/vitest/vitest.tooling-isolated.config.ts",
+    const isolated = groups.filter((group) => group.shard_name === "core-tooling-isolated");
+    expect(isolated).toHaveLength(1);
+    expect(isolated[0]?.configs).toEqual(["test/vitest/vitest.tooling-isolated.config.ts"]);
+    expect(isolated[0]?.includePatterns).toEqual([
+      "test/scripts/test-projects-build-admission.test.ts",
     ]);
-    expect(paired[0]?.includePatterns).toBeUndefined();
-    expect(paired[0]?.env?.OPENCLAW_VITEST_MAX_WORKERS).toBe("2");
-    expect(shards?.find((job) => job.groups?.includes(paired[0]!))?.planConcurrency).toBe(1);
+    expect(isolated[0]?.env?.OPENCLAW_VITEST_MAX_WORKERS).toBe("2");
+    expect(shards?.find((job) => job.groups?.includes(isolated[0]!))?.planConcurrency).toBe(1);
     expect(
       buildVitestRunPlans(["test/scripts/test-projects-build-admission.test.ts"])[0]?.config,
     ).toBe("test/vitest/vitest.tooling-isolated.config.ts");

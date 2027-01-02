@@ -1623,7 +1623,6 @@ describe("test-projects build admission", () => {
     ...[
       modelTarget,
       "extensions/browser/src/browser/extension-install.test.ts",
-      "test/e2e/qa-lab/runtime/package-openclaw-for-docker.e2e.test.ts",
       "packages/sdk/src/app-sdk-external-boundary.e2e.test.ts",
     ].map((target) => ({ target, flag: "", build: false })),
     ...["", "OPENCLAW_E2E_SKIP_BUILD", "OPENCLAW_E2E_USE_PREBUILT_DIST"].map((flag) => ({

@@ -10,12 +10,9 @@ title: "Installer internals"
 
 OpenClaw ships three installer scripts, served from `openclaw.ai`.
 
-The shell entrypoints in a source checkout share `scripts/install-policy.sh`.
-Run `node scripts/build-installers.mjs` to assemble standalone copies in
-`dist/installers/` before copying, piping, or publishing them. Website sync and
-native builds use these assembled scripts. The npm package keeps both source
-files together for installed updater compatibility. Installing from the website
-never downloads a separate policy helper.
+The shell scripts in this checkout share `scripts/install-policy.sh`. Keep that
+file beside the shell script when you run it from source. This checkout does not
+publish the OpenClaw installers. For Alcove, use the [Alcove release entry](https://github.com/Bokanovskii/grogu-openclaw/blob/main/grogu/protected/release-entry.md).
 
 | Script                             | Platform                      | What it does                                                                                                                   |
 | ---------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |

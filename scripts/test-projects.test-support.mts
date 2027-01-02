@@ -476,10 +476,8 @@ const RUNTIME_CONFIG_VITEST_CONFIG = "test/vitest/vitest.runtime-config.config.t
 const SECRETS_VITEST_CONFIG = "test/vitest/vitest.secrets.config.ts";
 const SHARED_CORE_VITEST_CONFIG = "test/vitest/vitest.shared-core.config.ts";
 const PACKAGE_CONTRACT_VITEST_CONFIG = "test/vitest/vitest.package-contract.config.ts";
-const TOOLING_DOCKER_VITEST_CONFIG = "test/vitest/vitest.tooling-docker.config.ts";
 const TOOLING_ISOLATED_VITEST_CONFIG = "test/vitest/vitest.tooling-isolated.config.ts";
 const TOOLING_VITEST_CONFIG = "test/vitest/vitest.tooling.config.ts";
-const TOOLING_DOCKER_TEST_TARGET = "test/scripts/docker-build-helper.test.ts";
 const BROAD_TOOLING_SCRIPT_TEST_PATTERNS = new Set([
   "test/scripts/**/*.test.ts",
   "test/scripts/*.test.ts",
@@ -504,7 +502,6 @@ const VITEST_CONFIG_BY_KIND: Record<string, string> = {
   unitFastIsolated: UNIT_FAST_ISOLATED_VITEST_CONFIG,
   unitFastFakeTimers: UNIT_FAST_FAKE_TIMERS_VITEST_CONFIG,
   boundary: BOUNDARY_VITEST_CONFIG,
-  toolingDocker: TOOLING_DOCKER_VITEST_CONFIG,
   toolingIsolated: TOOLING_ISOLATED_VITEST_CONFIG,
   tooling: TOOLING_VITEST_CONFIG,
   contractsChannelSurface: CONTRACTS_CHANNEL_SURFACE_VITEST_CONFIG,
@@ -674,7 +671,6 @@ const RUNTIME_SIDECAR_PATH_CONSUMER_TEST_TARGETS = [
   ...RUNTIME_SIDECAR_BASELINE_OWNER_TEST_TARGETS,
   "src/infra/update-global.test.ts",
   "src/infra/update-runner.test.ts",
-  "test/openclaw-npm-postpublish-verify.test.ts",
 ];
 const GITHUB_YAML_PINNING_GUARD_TEST_TARGETS = ["test/scripts/grogu-workflows.test.ts"];
 const GROUP_VISIBLE_REPLY_TEST_TARGETS = [
@@ -2830,43 +2826,16 @@ function resolveDocsI18nGoTargets(changedPath: string) {
   return targets;
 }
 
-function resolveParallelsToolingTestTargets(changedPath: string) {
-  if (
-    !/^scripts\/e2e\/parallels\/[^/]+\.ts$/u.test(changedPath) &&
-    !/^scripts\/e2e\/parallels-(?:linux|macos|npm-update|windows)-smoke\.sh$/u.test(changedPath)
-  ) {
-    return null;
-  }
-  const targets = ["test/scripts/parallels-smoke-model.test.ts"];
-  if (
-    [
-      "scripts/e2e/parallels/guest-transports.ts",
-      "scripts/e2e/parallels/host-command.ts",
-      "scripts/e2e/parallels/npm-update-scripts.ts",
-      "scripts/e2e/parallels/npm-update-smoke.ts",
-    ].includes(changedPath)
-  ) {
-    targets.push("test/scripts/parallels-npm-update-smoke.test.ts");
-  }
-  if (changedPath === "scripts/e2e/parallels/update-job-timeout.ts") {
-    targets.push("test/scripts/parallels-update-job-timeout.test.ts");
-  }
-  return targets;
-}
-
 function resolveToolingTestOwnerTargets(...owners: string[]) {
   return owners.map((owner) => (owner.includes("/") ? owner : `test/scripts/${owner}.test.ts`));
 }
 
 const packageAcceptance = "package-acceptance-workflow";
-const dockerBuild = "docker-build-helper";
 const dockerE2e = "docker-e2e-plan";
 const workflowGuards = "ci-workflow-guards";
 const workflowPlanning = "ci-workflow-planning";
 const workflowEvidence = "ci-workflow-evidence";
 const pluginPrerelease = "plugin-prerelease-test-plan";
-const releaseCheck = "test/release-check.test.ts";
-const installDocker = "test-install-sh-docker";
 const changedScope = "src/scripts/ci-changed-scope.test.ts";
 const changedScopeTests = [
   "src/scripts/ci-changed-scope.contract-fixtures.test.ts",
@@ -2878,9 +2847,6 @@ const changedScopeTests = [
 ];
 const dockerCache = "src/docker-build-cache.test.ts";
 const dockerDigests = "src/docker-image-digests.test.ts";
-const openaiChatToolsE2e = "test/e2e/qa-lab/runtime/openai-compatible-chat-tools.e2e.test.ts";
-const npmPostpublish = "test/openclaw-npm-postpublish-verify.test.ts";
-const crossOsReleaseChecks = "openclaw-cross-os-release-checks";
 const runNode = "src/infra/run-node.test.ts";
 const pluginSdkEntryOwners = [
   "src/plugins/contracts/plugin-sdk-index.bundle.test.ts",
@@ -2889,7 +2855,6 @@ const pluginSdkEntryOwners = [
   "src/plugins/contracts/extension-package-project-boundaries.test.ts",
   "plugin-sdk-surface-report",
   "build-all",
-  releaseCheck,
   "prepare-extension-package-boundary-artifacts",
   "ts-topology",
   "test/vitest/vitest.tooling.config.ts",
@@ -2901,33 +2866,9 @@ const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
   // The native gate/check handoff crosses processes outside the import graph.
   ["scripts/check.mts", ["check"]],
   ["scripts/generate-ci-git-owner.mts", ["ci-git-owner"]],
-  [".github/workflows/openclaw-live-and-e2e-checks-reusable.yml", [installDocker]],
   [".github/workflows/plugin-clawhub-release.yml", ["plugin-release-git-lifecycle"]],
   [".github/workflows/plugin-npm-release.yml", ["plugin-release-git-lifecycle"]],
-  ["scripts/e2e/cron-cli-docker.sh", [dockerBuild]],
-  ["scripts/lib/bundled-plugin-build-entries.mjs", [releaseCheck]],
-  ["scripts/lib/docker-e2e-package.sh", [dockerBuild]],
-  ["scripts/relay-build-limit-warnings.mts", [dockerBuild]],
-  [
-    "scripts/lib/release-version.mjs",
-    [
-      "test/npm-publish-plan.test.ts",
-      "test/openclaw-npm-release-check.test.ts",
-      npmPostpublish,
-      "test/plugin-npm-release.test.ts",
-      "test/plugin-clawhub-release.test.ts",
-      "docker-release-policy",
-      "full-release-validation-at-sha",
-      "upgrade-survivor-config-recipe",
-    ],
-  ],
-  ["scripts/lib/release-context.mjs", ["full-release-validation-at-sha"]],
-  ["scripts/lib/release-candidate-changelog.mts", ["full-release-validation-at-sha"]],
-  ["scripts/lib/clawhub-bootstrap-artifact.mjs", ["clawhub-bootstrap-artifact"]],
-  [
-    "scripts/lib/plugin-npm-release.ts",
-    ["test/plugin-npm-release.test.ts", "test/plugin-clawhub-release.test.ts"],
-  ],
+  ["scripts/lib/release-version.mjs", ["docker-release-policy", "upgrade-survivor-config-recipe"]],
   [
     "scripts/lib/extension-source-classifier.mts",
     [
@@ -2941,24 +2882,6 @@ const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
   ["scripts/lib/managed-child-process.mts", ["managed-child-process"]],
   ["scripts/lib/dist-artifact-ownership.mts", ["dist-artifact-ownership"]],
   ["scripts/lib/dist-artifact-lock.mts", ["dist-artifact-ownership"]],
-  ["scripts/openclaw-postpack.mjs", [TOOLING_VITEST_CONFIG]],
-  ["scripts/package-manifest.mjs", ["test/openclaw-prepack.test.ts"]],
-  ["scripts/openclaw-npm-prepublish-verify.ts", ["test/openclaw-npm-prepublish-verify.test.ts"]],
-  ["scripts/e2e/browser-cdp-snapshot-docker.sh", [dockerBuild]],
-  ["scripts/e2e/config-reload-source-docker.sh", ["src/gateway/config-reload.test.ts"]],
-  ["scripts/e2e/gateway-network-docker.sh", [dockerBuild, changedScope]],
-  ["scripts/e2e/bundled-plugin-install-uninstall-docker.sh", [dockerBuild]],
-  ["scripts/e2e/update-corrupt-plugin-docker.sh", [dockerBuild]],
-  ["scripts/e2e/plugins-docker.sh", [dockerBuild]],
-  [
-    "scripts/e2e/openai-image-auth-docker.sh",
-    [dockerBuild, "extensions/openai/image-generation-provider.test.ts"],
-  ],
-  ["scripts/e2e/lib/openai-chat-tools/client.mjs", [openaiChatToolsE2e]],
-  [
-    "scripts/e2e/lib/openai-web-search-minimal/client.mjs",
-    ["test/e2e/qa-lab/runtime/openai-web-search-minimal.e2e.test.ts"],
-  ],
 ]);
 
 const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
@@ -3028,7 +2951,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     [
       "src/dockerfile.test.ts",
       "full-release-validation-state",
-      "full-release-validation-at-sha",
       "full-release-candidate-reuse",
       "find-reusable-release-validation",
       "openclaw-npm-extended-stable-full-validation-workflow",
@@ -3045,45 +2967,33 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   ],
   [
     /^\.github\/workflows\/openclaw-release-checks\.yml$/u,
-    [packageAcceptance, crossOsReleaseChecks, pluginPrerelease, installDocker, workflowEvidence],
+    [packageAcceptance, pluginPrerelease, workflowEvidence],
   ],
   [
     /^\.github\/workflows\/docker-release(?:-prepare)?\.yml$/u,
-    [
-      "src/dockerfile.test.ts",
-      "docker-channel-promote",
-      "docker-release-artifacts",
-      "vercel-container-registry-publish",
-    ],
+    ["src/dockerfile.test.ts", "docker-channel-promote", "docker-release-artifacts"],
   ],
-  [/^\.github\/workflows\/install-smoke\.yml$/u, ["install-smoke-no-push-workflow", installDocker]],
+  [/^\.github\/workflows\/install-smoke\.yml$/u, ["install-smoke-no-push-workflow"]],
   [
     /^\.github\/workflows\/openclaw-performance\.yml$/u,
     ["openclaw-performance-workflow", "openclaw-performance-git-lifecycle"],
   ],
-  [/^\.github\/workflows\/linux-app-release\.yml$/u, ["release-workflow-git-lifecycle"]],
-  [
-    /^\.github\/workflows\/macos-release\.yml$/u,
-    ["release-workflow-git-lifecycle", packageAcceptance],
-  ],
-  [
-    /^\.github\/workflows\/npm-placeholder-bootstrap\.yml$/u,
-    ["release-workflow-git-lifecycle", "npm-placeholder-publication"],
-  ],
+  [/^\.github\/workflows\/macos-release\.yml$/u, [packageAcceptance]],
+  [/^\.github\/workflows\/npm-placeholder-bootstrap\.yml$/u, ["npm-placeholder-publication"]],
   [/^\.github\/workflows\/plugin-prerelease\.yml$/u, [pluginPrerelease]],
   [/^\.github\/workflows\/tui-pty\.yml$/u, [packageAcceptance]],
   [
     /^\.github\/workflows\/openclaw-cross-os-release-checks-reusable\.yml$/u,
-    [crossOsReleaseChecks, "openclaw-cross-os-release-workflow", packageAcceptance],
+    ["openclaw-cross-os-release-workflow", packageAcceptance],
   ],
   [
     /^\.github\/workflows\/openclaw-release-publish\.yml$/u,
-    [packageAcceptance, "docker-release-artifacts", "vercel-container-registry-publish"],
+    [packageAcceptance, "docker-release-artifacts"],
   ],
   [/^\.github\/workflows\/package-acceptance\.yml$/u, [packageAcceptance]],
   [
     /^\.github\/workflows\/vercel-container-registry-publish\.yml$/u,
-    ["docker-channel-promote", "release-plan-producer", "vercel-container-registry-publish"],
+    ["docker-channel-promote", "release-plan-producer"],
   ],
   [
     /^\.github\/workflows\/plugin-clawhub-new\.yml$/u,
@@ -3091,7 +3001,7 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   ],
   [
     /^\.github\/workflows\/openclaw-npm-release\.yml$/u,
-    [npmPostpublish, "openclaw-npm-extended-stable-workflow", packageAcceptance],
+    ["openclaw-npm-extended-stable-workflow", packageAcceptance],
   ],
   [
     new RegExp(
@@ -3152,22 +3062,13 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     ["prompt-snapshots"],
   ],
   [/^scripts\/e2e\/npm-telegram-live-docker\.sh$/u, ["npm-telegram-live"]],
-  [
-    /^scripts\/package-openclaw-for-docker\.m[jt]s$/u,
-    ["test/e2e/qa-lab/runtime/package-openclaw-for-docker.e2e.test.ts"],
-  ],
   [/^scripts\/run-node\.(?:mjs|mts)$/u, [runNode]],
   [/^scripts\/ios-write-swift-filelist\.m[jt]s$/u, ["ios-run"]],
   [
     /^scripts\/pr-lib\/(?:merge(?:-outcome)?\.sh|merge-(?:legacy|pre-dispatch)-refusal\.mjs)$/u,
     ["pr-merge", "pr-merge-outcome", "pr-merge-pre-dispatch-refusal", "pr-merge-qualified-refusal"],
   ],
-  [/^scripts\/plugin-clawhub-publish\.sh$/u, ["test/plugin-clawhub-release.test.ts"]],
-  [/^scripts\/openclaw-npm-postpublish-verify\.ts$/u, [npmPostpublish]],
-  [
-    /^scripts\/install\.ps1$/u,
-    ["install-ps1", "website-installer-sync-workflow", crossOsReleaseChecks, changedScope],
-  ],
+  [/^scripts\/install\.ps1$/u, ["install-ps1", "website-installer-sync-workflow", changedScope]],
   [
     /^scripts\/(?:crabbox-wrapper(?:-providers)?|crabbox-routing-policy|testbox-lease-freshness)\.mts$/u,
     ["crabbox-wrapper"],
@@ -3176,10 +3077,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   [
     /^scripts\/copy-bundled-plugin-metadata\.(?:mjs|mts)$/u,
     ["src/plugins/copy-bundled-plugin-metadata.test.ts", runNode],
-  ],
-  [
-    /^scripts\/github\/run-openclaw-cross-os-release-checks\.sh$/u,
-    ["openclaw-cross-os-release-workflow"],
   ],
   [
     /^scripts\/(?:write-plugin-sdk-entry-dts\.ts|lib\/local-check-runtime\.mts)$/u,
@@ -3266,14 +3163,9 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
       "src/plugins/bundled-plugin-metadata.test.ts",
       "src/infra/update-global.test.ts",
       "src/infra/update-runner.test.ts",
-      npmPostpublish,
     ],
   ],
   [/^scripts\/lib\/android-version\.ts$/u, ["android-version", "android-pin-version"]],
-  [
-    /^scripts\/lib\/docker-e2e-plan\.(?:mjs|mts)$/u,
-    [dockerE2e, "docker-all-scheduler", pluginPrerelease],
-  ],
   [
     new RegExp(
       [
@@ -3298,28 +3190,22 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     /^scripts\/lib\/official-external-channel-(?:catalog|seed)\.json$/u,
     [
       "src/plugins/official-external-plugin-catalog.test.ts",
-      releaseCheck,
       "test/official-channel-catalog.test.ts",
     ],
   ],
   [
     /^scripts\/lib\/official-external-provider-catalog\.json$/u,
-    ["src/plugins/official-external-plugin-catalog.test.ts", releaseCheck],
+    ["src/plugins/official-external-plugin-catalog.test.ts"],
   ],
   [
     /^scripts\/lib\/official-external-plugin-catalog\.json$/u,
-    ["src/plugins/official-external-plugin-catalog.test.ts", releaseCheck],
-  ],
-  [
-    /^scripts\/lib\/workspace-bootstrap-smoke\.mts$/u,
-    [releaseCheck, "test/openclaw-npm-release-check.test.ts"],
+    ["src/plugins/official-external-plugin-catalog.test.ts"],
   ],
   [/^scripts\/lib\/extension-test-plan\.(?:mjs|mts)$/u, ["test-extension"]],
   [
     /^scripts\/lib\/recommended-tool-installs\.json$/u,
-    ["src/plugins/recommended-tool-installs.test.ts", releaseCheck],
+    ["src/plugins/recommended-tool-installs.test.ts"],
   ],
-  [/^scripts\/docker\/install-sh-common\/version-parse\.sh$/u, [installDocker]],
   [
     /^scripts\/lib\/local-build-metadata(?:-paths)?\.(?:mjs|mts)$/u,
     [
@@ -3327,21 +3213,13 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
       "runtime-postbuild-stamp",
       runNode,
       "src/infra/package-dist-inventory.test.ts",
-      releaseCheck,
-      "test/openclaw-npm-release-check.test.ts",
       "check-gateway-watch-regression",
       "check-openclaw-package-tarball",
-      crossOsReleaseChecks,
     ],
   ],
   [
     /^scripts\/lib\/package-dist-imports\.mjs$/u,
-    [
-      "check-package-dist-imports",
-      "check-openclaw-package-tarball",
-      "postinstall-bundled-plugins",
-      releaseCheck,
-    ],
+    ["check-package-dist-imports", "check-openclaw-package-tarball", "postinstall-bundled-plugins"],
   ],
   [
     /^scripts\/lib\/build-metadata\.sh$/u,
@@ -3350,7 +3228,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
       "apple-release-source-check",
       "ios-version",
       "package-mac-app",
-      installDocker,
     ],
   ],
   [/^scripts\/lib\/plistbuddy\.sh$/u, ["create-dmg", "package-mac-app", "package-mac-dist"]],
@@ -3364,28 +3241,8 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     ["stage-cloudflared-macos", "package-mac-app"],
   ],
   [
-    /^scripts\/lib\/npm-publish-plan\.mjs$/u,
-    [
-      "test/npm-publish-plan.test.ts",
-      "test/openclaw-npm-release-check.test.ts",
-      npmPostpublish,
-      "test/plugin-npm-release.test.ts",
-      "test/plugin-clawhub-release.test.ts",
-      "release-upgrade-baseline",
-      "android-version",
-      "ios-version",
-      "upgrade-survivor-baselines",
-      "upgrade-survivor-config-recipe",
-    ],
-  ],
-  [/^scripts\/lib\/npm-pack-budget\.mts$/u, [releaseCheck, installDocker]],
-  [
     /^scripts\/lib\/actions-artifact-archive\.mjs$/u,
     ["full-release-candidate-reuse", "plugin-publication-artifact"],
-  ],
-  [
-    /^scripts\/(?:lib\/)?full-release-candidate-reuse\.(?:mjs|d\.mts)$/u,
-    ["full-release-candidate-reuse"],
   ],
   [
     /^scripts\/lib\/static-extension-assets\.(?:mjs|mts)$/u,
@@ -3400,38 +3257,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     /^\.agents\/skills\/openclaw-changelog-update\/scripts\/verify-release-notes\.mjs$/u,
     ["release-notes-ledger", "verify-release-notes"],
   ],
-  [
-    /^scripts\/e2e\/lib\/docker-stats\/assert-resource-ceiling\.mjs$/u,
-    ["docker-stats-resource-ceiling"],
-  ],
-  [
-    /^scripts\/e2e\/mcp-channels-docker\.sh$/u,
-    [dockerBuild, "docker-e2e-observability", dockerE2e, pluginPrerelease],
-  ],
-  [
-    /^scripts\/e2e\/cron-mcp-cleanup-docker\.sh$/u,
-    [dockerBuild, "docker-e2e-observability", dockerE2e, pluginPrerelease],
-  ],
-  [
-    /^scripts\/e2e\/(?:mcp-code-mode-gateway-(?:live-)?docker|lib\/mcp-code-mode\/scenario)\.sh$/u,
-    [
-      dockerBuild,
-      dockerE2e,
-      pluginPrerelease,
-      "mcp-code-mode-gateway-client",
-      "session-log-mentions",
-    ],
-  ],
-  [
-    /^scripts\/e2e\/agent-bundle-mcp-tools-docker\.sh$/u,
-    [
-      dockerBuild,
-      dockerE2e,
-      pluginPrerelease,
-      "src/agents/agent-bundle-mcp-runtime.test.ts",
-      "src/agents/agent-bundle-mcp-tools.materialize.test.ts",
-    ],
-  ],
   [/^scripts\/lib\/tsgo-sparse-guard\.(?:mjs|mts)$/u, ["run-tsgo", "changed-lanes"]],
   [
     new RegExp(
@@ -3444,31 +3269,12 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     [packageAcceptance, "plugin-clawhub-new-workflow"],
   ],
   [
-    new RegExp(
-      [
-        "^(?:scripts\\/materialize-vercel-cli\\.sh|",
-        "\\.github\\/release\\/vercel-cli\\/package(?:-lock)?\\.json)$",
-      ].join(""),
-      "u",
-    ),
-    ["test/scripts/vercel-container-registry-publish.test.ts"],
-  ],
-  [
     /^scripts\/lib\/generated-text-asset\.mts$/u,
     ["build-diffs-viewer-runtime", "bundled-plugin-assets"],
   ],
   [/^scripts\/check-plugin-npm-runtime-builds\.mts$/u, ["plugin-npm-runtime-build-args"]],
-  [
-    /^scripts\/install\.sh$/u,
-    [
-      "install-sh",
-      installDocker,
-      "website-installer-sync-workflow",
-      crossOsReleaseChecks,
-      changedScope,
-    ],
-  ],
-  [/^scripts\/sparkle-build\.ts$/u, [releaseCheck, "package-mac-app", "package-mac-dist"]],
+  [/^scripts\/install\.sh$/u, ["install-sh", "website-installer-sync-workflow", changedScope]],
+  [/^scripts\/sparkle-build\.ts$/u, ["package-mac-app", "package-mac-dist"]],
   [
     /^test\/vitest\/vitest\.contracts-paths\.mjs$/u,
     [
@@ -3477,15 +3283,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
       "test/vitest/vitest.contracts-channel-config.config.ts",
       "test/vitest/vitest.contracts-channel-registry.config.ts",
       "test/vitest/vitest.contracts-channel-session.config.ts",
-    ],
-  ],
-  [/^scripts\/e2e\/openai-chat-tools-docker\.sh$/u, [openaiChatToolsE2e, dockerE2e]],
-  [
-    /^scripts\/e2e\/session-runtime-context-docker\.sh$/u,
-    [
-      dockerE2e,
-      "src/agents/embedded-agent-runner/run/runtime-context-prompt.test.ts",
-      "src/agents/embedded-agent-runner/transcript-rewrite.test.ts",
     ],
   ],
   [
@@ -3498,18 +3295,15 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
       ].join(""),
       "u",
     ),
-    [dockerBuild, dockerE2e],
+    [dockerE2e],
   ],
-  [/^scripts\/e2e\/kitchen-sink-rpc-docker\.sh$/u, [dockerBuild, pluginPrerelease]],
-  [/^scripts\/e2e\/kitchen-sink-plugin-docker\.sh$/u, [dockerBuild, pluginPrerelease]],
-  [/^scripts\/e2e\/plugin-lifecycle-matrix-docker\.sh$/u, [dockerBuild]],
+  [/^scripts\/e2e\/kitchen-sink-plugin-docker\.sh$/u, [pluginPrerelease]],
   [
     /^scripts\/e2e\/release-media-memory-docker\.sh$/u,
     [dockerE2e, "release-media-memory-scenario"],
   ],
-  [/^scripts\/e2e\/codex-media-path-docker\.sh$/u, ["codex-media-path-client"]],
   [/^scripts\/e2e\/live-plugin-tool-docker\.sh$/u, ["live-plugin-tool-assertions"]],
-  [/^scripts\/e2e\/onboard-docker\.sh$/u, [dockerBuild, "openclaw-test-state"]],
+  [/^scripts\/e2e\/onboard-docker\.sh$/u, ["openclaw-test-state"]],
   [
     new RegExp(
       [
@@ -3528,11 +3322,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     /^scripts\/e2e\/npm-onboard-channel-agent-docker\.sh$/u,
     ["npm-onboard-channel-agent-assertions"],
   ],
-  [/^scripts\/docker\/cleanup-smoke\/Dockerfile$/u, [dockerCache, dockerDigests, dockerBuild]],
-  [
-    /^scripts\/docker\/install-sh-(?:e2e|nonroot|smoke)\/Dockerfile$/u,
-    [dockerCache, dockerDigests, installDocker],
-  ],
   [
     /^scripts\/docker\/sandbox\/Dockerfile$/u,
     [dockerCache, dockerDigests, "src/dockerfile.test.ts"],
@@ -3542,11 +3331,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     [dockerCache, dockerDigests, "src/agents/sandbox/browser.create.test.ts"],
   ],
   [/^scripts\/docker\/sandbox\/Dockerfile\.common$/u, [dockerCache]],
-  [/^scripts\/e2e\/Dockerfile$/u, [dockerCache, dockerDigests, dockerBuild, dockerE2e]],
-  [
-    /^scripts\/e2e\/plugin-binding-command-escape\.Dockerfile$/u,
-    [dockerDigests, dockerBuild, dockerE2e],
-  ],
   [
     new RegExp(
       [
@@ -3580,22 +3364,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     ["src/system-agent/operations.test.ts", "src/system-agent/audit.test.ts"],
   ],
   [
-    /^scripts\/e2e\/system-agent-rescue-docker-client\.ts$/u,
-    [
-      "src/system-agent/rescue-policy.test.ts",
-      "src/system-agent/rescue-message.test.ts",
-      "src/system-agent/operations.test.ts",
-      "src/system-agent/audit.test.ts",
-    ],
-  ],
-  [
-    /^scripts\/e2e\/session-runtime-context-docker(?:-client)?\.(?:sh|ts)$/u,
-    [
-      "src/agents/embedded-agent-runner/run/runtime-context-prompt.test.ts",
-      "src/agents/embedded-agent-runner/transcript-rewrite.test.ts",
-    ],
-  ],
-  [
     new RegExp(
       [
         "^(?:scripts\\/e2e\\/(?!(?:cron-mcp-cleanup-docker-client\\.ts)$)(?:agent-bu",
@@ -3618,54 +3386,8 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     ["mcp-code-mode-gateway-client", "session-log-mentions"],
   ],
   [
-    /^scripts\/e2e\/(?:mcp-channels|cron-cli|cron-mcp-cleanup)-docker\.sh$/u,
-    ["docker-e2e-observability"],
-  ],
-  [
-    /^scripts\/e2e\/cron-mcp-cleanup-docker-client\.ts$/u,
-    [
-      "cron-mcp-cleanup-docker-client",
-      "src/gateway/server.cron.test.ts",
-      "src/gateway/server-methods/agent.test.ts",
-      "src/cron/isolated-agent/run.fast-mode.test.ts",
-      "src/cron/active-jobs-manual-run.test.ts",
-    ],
-  ],
-  [/^scripts\/e2e\/cron-mcp-cleanup-docker\.sh$/u, ["cron-mcp-cleanup-docker-client"]],
-  [
-    /^test\/e2e\/qa-lab\/runtime\/mcp-channels\.fixture\.ts$/u,
-    ["test/e2e/qa-lab/runtime/mcp-gateway-transport.e2e.test.ts", "cron-mcp-cleanup-docker-client"],
-  ],
-  [
-    /^scripts\/e2e\/lib\/auth-profile-store-assertions\.mjs$/u,
-    ["release-scenarios-assertions", "npm-onboard-channel-agent-assertions"],
-  ],
-  [
     /^scripts\/lib\/plugin-npm-package-manifest\.(?:mjs|mts)$/u,
     ["plugin-npm-package-manifest-args", "test/plugin-npm-package-manifest.test.ts"],
-  ],
-  [
-    /^scripts\/e2e\/lib\/release-assertion-files\.mjs$/u,
-    ["release-scenarios-assertions", "release-user-journey-assertions"],
-  ],
-  [/^scripts\/e2e\/lib\/fixtures\/config\.mjs$/u, ["fixture-config"]],
-  [/^scripts\/e2e\/lib\/fixtures\/plugins\.mjs$/u, ["fixture-plugin-commands"]],
-  [
-    /^scripts\/e2e\/lib\/codex-app-server-fixture\.mjs$/u,
-    ["codex-media-path-client", "test/e2e/qa-lab/runtime/codex-auth-product-proof.e2e.test.ts"],
-  ],
-  [
-    /^scripts\/e2e\/lib\/incremental-line-reader\.mjs$/u,
-    [
-      "incremental-line-reader",
-      "config-reload-log-scanner",
-      "codex-media-path-client",
-      "test/e2e/qa-lab/runtime/codex-auth-product-proof.e2e.test.ts",
-    ],
-  ],
-  [
-    /^scripts\/e2e\/lib\/fixture\.mjs$/u,
-    ["fixture-config", "fixtures-workspace", "fixture-plugin-commands"],
   ],
   [
     /^test\/e2e\/qa-lab\/runtime\/openai-image-auth-docker-client\.ts$/u,
@@ -3675,55 +3397,8 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
       "src/image-generation/openai-compatible-image-provider.test.ts",
     ],
   ],
-  [
-    /^test\/e2e\/qa-lab\/runtime\/codex-auth-app-server\.fixture\.mjs$/u,
-    ["test/e2e/qa-lab/runtime/codex-auth-product-proof.e2e.test.ts"],
-  ],
-  [
-    /^scripts\/e2e\/lib\/openai-web-search-minimal\/(?:mock-server\.mjs|scenario\.sh)$/u,
-    [
-      "test/e2e/qa-lab/runtime/openai-web-search-minimal.e2e.test.ts",
-      "test/e2e/qa-lab/runtime/openai-web-search-minimal-assertions.e2e.test.ts",
-    ],
-  ],
-  [
-    /^scripts\/e2e\/lib\/openwebui\/http-probe\.mjs$/u,
-    ["test/e2e/qa-lab/runtime/openwebui-probe.e2e.test.ts"],
-  ],
-  [
-    /^scripts\/e2e\/(?:browser-cdp-snapshot-docker\.sh|lib\/env-limits\.mjs)$/u,
-    ["e2e-helper-env-limits"],
-  ],
-  [/^scripts\/e2e\/skill-install-docker\.sh$/u, ["e2e-shell-tempfiles"]],
+  [/^scripts\/e2e\/lib\/env-limits\.mjs$/u, ["e2e-helper-env-limits"]],
   [/^scripts\/e2e\/npm-onboard-channel-agent-docker\.sh$/u, [pluginPrerelease]],
-  [
-    /^scripts\/e2e\/lib\/clawhub-fixture-server\.cjs$/u,
-    ["clawhub-fixture-server", pluginPrerelease],
-  ],
-  [
-    /^scripts\/e2e\/lib\/codex-media-path\/jsonl-request-tail\.mts$/u,
-    ["codex-media-path-client", "test/e2e/qa-lab/runtime/codex-auth-product-proof.e2e.test.ts"],
-  ],
-  [
-    /^scripts\/e2e\/lib\/codex-npm-plugin-live\/assertions\.mjs$/u,
-    ["codex-install-assertions", dockerBuild],
-  ],
-  [
-    /^scripts\/e2e\/(?:lib\/openai-chat-tools\/scenario\.sh|openai-chat-tools-docker\.sh)$/u,
-    [openaiChatToolsE2e],
-  ],
-  [/^scripts\/e2e\/lib\/openai-chat-tools\/write-config\.mjs$/u, [openaiChatToolsE2e]],
-  [
-    /^scripts\/e2e\/openai-web-search-minimal-docker\.sh$/u,
-    [
-      "test/e2e/qa-lab/runtime/openai-web-search-minimal.e2e.test.ts",
-      "test/e2e/qa-lab/runtime/openai-web-search-minimal-assertions.e2e.test.ts",
-    ],
-  ],
-  [
-    /^scripts\/e2e\/openwebui-docker\.sh$/u,
-    ["test/e2e/qa-lab/runtime/openwebui-probe.e2e.test.ts", "fixture-config"],
-  ],
 ];
 function resolveSemanticToolingTargets(changedPath: string) {
   return SEMANTIC_TOOLING_TARGET_PATTERNS.flatMap(([pattern, owners]) =>
@@ -3863,17 +3538,10 @@ function resolveToolingTestTargets(
   if (!hasToolingOwner) {
     return null;
   }
-  const crossOsReleaseTargets =
-    implementationPath === "scripts/openclaw-cross-os-release-checks.ts" ||
-    implementationPath.startsWith("scripts/lib/cross-os-release-checks/")
-      ? ["test/scripts/openclaw-cross-os-release-checks.test.ts"]
-      : null;
   const explicitTargets =
-    crossOsReleaseTargets ??
     resolveUpgradeSurvivorConfigRecipeTargets(implementationPath) ??
     resolveDocsI18nBehaviorTargets(implementationPath) ??
-    resolveDocsI18nGoTargets(implementationPath) ??
-    resolveParallelsToolingTestTargets(implementationPath);
+    resolveDocsI18nGoTargets(implementationPath);
   const githubYamlGuardTargets = resolveGithubYamlGuardTargets(implementationPath);
   const conventionalTargets = resolveConventionalToolingTestTargets(implementationPath, cwd);
   const hasDirectOwner = Boolean(
@@ -4596,9 +4264,6 @@ function classifyTarget(arg: string, cwd: string, beforeDatabaseWorkerOwnership 
   if (isBoundaryTestFile(relative)) {
     return "boundary";
   }
-  if (relative === TOOLING_DOCKER_TEST_TARGET) {
-    return "toolingDocker";
-  }
   if (
     relative.startsWith("test/") ||
     relative === "src/scripts" ||
@@ -4998,21 +4663,6 @@ export function buildVitestRunPlans(
       }
     }
     groupedTargets.set("infra", current);
-  }
-  const toolingTargets = groupedTargets.get("tooling") ?? [];
-  if (
-    !watchMode &&
-    toolingTargets.some((targetArg) =>
-      includePatternMatchesAnyFile(toScopedIncludePattern(targetArg, cwd), [
-        TOOLING_DOCKER_TEST_TARGET,
-      ]),
-    )
-  ) {
-    const current = groupedTargets.get("toolingDocker") ?? [];
-    if (!current.includes(TOOLING_DOCKER_TEST_TARGET)) {
-      current.push(TOOLING_DOCKER_TEST_TARGET);
-      groupedTargets.set("toolingDocker", current);
-    }
   }
   const activeIncludePatterns = activeTargetArgs.map((target) =>
     toScopedIncludePattern(target, cwd),

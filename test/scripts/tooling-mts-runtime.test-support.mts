@@ -18,18 +18,6 @@ export const toolingMtsEntrypoints = {
     sourceExtension: ".mts",
     distWorkerPath: "legacy-finalizer/scripts/lib/managed-child-process.js",
   },
-  kitchenSinkRpcWalk: {
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "../../scripts/e2e/kitchen-sink-rpc-walk",
-    sourceExtension: ".mts",
-    distWorkerPath: "legacy-finalizer/scripts/e2e/kitchen-sink-rpc-walk.js",
-  },
-  dockerAll: {
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "../../scripts/test-docker-all",
-    sourceExtension: ".mts",
-    distWorkerPath: "legacy-finalizer/scripts/test-docker-all.js",
-  },
   tsgoCoreTestShards: {
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "../../scripts/run-tsgo-core-test-shards",
@@ -113,17 +101,5 @@ export const toolingMtsEntrypoints = {
     sourceWorkerName: "../../scripts/run-node",
     sourceExtension: ".mts",
     distWorkerPath: "legacy-finalizer/scripts/run-node.js",
-  },
-  dockerSummary: {
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "../../scripts/docker-e2e",
-    sourceExtension: ".mts",
-    distWorkerPath: "legacy-finalizer/scripts/docker-e2e.js",
-  },
-  dockerTimings: {
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "../../scripts/docker-e2e-timings",
-    sourceExtension: ".mts",
-    distWorkerPath: "legacy-finalizer/scripts/docker-e2e-timings.js",
   },
 } as const;

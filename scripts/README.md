@@ -2,7 +2,7 @@
 summary: "Repository script entry points and compatibility notes"
 read_when:
   - Looking for an existing script before adding a new one
-  - Running repository checks, tests, docs, Docker, release, or GitHub helper scripts
+  - Running repository checks, tests, docs, release, or GitHub helper scripts
   - Updating package scripts or CI workflow script references
 title: "Scripts Directory"
 ---
@@ -10,7 +10,7 @@ title: "Scripts Directory"
 # Scripts Directory
 
 The `scripts/` directory contains repository tooling used by local development,
-CI, docs publishing, releases, Docker proof, and maintainer operations. Prefer
+CI, documentation, Alcove release checks, and maintainer operations. Prefer
 the package-script entry points in `package.json` when one exists, then read the
 underlying script before running it directly.
 
@@ -36,9 +36,9 @@ new directory taxonomy.
 | Lint            | `pnpm lint`, `pnpm lint:core`, `pnpm lint:all`                                                                     | Wrapper scripts keep oxlint behavior aligned with repo config.                                                      |
 | Targeted tests  | `pnpm test <path-or-filter>` or `node scripts/run-vitest.mjs <path-or-filter>`                                     | Avoid bare `vitest`; it can start watch mode.                                                                       |
 | Changed tests   | `pnpm test:changed`                                                                                                | Uses the repo's changed-test resolver instead of a broad Vitest run.                                                |
-| Guest proof     | [Alcove guest build and proof](../grogu/member-runtime/README.md#trusted-operator-staging-and-offline-guest-build) | The image recipe is in `grogu/member-runtime/`. The inherited Docker QA scripts do not build that image.            |
+| Guest proof     | [Alcove guest build and proof](../grogu/member-runtime/README.md#trusted-operator-staging-and-offline-guest-build) | The image recipe is in `grogu/member-runtime/`. Sandbox images in `scripts/docker/sandbox/` serve a separate job.   |
 | Live proof      | `pnpm test:live`                                                                                                   | Live checks require the matching environment and credentials.                                                       |
-| Release checks  | [Alcove release entry](../grogu/protected/release-entry.md)                                                        | `grogu/deploy/` owns Alcove packaging and installation. The upstream publication tools do not ship Alcove.          |
+| Release checks  | [Alcove release entry](../grogu/protected/release-entry.md)                                                        | `grogu/deploy/` packages and installs Alcove. It does not publish the root npm package.                             |
 | GitHub reads    | `scripts/gh-read`                                                                                                  | Uses a GitHub App read token when configured, leaving normal `gh` login for writes.                                 |
 | Commits         | `git add <files...>` then `git commit -m "<message>"`                                                              | Stage only the intended files for each commit.                                                                      |
 | Remote proof    | `node scripts/crabbox-wrapper.mjs ...`                                                                             | Use when the current host lacks the required isolation, OS, device, or capacity; sync each run and reuse the lease. |
@@ -49,14 +49,10 @@ new directory taxonomy.
   contents, boundaries, workflows, and generated artifacts.
 - `run-*.mjs` / `run-*.mts`: stable wrappers and typed implementations for Node, Vitest,
   oxlint, tsgo, and environment setup.
-- `test-*.mts` / retained `test-*.mjs` / `test-*.sh` / `test-*.ts`: test planners, Docker lanes, live
+- `test-*.mts` / retained `test-*.mjs` / `test-*.sh` / `test-*.ts`: test planners, live
   checks, and focused validation helpers.
 - `docs-*` and `check-docs-*`: docs listing, link auditing, MDX checks,
   spellcheck, sync, and i18n glossary checks.
-- `release-*`, `openclaw-npm-*`, and `plugin-*-release-*`: release preparation,
-  package verification, and publishing helpers.
-- `docker-*`, `test-docker-*`, and `test-live-*-docker.sh`: Docker E2E planning,
-  rerun, timing, and live/package lane helpers.
 - `gh-read*`, `label-*`, and PR helpers: GitHub read,
   labeling, and maintainer workflow support.
 - `generate-*`, `write-*`, `copy-*`, and `sync-*`: generated docs, metadata,

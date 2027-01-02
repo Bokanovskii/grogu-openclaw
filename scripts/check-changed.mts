@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
-  LIVE_DOCKER_AUTH_SHELL_TARGETS,
   detectChangedLanesForPaths,
   getChangedCoreTestPaths,
   hasConfigDocInput,
@@ -504,12 +503,14 @@ export function createChangedCheckPlan(
               return [];
             }
             if (command.args[0] === "lint:scripts") {
-              return ["lint:docker-e2e", "lint:tmp:no-raw-http2-imports"].map((task) => ({
-                name: task,
-                args: [task],
-                bin: command.bin,
-                env: command.env,
-              }));
+              return [
+                {
+                  name: "lint:tmp:no-raw-http2-imports",
+                  args: ["lint:tmp:no-raw-http2-imports"],
+                  bin: command.bin,
+                  env: command.env,
+                },
+              ];
             }
             if (command.args[0] === "lint") {
               return [];
@@ -954,7 +955,6 @@ export function createChangedCheckPlan(
         "lint:scripts",
       ])
     ) {
-      add("lint docker-e2e", ["lint:docker-e2e"]);
       add("raw HTTP/2 import guard", ["lint:tmp:no-raw-http2-imports"]);
     }
   }
@@ -968,10 +968,6 @@ export function createChangedCheckPlan(
     add("webhook body guard", ["lint:webhook:no-low-level-body-read"]);
     add("pairing store guard", ["lint:auth:no-pairing-store-group"]);
     add("pairing account guard", ["lint:auth:pairing-account-scope"]);
-  }
-
-  if (lanes.liveDockerTooling) {
-    addCommand("live Docker shell syntax", "bash", ["-n", ...LIVE_DOCKER_AUTH_SHELL_TARGETS]);
   }
 
   return finishPlan(

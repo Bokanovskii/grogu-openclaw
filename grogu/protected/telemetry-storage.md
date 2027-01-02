@@ -135,10 +135,6 @@ the Sparky journal. If the host already selected a continuation model, its
 failed attempt records the gate under the same trace as the Sparky attempt.
 Install a runtime that accepts the new receipt before updating the guest.
 
-When changing telemetry, update its contract and `telemetry_catalog` coverage
-in the same change. Describe new event types at their schema and keep SQL table
-columns discoverable. The store contract test verifies catalog coverage.
-
 The pending `automation.lifecycle` event for a new run includes `automation_id`.
 Research keeps its own feature. The System SQL tool
 can read these facts and link them to `model.request` events by `trace_id`.
@@ -507,3 +503,35 @@ Readable entries still commit, and the next batch can write to SQLite.
 An invalid batch gets a `telemetry.write_failed` event instead. If both SQLite
 and the failure file are unavailable, the writer reports the loss to the host
 log. It does not report the batch as saved.
+
+### Record new behavior
+
+When a change adds a step, failure, or new path, record it in the same PR.
+Put recording in the shared code so that callers get it by default.
+Use `traces` for runs, `spans` for intervals, `events` for steps and outcomes,
+and `failures` for host and HTTP failure records. Link to the trace when one
+exists. Do not create a second store or a counter for one bug. A log file
+alone is not enough to explain a failure.
+
+Name each field for what it measures. Use fixed codes, counts, sizes, and
+times. Mark test traffic. Do not store message text, queries, or full tool
+arguments in system telemetry.
+
+Add each field or table to `telemetry_catalog` so that the System telemetry
+plugin can read it. Describe new events in the schema. Update
+[`telemetry-store.test.ts`](telemetry-store.test.ts) when the contract changes.
+
+### Compare Send timings
+
+Use the approved read-only [System telemetry access](../member-runtime/system-admin/skills/system-admin/SKILL.md).
+Compare equal windows of completed interactive Sends, not automation turns.
+Group by model and fresh or reopened session. Keep test traffic separate.
+
+Compare `turn.timing` `completion_ms` on complete turns. This is the host
+completion time after the reply is saved, not the app render time.
+Use `send_to_provider_request_sent` when the actual provider start is
+available. If it is unavailable, report `send_to_sdk_rpc` separately as an
+estimate of when inference can start. Do not use `provider_start_host_ms`
+as a provider timestamp. Keep the same measurement in both windows.
+Report the sample count, missing measurements, and p95, the value that
+95 percent of observations do not exceed.

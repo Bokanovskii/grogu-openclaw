@@ -15,6 +15,13 @@ same pull request and remove the old rule.
 2. Reliability and low latency come before new features.
 3. iPhone is the main device. Every screen must also work well on a computer.
 
+## Feel
+
+- Respond to a tap before slow work starts. Use one shared motion system.
+- Check changed screens with representative content. Use approved real
+  content for the final check. Use the iOS Simulator or a device when the
+  change depends on the keyboard or system controls.
+
 ## Design
 
 - Keep designs simple. Remove a special case before you add a setting, field,
@@ -41,17 +48,22 @@ same pull request and remove the old rule.
 - The work to start and finish a reply, and to draw new text, does not grow with
   the length of the chat. Test this by counting work, such as bytes read or
   views drawn, on a small and a 10 times larger chat. Do not test milliseconds.
-- A speed improvement never makes a result less complete, such as a page that
-  is returned before its content loads.
-- A speed improvement never removes a tool. If an expected tool is missing, the
-  reply continues and shows a small note.
+
+## Answer quality
+
+- Give complete, correct answers. Check saved results and tool outcomes.
+  A successful run status alone does not prove that the facts were read.
+- A speed improvement never cuts a result or removes a tool. If an expected
+  tool is missing, the reply continues and shows a small note.
+- Compare what the model sees, the tools it can use, and what the member gets
+  before and after a speed or size change.
 
 ## Failures and telemetry
 
 - Record every failure with a specific reason. A failure without one is a bug.
 - Show the member a specific message in plain words.
-- Telemetry holds codes, counts, sizes, and times. Full tool arguments need the
-  owner's approval.
+- Make each run traceable from start to finish. Use the
+  [shared telemetry store](protected/telemetry-storage.md#record-new-behavior).
 
 ## Automations and research topics
 
@@ -67,7 +79,8 @@ same pull request and remove the old rule.
   private to the automation. New findings go in matching Research topics when
   the run has access to them.
 - A run stopped by a release starts again once from the beginning. It has no
-  checkpoints.
+  checkpoints. We rejected resuming mid-run because it complicates recovery
+  and can repeat work whose result was never saved.
 - Chats and automations find and propose topics. Research triages, follows, and
   updates them, and closes them when they are finished.
 - Personal Connections checks new mail and texts against every active topic, no

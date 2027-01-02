@@ -18,6 +18,29 @@ test("resolves the last qualified stem and direct imports to shipped owners only
   assert.equal(pick("src/sessions/deleted.test.ts", 'import "./sessions/deleted.js";'), undefined);
 });
 
+test("a deferred owner cannot hide a direct import of a priority source", () => {
+  const priorityOwner = "src/state/store.ts";
+  const namedOwner = "src/legacy/service.ts";
+  const earlierImport = "src/legacy/bridge.ts";
+  const shipped = new Set([namedOwner, earlierImport, priorityOwner]);
+  const readSource = () =>
+    'import { bridge } from "./bridge.js";\nimport { store } from "../state/store.js";';
+  const priority = new Set([priorityOwner]);
+
+  assert.equal(
+    shippedTestOwner("src/legacy/service.test.ts", readSource, shipped, [], priority),
+    priorityOwner,
+  );
+  assert.equal(
+    shippedTestOwner("src/legacy/behavior.test.ts", readSource, shipped, [], priority),
+    priorityOwner,
+  );
+  assert.equal(
+    shippedTestOwner("src/legacy/service.test.ts", () => "", shipped, [], priority),
+    namedOwner,
+  );
+});
+
 test("keeps app package test runners and leaves Gateway boot fixtures and E2E to separate lanes", () => {
   const native = readTestSelectorImportNames('import { test } from "node:test";');
   const mixed = new Map([

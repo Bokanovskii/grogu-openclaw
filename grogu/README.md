@@ -57,7 +57,8 @@ A test qualifies if its name or a direct import points to a shipped source.
 Qualified names such as `history.privacy.test.ts` can match `history.ts`.
 The job starts with imports on the listener's startup path, imports from
 protected code, and the workers they launch. It does not follow other lazy
-branches solely because the build includes them. It reports both counts.
+branches solely because the build includes them. A deferred source cannot
+hide a direct import that matches the priority set. The job reports both counts.
 Each shard runs Vitest and Node suites with their own test runners. It reports
 each file outcome and duration as the file finishes. It uploads those results
 even if the test step fails or times out. Each job has 90 minutes. Its test

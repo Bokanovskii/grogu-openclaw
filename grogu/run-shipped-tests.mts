@@ -37,6 +37,7 @@ export function shippedTestOwner(
   readTest: (file: string) => string,
   shipped: ReadonlySet<string>,
   aliases: ReturnType<typeof getImportGraphAliases> = [],
+  priority?: ReadonlySet<string>,
 ) {
   const suffix = testSuffix.exec(file);
   if (!suffix) {
@@ -53,24 +54,30 @@ export function shippedTestOwner(
     ".cjs",
     ".jsx",
   ];
+  let deferredOwner: string | undefined;
   for (let stem = file.slice(0, suffix.index); ; stem = stem.slice(0, stem.lastIndexOf("."))) {
-    const owner = extensions
-      .map((extension) => stem + extension)
-      .find((candidate) => shipped.has(candidate));
-    if (owner) {
-      return owner;
+    for (const extension of extensions) {
+      const owner = stem + extension;
+      if (shipped.has(owner)) {
+        if (!priority || priority.has(owner)) {
+          return owner;
+        }
+        deferredOwner ??= owner;
+      }
     }
     if (stem.lastIndexOf(".") <= stem.lastIndexOf("/")) {
       break;
     }
   }
   for (const specifier of readTestSelectorImportNames(readTest(file)).keys()) {
-    const [owner] = resolveImportSpecifiers(file, specifier, shipped, extensions, aliases);
-    if (owner) {
-      return owner;
+    for (const owner of resolveImportSpecifiers(file, specifier, shipped, extensions, aliases)) {
+      if (!priority || priority.has(owner)) {
+        return owner;
+      }
+      deferredOwner ??= owner;
     }
   }
-  return undefined;
+  return deferredOwner;
 }
 
 export function shippedTestRunner(file: string, imports: ReadonlyMap<string, string[]>) {
@@ -179,6 +186,11 @@ async function discoverTests(metafile: string) {
   const built = new Set([...Object.keys(manifest.files), ...modules]);
   const priority = await getPrioritySources(metafile);
   const appPackage = /^packages\/(?:gateway-protocol|widget-host)\/src\//u;
+  for (const file of tracked) {
+    if (appPackage.test(file)) {
+      priority.add(file);
+    }
+  }
   const shipped = new Set(
     tracked.filter(
       (file) =>
@@ -195,14 +207,11 @@ async function discoverTests(metafile: string) {
       continue;
     }
     const source = readFileSync(file, "utf8");
-    const owner = shippedTestOwner(file, () => source, shipped, aliases);
+    const owner = shippedTestOwner(file, () => source, shipped, aliases, priority);
     if (!owner) {
       continue;
     }
-    if (
-      (priority.has(owner) || appPackage.test(owner)) &&
-      shippedTestRunner(file, readTestSelectorImportNames(source))
-    ) {
+    if (priority.has(owner) && shippedTestRunner(file, readTestSelectorImportNames(source))) {
       selected.push(file);
     } else {
       deferred++;

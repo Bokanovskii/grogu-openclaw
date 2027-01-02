@@ -1,7 +1,9 @@
 # Set up an Alcove host
 
-Use a dedicated Apple silicon Mac and your own accounts. Run these steps only
-on a new service Mac. For an installed host, use [release cutover](release-cutover.md).
+Use a dedicated Apple silicon Mac and your own accounts. Install on a new
+service Mac only. For a paired release, use a clean checkout and private staging
+on the build Mac. Follow only [Build the guest files](#build-the-guest-files)
+here, then return to [release cutover](release-cutover.md).
 
 Run the commands in Bash. Start in the backend checkout. Set `APP` to the
 absolute path of the Alcove web app checkout. Use both reviewed source revisions.
@@ -61,8 +63,20 @@ own Copilot sign-in is separate.
 
 ## Build the guest files
 
-Run as the operator, without sudo. First build the Linux image in a disposable
-native Linux guest. The guest uses pinned public packages and has no network.
+Run as the operator, without sudo. Use a Git version that supports
+`git archive --mtime`. If you build for a paired release, start in the clean
+backend checkout at the approved release revision. Use the tools and free space
+listed in [Prepare the Mac](#prepare-the-mac). Create fresh private staging
+outside both checkouts:
+
+```sh
+set -e
+umask 077
+STAGE="$(mktemp -d "$HOME/alcove-guest.XXXXXX")"
+```
+
+First build the Linux image in a disposable native Linux guest.
+The guest uses pinned public packages and has no network.
 The source commands below assume that the pinned downloads are available.
 If a download is missing or its hash differs, stop. Do not substitute a new
 package or skip a hash. The two repos do not contain copies of those downloads.
@@ -110,19 +124,32 @@ python3 -B -I -S grogu/deploy/member-worker-media.py "$STAGE/image-proof" proof 
 Compose the six files from the same clean checkout. The composer checks the
 build and proof reports before it writes `guest-build.json`.
 
+For a new installation, run:
+
 ```sh
 python3 -B -I -S grogu/deploy/compose-member-worker-service.py "$STAGE/worker" \
   --fresh-install --owner-copilot --build-stage "$STAGE"
 ```
 
-For a paired release, replace `--fresh-install` with
-`--predecessor-control-stdin --predecessor-receipt "$PREDECESSOR_RECEIPT"`.
-Redirect the captured active `control.iso` into the command. Both captures
-must come from the same settled worker. Keep them in the private directory.
+For a paired release, run the command below instead. Ask the release operator
+for the [captures from the same settled worker](member-worker-installation.md#fixed-member-worker-installation).
+Copy the receipt to `$STAGE/predecessor-receipt.plist` with mode `0600`.
+Copy the active control image to `$STAGE/predecessor-control.iso`.
+
+```sh
+python3 -B -I -S grogu/deploy/compose-member-worker-service.py "$STAGE/worker" \
+  --predecessor-control-stdin --predecessor-receipt "$STAGE/predecessor-receipt.plist" \
+  --owner-copilot --build-stage "$STAGE" < "$STAGE/predecessor-control.iso"
+```
 
 Review `guest-build.json`. It records the revision, build inputs, tool
 versions, proof hash, and all six file hashes. Keep this record in the private
 directory. Do not commit it.
+
+On one Apple silicon Mac, the guest build took about 12 minutes.
+Downloads took 3 minutes. The package plan took 2 minutes.
+The image build and its separate proof took 3 minutes each.
+Composition took about 1 minute. These times do not include a build queue.
 
 ## Build the release files
 

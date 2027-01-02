@@ -520,7 +520,7 @@ import {
 } from "./member-worker-contract.js";
 import { startProtectedWorkerHealth } from "./member-worker-health.js";
 import type { createProtectedMemoryReview } from "./memory-review.js";
-import { createProtectedModelAccounts } from "./model-accounts.js";
+import { createProtectedModelAccounts, ModelAccountReconnectError } from "./model-accounts.js";
 import {
   automationModelDefaultPreference,
   chatModelDefaultPreference,
@@ -18955,20 +18955,22 @@ export function createProtectedHttp(options: {
       ) {
         return json({ error: issue.code }, issue.status);
       }
+      const original = issue instanceof ProtectedTurnAdmissionError ? issue.original : issue;
       const response = json(
         {
           error: {
             code: issue.code,
             message: issue.message,
-            ...delegatedErrorDetails(
-              issue instanceof ProtectedTurnAdmissionError ? issue.original : issue,
-            ),
+            ...delegatedErrorDetails(original),
             ...(issue instanceof ProtectedTurnAdmissionError && { diagnostics: issue.diagnostics }),
           },
         },
         issue.status,
         requestFieldError(issue)?.field,
       );
+      if (original instanceof ModelAccountReconnectError) {
+        response.headers.set(protectedApiReasonHeader, original.telemetryReason);
+      }
       const failureTrace = requestFailureTraces.get(request);
       if (failureTrace) {
         response.headers.set(protectedApiTraceHeader, failureTrace);

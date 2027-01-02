@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -30,11 +31,14 @@ import type { GuardedFetchOptions } from "../../src/infra/net/fetch-guard.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
+import { readAdminTelemetry } from "./admin-telemetry.js";
 import { migrateProtectedSubjects } from "./admission-store.js";
+import { protectedApiReasonHeader } from "./api-response-outcomes.js";
 import { ProtectedError } from "./errors.js";
 import { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import { createProtectedHttp } from "./http.js";
 import { resolveProtectedProfile, type VerifiedProtectedIdentity } from "./identity.js";
+import { ModelAccountReconnectError } from "./model-accounts.js";
 import {
   composeProtectedPersonalConnection,
   createForegroundCalendarList,
@@ -44,6 +48,8 @@ import {
 } from "./personal-mcp.js";
 import { createProtectedServer } from "./server.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
+import { createProtectedTelemetryWriter } from "./telemetry-store.js";
+import { createTraceHealthReader } from "./trace-health.js";
 
 const originalStateDir = process.env.OPENCLAW_STATE_DIR;
 const originalStorageKeyFile = process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE;
@@ -101,6 +107,7 @@ void test("personal connection status is member-scoped and fenced by removal", a
   const revokedObservation = new AbortController();
   let revokeOnRevalidation = false;
   let memberProfile = "";
+  let reconnectError: ModelAccountReconnectError | undefined;
   const options = {
     origin,
     accessIssuer: issuer,
@@ -119,10 +126,15 @@ void test("personal connection status is member-scoped and fenced by removal", a
       if (!allowed.has(subject)) {
         throw new ProtectedError(401, "unauthorized", "Sign in.");
       }
+      const modelList = new URL(request.url).pathname.endsWith("/providers/github-copilot/models");
+      if (modelList && reconnectError) {
+        throw reconnectError;
+      }
       return {
         issuer,
         subject,
         kind: subject === development ? "development" : "human",
+        ...(modelList && subject === owner && { ownerTestLane: true as const }),
         sessionId: `session-${subject}`,
         expiresAt,
         assertCurrent() {},
@@ -334,6 +346,95 @@ void test("personal connection status is member-scoped and fenced by removal", a
   );
   assert.equal(denied.status, 401);
   assert.deepEqual(denied.body, { error: { code: "unauthorized", message: "Sign in." } });
+
+  const reconnectCases = [
+    [
+      "model_account_not_connected",
+      "Connect and permit your server GitHub Copilot account in Model accounts.",
+      "Model account is not connected",
+    ],
+    [
+      "model_account_expired",
+      "Your GitHub Copilot access expired. Sign in again or replace your token in Model accounts.",
+      "Model account access expired",
+    ],
+    [
+      "model_account_permission_changed",
+      "Your server account permission changed. Reconnect or choose another model.",
+      "Model account permission changed",
+    ],
+    [
+      "model_account_changed",
+      "Your server account changed. Reconnect or choose another model.",
+      "Model account changed",
+    ],
+  ] as const;
+  const modelListPath = "/api/protected/v1/providers/github-copilot/models";
+  const entry = createProtectedServer(origin, app.fetch, undefined, "entry", stateDir);
+  entry.listen(0, "127.0.0.1");
+  await once(entry, "listening");
+  const address = entry.address();
+  assert.ok(address && typeof address !== "string");
+  const writer = createProtectedTelemetryWriter(stateDir);
+  const health = createTraceHealthReader(stateDir);
+  try {
+    const from = Date.now();
+    for (const [reason, message] of reconnectCases) {
+      reconnectError =
+        reason === "model_account_not_connected"
+          ? undefined
+          : new ModelAccountReconnectError(reason, message);
+      const response: Response = await fetch(`http://127.0.0.1:${address.port}${modelListPath}`, {
+        method: "POST",
+        headers: {
+          origin,
+          "content-type": "application/json",
+          "x-test-subject": owner,
+          "x-grogu-profile": ownerMe.user.id,
+        },
+        body: JSON.stringify({ account: "server" }),
+      });
+      assert.equal(response.status, 401, reason);
+      assert.equal(response.headers.has(protectedApiReasonHeader), false, reason);
+      assert.deepEqual(
+        await response.json(),
+        { error: { code: "model_account_reconnect_required", message } },
+        reason,
+      );
+    }
+    await entry.flushFailureHandoff();
+    await writer.ingestFailures();
+    const summary = await health.read({ kind: "overview", from, to: Date.now() + 1 });
+    assert.equal(summary.kind, "ok");
+    const { apiResponses } = summary.data;
+    assert.ok(apiResponses && typeof apiResponses === "object" && "groups" in apiResponses);
+    assert.ok(Array.isArray(apiResponses.groups));
+    assert.deepEqual(
+      apiResponses.groups.map(({ reason, reasonLabel, count }) => [reason, reasonLabel, count]),
+      reconnectCases.map(([reason, , label]) => [reason, label, 1]),
+    );
+    const result = await readAdminTelemetry(
+      stateDir,
+      "SELECT reason, test_traffic FROM failures WHERE kind = 'http' ORDER BY reason",
+      t.signal,
+    );
+    assert.equal(result.failed, false, result.text);
+    assert.deepEqual(JSON.parse(result.text).rows, [
+      ["model_account_changed", null],
+      ["model_account_expired", null],
+      ["model_account_not_connected", 1],
+      ["model_account_permission_changed", null],
+    ]);
+  } finally {
+    reconnectError = undefined;
+    entry.closeAllConnections();
+    await new Promise<void>((resolve) => {
+      entry.close(() => resolve());
+    });
+    await health.close();
+    await writer.close();
+  }
+
   reader = "failed";
   const unavailable = await capture(await call(member, statusPath, memberStatus));
   assert.equal(unavailable.status, 503);

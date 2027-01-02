@@ -16,6 +16,19 @@ export const protectedClientFailureHeader = "x-alcove-private-client-rejection";
 export const protectedApiTraceHeader = "x-alcove-private-api-trace";
 export const protectedApiRequestIdHeader = "x-alcove-private-api-request-id";
 export const protectedApiTestHeader = "x-alcove-private-api-test";
+export const modelAccountReconnectLabels = {
+  model_account_expired: "Model account access expired",
+  model_account_not_connected: "Model account is not connected",
+  model_account_permission_changed: "Model account permission changed",
+  model_account_changed: "Model account changed",
+} as const;
+export type ModelAccountReconnectReason = keyof typeof modelAccountReconnectLabels;
+
+export function modelAccountReconnectLabel(reason: unknown): string | undefined {
+  return typeof reason === "string" && Object.hasOwn(modelAccountReconnectLabels, reason)
+    ? modelAccountReconnectLabels[reason as ModelAccountReconnectReason]
+    : undefined;
+}
 const protectedBase = "/api/protected/v1";
 const accessBase = "/request-access/api";
 export const protectedChatWarmPath = "/chat-warm";
@@ -31,6 +44,7 @@ export const protectedAutomationHowToCheckRoute = new RegExp(
 );
 const methods = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
 const reasons = new Set([
+  ...Object.keys(modelAccountReconnectLabels),
   "account_settings_invalid",
   "account_settings_not_saved",
   "activation_interrupted",

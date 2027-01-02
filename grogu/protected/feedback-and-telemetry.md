@@ -207,6 +207,8 @@ the oldest retained run, not a promise of complete coverage.
 Its counts include coalesced occurrences, not just rows.
 Health records HTTP refusal codes from the fixed list in `api-response-outcomes.ts`.
 An unlisted code appears as `http_status`, not as raw error text.
+Health groups model account refusals by cause and gives each cause a plain
+label. The app still receives `401 model_account_reconnect_required`.
 `sparkyHealth` reflects current inference health, not the time window.
 
 Use `/admin/health/breakdown?modelKey=` or `?area=` for hourly counts and
@@ -339,6 +341,11 @@ Group HTTP failures by `route` to see which endpoint refused a request.
 The route stores a fixed template, such as `/api/protected/v1/chat-activity`
 or `/api/protected/v1/admin/access-invites/:invite`. It never stores an invite
 ID or a query string. `/:unmatched` means that no template matched the route.
+
+For model account reconnects, group by `reason` and `test_traffic`. The
+four reasons are `model_account_expired`, `model_account_not_connected`,
+`model_account_permission_changed`, and `model_account_changed`. Older
+rows use `model_account_reconnect_required` without a cause.
 
 Find reported Send failures in `events` with `type = 'report.failure'`. The
 event contains the recorded outcome, code, HTTP status, model, time, and

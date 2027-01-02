@@ -234,7 +234,6 @@
     "node_modules/",
     "patches/",
     "pnpm-lock.yaml",
-    "skills/**",
     "src/auto-reply/reply/export-html/template.js",
     "vendor/",
     "**/.cache/**",

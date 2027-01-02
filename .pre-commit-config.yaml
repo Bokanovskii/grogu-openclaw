@@ -48,24 +48,6 @@ repos:
           ]
         exclude: "^(vendor/|apps/swabble/)"
 
-  # Python checks for skills scripts
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: 2eeb5678de71a00c0902cbda7105d328432f72cb # v0.16.8
-    hooks:
-      - id: ruff
-        files: "^skills/.*\\.py$"
-        args: [--config, skills/pyproject.toml]
-
-  - repo: local
-    hooks:
-      - id: skills-python-tests
-        name: skills python tests
-        entry: pytest -q -c skills/pyproject.toml skills
-        language: python
-        additional_dependencies: ["pytest>=9,<10"]
-        pass_filenames: false
-        files: "^skills/.*\\.py$"
-
   # Project checks (same commands as CI)
   - repo: local
     hooks:

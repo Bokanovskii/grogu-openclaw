@@ -89,7 +89,8 @@ the host declines the request, the existing login instructions remain available.
 ## Open in Telegram
 
 Telegram bots can open the Control UI as a Telegram Mini App with `/controlui`.
-The separate `/dashboard` chat command creates or updates a session dashboard.
+The legacy `/dashboard` chat command requires the bundled `control-ui` skill.
+Alcove does not ship that skill. This command is not an Alcove dashboard feature.
 If you used `/dashboard` for the Mini App in an earlier release, see the
 [migration guidance](https://github.com/openclaw/openclaw/blob/main/docs/channels/telegram/mini-app.md#upgrading-from-dashboard).
 

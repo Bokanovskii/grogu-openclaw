@@ -399,10 +399,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "extensions/openrouter/package.json",
     ],
   })),
-  {
-    testFile: "src/auto-reply/reply/get-reply.dashboard.test.ts",
-    watchGlobs: ["skills/control-ui/SKILL.md"],
-  },
   ...["src/boards/board-generated-identity.test.ts", "src/boards/board-store.test.ts"].map(
     (testFile): PolicyTestWatch => ({
       testFile,

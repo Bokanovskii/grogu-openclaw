@@ -304,7 +304,7 @@ plugins, and installed skills.
     | `/status` | Show execution/runtime status, Gateway and system uptime, plugin health, plus provider usage/quota |
     | `/status plugins` | Show detailed plugin health: load errors, quarantines, channel plugin failures, dependency issues, compatibility notices, and informational diagnostics in a separate bounded section. Requires `commands.plugins: true` |
     | `/goal [status\|start\|edit\|pause\|resume\|complete\|block\|clear] ...` | Manage the current session's durable [goal](https://github.com/openclaw/openclaw/blob/main/docs/tools/goal.md) |
-    | `/dashboard [request]` | Create or update the current session's dashboard using the Control UI dashboard workflow |
+    | `/dashboard [request]` | Legacy OpenClaw command. Requires the bundled `control-ui` skill, which Alcove does not ship. |
     | `/diagnostics [note]` | Owner-only support-report flow. Asks for exec approval every time |
     | `/openclaw <request>` | Run the OpenClaw setup and repair helper from an owner DM |
     | `/context [list\|detail\|map\|json]` | Explain how context is assembled |

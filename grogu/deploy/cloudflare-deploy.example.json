@@ -1,0 +1,9 @@
+{
+  "origin": "https://<app-hostname>",
+  "accessIssuer": "https://<team>.cloudflareaccess.com",
+  "accessAudience": "<access-application-audience>",
+  "tunnelId": "<tunnel-id>",
+  "accountId": "<cloudflare-account-id>",
+  "accessAppId": "<access-application-id>",
+  "port": 19789
+}

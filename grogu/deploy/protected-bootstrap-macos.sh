@@ -6,6 +6,7 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 usage() {
   echo "Usage: sudo /bin/bash $0 --operator USER [--staging-dir DIR] [--service-user groguProtected]"
   echo "       /bin/bash $0 --operator USER --verify"
+  echo "       /bin/bash $0 --operator USER [--staging-dir DIR] --check-setup"
   echo "       /bin/bash $0 --operator USER [--service-user USER] --render-definitions NEW_DIRECTORY"
   echo "       /bin/bash $0 --operator USER --add-subject UUID"
   echo "       sudo /bin/bash $0 --operator USER [--staging-dir DIR] --install-policy-helper"
@@ -18,6 +19,7 @@ operator=""
 service_user="groguProtected"
 staging_dir=""
 mode="install"
+check_setup=0
 subject=""
 archive_sha256=""
 render_dir=""
@@ -36,6 +38,7 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     --help) usage; exit 0 ;;
+    --check-setup) check_setup=1; shift ;;
     --verify) mode="verify"; shift ;;
     --install-policy-helper) mode="install-policy-helper"; shift ;;
     --update-policy-helper) mode="update-policy-helper"; shift ;;
@@ -43,6 +46,11 @@ while [ "$#" -gt 0 ]; do
     *) usage >&2; exit 64 ;;
   esac
 done
+if [ "$check_setup" -eq 1 ]; then
+  [ "$mode" = install ] && [ -z "$archive_sha256" ] &&
+    [ "$service_user" = groguProtected ] || { usage >&2; exit 64; }
+  mode="check-setup"
+fi
 
 [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || {
   echo "This bootstrap requires an arm64 Mac." >&2; exit 69;
@@ -86,15 +94,53 @@ if [ "$mode" = add-subject ]; then
   fi
   exec /usr/bin/sudo -n "$helpers/$label-control" restart runtime
 fi
-require_private_staging() {
-  [ "$(id -u)" -eq 0 ] || { echo "Run the install step through sudo." >&2; exit 77; }
+staging_location() {
   operator_uid="$(id -u "$operator")"
   staging_dir="${staging_dir:-/Users/$operator/.config/grogu-protected/staging}"
-  [ -d "$staging_dir" ] && [ ! -L "$staging_dir" ] &&
-    [ "$(stat -f '%u' "$staging_dir")" = "$operator_uid" ] &&
-    [ "$(stat -f '%Lp' "$staging_dir")" = 700 ] || {
-      echo "The staging directory must be operator-owned, private, and not a link." >&2; exit 77;
+}
+private_stage() {
+  [ -d "$1" ] && [ ! -L "$1" ] &&
+    [ "$(stat -f '%u:%Lp' "$1")" = "$operator_uid:700" ] && no_extended_acl "$1"
+}
+no_extended_acl() {
+  local listing
+  listing="$(LC_ALL=C /bin/ls -blde -- "$1")" && [[ "$listing" != *$'\n'* ]]
+}
+require_private_staging() {
+  [ "$(id -u)" -eq 0 ] || { echo "Run the install step through sudo." >&2; exit 77; }
+  staging_location
+  private_stage "$staging_dir" || {
+    echo "The staging directory must be operator-owned, private, and not a link." >&2; exit 77;
+  }
+}
+require_input() {
+  if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+    printf 'Missing %s. Stage it as described in %s.\n' "${1##*/}" "$2" >&2
+    return 66
+  fi
+  [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] &&
+    [ "$(stat -f '%u:%Lp:%l' "$1")" = "$operator_uid:600:1" ] && no_extended_acl "$1" || {
+      printf 'Unsafe %s. Use an operator-owned nonempty file, mode 0600, without links or extended ACLs.\n' "${1##*/}" >&2
+      return 77
     }
+}
+check_deploy_inputs() {
+  local deploy="$staging_dir/cloudflare-deploy.json" field value
+  for field in cloudflare-deploy.json cloudflared-tunnel-token sparky-api-key; do
+    require_input "$staging_dir/$field" "Set up an Alcove host" || return "$?"
+  done
+  /usr/bin/plutil -convert xml1 -o /dev/null "$deploy" >/dev/null 2>&1 || {
+    echo "Invalid cloudflare-deploy.json. Use the setup example." >&2; return 65;
+  }
+  for field in origin accessIssuer accessAudience tunnelId accountId accessAppId; do
+    value="$(/usr/bin/plutil -extract "$field" raw -expect string -o - "$deploy" 2>/dev/null)" &&
+      [ -n "$value" ] && [[ "$value" != *'<'* ]] && [[ "$value" != *'>'* ]] || {
+        printf 'Set %s in cloudflare-deploy.json before installation.\n' "$field" >&2; return 65;
+      }
+  done
+  [ "$(/usr/bin/plutil -extract port raw -expect integer -o - "$deploy" 2>/dev/null)" = 19789 ] || {
+    echo "Set port to 19789 in cloudflare-deploy.json." >&2; return 65;
+  }
 }
 install_policy_helper() {
   id "$service_user" >/dev/null
@@ -194,25 +240,7 @@ provision_install() {
 tunnel_input="$staging_dir/cloudflared-tunnel-token"
 sparky_input="$staging_dir/sparky-api-key"
 deploy_input="$staging_dir/cloudflare-deploy.json"
-for input in "$tunnel_input" "$sparky_input" "$deploy_input"; do
-  [ -f "$input" ] && [ ! -L "$input" ] && [ -s "$input" ] &&
-    [ "$(stat -f '%u' "$input")" = "$operator_uid" ] &&
-    [ "$(stat -f '%Lp' "$input")" = 600 ] &&
-    [ "$(stat -f '%l' "$input")" = 1 ] || {
-      echo "Staging inputs must be nonempty operator-owned regular files, mode 0600, without links." >&2
-      exit 77
-    }
-done
-/usr/bin/plutil -convert xml1 -o /dev/null "$deploy_input"
-for field in origin accessIssuer accessAudience tunnelId accountId accessAppId; do
-  value="$(/usr/bin/plutil -extract "$field" raw -expect string -o - "$deploy_input")"
-  [ -n "$value" ] && [[ "$value" != *'<'* ]] && [[ "$value" != *'>'* ]] || {
-    echo "Replace the deployment placeholders before installation." >&2; exit 65;
-  }
-done
-[ "$(/usr/bin/plutil -extract port raw -expect integer -o - "$deploy_input")" = 19789 ] || {
-  echo "The isolated protected port must be 19789." >&2; exit 65;
-}
+check_deploy_inputs || exit "$?"
 for directory in "$helpers" /Library/LaunchDaemons /private/etc/sudoers.d; do
   if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
     mkdir "$directory"
@@ -687,6 +715,174 @@ PLIST
   done
 }
 
+check_archive() {
+  local directory="$1" name="$2" expected actual
+  require_input "$directory/payload.sha256" "Build the release files" || return "$?"
+  require_input "$directory/$name" "Build the release files" || return "$?"
+  expected="$(awk -v name="$name" '$2 == name { print $1 }' "$directory/payload.sha256")"
+  [[ "$expected" =~ ^[a-f0-9]{64}$ ]] &&
+    actual="$(shasum -a 256 < "$directory/$name")" && [ "${actual%% *}" = "$expected" ] || {
+      printf 'Wrong SHA-256 for %s. Use the files and checksum list from the same reviewed build.\n' "$name" >&2
+      return 65
+    }
+}
+check_worker_inputs() {
+  local directory="$staging_dir/worker" pins file expected limit actual source_dir size
+  if ! private_stage "$directory"; then
+    echo "Build the six guest files in the operator-owned worker directory, mode 0700." >&2
+    return 66
+  fi
+  source_dir="$(cd -- "$(dirname -- "$0")" && pwd -P)"
+  pins="$(/usr/bin/python3 -B -I -S - "$source_dir/member-worker-install.py" <<'PY'
+import runpy
+import sys
+
+installer = runpy.run_path(sys.argv[1])
+for file, digest in installer["production_pins"]().items():
+    print(file, digest, installer["LIMITS"][file])
+PY
+  )" || { echo "Cannot read the reviewed guest pins from the installer." >&2; return 65; }
+  while read -r file expected limit; do
+    require_input "$directory/$file" "Build the guest files" || return "$?"
+    if ! size="$(stat -f '%z' "$directory/$file")" || [ "$size" -gt "$limit" ] ||
+      ! actual="$(shasum -a 256 < "$directory/$file")" || [ "${actual%% *}" != "$expected" ]; then
+      printf 'Wrong size or SHA-256 for %s. Review your guest build and the installer pins.\n' "$file" >&2
+      return 65
+    fi
+  done <<< "$pins"
+}
+check_release_pair() {
+  local revision source_dir
+  source_dir="$(cd -- "$(dirname -- "$0")" && pwd -P)"
+  revision="$(/usr/bin/git -C "$source_dir" rev-parse HEAD 2>/dev/null)" || {
+    echo "Run the setup check from the reviewed backend checkout." >&2; return 65;
+  }
+  /usr/bin/python3 -B -I -S - "$staging_dir/release" "$source_dir/member-worker-install.py" "$revision" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import sys
+import tarfile
+
+root = Path(sys.argv[1])
+try:
+    with tarfile.open(root / "backend.tgz", "r:gz") as archive:
+        members = [member for member in archive if member.name == "grogu-release.json"]
+        if len(members) != 1 or not members[0].isfile() or not 0 < members[0].size <= 65536:
+            raise ValueError
+        manifest = json.load(archive.extractfile(members[0]))
+    with tarfile.open(root / "entry.tar", "r:") as archive:
+        members = archive.getmembers()
+        if len(members) != 2 or {m.name for m in members} != {"entry.mjs", "release.mjs"}:
+            raise ValueError
+        digests = {}
+        for member in members:
+            if not member.isfile() or not 0 < member.size <= 16 * 1024**2:
+                raise ValueError
+            banner, separator, body = archive.extractfile(member).read().partition(b"\n")
+            if not separator or f"// grogu-entry-source: {sys.argv[3]}".encode() not in banner:
+                raise ValueError
+            digests[member.name.removesuffix(".mjs") + "Sha256"] = hashlib.sha256(body).hexdigest()
+    if manifest != {
+        "kind": "backend",
+        "sourceCommit": sys.argv[3],
+        "entry": digests,
+        "guestPins": runpy.run_path(sys.argv[2])["production_pins"](),
+    }:
+        raise ValueError
+except (OSError, ValueError, EOFError, tarfile.TarError):
+    sys.exit("Release archives do not match this checkout and its guest pins. Seal the reviewed backend and entry together.")
+PY
+}
+setup_http_ready() {
+  local status
+  status="$(/usr/bin/curl -q --noproxy '*' --silent --max-time 5 \
+    --output /dev/null --write-out '%{http_code}' "$1")" && [ "$status" = 200 ]
+}
+check_setup_steps() {
+  staging_location
+  [ "$(id -u)" -ne 0 ] && [ "$(id -u)" = "$operator_uid" ] || {
+    echo "Run the setup check as the named operator, without sudo." >&2; return 77;
+  }
+  if ! /usr/bin/xcode-select -p >/dev/null 2>&1; then
+    echo "Install the Xcode Command Line Tools before setup." >&2
+    return 69
+  fi
+  if ! id "$service_user" >/dev/null 2>&1; then
+    if [[ "$staging_dir" != /* ]] || ! private_stage "$staging_dir"; then
+      echo "Create the operator-owned staging directory, mode 0700, without links. Use its absolute path." >&2
+      return 77
+    fi
+    check_deploy_inputs || return "$?"
+    /usr/bin/python3 -B -I -S - "$staging_dir/cloudflare-deploy.json" <<'PY' || return 65
+import json
+import re
+import sys
+from pathlib import Path
+
+try:
+    with Path(sys.argv[1]).open("rb") as source:
+        data = source.read(65537)
+    if len(data) > 65536:
+        raise ValueError
+    config = json.loads(data)
+    if not isinstance(config, dict):
+        raise ValueError
+except (OSError, ValueError):
+    sys.exit("Invalid cloudflare-deploy.json. Use the setup example.")
+
+origin = r"https://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?"
+checks = {
+    "origin": origin,
+    "accessIssuer": r"https://[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.cloudflareaccess\.com",
+    "accessAudience": r"[0-9a-fA-F]{64}",
+}
+if "filesOrigin" in config:
+    checks["filesOrigin"] = origin
+for name, pattern in checks.items():
+    value = config.get(name)
+    if not isinstance(value, str) or not re.fullmatch(pattern, value):
+        sys.exit(f"Invalid {name} in cloudflare-deploy.json. Use the setup example.")
+if config.get("filesOrigin") == config["origin"]:
+    sys.exit("Use a different hostname for filesOrigin, or omit it.")
+PY
+    require_input "$staging_dir/copilot-requests-pat" "Prepare private configuration" || return "$?"
+    if ! private_stage "$staging_dir/release"; then
+      echo "Build the reviewed backend and app. Seal them in the private release directory." >&2
+      return 66
+    fi
+    check_archive "$staging_dir/release" backend.tgz || return "$?"
+    check_archive "$staging_dir/release" entry.tar || return "$?"
+    check_release_pair || return 65
+    check_worker_inputs || return "$?"
+    echo "Staged inputs passed. Next: run the administrator install in Set up an Alcove host." >&2
+    return 75
+  fi
+  if [ ! -x "$helpers/$label-control" ] || [ ! -x "$helpers/$label-maintain" ]; then
+    echo "The service account exists without its control helpers. Inspect the partial install; do not provision again." >&2
+    return 73
+  fi
+  if [ ! -f "/Library/LaunchDaemons/$label.entry.plist" ]; then
+    echo "Next: finish runtime provisioning and owner admission, then install the stable entry." >&2
+    return 75
+  fi
+  if ! /bin/launchctl print system/ai.grogu.member-worker >/dev/null 2>&1; then
+    echo "Next: install and start the reviewed member worker. If it was installed, inspect its status first." >&2
+    return 75
+  fi
+  if ! setup_http_ready http://127.0.0.1:19789/healthz ||
+    ! setup_http_ready http://127.0.0.1:19790/ready; then
+    echo "The entry or tunnel is not ready. Inspect the installed services before retrying setup." >&2
+    return 75
+  fi
+  echo "Local services answered. Next: sign in through Cloudflare and prove a saved chat and member access in the app."
+}
+
+if [ "$mode" = check-setup ]; then
+  check_setup_steps
+  exit
+fi
 if [ "$mode" = render ]; then
   [ -n "$render_dir" ] && mkdir -- "$render_dir" || {
     echo "Choose a new output directory inside an existing private directory." >&2; exit 73;

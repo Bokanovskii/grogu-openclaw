@@ -368,6 +368,8 @@ bytes for removals. Read the last run with
 `tail -n 1 /private/var/log/ai.grogu.host-storage.jsonl`. The file is trimmed
 when it passes 4 MiB.
 
+### Provision the build cache tools
+
 The cache helpers use the installed GroguBot Node 26.12.1 and pnpm 12.15.0
 tools. Update their SHA-256 pins when a tool upgrade changes the executable.
 

@@ -7,6 +7,15 @@ import {
   readUserProfileAvatarCommand,
 } from "./user-profiles-internal.js";
 
+export function createProfileAvatarFixture() {
+  return Uint8Array.from(
+    Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGMwSJiAFTEMLQkACmxIAasRElQAAAAASUVORK5CYII=",
+      "base64",
+    ),
+  );
+}
+
 export function getProfileAvatar(profileId: string, options: OpenClawStateDatabaseOptions = {}) {
   const { db } = openOpenClawStateDatabase(options);
   const { profile, avatar } = inspectProfileAvatarInDatabase(db, profileId);

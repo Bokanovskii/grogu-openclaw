@@ -1,5 +1,4 @@
 import { copyFileSync, existsSync, readFileSync, renameSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
 import { createRetainedOperation } from "@openclaw/worker-runtime/lifecycle";
 import { afterEach, expect, it, vi } from "vitest";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
@@ -17,7 +16,10 @@ import {
   prepareUserProfileCatalog,
 } from "./user-profile-list.js";
 import { setUserProfileRole } from "./user-profile-writes.worker.js";
-import { getProfileAvatar } from "./user-profiles-avatar.test-support.js";
+import {
+  createProfileAvatarFixture,
+  getProfileAvatar,
+} from "./user-profiles-avatar.test-support.js";
 import {
   adoptTailscaleProfileAvatar,
   ensureProfileForEmail,
@@ -149,7 +151,7 @@ afterEach(() => {
 });
 
 function fetchedAvatar() {
-  const bytes = readFileSync(join(process.cwd(), "ui/public/favicon-32.png"));
+  const bytes = createProfileAvatarFixture();
   return {
     fetchImpl: vi.fn(
       async () =>

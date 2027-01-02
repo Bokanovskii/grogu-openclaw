@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { createRetainedOperation } from "@openclaw/worker-runtime/lifecycle";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
@@ -19,7 +17,10 @@ import {
   prepareUserProfileCatalog,
 } from "./user-profile-list.js";
 import { linkEmail, setAvatar, setDisplayName } from "./user-profile-writes.worker.js";
-import { getProfileAvatar } from "./user-profiles-avatar.test-support.js";
+import {
+  createProfileAvatarFixture,
+  getProfileAvatar,
+} from "./user-profiles-avatar.test-support.js";
 import { adoptTailscaleProfileAvatar, ensureProfileForEmail } from "./user-profiles.js";
 
 // Exercise retained-read progress even when CPU headroom would otherwise admit one reader.
@@ -89,7 +90,7 @@ vi.mock("./openclaw-state-worker-store.js", async (importOriginal) => {
   };
 });
 
-const bytes = Uint8Array.from(readFileSync(join(process.cwd(), "ui/public/favicon-32.png")));
+const bytes = createProfileAvatarFixture();
 function adoptAvatar(profileId: string) {
   return adoptTailscaleProfileAvatar(
     profileId,

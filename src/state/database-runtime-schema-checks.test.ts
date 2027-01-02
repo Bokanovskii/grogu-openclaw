@@ -6,8 +6,9 @@ import {
   loadSessionEntryReadOnly,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { readSqliteNumberPragma } from "../infra/sqlite-pragma.test-support.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
-import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
+import { PROTECTED_ENCRYPTED_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
 import { withOpenClawAgentDatabaseReadOnly } from "./openclaw-agent-db-readonly.js";
 import { openOpenClawAgentDatabase } from "./openclaw-agent-db.js";
 import {
@@ -20,6 +21,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "./openclaw-state-db.js";
+import { PROTECTED_SHARED_STATE_SCHEMA_VERSION } from "./openclaw-state-protected-marker.js";
 
 const trace = vi.hoisted(() => ({
   execute: vi.fn<(database: DatabaseSync, sql: string) => void>(),
@@ -154,7 +156,7 @@ it.each(["revocation", "schema-change"] as const)(
       expect(cached()).toBe(database);
       database.db.exec("ROLLBACK");
       expect(cached()).toBe(database);
-      database.db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+      database.db.exec(`PRAGMA user_version = ${PROTECTED_SHARED_STATE_SCHEMA_VERSION + 1}`);
       expect(cached).toThrow(/uses newer schema version/);
       return;
     }
@@ -179,8 +181,8 @@ it("refuses schemas migrated by another process on the next read", () => {
     const agent = openOpenClawAgentDatabase(scope);
     const state = openOpenClawStateDatabase(scope);
     databases.push(
-      [agent.path, OPENCLAW_AGENT_SCHEMA_VERSION + 1],
-      [state.path, OPENCLAW_STATE_SCHEMA_VERSION + 1],
+      [agent.path, readSqliteNumberPragma(agent.db, "user_version")],
+      [state.path, readSqliteNumberPragma(state.db, "user_version")],
     );
     execFileSync(
       process.execPath,
@@ -193,7 +195,10 @@ it("refuses schemas migrated by another process on the next read", () => {
            db.exec('PRAGMA user_version = ' + version);
            db.close();
          }`,
-        JSON.stringify(databases),
+        JSON.stringify([
+          [agent.path, PROTECTED_ENCRYPTED_AGENT_SCHEMA_VERSION + 1],
+          [state.path, PROTECTED_SHARED_STATE_SCHEMA_VERSION + 1],
+        ]),
       ],
       { stdio: "pipe" },
     );
@@ -206,7 +211,7 @@ it("refuses schemas migrated by another process on the next read", () => {
     for (const [pathname, version] of databases) {
       const database = new DatabaseSync(pathname);
       try {
-        database.exec(`PRAGMA user_version = ${version - 1}`);
+        database.exec(`PRAGMA user_version = ${version}`);
       } finally {
         database.close();
       }

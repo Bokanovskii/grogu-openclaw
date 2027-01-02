@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GIT_COAUTHOR_PREFERENCE_KEY } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
@@ -28,7 +28,10 @@ import {
   syncGitHubIdentity,
 } from "./user-profile-writes.worker.js";
 import { createProfileAvatarReader } from "./user-profiles-avatar.js";
-import { getProfileAvatar } from "./user-profiles-avatar.test-support.js";
+import {
+  createProfileAvatarFixture,
+  getProfileAvatar,
+} from "./user-profiles-avatar.test-support.js";
 import {
   inspectProfileAvatarInDatabase,
   selectProfileDisplayEntries,
@@ -73,7 +76,7 @@ function github(
 
 const avatarUrl = "https://avatars.example.test/profile";
 function avatarResponse() {
-  const bytes = readFileSync(join(process.cwd(), "ui/public/favicon-32.png"));
+  const bytes = createProfileAvatarFixture();
   return new Response(Uint8Array.from(bytes).buffer, { headers: { "content-type": "image/png" } });
 }
 
@@ -468,7 +471,7 @@ describe("avatar database lifetime", () => {
         setDisplayName(profile.id, "Edited during fetch", originalOptions);
         env.OPENCLAW_STATE_DIR = otherDirectory;
         const other = ensureProfileForEmail("other@example.test", sourceOptions);
-        const bytes = readFileSync(join(process.cwd(), "ui/public/favicon-32.png"));
+        const bytes = createProfileAvatarFixture();
         response.resolve(
           fetched
             ? new Response(Uint8Array.from(bytes).buffer, {

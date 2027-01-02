@@ -25,6 +25,7 @@ import { VERSION } from "../version.js";
 import { runWithAgentCreationClaim } from "./agent-creation-claim.js";
 import { completeAgentDeletionJournalInDatabase } from "./agent-deletion-journal.js";
 import { stateNativeProcessEntrypoints } from "./native-process-runtime.test-support.js";
+import * as dbSpec from "./openclaw-agent-db-contract.js";
 import { disposeOpenClawAgentDatabaseByPath } from "./openclaw-agent-db-disposal.js";
 import {
   assertNoOpenClawAgentDatabaseLeases,
@@ -872,18 +873,17 @@ describe("openclaw agent database", () => {
 
     fs.mkdirSync(path.dirname(databasePath), { recursive: true });
     const { DatabaseSync } = requireNodeSqlite();
-    const empty = new DatabaseSync(databasePath);
-    empty.close();
+    new DatabaseSync(databasePath).close();
     expect(withOpenClawAgentDatabaseReadOnly(() => "unused", options)).toEqual({
       found: false,
       reason: "schema-missing",
     });
 
-    const unsupported = new DatabaseSync(databasePath);
-    try {
-      unsupported.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION + 1};`);
-    } finally {
-      unsupported.close();
+    {
+      using unsupported = new DatabaseSync(databasePath);
+      unsupported.exec(
+        `PRAGMA user_version = ${dbSpec.FIRST_PROTECTED_ENCRYPTED_AGENT_SCHEMA_VERSION};`,
+      );
     }
     expect(() => withOpenClawAgentDatabaseReadOnly(() => "unused", options)).toThrow(
       "encrypted schema version but no encryption marker",
@@ -2405,7 +2405,7 @@ describe("openclaw agent database", () => {
       databasePath,
       stateDir,
     });
-    const futureVersion = OPENCLAW_AGENT_SCHEMA_VERSION + 2;
+    const futureVersion = dbSpec.PROTECTED_ENCRYPTED_AGENT_SCHEMA_VERSION + 1;
     try {
       await opener.ready;
       opener.child.stdin.end("go\n");
@@ -3196,7 +3196,7 @@ describe("openclaw agent database", () => {
     createUnsafeIndexDrift(databasePath);
     const { DatabaseSync } = requireNodeSqlite();
     const db = new DatabaseSync(databasePath);
-    db.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION + 1};`);
+    db.exec(`PRAGMA user_version = ${dbSpec.PROTECTED_ENCRYPTED_AGENT_SCHEMA_VERSION + 1};`);
     db.close();
 
     let firstFailure: unknown;

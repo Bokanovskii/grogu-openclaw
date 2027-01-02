@@ -335,6 +335,11 @@ GROUP BY kind, reason
 ORDER BY occurrences DESC;
 ```
 
+Group HTTP failures by `route` to see which endpoint refused a request.
+The route stores a fixed template, such as `/api/protected/v1/chat-activity`
+or `/api/protected/v1/admin/access-invites/:invite`. It never stores an invite
+ID or a query string. `/:unmatched` means that no template matched the route.
+
 Find reported Send failures in `events` with `type = 'report.failure'`. The
 event contains the recorded outcome, code, HTTP status, model, time, and
 attempt trace ID when known. It does not contain the report text, message text,

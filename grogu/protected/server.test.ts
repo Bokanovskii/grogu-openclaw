@@ -10,6 +10,7 @@ import { createDeferredCore } from "../../src/shared/deferred.js";
 import { readAdminTelemetry } from "./admin-telemetry.js";
 import {
   encodeProtectedClientFailure,
+  protectedApiFailure,
   protectedApiFieldHeader,
   protectedApiReasonHeader,
   protectedApiRequestIdHeader,
@@ -455,6 +456,73 @@ void test("Health names every refusal code the protected server throws", async (
     }
   }
   assert.deepEqual([...unnamed], []);
+});
+
+void test("Health names the app routes declared by the protected handler", async () => {
+  const source = await readFile(new URL("./http.ts", import.meta.url), "utf8");
+  const routes = new Set(
+    Array.from(source.matchAll(/\bpathname === "(\/[^"]*)"/gu), ([, pathname]) => pathname!),
+  );
+  const literals = new Map(
+    Array.from(source.matchAll(/\bconst (\w+) = "(\/[^"]*)"/gu), ([, name, value]) => [
+      name,
+      value,
+    ]),
+  );
+  for (const [, name] of source.matchAll(/\bpathname === (\w+)/gu)) {
+    const route = literals.get(name);
+    if (route) {
+      routes.add(route);
+    }
+  }
+  // Expand the handler's static alternatives and optional segments. IDs need only stand
+  // in for the shape of a path. A catch-all tail is dispatched separately.
+  const examples = (pattern: string): string[] => {
+    const group = /\((?:\?:)?([^()]*)\)(\?)?/u.exec(pattern);
+    if (!group) {
+      return [pattern];
+    }
+    const choices = group[1]!.split("|");
+    if (group[2]) {
+      choices.push("");
+    }
+    return choices.flatMap((choice) =>
+      examples(
+        pattern.slice(0, group.index) + choice + pattern.slice(group.index + group[0].length),
+      ),
+    );
+  };
+  for (const [, pattern, input] of source.matchAll(
+    /\/\^(.+?)\$\/u\.(?:exec|test)\(\s*(pathname|chatPath|rest|sharedRest)\b/gu,
+  )) {
+    for (const route of examples(
+      pattern!
+        .replaceAll(/(?:\(\?:\\\/(?:\(\.\*\)|\.\*)\)\?)/gu, "")
+        .replaceAll(/\[[^\]]+\](?:[+?]|\{[\d,]+\})?/gu, "id")
+        .replaceAll("\\/", "/")
+        .replaceAll(/\.\+/gu, "id"),
+    )) {
+      // The run dispatcher captures an optional request ID, but only steer accepts it.
+      if (input === "rest" && /^runs\/id\/(?:stop|private-connection-read)\/id$/u.test(route)) {
+        continue;
+      }
+      routes.add(
+        input === "rest"
+          ? `/chats/id/${route}`
+          : input === "sharedRest"
+            ? `/shared/chats/id/id/${route}`
+            : route,
+      );
+    }
+  }
+  for (const [, tail, suffix] of source.matchAll(/\b(rest|sharedRest) === "([a-z][^"]*)"/gu)) {
+    routes.add(`${tail === "rest" ? "/chats/id" : "/shared/chats/id/id"}/${suffix}`);
+  }
+  const unmatched = [...routes].filter((route) => {
+    const outcome = protectedApiFailure(`/api/protected/v1${route}`, "GET", 404, "not_found", 0);
+    return outcome?.kind !== "http" || outcome.route.endsWith("/:unmatched");
+  });
+  assert.deepEqual(unmatched.toSorted(), []);
 });
 
 void test("client failures on the turn receipt and shared chat routes keep their route", () => {

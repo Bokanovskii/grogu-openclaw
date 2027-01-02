@@ -104,7 +104,11 @@ A failure is not a general retry instruction:
   inspect that generation.
 
 If the promoted code fails `release-check` or does not become ready after the
-check, `forward` replaces it with a separately reviewed successor. While you hold
+check, `forward` replaces it with a separately reviewed successor.
+First make sure that the root-owned worker receipt matches the failed backend's
+guest hashes and build record. If the guest switch is incomplete, resume the
+paired release instead. The successor must keep the exact same guest record.
+While you hold
 the deployment lock, disable the runtime in launchd before stopping it:
 
 ```sh

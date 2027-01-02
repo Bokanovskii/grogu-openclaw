@@ -7,43 +7,12 @@ It does not grant membership, execute member scripts, or provide a broker.
 The [runtime update design](member-worker-runtime-updates.md) describes how
 future backend releases can update orchestration without changing these artifacts.
 
-Installer `PRODUCTION_PINS` binds the independently admitted replacement service artifacts.
-The historical six pins do not qualify the new native worker's private host endpoint.
-The native `productionDistribution` marker is frozen as
-`member-worker-source-qualified-candidate-v1`, identifying reviewed candidate source only.
-It is not a worker hash, accepted signer, final artifact pin, or installed-acceptance receipt.
-`bootstrap`, `verify`, and `start` refuse absent or invalid source pins before locks or host mutations.
-These operations still require a native administrator grant.
-An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
+The private build record binds the six final files, including the signed worker.
+The backend seal binds the record. The installer records admitted hashes in a
+root-owned receipt. The receipt supplies the predecessor for later releases.
+These checks do not replace native administrator approval or installed proof.
 
-An earlier timing release used worker OCI image
-`sha256:dffffa0a702056f7822c75a4d7ea9684b6ec7dd75e9265da29220eed596daac7`.
-Its archive SHA-256 is `557011736ef466aba5f8f997e8f4be6955134e3376fde62a34a21b7b0204948c`.
-The image added SDK preparation timing phases. The seed and control kept
-the cleanup before image import. The signed worker did not change.
-That release used source `330b927f6f27edddf1609094f12ec2acd6347a9e`.
-Its predecessor used the worker and media from
-`eca173c622bb3068a885272ee41e7e2d2abd94db`. These are historical pins,
-not instructions for the current cutover.
-The pins bind the final worker bytes after maintained ad-hoc signing, not a
-prototype or earlier compile output. The private installation trust model is
-that signature, exact source-owned hashes, and administrator-owned custody;
-no distribution certificate identity is claimed.
-`MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. The earlier
-timing media passed one traced and one untraced synthetic turn. Only the
-selected turn returned timing spans. That proof did not cover low guest disk
-space or qualify live provider traffic. That cutover called for a near-full
-disposable disk test and separate activation approval. Its live checks
-called for one native turn, then two overlapping turns for the same member.
-The timing transition replaced only the seed and control. It required
-backend `62b23bf47ed448ec6f3853f102b2b4084e9a8dde` or a compatible descendant to
-accept the timing acknowledgment and report.
-The current backend archive does not need the legacy browser script module.
-The separate worker relay browser qualification fixture is unchanged.
-Installed acceptance and member enablement remain separate gates.
-
-Native Copilot is a separate media selection. Use `--owner-copilot` with
-`compose-member-worker-service.py` and the pinned OCI archive.
+Build and compose Native Copilot media with [the setup guide](setup.md#build-the-guest-files).
 Seed and control must agree on the `ownerCopilot` media bit, which
 selects the native runtime warmup, disk reserve, and admission settings.
 Composition does not install these files or switch any chat to the worker.
@@ -51,28 +20,10 @@ For a new runtime release, rebuild and qualify the OCI and refresh the
 published relay revision and exact source hashes before composing service
 media. Do not reuse the previous image or relay pins to qualify new code.
 
-For forward `service` composition, stream the serving worker's control ISO
-from `/private/var/db/ai.grogu.member-worker/payload/control.iso` into
-`--predecessor-control-stdin`. Do not read from the separate
-`ai.grogu.member-worker-payload` installer ingress. Compose before updating
-`PRODUCTION_PINS`, from source whose production pins match the serving worker.
-Set `ALCOVE_ADMIN_HOST` to the approved administrator SSH destination. The
-host build entry point verifies the ISO against that pin before it reads
-the image digest. It refuses stale media before it calls the composer.
-
-```sh
-set -o pipefail
-ssh -T -o BatchMode=yes -- "$ALCOVE_ADMIN_HOST" \
-  'cat /private/var/db/ai.grogu.member-worker/payload/control.iso' |
-  python3 -B -I -S grogu/deploy/compose-member-worker-service.py "$STAGE" \
-    --owner-copilot --inputs "$OCI_ARCHIVE" --inputs-sha256 "$OCI_SHA256" \
-    --predecessor-control-stdin
-```
-
-For a worker with no predecessor, use `--fresh-install --image-digest "$OCI_DIGEST"`
-instead. The composer verifies the target digest against the admitted image
-and uses it for both fields. Compose the seed and control together:
-the seed pins the control manifest, which carries both image digests.
+For a paired release, capture `receipt.plist` and `payload/control.iso` from the
+settled worker's `/private/var/db/ai.grogu.member-worker` directory. Do not use
+the installer ingress directory. The composer checks the control image against
+the receipt before it reads the installed OCI image digest.
 
 ## Required production cutover
 
@@ -194,8 +145,6 @@ The worker group can create entries in it, and the protected client can only tra
 The socket itself has mode `0600`. launchd binds it in a private temporary directory
 and then renames it into place, so the worker does not compare the descriptor's bound
 name with the fixed path. It checks the descriptor type and the fixed path's custody.
-`replace-worker` creates this directory and rewrites a legacy definition that used
-`/private/var/db/ai.grogu.member-worker.sock`. `stop` accepts either definition.
 Only the existing `groguProtected` account owns socket access.
 The installer reads that account's actual UID, GID, and DirectoryService UUID.
 It refuses missing, root, worker, or duplicate-UID identities.
@@ -805,7 +754,9 @@ two overlapping completions and four explicit capacity refusals.
 Installed proof is not a prerequisite for the first artifact pins. Use this order:
 
 1. Review the native candidate source and freeze its fixed `productionDistribution` marker. The current `member-worker-source-qualified-candidate-v1` marker qualifies source only. Exact candidate construction still needs separate approval after source review and publication; no build or signing is authorized by this marker.
-2. Under that separate construction authority, qualify the native/guest candidate and its image, resource, and private-wire contracts, then admit the final six artifacts in a separate reviewed source change. The frozen marker must already be part of the candidate Swift source used to produce the final worker; changing it afterward changes the worker hash. Record the final artifact hashes in installer `PRODUCTION_PINS`, which is not a native build input. Current pins bind the independently admitted replacement bytes. Candidate/source evidence is not installed acceptance.
+2. Under that construction authority, qualify the native worker, guest image,
+   resource limits, and private protocol. Review the six file hashes in the
+   private build record before installation.
 3. Obtain separate administrator approval for the exact pinned source and artifacts. Run the fixed `bootstrap` below; it creates custody and the receipt but leaves launchd unloaded. Neither the receipt nor a source test enables member execution.
 4. Under separate lifecycle and acceptance authority, use the fixed helper to verify and start the installed service. A protected-service-owned acceptance driver must exercise the actual installed producer and guest, not substitute the prototype or relax identity, socket, path, allocation, or pin guards.
 5. Require complete bounded installed evidence before separately enabling member use. A loaded label, `verify`, or `status` is not acceptance. Failure retains evidence and disk custody; it does not start, install, reset, retry execution, or enable anything.
@@ -814,11 +765,9 @@ The native marker is an optional source constant checked for presence, now fixed
 to the source-qualified candidate identity above.
 It does not contain or calculate the worker's own hash.
 The native build compiles only the Swift producer files, not the Python installer.
-After the final worker is produced, the installer can pin its hash without
-changing those worker bytes. Its receipt records installer/helper hashes at
-bootstrap, rather than embedding an installer's hash into its own source.
-Do not introduce a self-referential worker hash, caller-supplied pin, operator
-qualification flag, or UID exception.
+The build record names the final signed worker hash. The receipt records
+installer and helper hashes at bootstrap. Do not embed those hashes in the
+files that they identify.
 
 Installed evidence must include an ordinary owned `4051` Python job reporting
 actual `time_ns`, monotonic time, and `/proc/sys/kernel/random/boot_id` with
@@ -913,20 +862,13 @@ Pinned artifact admission grants no native administrator authority.
 Do not stage files or change a service during the protected deployment owner's adoption window.
 An approved source revision still needs a separate native administrator gate.
 
-For a future installation, the administrator must adopt the exact reviewed source into root-owned custody.
-The source file must be mode `0600`, without links or extended ACLs.
+Follow [the worker installation steps](setup.md#install-the-worker-and-prove-the-app).
+The reviewed installer must be root-owned, mode `0600`, without links or extended ACLs.
 All ancestors must be root-owned and not writable by other users.
-The proposed fixed command is:
-
-```sh
-sudo /usr/bin/python3 -B -I -S /private/var/db/ai.grogu.member-worker-install.py bootstrap
-```
-
-The administrator must separately stage the reviewed production artifacts in
-`/private/var/db/ai.grogu.member-worker-payload`.
+Stage the artifacts in `/private/var/db/ai.grogu.member-worker-payload`.
 This directory must be root-owned, mode `0700`, without links or extended ACLs.
-It must contain exactly `worker`, `kernel`, `initrd`, `seed.iso`, `control.iso`, and `root.img`.
-Each file must be root-owned, mode `0600`, singly linked, and match its source-owned SHA-256 pin.
+It must contain `guest-build.json` and the six files it names.
+Each file must be root-owned, mode `0600`, singly linked, and match its reviewed SHA-256 hash.
 The source bounds each file before transfer and checks the copied bytes again.
 There is no archive extraction, download, caller-selected program, or caller-selected service.
 
@@ -1039,59 +981,11 @@ event to measure how long member readiness took.
 `stop` remains available if payload admission fails, but requires the exact fixed daemon definition.
 It waits for unload and retains all disk custody if settlement is unknown.
 
-`replace-worker` replaces only the native worker in an existing installation.
-Stage the pinned `worker` in the root-owned payload input directory and adopt the
-reviewed installer source at its root-owned path first. Before stopping anything, it
-checks the staged worker pin, signature, entitlement, receipt, identities, and peer.
-It refuses when any other installed pin differs. It then stops the fixed service,
-atomically replaces `payload/worker`, updates the installed installer helper and the
-receipt, and runs the normal `start` admission. The disk, guest media, identities,
-daemon definition, and socket ownership stay unchanged.
-
-### Worker-only release
-
-Use the normal release window even when the backend code does not change.
-If you replace the worker while the backend is running, in-flight automations
-can fail as ordinary stream errors and do not receive a release retry.
-The release drain records the interruption so the restarted runtime can
-retry each affected automation once from the start. Chat turns are not resent.
-
-Hold exclusive protected release custody for the window. Confirm that no
-backend candidate is pending, and stage the reviewed worker and installer
-before entering maintenance.
-
-1. Close admission and drain the runtime as the protected service account:
-
-   ```sh
-   sudo -n -u groguProtected /usr/bin/env -i \
-     HOME=/Users/groguProtected PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-     /Users/groguProtected/runtime/node/bin/node \
-     /Users/groguProtected/entry/release.mjs begin
-   ```
-
-2. Stop the backend with `sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-control stop runtime`.
-3. Stop the worker with the reviewed installer's `stop-for-release` operation,
-   then run its `replace-worker` operation. The replacement starts the worker.
-   Confirm native guest readiness before starting the backend. A loaded
-   launchd label does not establish readiness.
-4. Start the unchanged backend with `sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-control start runtime`.
-5. Reopen admission with `sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release ready`.
-   Confirm that Alcove is ready and check the interrupted runs in run history.
-
-If a step fails, keep maintenance active and resolve the failure before
-continuing. This path does not prepare or activate a backend candidate.
-
 ### Guest media and paired releases
 
-`replace-guest-media` is a separate, stopped replacement. It is disabled until
-the reviewed installer pins both the exact previous installation and its
-replacement. The earlier shutdown diagnostics transition replaced the native
-worker and guest media together with the host.
-Before the forward swap, check the
-installed `worker`, `seed.iso`, and `control.iso` against
-`MEDIA_REPLACEMENT_FROM_PINS`. Keep the predecessor
-media and installer as release evidence. The installer discards the displaced
-payload after a successful swap.
+Use a paired release for every worker or guest media change. The installer
+checks the installed receipt and the guest build sealed into the backend.
+It discards displaced media after a successful swap.
 
 For a paired host and guest release, run the
 [backend preflight](release-cutover.md#release-through-one-command) from the exact host
@@ -1111,17 +1005,6 @@ canonical `/private/var/db` path, with directory mode `0700` and installer
 mode `0600`. Check this before entering maintenance and keep the same installer
 through activation. A private directory under `/private/var/tmp` is not
 sufficient: the installer rejects a writable ancestor.
-
-The host clock slew release replaces only the signed native `worker`. It keeps
-the guest OCI image, boot media, and member disk unchanged. Stage only `worker`
-for the paired transition from the worker recovery release (`41dda263dce`).
-
-The worker recovery and owner alert release changes only the native worker
-and host code. It keeps the guest OCI, seed, and control media unchanged.
-Its predecessor uses the pins from `929b58204af9647252ea0b1e233514ebdff5b567`.
-Stage only the signed `worker` for this paired transition. The retained-disk
-proof uses the exact installer pins for both boots. The installer refuses
-standalone replacement for this release.
 
 The paired activation command prepares the host generation and puts Alcove
 in maintenance. It stops the protected runtime and keeps the release lock. Use
@@ -1181,20 +1064,20 @@ publication has not settled, use `resume` with the same controller. Do not
 replace the packet. Resume uses the retained preparation record even if a
 reboot removed the release lock. If host preparation did not finish, the
 installer checks the predecessor and retries from the exact staged archive.
-The controller does not change installed entry modules,
-stop a guest without native admission. For a host-only or frontend packet, see
+The controller does not change installed entry modules or stop a guest without
+native admission. For a host-only or frontend packet, see
 [Release cutover](release-cutover.md#release-through-one-command).
 The ingress cap is 16 GiB. Keep at least 32 GiB free after ingress and before
 apply. This check does not reserve space for native expansion or disk growth.
 
-For the standalone media operation, stage the reviewed guest inputs at the fixed input path. Use
-`activate-paired-release` instead of calling host `activate` and
-`replace-guest-media` separately. The installer holds an exclusive lock on
+For manual paired recovery, stage the guest inputs before maintenance.
+Use the [staging command below](#stage-manual-paired-inputs) with the fixed input path.
+Use `activate-paired-release` to switch both together. The installer holds an exclusive lock on
 `disk.img` through both switches. It requires a clean shutdown record from the
 current host boot. The record names that disk and its last write time. The
 installer then runs read-only `e2fsck -fn` on that same open disk.
 If either check fails, neither switch starts. The installer does not repair the
-disk. Standalone `replace-guest-media` requires the same checks.
+disk.
 
 If the host switches but the guest switch fails, keep maintenance and the
 retained stage. Use the same admitted installer to run `resume-paired-release-media`.
@@ -1234,19 +1117,25 @@ accept the prepared `0710` home with the dedicated group.
 still requires `0700` for the separate Personal Connections provider state,
 not the protected runtime's `state` directory.
 
-For a predecessor with a known shutdown stall, stage the inputs **before**
-entering maintenance using the helper from the exact reviewed release:
+### Stage manual paired inputs
+
+Run the helper from the exact reviewed release as root before entering maintenance.
+Set `new_private_input_dir` to an unused path in the root-owned release directory with mode `0700`.
 
 ```bash
 /usr/bin/python3 -B -I -S grogu/deploy/member-worker-stage-cold-inputs.py \
-  "$reviewed_installer" "$installer_sha256" "$proof_media_dir" \
+  "$reviewed_installer" "$installer_sha256" "$guest_build_dir" "$guest_build_sha256" "$proof_media_dir" \
   "$recovery_root" "$new_private_input_dir"
 ```
 
-The helper takes the changed media from the reviewed installer's replacement
-contract and adds the pinned, [root-owned `root.img`](#recover-a-stopped-worker-disk).
-For a worker-only release that means only `worker` and `root.img`, even if the
-proof media contains seed and control images.
+The helper stages `guest-build.json` from the reviewed seal and
+`guest-predecessor.json` from the root-owned worker receipt.
+It also stages the changed files and [the recovery image](#recover-a-stopped-worker-disk).
+If `/private/var/db/ai.grogu.member-worker-payload` already exists, stop and inspect it.
+Otherwise, move the staged directory to that path as root.
+Keep it through activation and recovery.
+
+If the predecessor has a known shutdown stall, use the cold release path.
 With the candidate prepared and Alcove in
 maintenance, run `prepare-cold-paired-release` instead of `stop-for-release`.
 If the worker stops cleanly, use `activate-paired-release`. If the stop
@@ -1274,20 +1163,14 @@ candidate host and guest after the installer commits both generations.
 
 Before the first guarded release, admit a worker that supports `stop-for-release`.
 Older workers cannot produce the clean shutdown record. Do not create a record
-for an older worker or use the ordinary `stop` command as a substitute. Pin the
-admitted shutdown-capable predecessor in `MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256`
-and in the transition inputs. Without both pins, the installer refuses a forward
-media switch. Install
+for an older worker or use the ordinary `stop` command as a substitute. Install
 the exact reviewed arm64 `e2fsck` binary at
 `/Library/PrivilegedHelperTools/ai.grogu.member-worker-e2fsck` as root with mode
 `0500`. The installer pins its SHA-256 in `FSCK_SHA256`. Do not use a binary
 from `PATH` or from a directory that another account can write to.
 
-For the forward recovery from the GitHub warm-up media, stage only the new
-`worker`, `seed.iso`, and `control.iso` in the same root-owned input directory.
-The kernel, initrd, and root image pins are unchanged. Prove the transition
-from the installed media to the candidate on the same disposable disk before
-releasing. A fresh-disk boot alone is not enough.
+Prove the transition from the installed media to the candidate on the same
+disposable disk before release. A fresh-disk boot alone is not enough.
 
 On boot, the guest checks the retained Docker and BuildKit cache against the
 verified read-only archives. It restores changed bytes only in known root-owned
@@ -1554,7 +1437,7 @@ The administrator must reconcile partial writes under a new fixed, reviewed reco
 
 ### Forward recovery
 
-Do not run `rollback-guest-media` on the live Alcove disk. Even exact older
+Do not install older media on the live Alcove disk. Even exact older
 media can refuse to boot after a newer worker writes to the disk. The
 directional installer contract does not prove that reverse boot works.
 

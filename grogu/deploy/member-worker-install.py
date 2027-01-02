@@ -14,6 +14,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tarfile
 import time
 import uuid
 
@@ -61,34 +62,10 @@ DISK_FAULT_RECEIPTS = (
 RECOVERY_ROOT = "recovery-root.img"
 RENAME_SWAP = 0x00000002
 RENAME_EXCL = 0x00000004
-# A reviewed media transition must pin a predecessor that issues clean-stop receipts.
-MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256 = "ffedfd1bb444d58daff454c8736d2ddc71d61e627b222327750a92a47e68c6ff"
 LEGACY_DISK_BYTES = 8 * 1024**3
 DISK_BYTES = 64 * 1024**3
 DISK_FREE_FLOOR = 1024**3
 CONTRACT = "member-worker-service-v1"
-# Final service bytes after maintained signing and independent artifact admission.
-# A caller digest, prototype, receipt, or native approval cannot supply this contract.
-PRODUCTION_PINS = {
-    "control.iso": "ca972a6543621fede297671bf7485a21b95bea5b3f39465109f735a3261b0ebe",
-    "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
-    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
-    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
-    "seed.iso": "db7c988ecf2d379b55a6420b9911b5d21b9f359b683b8a5db7465f3f39de51f5",
-    "worker": "ffedfd1bb444d58daff454c8736d2ddc71d61e627b222327750a92a47e68c6ff",
-}
-# The guest media and native worker activate with the protected host.
-MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST = True
-MEDIA_REPLACEMENT_FROM_PINS = {
-    "control.iso": "3c84783c67bf2f6beb83e081a86803a9f30589c924086c82ee5d63246f8cacfc",
-    "initrd": "1a9a2ae3e7dbd3c56e72146c52e041b033ddea204227d8e3651d7c56c064b8c6",
-    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
-    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
-    "seed.iso": "adc44d1730d043355e6e69be04d23ecdaf182c5f4779713eb5b486b57d92e3e0",
-    "worker": "ffedfd1bb444d58daff454c8736d2ddc71d61e627b222327750a92a47e68c6ff",
-}
-MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"
-MEDIA_ROLLBACK_INSTALLER_SHA256 = None
 MEDIA_STAGE = ".payload-media-next"
 MEDIA_START = ".guest-media-start"
 MEDIA_METADATA_HEADROOM = 1024**2
@@ -105,6 +82,9 @@ LIMITS = {
     "control.iso": 1024**3,
     "root.img": 6 * 1024**3,
 }
+GUEST_BUILD = "guest-build.json"
+GUEST_PREDECESSOR = "guest-predecessor.json"
+GUEST_BUILD_LIMIT = 16 * 1024
 
 
 class Refused(RuntimeError):
@@ -116,42 +96,89 @@ def require(condition, message):
         raise Refused(message)
 
 
-def production_pins():
-    require(
-        isinstance(PRODUCTION_PINS, dict) and set(PRODUCTION_PINS) == set(LIMITS),
-        "Production payload is absent. Install and start are disabled until its owner "
-        "implements and pins member-worker-service-v1.",
-    )
-    require(
-        all(isinstance(pin, str) and len(pin) == 64
-            and set(pin) <= set("0123456789abcdef") for pin in PRODUCTION_PINS.values()),
-        "Production payload pins are invalid.",
-    )
-    return PRODUCTION_PINS
-
-
-def media_replacement_contract(reverse=False):
-    pins = production_pins()
-    previous = MEDIA_REPLACEMENT_FROM_PINS
-    require(isinstance(previous, dict) and set(previous) == set(pins)
+def validate_guest_pins(pins):
+    require(isinstance(pins, dict) and pins.keys() == LIMITS.keys()
             and all(isinstance(pin, str) and re.fullmatch(r"[a-f0-9]{64}", pin)
-                    for pin in previous.values()),
-            "Guest-media replacement requires a reviewed prior installation.")
+                    for pin in pins.values()), "Invalid guest build payload hashes.")
+    return pins
+
+
+def guest_build(data):
+    require(0 < len(data) <= GUEST_BUILD_LIMIT, "Guest build record exceeds its byte limit.")
+    record = json.loads(data)
+    require(isinstance(record, dict) and record.keys() == {
+        "version", "sourceCommit", "recipeSha256", "inputsSha256", "archiveSha256",
+        "imageDigest", "proofSha256", "tools", "pins", "predecessorControlSha256",
+    } and type(record["version"]) is int and record["version"] == 1,
+            "Invalid guest build record schema.")
+    for name, pattern in (
+        ("sourceCommit", r"[a-f0-9]{40}"),
+        ("recipeSha256", r"[a-f0-9]{64}"),
+        ("inputsSha256", r"[a-f0-9]{64}"),
+        ("archiveSha256", r"[a-f0-9]{64}"),
+        ("imageDigest", r"sha256:[a-f0-9]{64}"),
+        ("proofSha256", r"[a-f0-9]{64}"),
+    ):
+        value = record[name]
+        require(isinstance(value, str) and re.fullmatch(pattern, value),
+                f"Invalid guest build record field: {name}.")
+    tools = record["tools"]
+    require(isinstance(tools, dict) and tools.keys() == {
+        "docker", "containerd", "runc", "buildkitd", "buildctl", "swift",
+    } and all(isinstance(value, str) and 0 < len(value) <= 2048 for value in tools.values()),
+            "Invalid guest build tool versions.")
+    validate_guest_pins(record["pins"])
+    predecessor = record["predecessorControlSha256"]
+    require(predecessor is None or isinstance(predecessor, str) and re.fullmatch(r"[a-f0-9]{64}", predecessor),
+            "Invalid predecessor control hash in the guest build record.")
+    return record
+
+
+def read_guest_build(parent, owner):
+    fd = open_file(parent, GUEST_BUILD, owner, 0o600)
+    with os.fdopen(fd, "rb") as source:
+        data = source.read(GUEST_BUILD_LIMIT + 1)
+    return data, guest_build(data)
+
+
+def sealed_guest(archive, host):
+    archive.seek(0)
+    contents = {}
+    try:
+        with tarfile.open(fileobj=archive, mode="r|gz") as tar:
+            for member in tar:
+                name = member.name.removeprefix("./")
+                if name in ("grogu-release.json", GUEST_BUILD):
+                    require(name not in contents and member.isfile()
+                            and 0 < member.size <= GUEST_BUILD_LIMIT,
+                            "The reviewed backend must contain one manifest and one bounded guest build record.")
+                    contents[name] = tar.extractfile(member).read()
+    finally:
+        archive.seek(0)
+    require(contents.keys() == {"grogu-release.json", GUEST_BUILD},
+            "The reviewed backend is missing its manifest or guest build record.")
+    manifest = json.loads(contents["grogu-release.json"])
+    data = contents[GUEST_BUILD]
+    record = guest_build(data)
+    require(isinstance(manifest, dict) and manifest.get("kind") == "backend"
+            and manifest.get("sourceCommit") == host
+            and manifest.get("guestBuildSha256") == hashlib.sha256(data).hexdigest()
+            and manifest.get("guestPins") == record["pins"],
+            "The guest build record differs from the reviewed backend manifest.")
+    return data, record, manifest
+
+
+def guest_media_changes(previous, pins):
+    validate_guest_pins(previous)
+    validate_guest_pins(pins)
     changed = {name for name in pins if previous[name] != pins[name]}
     allowed = {"worker", "seed.iso", "control.iso"}
     if (previous["initrd"], pins["initrd"]) == ROOT_CHECK_INITRD_TRANSITION:
         allowed.add("initrd")
-    paired_native_only = MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST and changed == {"worker"}
-    require(paired_native_only or (changed & {"seed.iso", "control.iso"} and changed <= allowed),
+    require(changed == {"worker"} or (changed & {"seed.iso", "control.iso"} and changed <= allowed),
             "Guest-media replacement can change only the seed, control, native worker, "
             "and the exact admitted root-check initrd transition.")
-    if reverse:
-        require(changed <= {"worker", "seed.iso", "control.iso"},
-                "Guest-media rollback cannot change the initrd.")
-        require(not paired_native_only and MEDIA_ROLLBACK_INSTALLER_SHA256 is not None,
-                "This guest-media transition is forward-only.")
-        return pins, previous, changed
-    return previous, pins, changed
+    return changed
 
 
 def no_acl(fd):
@@ -956,7 +983,28 @@ def prepared_pair():
     return read_prepared_pair()
 
 
-def activate_paired_release(*, input_path=None, expected_pair=None, allow_prior_boot=False):
+def input_transition(pair):
+    with directory(INPUT) as source:
+        inspect(source, ROOT, 0o700, True)
+        data, build = read_guest_build(source, ROOT)
+        previous = validate_guest_pins(json.loads(read_small(source, GUEST_PREDECESSOR, 0o600)))
+    host, transport = pair
+    require(build["sourceCommit"] == host and build["predecessorControlSha256"] == previous["control.iso"],
+            "Staged guest build does not name the prepared host and predecessor.")
+    archive_path = PROTECTED_HOME + "/releases/candidate.tar"
+    fd = os.open(archive_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as archive:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+                digest(fd, info.st_size) == transport,
+                "The retained host archive differs from the prepared generation.")
+        sealed_data, _, _ = sealed_guest(archive, host)
+    require(data == sealed_data, "The native guest input differs from the prepared host seal.")
+    pins = build["pins"]
+    return previous, pins, guest_media_changes(previous, pins), hashlib.sha256(data).hexdigest()
+
+
+def activate_paired_release(*, input_path=None, expected_pair=None, allow_prior_boot=False, transition=None):
     def activate_host():
         if expected_pair is None:
             protected_release_phase("activate")
@@ -967,7 +1015,8 @@ def activate_paired_release(*, input_path=None, expected_pair=None, allow_prior_
         pair = prepared_pair()
         require(expected_pair is None or pair == expected_pair,
                 "The prepared host generation does not belong to this release.")
-        replace_guest_media(activate_host=activate_host, pair=pair, input_path=input_path)
+        replace_guest_media(activate_host=activate_host, pair=pair, input_path=input_path,
+                            transition=transition if transition is not None else input_transition(pair))
 
 
 def checkpoint_cold_pair(fd, boot, pair):
@@ -994,13 +1043,13 @@ def checkpoint_cold_pair(fd, boot, pair):
 
 
 def prepare_cold_paired_release():
-    previous, pins, changed = media_replacement_contract()
-    require(MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST, "Cold cutover requires a paired release.")
-    admission(previous, disk_headroom=MEDIA_IMPORT_HEADROOM)
     pair = prepared_pair()
+    previous, pins, changed, _ = input_transition(pair)
+    admission(previous, disk_headroom=MEDIA_IMPORT_HEADROOM)
     with directory(INPUT) as source, directory(BASE) as base:
         inspect(source, ROOT, 0o700, True)
-        require(set(os.listdir(source)) == changed | {"root.img"}, "Stage the exact cold release inputs.")
+        require(set(os.listdir(source)) == changed | {"root.img", GUEST_BUILD, GUEST_PREDECESSOR},
+                "Stage the exact cold release inputs.")
         if "worker" in changed:
             verify_native_worker(source, 0o600)
         for name in changed | {"root.img"}:
@@ -1145,9 +1194,10 @@ def finish_cold_pair(base):
 
 
 def activate_cold_paired_release():
-    previous, pins, _ = media_replacement_contract()
     with directory(BASE) as base:
         old_boot, identity, pair, replacement = read_cold_pair(base)
+        transition = input_transition(pair)
+        previous, pins, _, _ = transition
         require(prepared_pair() == pair and service_disabled(PROTECTED_RUNTIME),
                 "The prepared host or its cold release inhibit changed.")
         admission(previous)
@@ -1157,13 +1207,12 @@ def activate_cold_paired_release():
                         "The prepared host or its cold release inhibit changed.")
                 protected_release_phase("activate")
 
-            replace_guest_media(activate_host=activate_host, pair=pair, cold=True)
+            replace_guest_media(activate_host=activate_host, pair=pair, cold=True, transition=transition)
             protected_release_phase("resume-check", *pair)
             finish_cold_pair(base)
 
 
-def resume_paired_media(*, expected_pair=None, input_path=None, allow_prior_boot=False):
-    previous, pins, changed = media_replacement_contract()
+def resume_paired_media(*, expected_pair=None, input_path=None, allow_prior_boot=False, transition=None):
     code = installer_source()
     pin = hashlib.sha256(code).hexdigest()
     installer = LABEL + "-install.py"
@@ -1175,16 +1224,21 @@ def resume_paired_media(*, expected_pair=None, input_path=None, allow_prior_boot
         cold = COLD_PAIR in os.listdir(base)
         if cold:
             old_boot, identity, pair, replacement = read_cold_pair(base)
+            previous, pins, changed, build_sha = input_transition(pair)
             disk.enter_context(cold_release_disk(base, pins, old_boot, identity, replacement, recover=False))
             if PAIRED_STAGE not in os.listdir(base):
                 require(MEDIA_STAGE not in os.listdir(base), "An incomplete guest stage needs inspection.")
-                admission(pins)
+                admission(pins, guest_build_sha=build_sha)
                 protected_release_phase("resume-check", *pair)
                 finish_cold_pair(base)
                 return
             require(service_disabled(PROTECTED_RUNTIME),
                     "The pending cold host switch lost its runtime inhibit.")
         else:
+            if transition is None:
+                host, archive, _ = read_small(base, PAIRED_STAGE, 0o600).decode("ascii").split()
+                transition = input_transition((host, archive))
+            previous, pins, changed, build_sha = transition
             disk.enter_context(stopped_release_disk(allow_prior_boot=allow_prior_boot))
         host, archive, staged_installer = read_small(base, PAIRED_STAGE, 0o600).decode("ascii").split()
         require(re.fullmatch("[a-f0-9]{40}", host) and re.fullmatch("[a-f0-9]{64}", archive)
@@ -1205,7 +1259,8 @@ def resume_paired_media(*, expected_pair=None, input_path=None, allow_prior_boot
         entries = set(os.listdir(base))
         staged = MEDIA_STAGE in entries
         if MEDIA_START in entries:
-            require(read_small(base, MEDIA_START, 0o600) == b"start\n" and admission(pins),
+            require(read_small(base, MEDIA_START, 0o600) == b"start\n"
+                    and admission(pins, guest_build_sha=build_sha),
                     "Committed guest media must still match the exact release.")
         else:
             if input_path is not None and active_media == payload_pins(previous):
@@ -1241,9 +1296,9 @@ def resume_paired_media(*, expected_pair=None, input_path=None, allow_prior_boot
             swap_media_payload(base)
             os.fsync(base)
         write_replacement(helpers, installer, code, 0o644)
-        installed.update(pins=pins, installerSHA256=pin)
+        installed.update(pins=pins, installerSHA256=pin, guestBuildSha256=build_sha)
         write_replacement(base, "receipt.plist", plistlib.dumps(installed, sort_keys=True), 0o600)
-        admission(pins)
+        admission(pins, guest_build_sha=build_sha)
         if MEDIA_START not in entries:
             write_replacement(base, MEDIA_START, b"start\n", 0o600)
         require(read_small(base, MEDIA_START, 0o600) == b"start\n",
@@ -1270,8 +1325,7 @@ def locked():
             os.close(fd)
 
 
-def bootstrap():
-    pins = production_pins()
+def bootstrap(build_sha):
     code = installer_source()
     peer = protected_identity()
     with directory("/private/var/db") as db:
@@ -1280,7 +1334,12 @@ def bootstrap():
                 "Existing worker socket custody requires its owner.")
     with directory(INPUT) as source:
         inspect(source, ROOT, 0o700, True)
-        require(set(os.listdir(source)) == set(LIMITS), "Unexpected production payload contents.")
+        require(set(os.listdir(source)) == set(LIMITS) | {GUEST_BUILD}, "Unexpected production payload contents.")
+        build_data, build = read_guest_build(source, ROOT)
+        require(hashlib.sha256(build_data).hexdigest() == build_sha,
+                "The guest build record does not match the reviewed seal.")
+        require(build["predecessorControlSha256"] is None, "Bootstrap requires a fresh guest build.")
+        pins = build["pins"]
         install_bytes = MEDIA_METADATA_HEADROOM
         for name, pin in pins.items():
             fd = open_file(source, name, ROOT, 0o600)
@@ -1303,7 +1362,7 @@ def bootstrap():
             with directory(BASE) as base:
                 user_uuid, group_uuid = str(uuid.uuid4()), str(uuid.uuid4())
                 create_identities(user_uuid, group_uuid)
-                receipt = {"contract": CONTRACT, "pins": pins,
+                receipt = {"contract": CONTRACT, "pins": pins, "guestBuildSha256": build_sha,
                            "userUUID": user_uuid, "groupUUID": group_uuid,
                            "protectedPeer": peer}
                 verify_identities(receipt)
@@ -1393,14 +1452,25 @@ def payload_hashes(payload):
     return result
 
 
-def admission(pins=None, *, disk_headroom=0, expire_quarantine=False, quarantine_floor=0):
-    if pins is None:
-        pins = production_pins()
+def installed_guest_pins():
     with directory(BASE) as base:
         inspect(base, ROOT, 0o750, True)
         receipt = plistlib.loads(read_small(base, "receipt.plist", 0o600))
-        require(receipt["contract"] == CONTRACT and receipt["pins"] == pins,
+        require(receipt["contract"] == CONTRACT, "Invalid installed guest receipt.")
+        return validate_guest_pins(receipt["pins"])
+
+
+def admission(pins=None, *, guest_build_sha=None, disk_headroom=0, expire_quarantine=False,
+              quarantine_floor=0):
+    with directory(BASE) as base:
+        inspect(base, ROOT, 0o750, True)
+        receipt = plistlib.loads(read_small(base, "receipt.plist", 0o600))
+        installed = validate_guest_pins(receipt["pins"])
+        require(receipt["contract"] == CONTRACT and (pins is None or installed == pins),
                 "Installed worker does not match the reviewed production contract.")
+        require(guest_build_sha is None or receipt.get("guestBuildSha256") == guest_build_sha,
+                "Installed worker receipt does not match the reviewed guest build.")
+        pins = installed
         verify_identities(receipt)
         peer = protected_identity()
         require(receipt["protectedPeer"] == peer
@@ -1646,66 +1716,53 @@ def stage_media_payload(base, source, installed, pins, changed):
     os.fsync(base)
 
 
-def replace_guest_media(reverse=False, *, activate_host=None, pair=None, cold=False, input_path=None):
-    previous, pins, changed = media_replacement_contract(reverse)
+def replace_guest_media(*, activate_host, pair, transition, cold=False, input_path=None):
+    previous, pins, changed, build_sha = transition
     receipt = admission(previous)
     with directory(input_path or INPUT) as source, directory(BASE) as base, \
             directory(BASE + "/payload") as installed, \
             directory("/Library/PrivilegedHelperTools") as helpers:
         inspect(source, ROOT, 0o700, True)
         has_root = "root.img" in os.listdir(source)
-        if cold or (activate_host is not None and has_root):
+        if cold or has_root:
             root = open_file(source, "root.img", ROOT, 0o600)
             try:
                 require(digest(root, LIMITS["root.img"]) == pins["root.img"],
                         "Staged replacement disk failed its source pin.")
             finally:
                 os.close(root)
-        expected = changed | ({MEDIA_ROLLBACK_INSTALLER} if reverse else
-                              {"root.img"} if activate_host is not None and has_root else set())
+        expected = changed | ({"root.img"} if has_root else set())
+        if input_path is None:
+            expected |= {GUEST_BUILD, GUEST_PREDECESSOR}
         require(set(os.listdir(source)) == expected, "Unexpected guest-media input contents.")
         if has_root and "root.img" in expected:
             retain_recovery_root(base, source, pins["root.img"])
-        if reverse:
-            code = read_small(source, MEDIA_ROLLBACK_INSTALLER, 0o600)
-            require(hashlib.sha256(code).hexdigest() == MEDIA_ROLLBACK_INSTALLER_SHA256,
-                    "Guest-media rollback installer failed its source pin.")
-        else:
-            code = installer_source()
+        code = installer_source()
         if "worker" in changed:
             verify_native_worker(source, 0o600, input_path=input_path)
         installer_name = LABEL + "-install.py"
-        old_installer = read_small(helpers, installer_name, 0o644)
-        old_receipt = read_small(base, "receipt.plist", 0o600)
         receipt["pins"] = pins
         receipt["installerSHA256"] = hashlib.sha256(code).hexdigest()
+        receipt["guestBuildSha256"] = build_sha
         new_receipt = plistlib.dumps(receipt, sort_keys=True)
 
         entries = set(os.listdir(base))
-        pending_start = MEDIA_START in entries
-        require(MEDIA_STAGE not in entries and PAIRED_STAGE not in entries and (reverse or not pending_start),
+        require(not entries.intersection({MEDIA_STAGE, PAIRED_STAGE, MEDIA_START}),
                 "Previous media replacement needs recovery or start.")
         require((COLD_PAIR in entries) == cold, "Guest media is reserved by a cold release.")
-        if pending_start:
-            require(read_small(base, MEDIA_START, 0o600) == b"start\n",
-                    "Pending guest-media start marker is invalid.")
-        was_disabled = worker_disabled()
-        require(was_disabled if cold else not was_disabled or pending_start,
+        require(worker_disabled() == cold,
                 "Worker is already disabled by another operation.")
-        controller_stage = activate_host is not None and input_path is not None
-        if activate_host is not None:
-            host, archive = pair
-            pair_record = f"{host} {archive} {hashlib.sha256(code).hexdigest()}\n".encode("ascii")
-            if controller_stage:
-                # The record owns even an empty or partially copied media stage.
-                write_replacement(base, PAIRED_STAGE, pair_record, 0o600)
+        controller_stage = input_path is not None
+        host, archive = pair
+        pair_record = f"{host} {archive} {hashlib.sha256(code).hexdigest()}\n".encode("ascii")
+        if controller_stage:
+            # The record owns even an empty or partially copied media stage.
+            write_replacement(base, PAIRED_STAGE, pair_record, 0o600)
         retain = controller_stage
         try:
             stage_media_payload(base, source, installed, pins, changed)
             admission(previous, disk_headroom=MEDIA_IMPORT_HEADROOM)
-            was_loaded = loaded()
-            if activate_host is not None:
-                require(not was_loaded, "The paired worker must remain unloaded.")
+            require(not loaded(), "The paired worker must remain unloaded.")
             retain = True
             if cold:
                 require(worker_disabled() and not loaded(),
@@ -1713,108 +1770,27 @@ def replace_guest_media(reverse=False, *, activate_host=None, pair=None, cold=Fa
             else:
                 set_worker_disabled(True)
                 lifecycle("stop")
-            if activate_host is not None:
-                if not controller_stage:
-                    write_new(base, PAIRED_STAGE, pair_record)
-                activate_host()
-            swapped = False
+            if not controller_stage:
+                write_new(base, PAIRED_STAGE, pair_record)
+            activate_host()
             try:
                 swap_media_payload(base)
-                swapped = True
                 os.fsync(base)
                 write_replacement(helpers, installer_name, code, 0o644)
                 write_replacement(base, "receipt.plist", new_receipt, 0o600)
-                admission(pins)
-                if not pending_start:
-                    write_replacement(base, MEDIA_START, b"start\n", 0o600)
+                admission(pins, guest_build_sha=build_sha)
+                write_replacement(base, MEDIA_START, b"start\n", 0o600)
             except (Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-                if activate_host is not None:
-                    raise Refused("Paired guest switch did not settle. Keep maintenance and "
-                                  "inspect the retained host generation and worker stage.") from error
-                try:
-                    if swapped:
-                        swap_media_payload(base)
-                        os.fsync(base)
-                        write_replacement(helpers, installer_name, old_installer, 0o644)
-                        write_replacement(base, "receipt.plist", old_receipt, 0o600)
-                    if not pending_start:
-                        discard(base, MEDIA_START)
-                    discard_media_stage(base, pins, keep_marker=True)
-                    admission(previous)
-                    set_worker_disabled(was_disabled)
-                    if was_loaded:
-                        start_worker()
-                except (Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as rollback:
-                    raise Refused("Guest-media replacement and recovery failed; retain custody: "
-                                  + str(rollback)) from error
-                retain = False
-                raise Refused("Guest-media replacement failed; previous custody restored: "
-                              + str(error)) from error
+                raise Refused("Paired guest switch did not settle. Keep maintenance and "
+                              "inspect the retained host generation and worker stage.") from error
             retain = False
         finally:
             if not retain:
                 if MEDIA_STAGE in os.listdir(base):
                     discard_media_stage(base, pins)
-                if pair is not None:
-                    discard(base, PAIRED_STAGE)
-                    os.fsync(base)
+                discard(base, PAIRED_STAGE)
+                os.fsync(base)
     print("Replaced pinned guest media. Service is stopped; start and qualify separately.")
-
-
-def replace_worker():
-    # Replace only the reviewed native worker in existing custody and move a legacy
-    # socket definition into the worker-writable socket directory. Identities, disk,
-    # guest media, and socket ownership stay unchanged.
-    pins = production_pins()
-    code = installer_source()
-
-    def installed_receipt(base):
-        inspect(base, ROOT, 0o750, True)
-        receipt = plistlib.loads(read_small(base, "receipt.plist", 0o600))
-        require(receipt["contract"] == CONTRACT
-                and set(receipt["pins"]) == set(pins)
-                and all(receipt["pins"][name] == pin
-                        for name, pin in pins.items() if name != "worker"),
-                "Only the reviewed worker may change in installed custody.")
-        verify_identities(receipt)
-        peer = protected_identity()
-        require(receipt["protectedPeer"] == peer
-                and plistlib.loads(read_small(base, "protected-peer.plist", 0o440)) == peer,
-                "Protected peer identity differs from installed custody.")
-        return receipt
-
-    # Refuse before stopping the running service.
-    with directory(INPUT) as source, directory(BASE) as base:
-        inspect(source, ROOT, 0o700, True)
-        fd = open_file(source, "worker", ROOT, 0o600)
-        try:
-            require(digest(fd, LIMITS["worker"]) == pins["worker"],
-                    "Payload does not match its source pin.")
-        finally:
-            os.close(fd)
-        verify_native_worker(source, 0o600)
-        installed_receipt(base)
-    with directory("/Library/LaunchDaemons") as daemons:
-        verify_stop_definition(read_small(daemons, LABEL + ".plist", 0o644))
-    lifecycle("stop")
-    with directory(INPUT) as source, directory(BASE) as base:
-        receipt = installed_receipt(base)
-        with directory(BASE + "/payload") as payload:
-            inspect(payload, ROOT, 0o750, True)
-            discard(payload, ".worker.next")
-            copy_payload(source, payload, "worker", pins["worker"], 0o550, ".worker.next")
-            os.rename(".worker.next", "worker", src_dir_fd=payload, dst_dir_fd=payload)
-            os.fsync(payload)
-            verify_native_worker(payload, 0o550)
-        with directory("/Library/PrivilegedHelperTools") as helpers:
-            write_replacement(helpers, LABEL + "-install.py", code, 0o644)
-        socket_directory(create=True)
-        with directory("/Library/LaunchDaemons") as daemons:
-            write_replacement(daemons, LABEL + ".plist", daemon(receipt["protectedPeer"]), 0o644)
-        receipt["pins"] = pins
-        receipt["installerSHA256"] = hashlib.sha256(code).hexdigest()
-        write_replacement(base, "receipt.plist", plistlib.dumps(receipt, sort_keys=True), 0o600)
-    lifecycle("start")
 
 
 def loaded():
@@ -1968,13 +1944,17 @@ def paired_release_lock(owner, recover, durable=False):
             os.close(fd)
 
 
-def preflight_paired_stage(hold, archive, archive_sha, installer_sha, pins, changed):
+def reviewed_paired_guest(archive, archive_sha, installer_sha, host):
     code = installer_source()
     require(hashlib.sha256(code).hexdigest() == installer_sha,
             "The staged installer does not match the reviewed SHA256.")
     require(digest(archive.fileno(), os.fstat(archive.fileno()).st_size) == archive_sha,
             "The staged backend archive does not match the reviewed SHA256.")
-    archive.seek(0)
+    data, record, _ = sealed_guest(archive, host)
+    return record, hashlib.sha256(data).hexdigest()
+
+
+def preflight_paired_stage(hold, pins, changed):
     source_path = hold + "/payload"
     if not changed:
         require(not os.path.lexists(source_path), "A host-only release cannot supply guest media.")
@@ -2017,13 +1997,6 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *,
             "Select the full reviewed source commit, archive SHA256 and installer SHA256.")
     require(re.fullmatch(r"[a-f0-9]{40}", expected_predecessor) and host != expected_predecessor,
             "Select a distinct full reviewed predecessor commit.")
-    if host_only:
-        previous = pins = production_pins()
-        changed = set()
-    else:
-        previous, pins, changed = media_replacement_contract()
-        require(previous["worker"] == MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256,
-                "No reviewed clean-shutdown predecessor is pinned for this transition.")
     hold = os.path.dirname(os.path.abspath(__file__))
     release_id = f"{host} {archive_sha} {installer_sha}\n".encode("ascii")
     preparation_id = release_id + f"{expected_predecessor}\n".encode("ascii")
@@ -2036,10 +2009,28 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *,
                 paired_archive_lease(archive):
             durable = PAIRED_PREPARATION in os.listdir(stage)
             if durable:
-                require(read_small(stage, PAIRED_PREPARATION, 0o600) == preparation_id,
+                preparation = read_small(stage, PAIRED_PREPARATION, 0o600, limit=4096)
+                require(preparation.startswith(preparation_id),
                         "The retained preparation belongs to a different paired release.")
             with paired_release_lock(release_id, recover, durable) as retain, locked(), directory(BASE) as base:
-                preflight_paired_stage(hold, archive, archive_sha, installer_sha, pins, changed)
+                build, build_sha = reviewed_paired_guest(archive, archive_sha, installer_sha, host)
+                pins = build["pins"]
+                installed_guest = plistlib.loads(read_small(base, "receipt.plist", 0o600))
+                require(installed_guest["contract"] == CONTRACT, "Invalid installed guest receipt.")
+                previous = (validate_guest_pins(json.loads(preparation[len(preparation_id):]))
+                            if durable else validate_guest_pins(installed_guest["pins"]))
+                if host_only:
+                    require(previous == pins == installed_guest["pins"]
+                            and installed_guest.get("guestBuildSha256") == build_sha,
+                            "The host-only archive does not match the installed guest build.")
+                    changed = set()
+                else:
+                    require(build["sourceCommit"] == host, "Build the paired guest from the same source revision.")
+                    require(build["predecessorControlSha256"] == previous["control.iso"],
+                            "The guest build does not name the installed predecessor control image.")
+                    changed = guest_media_changes(previous, pins)
+                transition = previous, pins, changed, build_sha
+                preflight_paired_stage(hold, pins, changed)
                 entries = set(os.listdir(base))
                 require(not entries.intersection({COLD_PAIR, DISK_RECOVERY}),
                         "A cold release or stopped-disk recovery already owns the worker.")
@@ -2086,7 +2077,8 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *,
                         require(not temporary and not any(os.path.lexists(releases + "/" + name)
                                                           for name in names),
                                 "An unrelated release has unfinished preparation.")
-                        write_replacement(stage, PAIRED_PREPARATION, preparation_id, 0o600)
+                        write_replacement(stage, PAIRED_PREPARATION,
+                                          preparation_id + json.dumps(previous, sort_keys=True).encode(), 0o600)
                     else:
                         require(recover, "Use recover-paired for a retained preparation.")
                         checked(["/usr/bin/sudo", "-n", "-u", PROTECTED_ACCOUNT, "/bin/rm", "-rf",
@@ -2115,7 +2107,7 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *,
                 resume_checked = False
                 if host_only:
                     if not prepare:
-                        admission(pins)
+                        admission(pins, guest_build_sha=build_sha)
                     needs_activation = installed_host != host
                     needs_check = needs_activation or (generation is not None
                                                        and generation["phase"] == "prepared")
@@ -2170,7 +2162,7 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *,
                         stop_for_release(allow_prior_boot=recover and durable)
                     inhibit_protected_runtime_start()
                     resume_paired_media(expected_pair=pair, input_path=source_path,
-                                        allow_prior_boot=recover and durable)
+                                        allow_prior_boot=recover and durable, transition=transition)
                     resume_checked = True
                 elif not host_only:
                     require(MEDIA_STAGE not in entries,
@@ -2189,9 +2181,9 @@ def paired_release(host, archive_sha, installer_sha, expected_predecessor, *,
                             stop_for_release(allow_prior_boot=recover and durable)
                         inhibit_protected_runtime_start()
                         activate_paired_release(input_path=source_path, expected_pair=pair,
-                                                allow_prior_boot=recover and durable)
+                                                allow_prior_boot=recover and durable, transition=transition)
                     else:
-                        admission(pins)
+                        admission(pins, guest_build_sha=build_sha)
 
                 if not runtime_loaded and not resume_checked:
                     protected_release_phase("resume-check", *pair)
@@ -2233,35 +2225,19 @@ def main(arguments):
                        and re.fullmatch(r"[0-9]+:[1-9][0-9]*", arguments[1]))
     reclaiming = (len(arguments) == 2 and arguments[0] == "expire-quarantine"
                   and re.fullmatch(r"[0-9]{1,11}", arguments[1]) and int(arguments[1]) <= DISK_BYTES)
-    require(recovering_disk or reclaiming or len(arguments) == 1 and arguments[0] in (
-        "bootstrap", "verify", "start", "stop", "stop-for-release", "status", "replace-worker",
+    bootstrapping = (len(arguments) == 2 and arguments[0] == "bootstrap"
+                     and re.fullmatch(r"[a-f0-9]{64}", arguments[1]))
+    require(bootstrapping or recovering_disk or reclaiming or len(arguments) == 1 and arguments[0] in (
+        "verify", "start", "stop", "stop-for-release", "status",
         "activate-paired-release", "prepare-cold-paired-release", "activate-cold-paired-release",
-        "resume-paired-release-media", "replace-guest-media", "rollback-guest-media",
+        "resume-paired-release-media",
         "retain-recovery-root", "preflight-member-files", "prepare-member-files"),
             "Usage: member-worker-install.py "
-            "bootstrap|verify|start|stop|stop-for-release|status|replace-worker|"
+            "bootstrap BUILD_SHA256|verify|start|stop|stop-for-release|status|"
             "activate-paired-release|prepare-cold-paired-release|activate-cold-paired-release|"
-            "resume-paired-release-media|replace-guest-media|rollback-guest-media|"
+            "resume-paired-release-media|"
             "retain-recovery-root|preflight-member-files|prepare-member-files|"
             "recover-disk DEVICE:INODE|expire-quarantine FREE_BYTES")
-    # Refuse absent production before any lock, account, directory, disk, or launchd mutation.
-    if recovering_disk or reclaiming or arguments[0] in (
-            "bootstrap", "verify", "start", "replace-worker", "retain-recovery-root",
-            "preflight-member-files", "prepare-member-files"):
-        production_pins()
-        if arguments[0] == "replace-worker":
-            require(not MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST,
-                    "This worker transition requires paired host activation.")
-    elif arguments[0] in ("activate-paired-release", "prepare-cold-paired-release",
-                          "activate-cold-paired-release", "resume-paired-release-media",
-                          "replace-guest-media", "rollback-guest-media"):
-        previous, _, _ = media_replacement_contract(arguments[0] == "rollback-guest-media")
-        if arguments[0] != "rollback-guest-media":
-            require(previous["worker"] == MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256,
-                    "No reviewed clean-shutdown predecessor is pinned for this transition.")
-        if arguments[0] == "replace-guest-media":
-            require(not MEDIA_REPLACEMENT_REQUIRES_PAIRED_HOST,
-                    "This guest-media transition requires paired host activation.")
     require(sys.platform == "darwin" and os.uname().machine == "arm64" and os.geteuid() == 0,
             "This fixed owner requires a native administrator grant on arm64 macOS.")
     if arguments[0] == "preflight-member-files":
@@ -2270,31 +2246,27 @@ def main(arguments):
         return
     os.umask(0o077)
     with locked():
-        if arguments[0] in ("verify", "start", "replace-worker"):
+        if arguments[0] in ("verify", "start"):
             with directory(BASE) as base:
                 entries = set(os.listdir(base))
-                require(MEDIA_STAGE not in entries and PAIRED_STAGE not in entries and COLD_PAIR not in entries
-                        and (arguments[0] != "replace-worker" or MEDIA_START not in entries),
+                require(not entries.intersection({MEDIA_STAGE, PAIRED_STAGE, COLD_PAIR}),
                         "Previous media replacement needs recovery.")
                 require(DISK_RECOVERY not in entries or arguments[0] == "start" and MEDIA_START in entries,
                         "Resume the stopped-disk recovery before starting or changing the worker.")
         if recovering_disk:
-            recover_disk(arguments[1], production_pins())
+            recover_disk(arguments[1], installed_guest_pins())
         elif reclaiming:
             admission(disk_headroom=None, expire_quarantine=True, quarantine_floor=int(arguments[1]))
         elif arguments[0] == "retain-recovery-root":
-            pins = production_pins()
-            admission(pins)
+            pins = admission()["pins"]
             with directory(BASE) as base, directory(INPUT) as source:
                 inspect(source, ROOT, 0o700, True)
                 retain_recovery_root(base, source, pins["root.img"])
             print("Verified pristine recovery root retained under installed worker custody.")
-        elif arguments[0] == "bootstrap":
-            bootstrap()
+        elif bootstrapping:
+            bootstrap(arguments[1])
         elif arguments[0] == "prepare-member-files":
             prepare_member_files()
-        elif arguments[0] == "replace-worker":
-            replace_worker()
         elif arguments[0] == "activate-paired-release":
             activate_paired_release()
         elif arguments[0] == "prepare-cold-paired-release":
@@ -2305,11 +2277,6 @@ def main(arguments):
             resume_paired_media()
         elif arguments[0] == "stop-for-release":
             stop_for_release()
-        elif arguments[0] == "replace-guest-media":
-            with stopped_release_disk():
-                replace_guest_media()
-        elif arguments[0] == "rollback-guest-media":
-            replace_guest_media(reverse=True)
         else:
             lifecycle(arguments[0])
 
@@ -2317,5 +2284,5 @@ def main(arguments):
 if __name__ == "__main__":
     try:
         main(sys.argv[1:])
-    except (Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+    except (Refused, OSError, ValueError, KeyError, tarfile.TarError, subprocess.SubprocessError) as error:
         sys.exit("Worker operation refused: " + str(error))

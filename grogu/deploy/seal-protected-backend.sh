@@ -2,8 +2,13 @@
 set -euo pipefail
 umask 077
 
-if [[ ! ${1-} =~ ^[a-f0-9]{40}$ || $# -lt 2 || $# -gt 3 ]]; then
-  echo "Usage: bash grogu/deploy/seal-protected-backend.sh FULL_BACKEND_SHA NEW_OUTPUT_DIR [ABSOLUTE_INITIAL_CLIENT_DIST]" >&2
+reuse_guest=false
+if [[ ${1-} = --keep-guest ]]; then
+  reuse_guest=true
+  shift
+fi
+if [[ ! ${1-} =~ ^[a-f0-9]{40}$ || $# -lt 3 || $# -gt 4 ]]; then
+  echo "Usage: bash grogu/deploy/seal-protected-backend.sh [--keep-guest] FULL_BACKEND_SHA NEW_OUTPUT_DIR PRIVATE_GUEST_BUILD_DIR [ABSOLUTE_INITIAL_CLIENT_DIST]" >&2
   exit 64
 fi
 commit="$1"
@@ -15,7 +20,8 @@ if [[ "$(node -p 'require("./dist/build-info.json").commit')" != "$commit" ]]; t
   echo "Build the protected backend from this commit before sealing it." >&2
   exit 65
 fi
-client="${3-}"
+guest_build="$3"
+client="${4-}"
 if [[ -n "$client" && ( "$client" != /* || ! -f "$client/index.html" ) ]]; then
   echo "Select the absolute path of the reviewed initial client build." >&2
   exit 66
@@ -55,18 +61,36 @@ done
 entry="$(tail -n +2 "$out/entry/entry.mjs" | shasum -a 256 | cut -d ' ' -f 1)"
 release="$(tail -n +2 "$out/entry/release.mjs" | shasum -a 256 | cut -d ' ' -f 1)"
 COPYFILE_DISABLE=1 tar --format ustar -cf "$out/entry.tar" -C "$out/entry" entry.mjs release.mjs
-/usr/bin/python3 -B -I -S - "$commit" "$entry" "$release" > "$out/grogu-release.json" <<'PY'
+/usr/bin/python3 -B -I -S - "$commit" "$entry" "$release" "$guest_build" "$out" "$reuse_guest" \
+  > "$out/grogu-release.json" <<'PY'
+import hashlib
 import json
+import os
+from pathlib import Path
 import runpy
 import sys
 
-commit, entry, release = sys.argv[1:]
+commit, entry, release, source, output, reuse = sys.argv[1:]
 installer = runpy.run_path("grogu/deploy/member-worker-install.py")
+path = Path(source)
+if path.resolve(strict=True) != path:
+    sys.exit("Use a canonical absolute guest build directory.")
+fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    installer["inspect"](fd, os.getuid(), 0o700, True)
+    data, record = installer["read_guest_build"](fd, os.getuid())
+finally:
+    os.close(fd)
+if reuse == "false" and record["sourceCommit"] != commit:
+    sys.exit("Build the guest at the reviewed backend revision. Use --keep-guest only for a host-only release.")
+with (Path(output) / installer["GUEST_BUILD"]).open("xb") as file:
+    file.write(data)
 print(json.dumps({
     "kind": "backend",
     "sourceCommit": commit,
     "entry": {"entrySha256": entry, "releaseSha256": release},
-    "guestPins": installer["production_pins"](),
+    "guestPins": record["pins"],
+    "guestBuildSha256": hashlib.sha256(data).hexdigest(),
 }))
 PY
 
@@ -80,7 +104,8 @@ for directory in packages/*/dist grogu/plugins/*/dist; do
   if [[ -d "$directory" && ! -L "$directory" ]]; then outputs+=("$directory"); fi
 done
 COPYFILE_DISABLE=1 tar -cf "$out/backend.tar" ${excludes[@]+"${excludes[@]}"} "@$out/source.tar"
-COPYFILE_DISABLE=1 tar -rf "$out/backend.tar" --exclude '*/node_modules' "${outputs[@]}" -C "$out" grogu-release.json
+COPYFILE_DISABLE=1 tar -rf "$out/backend.tar" --exclude '*/node_modules' "${outputs[@]}" -C "$out" \
+  grogu-release.json guest-build.json
 if [[ -n "$client" ]]; then
   # The stable entry copies this tree from the initial service checkout.
   ln -s "$client" "$out/protected-client"
@@ -90,4 +115,5 @@ fi
 gzip -n -c "$out/backend.tar" > "$out/backend.tgz"
 gzip -t "$out/backend.tgz"
 rm "$out/source.tar" "$out/backend.tar"
-(cd "$out" && shasum -a 256 backend.tgz entry.tar entry/entry.mjs entry/release.mjs grogu-release.json | tee payload.sha256)
+(cd "$out" && shasum -a 256 backend.tgz entry.tar entry/entry.mjs entry/release.mjs \
+  grogu-release.json guest-build.json | tee payload.sha256)

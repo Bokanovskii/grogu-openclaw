@@ -515,15 +515,15 @@ class BootstrapTests(unittest.TestCase):
 
     def test_retained_host_proof_admits_only_reviewed_same_guest_media(self):
         installer = load("member-worker-install")
-        installed = installer.PRODUCTION_PINS
+        installed = dict.fromkeys(installer.LIMITS, "a" * 64)
         matching = {"old": dict(installed), "next": installer.payload_pins(installed)}
         for serve in (False, True):
             with self.subTest(serve=serve):
                 retained_proof.admit_media_pair(matching, installer, True, serve)
-        arbitrary = {**installed, "worker": "1" * 64}
+        arbitrary = {**installed, "kernel": "1" * 64}
         with self.assertRaises(RuntimeError):
             retained_proof.admit_media_pair(
-                {"old": arbitrary, "next": installer.payload_pins(arbitrary)},
+                {"old": installed, "next": installer.payload_pins(arbitrary)},
                 installer, True, True,
             )
         with self.assertRaises(RuntimeError):
@@ -1081,25 +1081,11 @@ class BootstrapTests(unittest.TestCase):
         installer = {
             "CONTRACT": "member-worker-service-v1",
             "LIMITS": {"control.iso": len(active)},
-            "Refused": RuntimeError,
-            "production_pins": lambda: {"control.iso": hashlib.sha256(active).hexdigest()},
         }
-        args = ["/synthetic/stage", "--inputs", "/synthetic/image.tar", "--inputs-sha256", "a" * 64,
-                "--predecessor-control-stdin", "--owner-copilot"]
-        with patch.object(service_media, "runpy") as loader:
-            loader.run_path.return_value = installer
-            with self.assertRaisesRegex(ValueError, "does not match the predecessor installer pin"):
-                service_media.main(args, io.BytesIO(control("sha256:" + "c" * 64)))
-            loader.run_path.assert_called_once_with(
-                str(Path(__file__).with_name("member-worker-install.py")))
-            composer = MagicMock()
-            loader.run_path.side_effect = [installer, {"prepare": composer}]
-            service_media.main(args, io.BytesIO(active))
-            composer.assert_called_once_with(
-                Path("/synthetic/stage"), "service", Path("/synthetic/image.tar"), "a" * 64,
-                image_digest=None, copilot_control_proof=False, owner_copilot=True,
-                live_image_digest=image,
-            )
+        pin = hashlib.sha256(active).hexdigest()
+        with self.assertRaisesRegex(ValueError, "does not match the installed worker receipt"):
+            service_media.predecessor_image(io.BytesIO(control("sha256:" + "c" * 64)), installer, pin)
+        self.assertEqual(service_media.predecessor_image(io.BytesIO(active), installer, pin), image)
 
     def test_service_preflight_uses_the_admitted_target_for_a_fresh_install(self):
         image = "sha256:" + "b" * 64
@@ -1109,11 +1095,12 @@ class BootstrapTests(unittest.TestCase):
             composer = MagicMock()
             loader.run_path.return_value = {"prepare": composer}
             service_media.main(args, None)
-            loader.run_path.assert_called_once_with(str(Path(__file__).with_name("member-worker-media.py")))
+            self.assertEqual(loader.run_path.call_args.args,
+                             (str(Path(__file__).with_name("member-worker-media.py")),))
             composer.assert_called_once_with(
                 Path("/synthetic/stage"), "service", Path("/synthetic/image.tar"), "a" * 64,
                 image_digest=image, copilot_control_proof=False, owner_copilot=False,
-                live_image_digest=image,
+                live_image_digest=image, qualified_image=None,
             )
 
     def test_production_composition_admits_manifest_and_refuses_image_or_profile_override(self):
@@ -1205,7 +1192,6 @@ else:
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory).resolve() / "new-stage"
             with patch.object(media.sys, "platform", "darwin"), \
-                    patch.object(media, "OWNER_SERVICE_OCI", ("sha256:" + "b" * 64, "c" * 64)), \
                     patch.object(media, "fetch_relay_sources") as fetch:
                 with self.assertRaisesRegex(ValueError, "exact qualified OCI archive"):
                     media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64,

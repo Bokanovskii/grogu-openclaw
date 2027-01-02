@@ -79,12 +79,6 @@ OWNER_SERVICE_RELAY_SOURCE = (
         "member_worker_relay_proof.py": "f47b265648a52e7910e16f7f2d13c25f6a5b28c04269eae34e623414ba7f6d7b",
     },
 )
-OWNER_SERVICE_OCI = (
-    "sha256:3ec83f7c883d8b12f3ea5a17b138cb49887dc0089bb2687e6028213fe1c58adc",
-    "3141a00064e191ce583cd324aae2842b7354263b9e00f12b5467131b0a96294d",
-)
-
-
 def digest(path):
     hasher = hashlib.sha256()
     with path.open("rb") as stream:
@@ -181,7 +175,7 @@ def verify_owner_service_oci(archive, image_digest):
 
 def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_digest=None,
             browser_proof_artifact=None, *, copilot_control_proof=False, owner_copilot=False,
-            live_image_digest=None):
+            live_image_digest=None, qualified_image=None):
     if sys.platform != "darwin" or os.getuid() == 0:
         raise ValueError("Use the native operator Mac without sudo.")
     if operation == "service":
@@ -201,9 +195,10 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
     if owner_copilot:
         if not production or copilot_control_proof:
             raise ValueError("Select owner orchestration only for service media.")
-        if inputs_sha != OWNER_SERVICE_OCI[1]:
+        if (qualified_image is None or inputs_sha != qualified_image["archiveSha256"]
+                or image_digest != qualified_image["imageDigest"]):
             raise ValueError("Owner orchestration requires its exact qualified OCI archive.")
-        owner_image = OWNER_SERVICE_OCI[0]
+        owner_image = image_digest
     if production:
         if not stage.is_absolute() or stage.exists() or stage.is_symlink():
             raise ValueError("Production composition requires a new private stage, never a prototype.")
@@ -319,6 +314,8 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
                 outgoing.write(chunk)
         copied = directory / name
         files[name] = {"sha256": digest(copied), "bytes": copied.stat().st_size}
+        if expected and files[name]["sha256"] != expected:
+            raise ValueError("Copied build input differs from the delivery hash.")
     if sum(item["bytes"] for item in files.values()) > media_limit:
         raise ValueError("Combined control media exceeds its fixed composition limit.")
     manifest = directory / "manifest.json"
@@ -356,9 +353,10 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
         (stage / "worker").chmod(0o600)
         for name in ("control.sha256", "control-manifest.sha256"):
             (stage / name).unlink()
+        payload = service_payload(stage, limits)
         print(json.dumps({"contract": "member-worker-service-v1", "featureReady": False,
-                          "inputs": service_payload(stage, limits)}, sort_keys=True))
-        return
+                          "inputs": payload}, sort_keys=True))
+        return payload
     print(f"Read-only media ready for {operation}; member execution remains disabled.")
 
 
@@ -427,8 +425,6 @@ if __name__ == "__main__":
                         help="Exact admitted per-job browser artifact; operator relay-proof only.")
     parser.add_argument("--copilot-control-proof", action="store_true",
                         help="Select the fixed SDK control proof for relay-proof or service media.")
-    parser.add_argument("--owner-copilot", action="store_true",
-                        help="Select the exact qualified OCI and relay closure for native Copilot.")
     parser.add_argument("--refresh-seed", action="store_true")
     parser.add_argument("--export-plan", action="store_true")
     args = parser.parse_args()
@@ -436,7 +432,7 @@ if __name__ == "__main__":
         if (args.refresh_seed or args.export_plan) and (args.inputs or args.inputs_sha256 or args.recipe
                                                       or args.image_digest or args.live_image_digest
                                                       or args.browser_proof_artifact
-                                                      or args.copilot_control_proof or args.owner_copilot):
+                                                      or args.copilot_control_proof):
             raise ValueError("Seed refresh and plan export do not accept build inputs.")
         if args.export_plan:
             if args.operation != "apt-plan" or args.refresh_seed:
@@ -447,7 +443,7 @@ if __name__ == "__main__":
         else:
             prepare(args.stage, args.operation, args.inputs, args.inputs_sha256, args.recipe,
                     args.image_digest, args.browser_proof_artifact,
-                    copilot_control_proof=args.copilot_control_proof, owner_copilot=args.owner_copilot,
+                    copilot_control_proof=args.copilot_control_proof,
                     live_image_digest=args.live_image_digest)
     except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError) as error:
         sys.exit(f"Control media preparation failed: {error}")

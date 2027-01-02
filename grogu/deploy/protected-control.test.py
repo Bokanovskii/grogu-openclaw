@@ -29,10 +29,7 @@ class ProtectedControlTest(unittest.TestCase):
             installer = root / "member-worker-install.py"
             worker_files = ("control.iso", "initrd", "kernel", "root.img", "seed.iso", "worker")
             good = hashlib.sha256(b"synthetic").hexdigest()
-            installer.write_text(
-                f"LIMITS = dict.fromkeys({worker_files!r}, 20)\n"
-                f"def production_pins(): return dict.fromkeys(LIMITS, {good!r})\n"
-            )
+            installer.write_bytes(script.with_name(installer.name).read_bytes())
             command = ["/bin/bash", str(fixture), "--operator", operator,
                        "--staging-dir", str(stage), "--check-setup"]
 
@@ -108,10 +105,20 @@ class ProtectedControlTest(unittest.TestCase):
             manifest = {"kind": "backend", "sourceCommit": revision,
                         "entry": {"entrySha256": good, "releaseSha256": good},
                         "guestPins": dict.fromkeys(worker_files, "0" * 64)}
+            build = json.dumps({
+                "version": 1, "sourceCommit": revision, "recipeSha256": good,
+                "inputsSha256": good, "archiveSha256": good, "imageDigest": f"sha256:{good}",
+                "proofSha256": good, "tools": dict.fromkeys(
+                    ("docker", "containerd", "runc", "buildkitd", "buildctl", "swift"), "test"),
+                "pins": dict.fromkeys(worker_files, good), "predecessorControlSha256": None,
+            }).encode()
+            manifest["guestBuildSha256"] = hashlib.sha256(build).hexdigest()
+            write(stage / "guest-build.json", build)
 
             def write_backend():
                 backend = archive("backend.tgz", "w:gz",
-                                  {"grogu-release.json": json.dumps(manifest).encode()})
+                                  {"grogu-release.json": json.dumps(manifest).encode(),
+                                   "guest-build.json": build})
                 write(release / "payload.sha256", f"{backend}  backend.tgz\n{entry}  entry.tar\n".encode())
 
             write_backend()

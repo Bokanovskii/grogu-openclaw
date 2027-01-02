@@ -44,8 +44,6 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/helpers/managed-handoff-isolation.ts!",
   // The Windows CLI lifetime test launches this isolated probe by path.
   "test/helpers/openclaw-test-instance.cli.test-support.mjs!",
-  // The public QA Gateway child launches this transport proxy by path.
-  "test/fixtures/qa-gateway-rpc-proxy.mjs!",
   // ClawSweeper's paired consumer proof launches this cross-repository fixture by path.
   // Prior-release fixture generation invokes this CLI from the selected release checkout.
   // Vitest loads these by configuration or module alias rather than imports.

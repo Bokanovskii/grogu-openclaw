@@ -153,7 +153,10 @@ export function protectedWorkerOutcome(landmarks: Record<string, number> | undef
   const miss = Object.keys(landmarks)
     .filter((mark) => mark.startsWith("nativeHotMiss"))
     .toSorted((a, b) => b.length - a.length)[0];
-  return miss ? `cold:${miss.slice("nativeHotMiss".length)}` : "cold:Unrecorded";
+  if (miss) {
+    return `cold:${miss.slice("nativeHotMiss".length)}`;
+  }
+  return landmarks.nativeHotLookupPending === undefined ? "cold:Unrecorded" : "cold:Pending";
 }
 
 const between = (start: number | undefined, end: number | undefined) =>

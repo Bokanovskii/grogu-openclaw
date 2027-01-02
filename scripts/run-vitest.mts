@@ -81,16 +81,11 @@ type VitestOutputTarget = {
 
 const SUPPRESSED_VITEST_STDERR_PATTERNS = ["[PLUGIN_TIMINGS]"];
 const UI_VITEST_CONFIG = "test/vitest/vitest.ui.config.ts";
-const TOOLING_DOCKER_VITEST_CONFIG = "test/vitest/vitest.tooling-docker.config.ts";
 const TOOLING_VITEST_CONFIG = "test/vitest/vitest.tooling.config.ts";
 const GATEWAY_SERVER_VITEST_CONFIG = "test/vitest/vitest.gateway-server.config.ts";
 const E2E_VITEST_CONFIG = "test/vitest/vitest.e2e.config.ts";
 const E2E_TEST_PROCESS_COUNT = 4;
-const TOOLING_EXCLUDED_TESTS = new Set([
-  ...boundaryTestFiles,
-  "test/scripts/docker-build-helper.test.ts",
-  ...toolingIsolatedTestFiles,
-]);
+const TOOLING_EXCLUDED_TESTS = new Set([...boundaryTestFiles, ...toolingIsolatedTestFiles]);
 const EXPLICIT_FILE_TARGET_RE = /\.(?:[cm]?[jt]sx?)$/u;
 const EXPLICIT_TEST_FILE_RE = /\.(?:test|e2e|live)\.(?:[cm]?[jt]sx?)$/u;
 const GLOB_PATTERN_CHARS_RE = /[*?[\]{}]/u;
@@ -574,10 +569,6 @@ function isToolingTestTarget(target: string): boolean {
   );
 }
 
-function isToolingDockerTestTarget(target: string): boolean {
-  return target === "test/scripts/docker-build-helper.test.ts";
-}
-
 /**
  * Resolves config defaults and explicit-file handling for wrapper-inferred runs.
  */
@@ -603,9 +594,6 @@ export function resolveImplicitVitestArgs(argv: string[], cwd = process.cwd()): 
   const testTargets = collectVitestFileFilters(argv)
     .filter((arg) => !arg.startsWith("-") && arg.endsWith(".test.ts"))
     .map((arg) => toRepoRelativeArg(arg, cwd));
-  if (testTargets.length > 0 && testTargets.every(isToolingDockerTestTarget)) {
-    return withImplicitVitestConfig(argv, TOOLING_DOCKER_VITEST_CONFIG);
-  }
   if (testTargets.length > 0 && testTargets.every(isToolingTestTarget)) {
     return withImplicitVitestConfig(argv, TOOLING_VITEST_CONFIG);
   }

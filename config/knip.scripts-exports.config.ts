@@ -31,7 +31,6 @@ const repositoryToolEntries = [
   "security/opengrep/compile-rules.mjs!",
   "scripts/check-openclaw-package-tarball.mts!",
   // The owning CLI tests launch these scripts as subprocesses.
-  "scripts/full-release-candidate-reuse.mjs!",
   "scripts/mantis/finalize-request-proof.mts!",
 ] as const;
 
@@ -53,14 +52,6 @@ const config = {
     // These executable modules are also loaded through variable/file-URL imports
     // by build or subprocess test harnesses, which Knip cannot resolve statically.
     "scripts/diffs-shiki-curated.ts": [
-      "exports",
-      "nsExports",
-      "types",
-      "nsTypes",
-      "enumMembers",
-      "namespaceMembers",
-    ],
-    "scripts/e2e/lib/bundled-plugin-install-uninstall/runtime-smoke.mjs": [
       "exports",
       "nsExports",
       "types",

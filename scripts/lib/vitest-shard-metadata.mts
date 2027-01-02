@@ -351,8 +351,6 @@ const STRIPE_FILE_SECONDS_HINTS = new Map<string, number>([
   ["test/scripts/crabbox-wrapper.test.ts", 19],
   ["test/scripts/managed-child-process.test.ts", 42],
   ["test/scripts/openclaw-live-updater.test.ts", 18],
-  ["test/scripts/parallels-smoke-model.test.ts", 8],
-  ["test/scripts/plugin-clawhub-release.test.ts", 5],
   ["test/scripts/plugin-sdk-surface-report.test.ts", 6],
   ["test/scripts/vitest-worker-artifacts.test.ts", 188],
   ["test/scripts/vitest-worker-artifacts.transforms.test.ts", 76],

@@ -24,20 +24,17 @@ import { isQaTestFileScenario } from "./test-file-scenario-runner.js";
 import {
   makeTestFileScenario,
   resolveScriptAttemptOutputDir,
-  writeDockerCandidateManifest,
   writeNativeVitestReport,
 } from "./test-file-scenario-runner.test-support.js";
 
 const {
   crablineRuntimeLoads,
-  prepareDockerE2eEnvironment,
   replaceFileAtomicMock,
   runPluginCommandWithTimeout,
   runQaFlowSuite,
   runQaTestFileScenarios,
 } = vi.hoisted(() => ({
   crablineRuntimeLoads: vi.fn(),
-  prepareDockerE2eEnvironment: vi.fn(),
   replaceFileAtomicMock: vi.fn(),
   runPluginCommandWithTimeout: vi.fn(),
   runQaFlowSuite: vi.fn<typeof import("./suite.js").runQaFlowSuite>(),
@@ -58,11 +55,6 @@ vi.mock("./suite.js", async (importOriginal) => ({
 vi.mock("./test-file-scenario-runner.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./test-file-scenario-runner.js")>()),
   runQaTestFileScenarios,
-}));
-
-vi.mock("./test-file-scenario-docker-batch.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./test-file-scenario-docker-batch.js")>()),
-  prepareDockerE2eEnvironment,
 }));
 
 vi.mock("openclaw/plugin-sdk/run-command", () => ({ runPluginCommandWithTimeout }));
@@ -200,7 +192,7 @@ async function runFailFastQaSuite(label: string, overrides: QaSuiteRunParams = {
       "dm-chat-baseline",
       "group-visible-reply-tool",
       "control-ui-chat-flow-playwright",
-      "docker-npm-onboard-channel-agent",
+      "mcp-gateway-connect-startup-retry",
     ],
     ...overrides,
   });
@@ -307,8 +299,6 @@ describe("qa suite runtime launcher", () => {
     replaceFileAtomicMock.mockClear();
     runQaFlowSuite.mockReset();
     runQaTestFileScenarios.mockReset();
-    prepareDockerE2eEnvironment.mockReset();
-    prepareDockerE2eEnvironment.mockResolvedValue(undefined);
     runPluginCommandWithTimeout.mockReset();
     runPluginCommandWithTimeout.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
     runQaFlowSuite.mockImplementation(async (params: QaSuiteRunParams | undefined) => {
@@ -1519,7 +1509,6 @@ describe("qa suite runtime launcher", () => {
       }),
     );
     expect(runQaTestFileScenarios).not.toHaveBeenCalled();
-    expect(prepareDockerE2eEnvironment).not.toHaveBeenCalled();
     expect(result.result.scenarios).toMatchObject([
       { name: "dm-chat-baseline", status: "fail", details: "first scenario failed" },
     ]);
@@ -1532,7 +1521,7 @@ describe("qa suite runtime launcher", () => {
       "dm-chat-baseline",
       "group-visible-reply-tool",
       "control-ui-chat-flow-playwright",
-      "docker-npm-onboard-channel-agent",
+      "mcp-gateway-connect-startup-retry",
     ]);
     expect(summary.scenarios).toMatchObject([{ name: "dm-chat-baseline", status: "fail" }]);
     expect(scenarioRuns.at(-1)).toMatchObject({
@@ -1541,7 +1530,7 @@ describe("qa suite runtime launcher", () => {
         { id: "dm-chat-baseline", status: "fail" },
         { id: "group-visible-reply-tool", status: "pending" },
         { id: "control-ui-chat-flow-playwright", status: "pending" },
-        { id: "docker-npm-onboard-channel-agent", status: "pending" },
+        { id: "mcp-gateway-connect-startup-retry", status: "pending" },
       ],
     });
   });
@@ -1689,7 +1678,6 @@ describe("qa suite runtime launcher", () => {
     ]);
     expect(call).not.toHaveProperty("env");
     expect(call).not.toHaveProperty("envMode");
-    expect(prepareDockerE2eEnvironment).not.toHaveBeenCalled();
   });
 
   it("streams native owner progress without exposing child output to CI", async () => {
@@ -1699,9 +1687,9 @@ describe("qa suite runtime launcher", () => {
     const stderrWrite = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const defaultTestFileImplementation = requireDefaultQaTestFileImplementation();
     runQaTestFileScenarios.mockImplementationOnce(async (params) => {
-      params.progress?.("native docker-batch start scenarios=1 timeoutMs=60000");
+      params.progress?.("native script start scenarios=1 timeoutMs=60000");
       expect(stderrWrite).toHaveBeenCalledWith(
-        expect.stringContaining("[qa-suite] native docker-batch start"),
+        expect.stringContaining("[qa-suite] native script start"),
       );
       const childOutput = Buffer.from(
         [
@@ -1723,7 +1711,7 @@ describe("qa suite runtime launcher", () => {
       await runQaSuite({
         repoRoot,
         outputDir: ".artifacts/qa-e2e/safe-native-progress",
-        scenarioIds: ["docker-npm-onboard-channel-agent"],
+        scenarioIds: ["mcp-gateway-connect-startup-retry"],
       });
 
       const runnerParams = runQaTestFileScenarios.mock.calls[0]?.[0];
@@ -1732,7 +1720,7 @@ describe("qa suite runtime launcher", () => {
       const output = [...stdoutWrite.mock.calls, ...stderrWrite.mock.calls]
         .map(([chunk]) => String(chunk))
         .join("");
-      expect(output).toContain("[qa-suite] native docker-batch start");
+      expect(output).toContain("[qa-suite] native script start");
       expect(output).not.toContain("synthetic-provider-secret");
       expect(output).not.toContain("synthetic-auth-secret");
       expect(output).not.toContain("::stop-commands::");
@@ -1752,8 +1740,6 @@ describe("qa suite runtime launcher", () => {
     const serial = Promise.withResolvers<void>();
     const parallel = Promise.withResolvers<void>();
     const started: string[] = [];
-    const preparedEnv = Object.freeze({ OPENCLAW_CURRENT_PACKAGE_TGZ: "/tmp/candidate.tgz" });
-    const scriptEnvs: unknown[] = [];
     const parallelScriptIds: string[] = [];
     let activeParallelScripts = 0;
     let maxActiveParallelScripts = 0;
@@ -1762,22 +1748,16 @@ describe("qa suite runtime launcher", () => {
       await flow.promise;
       return await defaultFlowImplementation(params);
     });
-    prepareDockerE2eEnvironment.mockImplementationOnce(async () => {
-      started.push("prep");
-      return preparedEnv;
-    });
     runQaTestFileScenarios.mockImplementation(async (params) => {
       const scenarioIds = params.scenarios.map((scenario) => scenario.id);
       const kind = params.scenarios[0]?.execution.kind;
       if (kind === "playwright") {
         started.push("native");
         await native.promise;
-      } else if (scenarioIds.includes("docker-npm-onboard-channel-agent")) {
-        scriptEnvs.push(params.env);
+      } else if (scenarioIds.includes("mcp-gateway-connect-startup-retry")) {
         started.push(...scenarioIds);
         await serial.promise;
       } else {
-        scriptEnvs.push(params.env);
         parallelScriptIds.push(...scenarioIds);
         activeParallelScripts += 1;
         maxActiveParallelScripts = Math.max(maxActiveParallelScripts, activeParallelScripts);
@@ -1797,7 +1777,6 @@ describe("qa suite runtime launcher", () => {
       scenarioIds: [
         "dm-chat-baseline",
         "control-ui-chat-flow-playwright",
-        "docker-npm-onboard-channel-agent",
         "mcp-gateway-connect-startup-retry",
         "voice-call-cli-rpc-agent-tool",
         "remote-log-tailing",
@@ -1822,147 +1801,11 @@ describe("qa suite runtime launcher", () => {
 
     parallel.resolve();
     await runPromise;
-    expect(prepareDockerE2eEnvironment).toHaveBeenCalledTimes(1);
-    expect(scriptEnvs.every((env) => env === preparedEnv)).toBe(true);
     expect(parallelScriptIds.slice(0, 3)).toEqual(
       expect.arrayContaining(["remote-log-tailing", "gateway-smoke", "logging-file-boundary"]),
     );
     expect(parallelScriptIds[3]).toBe("diagnostic-events-boundary");
     expect(maxActiveParallelScripts).toBe(3);
-  });
-
-  it("carries the actual prepared Docker receipt through aggregate native delegation", async () => {
-    const repoRoot = await makeTempRepo("qa-suite-docker-receipt-");
-    const docker = await vi.importActual<typeof import("./test-file-scenario-docker-batch.js")>(
-      "./test-file-scenario-docker-batch.js",
-    );
-    const native = await vi.importActual<typeof import("./test-file-scenario-runner.js")>(
-      "./test-file-scenario-runner.js",
-    );
-    prepareDockerE2eEnvironment.mockImplementationOnce((params) =>
-      docker.prepareDockerE2eEnvironment({
-        ...params,
-        runCommand: (command) =>
-          writeDockerCandidateManifest(command, {
-            schema: "openclaw.qa-docker-candidate/v1",
-            schemaVersion: 1,
-            sourceSha: "a".repeat(40),
-            candidate: {
-              package: {
-                path: path.join(repoRoot, "candidate.tgz"),
-                name: "openclaw",
-                version: "2026.8.1",
-                sha256: "b".repeat(64),
-              },
-              registry: null,
-            },
-          }),
-      }),
-    );
-    const command = vi.fn(
-      async (params: import("./test-file-scenario-runner.js").QaScenarioCommandExecution) => {
-        const lane = "npm-onboard-channel-agent";
-        expect(params.env.OPENCLAW_DOCKER_ALL_LANES).toBe(lane);
-        await fs.writeFile(
-          path.join(params.env.OPENCLAW_DOCKER_ALL_LOG_DIR!, "summary.json"),
-          JSON.stringify({
-            failures: [],
-            selectedLanes: [lane],
-            lanes: [{ name: lane, status: 0, elapsedSeconds: 1 }],
-          }),
-        );
-        return { exitCode: 0, stdout: "completed", stderr: "" };
-      },
-    );
-    runQaTestFileScenarios.mockImplementationOnce((params) =>
-      native.runQaTestFileScenarios({ ...params, runCommand: command }),
-    );
-    const result = await runQaSuite({
-      repoRoot,
-      outputDir: "out",
-      scenarioIds: ["docker-npm-onboard-channel-agent"],
-    });
-    expect(prepareDockerE2eEnvironment).toHaveBeenCalledTimes(1);
-    expect(command).toHaveBeenCalledTimes(1);
-    const evidence = await readEvidence(result.result.evidencePath);
-    const passed = runQaTestFileScenarios.mock.calls[0]![0].preparedDockerEvidence;
-    expect(passed).toBeDefined();
-    const receipts = evidence.occurrences.flatMap((occurrence) => occurrence.receipts);
-    const receipt = receipts.find((candidate) => candidate.id === passed!.receipt.id)!;
-    expect(receipt).toEqual(passed!.receipt);
-    expect(receipt).toMatchObject({
-      phase: "prepared",
-      identity: {
-        source: { ref: "a".repeat(40), integrity: null },
-        runtime: { id: null, version: null },
-        package: { kind: "npm-tarball", integrity: `sha256:${"b".repeat(64)}` },
-        protocol: null,
-        accountRef: null,
-        proofClass: null,
-      },
-    });
-    const bytes = await fs.readFile(
-      resolveQaArtifactPath(repoRoot, repoRoot, receipt.artifact.path),
-    );
-    expect(createHash("sha256").update(bytes).digest("hex")).toBe(receipt.artifact.sha256);
-    expect(projectQaEvidenceScenarioOutcomes(evidence).map((outcome) => outcome.status)).toEqual([
-      "pass",
-    ]);
-  });
-
-  it("records Docker preparation failure without starting a script partition", async () => {
-    const repoRoot = await makeTempRepo("qa-suite-docker-prep-failure-");
-    prepareDockerE2eEnvironment.mockRejectedValueOnce(new Error("candidate pack failed"));
-    const result = await runQaSuite({
-      repoRoot,
-      scenarioIds: ["docker-npm-onboard-channel-agent", "gateway-smoke"],
-    });
-
-    expect(runQaTestFileScenarios).not.toHaveBeenCalled();
-    expect(result.result.scenarios).toHaveLength(2);
-    expect(result.result.scenarios).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          status: "fail",
-          details: expect.stringContaining("candidate pack failed"),
-        }),
-      ]),
-    );
-  });
-
-  it("reuses the prepared Docker env object when a script partition retries", async () => {
-    const repoRoot = await makeTempRepo("qa-suite-docker-prep-retry-");
-    const preparedEnv = Object.freeze({ OPENCLAW_CURRENT_PACKAGE_TGZ: "/tmp/candidate.tgz" });
-    const defaultImplementation = requireDefaultQaTestFileImplementation();
-    prepareDockerE2eEnvironment.mockResolvedValueOnce(preparedEnv);
-    runQaTestFileScenarios
-      .mockRejectedValueOnce(new QaSuiteInfraError("transport_ready_timeout", "retry"))
-      .mockImplementationOnce(defaultImplementation);
-
-    await runQaSuite({ repoRoot, scenarioIds: ["docker-npm-onboard-channel-agent"] });
-
-    expect(runQaTestFileScenarios).toHaveBeenCalledTimes(2);
-    expect(runQaTestFileScenarios.mock.calls.map(([params]) => params.env)).toEqual([
-      preparedEnv,
-      preparedEnv,
-    ]);
-  });
-
-  it("prepares the Docker candidate before a script-owned Docker lane", async () => {
-    const repoRoot = await makeTempRepo("qa-suite-script-docker-prep-");
-    const preparedEnv = Object.freeze({ OPENCLAW_CURRENT_PACKAGE_TGZ: "/tmp/candidate.tgz" });
-    prepareDockerE2eEnvironment.mockResolvedValueOnce(preparedEnv);
-
-    await runQaSuite({ repoRoot, scenarioIds: ["cli-onboarding"] });
-
-    expect(prepareDockerE2eEnvironment).toHaveBeenCalledWith(
-      expect.objectContaining({
-        scenarios: [expect.objectContaining({ id: "cli-onboarding" })],
-      }),
-    );
-    expect(runQaTestFileScenarios).toHaveBeenCalledWith(
-      expect.objectContaining({ env: preparedEnv, envMode: "replace" }),
-    );
   });
 
   it("keeps selected evidence order and successful siblings when a parallel script rejects", async () => {
@@ -2012,11 +1855,9 @@ describe("qa suite runtime launcher", () => {
     const repoRoot = await makeTempRepo("qa-suite-fail-fast-scripts-");
     const defaultTestFileImplementation = requireDefaultQaTestFileImplementation();
     const first = Promise.withResolvers<void>();
-    const preparedEnv = Object.freeze({ OPENCLAW_CURRENT_PACKAGE_TGZ: "/tmp/candidate.tgz" });
     const started: string[] = [];
     let active = 0;
     let maxActive = 0;
-    prepareDockerE2eEnvironment.mockResolvedValueOnce(preparedEnv);
     runQaTestFileScenarios.mockImplementation(async (params) => {
       const scenario = params.scenarios[0];
       if (!scenario) {
@@ -2030,7 +1871,7 @@ describe("qa suite runtime launcher", () => {
           await first.promise;
         }
         const result = await defaultTestFileImplementation(params);
-        if (scenario.id !== "docker-npm-onboard-channel-agent") {
+        if (scenario.id !== "mcp-gateway-connect-startup-retry") {
           return result;
         }
         for (const row of result.results) {
@@ -2048,19 +1889,16 @@ describe("qa suite runtime launcher", () => {
       outputDir: ".artifacts/qa-e2e/fail-fast-scripts",
       concurrency: 8,
       failFast: true,
-      scenarioIds: ["remote-log-tailing", "docker-npm-onboard-channel-agent", "gateway-smoke"],
+      scenarioIds: ["remote-log-tailing", "mcp-gateway-connect-startup-retry", "gateway-smoke"],
     });
     await vi.waitFor(() => expect(started).toEqual(["remote-log-tailing"]));
     expect(maxActive).toBe(1);
 
     first.resolve();
     await runPromise;
-    expect(started).toEqual(["remote-log-tailing", "docker-npm-onboard-channel-agent"]);
+    expect(started).toEqual(["remote-log-tailing", "mcp-gateway-connect-startup-retry"]);
     expect(maxActive).toBe(1);
     expect(runQaTestFileScenarios).toHaveBeenCalledTimes(2);
-    expect(runQaTestFileScenarios.mock.calls.every(([params]) => params.env === preparedEnv)).toBe(
-      true,
-    );
     expect(runQaTestFileScenarios).toHaveBeenLastCalledWith(
       expect.objectContaining({ failFast: true }),
     );

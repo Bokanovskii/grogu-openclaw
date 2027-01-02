@@ -58,33 +58,6 @@ export function makeTestFileScenario(
   };
 }
 
-export function makeDockerE2eScenario(id: string, lane: string): QaSeedScenarioWithSource {
-  const scenario = makeTestFileScenario("script", "test/e2e/qa-lab/runtime/docker-e2e-lane.ts");
-  if (scenario.execution.kind !== "script") {
-    throw new Error("expected script scenario");
-  }
-  return {
-    ...scenario,
-    id,
-    execution: {
-      ...scenario.execution,
-      args: ["--lane", lane],
-    },
-  };
-}
-
-export async function writeDockerCandidateManifest(
-  command: QaScenarioCommandExecution,
-  manifest: unknown,
-) {
-  const manifestArg = command.args.find((arg) => arg.startsWith("--prepare-only="));
-  if (!manifestArg) {
-    throw new Error("missing prep-only manifest argument");
-  }
-  await fs.writeFile(manifestArg.slice("--prepare-only=".length), `${JSON.stringify(manifest)}\n`);
-  return { exitCode: 0, stdout: "", stderr: "" };
-}
-
 export function resolveScriptAttemptOutputDir(command: QaScenarioCommandExecution) {
   const index = command.args.indexOf("--artifact-base");
   const artifactBase = command.args[index + 1];

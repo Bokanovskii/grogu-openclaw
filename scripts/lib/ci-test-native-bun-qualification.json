@@ -349,8 +349,6 @@
     "test/scripts/format-duration.test.ts": "2fd8030d76a107bc4b658a95626c90e7024554ce0e16f9ee34e2e100df901c4e",
     "test/scripts/gateway-frame-payload.test.ts": "83d41c6642ecf52d8be36ac7fd2f860176cb47498970b765a27eb80c494942d5",
     "test/scripts/mantis-telegram-storage.test.ts": "472b8357c237c048aa73135307bf8db1d328237c93c7a6d258997a81201de3e7",
-    "test/scripts/mcp-channel-limits.test.ts": "a12ccf5dd7c3e75dd6bd0661f72f2ba44e86c5317cf2f32eb86e3db237aac64d",
-    "test/scripts/mcp-channels-attachment-contract.test.ts": "2c404dc4b6c3d88f1699be62d2e103e24523b3e6fe42c6c50dde07cbdf942077",
     "test/scripts/merge-head-diff-base.test.ts": "93e26fbfac3f2af63d27f474ec4d2bec52469b0726208b5a884f67dce6475c9f",
     "test/scripts/mock-openai-config.test.ts": "7817722032382649003338c7aa42b30d62cfe04ad548ae8a1b2fd5e7d928c370",
     "test/scripts/npm-registry-signatures.test.ts": "2c23de20ac9c254581c86cac55698573d2a2a9e4c360f4bc617369cbdfa7f6f8",

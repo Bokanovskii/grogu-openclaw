@@ -4,16 +4,6 @@ export const toolingTsEntrypoints = {
     sourceWorkerName: "../../scripts/lib/sqlite-reliability-writer",
     distWorkerPath: "legacy-finalizer/scripts/lib/sqlite-reliability-writer.js",
   },
-  pluginPretagPackCheck: {
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "../../scripts/plugin-release-pretag-pack-check",
-    distWorkerPath: "legacy-finalizer/scripts/plugin-release-pretag-pack-check.js",
-  },
-  crossOsProcess: {
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "../../scripts/lib/cross-os-release-checks/process",
-    distWorkerPath: "legacy-finalizer/scripts/lib/cross-os-release-checks/process.js",
-  },
   controlUiI18n: {
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "../../scripts/control-ui-i18n",
@@ -23,16 +13,6 @@ export const toolingTsEntrypoints = {
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "../../scripts/sparkle-build",
     distWorkerPath: "legacy-finalizer/scripts/sparkle-build.js",
-  },
-  prepack: {
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "../../scripts/openclaw-prepack",
-    distWorkerPath: "legacy-finalizer/scripts/openclaw-prepack.js",
-  },
-  npmPostpublish: {
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "../../scripts/openclaw-npm-postpublish-verify",
-    distWorkerPath: "legacy-finalizer/scripts/openclaw-npm-postpublish-verify.js",
   },
   benchCli: {
     currentModuleUrl: import.meta.url,

@@ -2,7 +2,6 @@
 import { execFile, spawnSync, type SpawnSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs, {
-  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -1271,7 +1270,6 @@ process.stdout.write("PACKED_PLUGIN_CHANNEL_STATE_OK\\n");
     "isolated-short",
     "partial",
     "all",
-    "clawhub",
     "optional-direct",
     "nested-other",
     "nested-same",
@@ -1345,97 +1343,45 @@ process.stdout.write("PACKED_PLUGIN_CHANNEL_STATE_OK\\n");
       npm_config_cache: join(repoDir, "npm-cache"),
     };
     try {
-      let packResult: NpmPackResult;
-      if (bundling === "clawhub") {
-        const cli = join(repoDir, "clawhub");
-        const cliEntry = join(repoDir, "clawhub.mjs");
-        const metadata = join(consumerDir, "pack-metadata.json");
-        writeFileText(
-          cli,
-          '#!/bin/sh\nexec "$CLAWHUB_FIXTURE_RUNTIME" "$CLAWHUB_FIXTURE_ENTRY" "$@"\n',
-        );
-        writeFileText(
-          cliEntry,
-          `import { execFileSync } from "node:child_process";
-import fs from "node:fs";
-import path from "node:path";
-import { resolveNpmRunner } from ${JSON.stringify(new URL("../scripts/npm-runner.mts", import.meta.url).href)};
-const args = process.argv.slice(2);
-const source = args[args.indexOf("pack") + 1];
-const destination = args[args.indexOf("--pack-destination") + 1];
-const npm = resolveNpmRunner({ npmArgs: ["pack", source, "--json", "--ignore-scripts", "--pack-destination", destination] });
-const stdout = execFileSync(npm.command, npm.args, { ...npm, encoding: "utf8" });
-fs.writeFileSync(${JSON.stringify(metadata)}, stdout);
-const output = JSON.parse(stdout);
-const [packed] = Array.isArray(output) ? output : Object.values(output);
-console.log(JSON.stringify({ path: path.join(destination, packed.filename) }));
-`,
-        );
-        chmodSync(cli, 0o700);
-        const env: NodeJS.ProcessEnv = {
-          ...registryEnv,
-          SOURCE_COMMIT: "1".repeat(40),
-          SOURCE_REF: "fixture",
-          OPENCLAW_PLUGIN_NPM_RUNTIME_BUILD: "0",
-          OPENCLAW_CLAWHUB_CLI: cli,
-          OPENCLAW_CLAWHUB_PACK_OUTPUT_DIR: consumerDir,
-          CLAWHUB_FIXTURE_RUNTIME: process.execPath,
-          CLAWHUB_FIXTURE_ENTRY: cliEntry,
-        };
-        delete env.OPENCLAW_NPM_PACKAGE_LOCK_REPO_ROOT;
-        await execFileAsync(
-          "bash",
-          [
-            fileURLToPath(new URL("../scripts/plugin-clawhub-publish.sh", import.meta.url)),
-            "--pack",
-            "extensions/diffs",
-          ],
-          { cwd: repoDir, encoding: "utf8", env },
-        );
-        packResult = parseNpmPackResult(readFileSync(metadata, "utf8"));
-      } else {
-        const packing = execFileAsync(
-          process.execPath,
-          [
-            "--import",
-            tsxImport,
-            fileURLToPath(
-              new URL("../scripts/lib/plugin-npm-package-manifest.mts", import.meta.url),
-            ),
-            "--run",
-            packageDir,
-            "--",
-            ...(["range-policy", "locked-optional"].includes(bundling)
-              ? [
-                  process.execPath,
-                  "--input-type=module",
-                  "-e",
-                  'const m = await import("./dist/index.js"); console.log(JSON.stringify([m.default, m.sibling]));',
-                ]
-              : ["npm", "pack", "--json", "--ignore-scripts", "--pack-destination", consumerDir]),
-          ],
-          {
-            cwd: repoDir,
-            encoding: "utf8",
-            env: {
-              ...registryEnv,
-              OPENCLAW_NPM_PACKAGE_LOCK_REPO_ROOT: repoDir,
-              OPENCLAW_PLUGIN_NPM_BUNDLE_DEPENDENCIES:
-                bundling === "all" || bundling.startsWith("nested-") ? "1" : "0",
-            },
+      const packing = execFileAsync(
+        process.execPath,
+        [
+          "--import",
+          tsxImport,
+          fileURLToPath(new URL("../scripts/lib/plugin-npm-package-manifest.mts", import.meta.url)),
+          "--run",
+          packageDir,
+          "--",
+          ...(["range-policy", "locked-optional"].includes(bundling)
+            ? [
+                process.execPath,
+                "--input-type=module",
+                "-e",
+                'const m = await import("./dist/index.js"); console.log(JSON.stringify([m.default, m.sibling]));',
+              ]
+            : ["npm", "pack", "--json", "--ignore-scripts", "--pack-destination", consumerDir]),
+        ],
+        {
+          cwd: repoDir,
+          encoding: "utf8",
+          env: {
+            ...registryEnv,
+            OPENCLAW_NPM_PACKAGE_LOCK_REPO_ROOT: repoDir,
+            OPENCLAW_PLUGIN_NPM_BUNDLE_DEPENDENCIES:
+              bundling === "all" || bundling.startsWith("nested-") ? "1" : "0",
           },
-        );
-        if (bundling === "skipped-optional") {
-          await expect(packing).rejects.toThrow("patched runtime dependency was not installed");
-          return;
-        }
-        const packed = await packing;
-        if (["range-policy", "locked-optional"].includes(bundling)) {
-          expect(JSON.parse(packed.stdout)).toEqual([2, 3]);
-          return;
-        }
-        packResult = parseNpmPackResult(packed.stdout);
+        },
+      );
+      if (bundling === "skipped-optional") {
+        await expect(packing).rejects.toThrow("patched runtime dependency was not installed");
+        return;
       }
+      const packed = await packing;
+      if (["range-policy", "locked-optional"].includes(bundling)) {
+        expect(JSON.parse(packed.stdout)).toEqual([2, 3]);
+        return;
+      }
+      const packResult = parseNpmPackResult(packed.stdout);
       const extracted = spawnSync(
         "tar",
         ["-xzf", join(consumerDir, packResult.filename), "-C", consumerDir],

@@ -119,12 +119,6 @@ describe("project runner native empty-file policy", () => {
     { name: "directory selection", code: 0, selectors: ["test/scripts"] },
     { name: "glob selection", code: 0, selectors: ["test/scripts/*.test.ts"] },
     { name: "mixed basename and exact selection", code: 0, selectors: ["empty-policy", target] },
-    {
-      name: "config selection",
-      code: 0,
-      selectors: ["test/vitest/vitest.tooling-docker.config.ts"],
-      entry: "projects",
-    },
     { name: "source-derived selection", code: 0, selectors: [source] },
     { name: "native help", code: 0, flags: ["--help=true"], help: true },
     { name: "non-excluded control", code: 0, excluded: false, tests: 1 },

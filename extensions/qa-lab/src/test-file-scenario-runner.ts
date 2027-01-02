@@ -30,14 +30,6 @@ import {
   type QaScenarioCommandExecution,
 } from "./test-file-scenario-command-lifecycle.js";
 import {
-  assertQaPreparedDockerEnvironment,
-  dockerLaneName,
-  isDockerE2eScenario,
-  runDockerE2eBatch,
-  splitDockerE2eScenarioBatches,
-  type QaPreparedDockerEvidence,
-} from "./test-file-scenario-docker-batch.js";
-import {
   buildQaScenarioCommandSteps,
   testFileEvidenceBuilders,
   type QaScenarioCommandStep,
@@ -55,7 +47,6 @@ type QaTestFileScenarioRunParams = {
   evidenceAnchors?: readonly QaEvidenceOccurrence[];
   evidenceContinuation?: QaEvidenceSummaryV3Json;
   onEvidence?: (summary: QaEvidenceSummaryV3Json) => void;
-  preparedDockerEvidence?: QaPreparedDockerEvidence;
   env?: NodeJS.ProcessEnv;
   envMode?: "replace";
   failFast?: boolean;
@@ -93,19 +84,11 @@ type QaTestFileScenarioResult = {
   status: QaEvidenceStatus;
 };
 
-type QaTestFileExecutionUnit =
-  | {
-      kind: "docker-batch";
-      order: number;
-      scenarios: Parameters<typeof runDockerE2eBatch>[0]["scenarios"];
-      timeoutMs: number;
-    }
-  | {
-      kind: "scenario";
-      order: number;
-      scenario: QaTestFileScenario;
-      timeoutMs: number;
-    };
+type QaTestFileExecutionUnit = {
+  order: number;
+  scenario: QaTestFileScenario;
+  timeoutMs: number;
+};
 
 export type QaTestFileScenarioRunResult = Awaited<ReturnType<typeof runQaTestFileScenarios>>;
 
@@ -155,8 +138,7 @@ function withScenarioCoverage<T extends QaEvidenceSummaryJson["entries"][number]
 }
 
 async function runQaTestFileScenario(params: QaScenarioCommandRunParams) {
-  const requiresProducerEvidence =
-    params.scenario.execution.kind === "script" && !isDockerE2eScenario(params.scenario);
+  const requiresProducerEvidence = params.scenario.execution.kind === "script";
   if (requiresProducerEvidence) {
     const scenarioOutputDir = path.join(params.outputDir, params.scenario.id);
     // The enclosing attempt root is exclusive, so old runs remain untouched.
@@ -286,37 +268,11 @@ function buildExecutionUnits(params: {
   failFast: boolean;
   scenarios: readonly QaTestFileScenario[];
 }): QaTestFileExecutionUnit[] {
-  const scenarioOrder = new Map(params.scenarios.map((scenario, index) => [scenario, index]));
-  const dockerBatchScenarios =
-    !params.failFast && params.scenarios[0]?.execution.kind === "script"
-      ? params.scenarios.filter(isDockerE2eScenario)
-      : [];
-  const dockerBatchGroups = new Map<number, typeof dockerBatchScenarios>();
-  for (const scenario of dockerBatchScenarios) {
-    const timeoutMs = resolveScenarioTimeoutMs(scenario, params.commandTimeoutMs);
-    const group = dockerBatchGroups.get(timeoutMs) ?? [];
-    group.push(scenario);
-    dockerBatchGroups.set(timeoutMs, group);
-  }
-  const batchedScenarios = new Set<QaTestFileScenario>(dockerBatchScenarios);
-  const units: QaTestFileExecutionUnit[] = [
-    ...[...dockerBatchGroups].flatMap(([timeoutMs, scenarios]) =>
-      splitDockerE2eScenarioBatches(scenarios).map((batch) => ({
-        kind: "docker-batch" as const,
-        order: Math.min(...batch.map((scenario) => scenarioOrder.get(scenario) ?? 0)),
-        scenarios: batch,
-        timeoutMs,
-      })),
-    ),
-    ...params.scenarios
-      .filter((scenario) => !batchedScenarios.has(scenario))
-      .map((scenario) => ({
-        kind: "scenario" as const,
-        order: scenarioOrder.get(scenario) ?? 0,
-        scenario,
-        timeoutMs: resolveScenarioTimeoutMs(scenario, params.commandTimeoutMs),
-      })),
-  ];
+  const units = params.scenarios.map((scenario, order) => ({
+    order,
+    scenario,
+    timeoutMs: resolveScenarioTimeoutMs(scenario, params.commandTimeoutMs),
+  }));
   if (!params.failFast && params.scenarios[0]?.execution.kind === "script") {
     // Native producers stay serial because they may rebuild shared dist output.
     // Longest declared budgets run first so one late producer cannot starve at the suite deadline.
@@ -357,13 +313,6 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
   const launch = structuredClone(
     params.evidenceAnchors?.[0]?.launch ?? (await captureQaEvidenceLaunchIdentity(params.repoRoot)),
   );
-  if (params.preparedDockerEvidence) {
-    assertQaPreparedDockerEnvironment(params.preparedDockerEvidence, env);
-    const candidateRef = params.preparedDockerEvidence.receipt.identity.source.ref;
-    if (launch.source.ref && candidateRef && launch.source.ref !== candidateRef) {
-      throw new Error("Docker candidate source differs from the captured invocation source");
-    }
-  }
   const invocation = createQaEvidenceInvocation({
     scenarios,
     channel: null,
@@ -432,9 +381,6 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
               artifact: result.producerArtifact,
             },
           ]
-        : []),
-      ...(params.preparedDockerEvidence && dockerLaneName(result.scenario)
-        ? [structuredClone(params.preparedDockerEvidence.receipt)]
         : []),
     ];
     const producer = result.producerEvidence && structuredClone(result.producerEvidence);
@@ -560,32 +506,6 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
     scenarios,
   });
   for (const unit of executionUnits) {
-    if (unit.kind === "docker-batch") {
-      params.progress?.(
-        `native docker-batch start scenarios=${unit.scenarios.length} timeoutMs=${unit.timeoutMs}`,
-      );
-      const startedAt = Date.now();
-      const ids = unit.scenarios.map(start);
-      const batchDir = path.join(attemptsDir, ids[0]!);
-      await fs.mkdir(batchDir);
-      const batchResults = await runDockerE2eBatch({
-        commandTimeoutMs: unit.timeoutMs,
-        env,
-        onCommandOutput: params.onCommandOutput,
-        outputDir: batchDir,
-        repoRoot: params.repoRoot,
-        runCommand,
-        scenarios: unit.scenarios,
-      });
-      for (const result of batchResults) {
-        await record(result);
-      }
-      results.push(...batchResults);
-      params.progress?.(
-        `native docker-batch finish passed=${batchResults.filter((result) => result.status === "pass").length} failed=${batchResults.filter((result) => result.status !== "pass").length} durationMs=${Math.max(1, Date.now() - startedAt)}`,
-      );
-      continue;
-    }
     const scenarioId = sanitizeQaProgressValue(unit.scenario.id);
     const id = start(unit.scenario);
     const attemptDir = path.join(attemptsDir, id);

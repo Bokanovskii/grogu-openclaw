@@ -5,31 +5,6 @@ export const scriptProcessEntrypoints = {
     sourceWorkerName: "write-package-dist-inventory",
     distWorkerPath: "legacy-finalizer/scripts/write-package-dist-inventory.js",
   },
-  agentPluginGatewayE2e: {
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "agent-plugin-gateway-e2e",
-    distWorkerPath: "legacy-finalizer/scripts/agent-plugin-gateway-e2e.js",
-  },
-  npmUpdateSmoke: {
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "e2e/parallels/npm-update-smoke",
-    distWorkerPath: "legacy-finalizer/scripts/e2e/parallels/npm-update-smoke.js",
-  },
-  parallelsHostCommand: {
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "e2e/parallels/host-command",
-    distWorkerPath: "legacy-finalizer/scripts/e2e/parallels/host-command.js",
-  },
-  macosSmoke: {
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "e2e/parallels/macos-smoke",
-    distWorkerPath: "legacy-finalizer/scripts/e2e/parallels/macos-smoke.js",
-  },
-  updateJobTimeout: {
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "e2e/parallels/update-job-timeout",
-    distWorkerPath: "legacy-finalizer/scripts/e2e/parallels/update-job-timeout.js",
-  },
   anthropicPromptProbe: {
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "anthropic-prompt-probe",

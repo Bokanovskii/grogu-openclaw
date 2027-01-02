@@ -54,10 +54,8 @@ const ROOT_TEST_ENTRY_GLOBS = [
   // The isolated Protected HTTP suite and its separate scheduler test use Node's test runner.
   "grogu/protected/{automations-store,automation-scheduler,capacity,http,revocation-http,sharing-http}.test.ts!",
   // The candidate reuse test spawns this CLI instead of importing it.
-  "scripts/full-release-candidate-reuse.mjs!",
   // The PR artifact Vitest suite launches this standalone Node regression by path.
   // SHA-pinned dispatch tests load this admission transport by a generated file URL.
-  "test/scripts/full-release-validation-at-sha.admission-fixture.mjs!",
   // tsgo:test:root checks these compile-only contracts without runtime imports.
   "test/type-contracts/**/*.ts!",
   // The module-generation test launches this Bun regression directly from its source path.
@@ -86,8 +84,6 @@ const ROOT_TEST_ENTRY_GLOBS = [
   // and the test-project registry.
   // The published-driver lifecycle runner copies this executable into its Docker image.
   "test/e2e/qa-lab/runtime/agent-bundle-mcp-tools-docker-client.ts!",
-  "test/e2e/qa-lab/runtime/docker-e2e-lane.ts!",
-  "test/e2e/qa-lab/runtime/mcp-channels-docker-client.ts!",
   // The Gateway/node MCP parity tests spawn this transport fixture by path.
   // The hot-reload scenario passes this isolated upstream preload to the Gateway CLI.
   // The identity scenario spawns this process-isolated repeated-turn driver by path.

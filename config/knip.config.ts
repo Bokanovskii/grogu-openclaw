@@ -44,97 +44,11 @@ const repositoryScriptEntries = [
   "scripts/diffs-shiki-curated.ts!",
   // The Doctor migration guide invokes this source-checkout replay by path.
   // Reusable Docker workflows invoke this from the downloaded .release-harness tree.
-  "scripts/docker-e2e.mts!",
   // Its inline Node bootstrap imports the shared watchdog by a shell-computed path.
   "scripts/lib/docker-e2e-container.sh!",
-  // Docker and package-install harnesses invoke this verifier by path.
-  "scripts/docker/verify-fs-safe-native.mjs!",
-  // Docker runtime-assets assembles package-declared bootstrap files through this CLI.
-  "scripts/docker/copy-bootstrap-scripts.mjs!",
-  // Reusable Docker workflows invoke this selector from a trusted sparse checkout.
+  // Docker runtime-assets resolves its native package through this CLI.
   "scripts/resolve-fs-safe-native-contract.mjs!",
-  // The live Docker launcher executes this runner by path inside the package image.
-  "scripts/e2e/lib/browser-cdp-snapshot/assert-snapshot.mjs!",
-  "scripts/e2e/lib/browser-cdp-snapshot/fixture-server.mjs!",
-  // The Bun-only smoke runs this harness by path and loads the preload through BUN_OPTIONS.
-  "scripts/e2e/lib/bundled-plugin-install-uninstall/runtime-smoke.mjs!",
-  "scripts/e2e/lib/clawhub-fixture-server.cjs!",
-  "scripts/e2e/lib/codex-media-path/client.mjs!",
-  "scripts/e2e/lib/codex-media-path/fake-codex-app-server.mjs!",
-  "scripts/e2e/lib/codex-media-path/write-config.mjs!",
-  "scripts/e2e/lib/codex-npm-plugin-live/followthrough-turn.mjs!",
-  "scripts/e2e/lib/codex-on-demand/doctor-checks.mjs!",
-  "scripts/e2e/lib/config-reload/assert-log.mjs!",
-  "scripts/e2e/lib/config-reload/mutate-metadata.mjs!",
-  "scripts/e2e/lib/docker-stats/assert-resource-ceiling.mjs!",
-  "scripts/e2e/lib/doctor-install-switch/assert-exec-start.mjs!",
-  "scripts/e2e/lib/doctor-install-switch/write-wrapper.mjs!",
-  // Historical upgrade shells and the cross-OS adapter execute this assertion CLI.
-  "scripts/e2e/lib/external-package-transition.mjs!",
-  "scripts/e2e/lib/fixture.mjs!",
-  "scripts/e2e/lib/fixtures/config.mjs!",
-  "scripts/e2e/lib/fixtures/plugins.mjs!",
-  "scripts/e2e/lib/fixtures/workspace.mjs!",
-  // test:e2e:node-auto-update runs the installed-package proof against a frozen tarball.
-  // Installed-package authority proof runs by path and injects its worker preload via NODE_OPTIONS.
-  "scripts/e2e/lib/onboard/assert-config.mjs!",
-  "scripts/e2e/lib/onboard/write-config.mjs!",
-  "scripts/e2e/lib/openai-chat-tools/client.mjs!",
-  "scripts/e2e/lib/openai-chat-tools/cold-recall.mjs!",
-  "scripts/e2e/lib/openai-chat-tools/write-config.mjs!",
-  "scripts/e2e/lib/package-git-fixture.mjs!",
-  "scripts/e2e/lib/plugin-lifecycle-matrix/measure.mjs!",
-  "scripts/e2e/lib/plugin-update/registry-server.mjs!",
   "scripts/e2e/lib/plugins/npm-registry-server.mjs!",
-  "scripts/e2e/lib/release-plugin-marketplace/lifecycle-assertions.mjs!",
-  "scripts/e2e/lib/release-scenarios/write-cli-plugin.mjs!",
-  "scripts/e2e/lib/release-scenarios/write-marketplace.mjs!",
-  "scripts/e2e/lib/release-user-journey/clickclack-fixture.mjs!",
-  "scripts/e2e/lib/release-user-journey/write-clickclack-plugin.mjs!",
-  "scripts/e2e/lib/run-with-pty.mjs!",
-  "scripts/e2e/lib/sandbox-browser-sidecar/scenario.mjs!",
-  "scripts/e2e/lib/session-cold-storage/client.mjs!",
-  // systemd-sealed-service-definition.sh executes these via Node stdin and a container path.
-  "scripts/e2e/lib/systemd-sealed-service-definition/paired-mounts.mjs!",
-  // abandoned-update.sh invokes the upgrade ledger assertions through Node.
-  "scripts/e2e/lib/upgrade-survivor/abandoned-update.mjs!",
-  // backup-rollback.sh invokes capture and verification through this CLI.
-  "scripts/e2e/lib/upgrade-survivor/backup-rollback.mjs!",
-  // run.sh invokes the backup schedule upgrade scenario through this CLI.
-  "scripts/e2e/lib/upgrade-survivor/backup-schedule.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/channel-owner-policy.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/config-parking.mjs!",
-  // run.sh invokes this CLI and preloads it into updater/Doctor children.
-  "scripts/e2e/lib/upgrade-survivor/cron-owner-doctor.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/custom-plugin-siblings.mjs!",
-  // Capture runs in the container; sanitization runs only on the trusted host.
-  "scripts/e2e/lib/upgrade-survivor/diagnostics.mjs!",
-  "scripts/upgrade-survivor-diagnostics.mjs!",
-  // run.sh invokes this CLI and preloads it into updater/Doctor children.
-  "scripts/e2e/lib/upgrade-survivor/dreaming-cron.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/formerly-bundled-plugin-doctor.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/legacy-operator-restored-index.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/missing-configured-plugin-migration.mjs!",
-  // run.sh starts this persistent native peer as a separate process.
-  "scripts/e2e/lib/upgrade-survivor/native-assignment-app-server.mjs!",
-  // package-activation-recovery.sh preloads this observer into the released updater.
-  // run.sh preloads this fixture adapter through NODE_OPTIONS by path.
-  "scripts/e2e/lib/upgrade-survivor/probe-gateway.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/probe-volume-gateway.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/projects-doctor.mjs!",
-  // published-driver-update-docker.sh launches this managed-update proof inside Docker.
-  "scripts/e2e/lib/upgrade-survivor/published-plugin-registry.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/recovery-cleanup.mjs!",
-  // The compiler below exposes the runner's inline Node imports.
-  "scripts/e2e/lib/upgrade-survivor/schema-expectation.mjs!",
-  // update-restart-auth.sh installs this manager/launch adapter into the fixture bin directory.
-  "scripts/e2e/lib/upgrade-survivor/systemd-fixture.mjs!",
-  // The first-hop shell executes the packaged admission entry probe by path.
-  "scripts/e2e/lib/upgrade-survivor/update-admission-entry-probe.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/worker-cell-package.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/update-report-recovery.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/mobile-pairing-client.mts!",
-  "scripts/e2e/lib/upgrade-survivor/watchos-direct-node.mjs!",
   "scripts/fixtures/packed-plugin-sdk-type-smoke.ts!",
   // The diagnostics guide invokes the sustained Gateway heap rig by path.
   // The diagnostics guide invokes this offline snapshot comparison CLI by path.
@@ -142,8 +56,6 @@ const repositoryScriptEntries = [
   "scripts/ios-screenshot-evidence.mjs!",
   // Android Fastlane invokes this planner and its pre-upload validation by path.
   // The frozen compatibility shell invokes the source CLI and imports trusted tooling.
-  "scripts/lib/frozen-target-source.mjs!",
-  "scripts/lib/frozen-target-compat.sh!",
   // CI loads the native Vitest reporter through its CLI path.
   "scripts/lib/vitest-resource-reporter.mts!",
   // Mantis controllers launch these observers and bridge by path inside isolated runtimes.
@@ -152,7 +64,6 @@ const repositoryScriptEntries = [
   // Existing explicit Linux proof driver imports the inactive capsule adapter.
   // Reachability for auditing is not registration or permission to execute it.
   // Protected preparation/button workflows invoke this coordinator by path.
-  "scripts/openclaw-release-ready.mjs!",
   // Oxlint loads this JS plugin by path from config/oxlint/boundary-guards.json.
   "scripts/oxlint-boundary-guards.mjs!",
   "scripts/pre-commit/guard-staged-content.mjs!",
@@ -222,16 +133,6 @@ function compileShellConsumers(source: string, filePath: string): string {
     )?.[1];
     return helper && names ? `import {${names}} from ${JSON.stringify(`./${helper}`)};` : "";
   }
-  if (path.resolve(filePath) === path.resolve("scripts/lib/frozen-target-compat.sh")) {
-    // These URLs resolve beside this shell file; keep the export edges tied to its actual imports.
-    return [
-      ...source.matchAll(
-        /\bconst\s*\{([^}]+)\}\s*=\s*await\s+import\(new URL\("(\.\/[^"\r\n]+\.mjs)", pathToFileURL\(trustedHelper\)\)\)/gu,
-      ),
-    ]
-      .map(([, names, specifier]) => `import {${names}} from ${JSON.stringify(specifier)};`)
-      .join("\n");
-  }
   return "";
 }
 
@@ -286,7 +187,6 @@ const rootEntries = [
   "src/config/sessions/disk-budget.worker.ts!",
   "scripts/print-cli-backend-live-metadata.ts!",
   // Workflow/package-script entrypoints are not imported from production modules.
-  "scripts/openclaw-cross-os-release-checks.ts!",
   // Spawned by the agent concurrency benchmark; no static import edge exists.
   // docs/reference/test/performance.md invokes this standalone comparison harness.
   // packages/worker-runtime/README.md invokes the benchmark; its worker is loaded by URL.

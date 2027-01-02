@@ -36,10 +36,7 @@ export function hasProtocolEventCoverageInput(changedPaths: string[]): boolean {
 
 const SCRIPTS_TYPECHECK_PATH_RE =
   /^(?:scripts\/.*\.(?:[cm]?ts|[cm]?tsx)|tsconfig\.scripts\.json)$/u;
-/** @internal Shared repository-script contract. */
-export const LIVE_DOCKER_AUTH_SHELL_TARGETS = ["scripts/lib/live-docker-auth.sh"];
 const LIVE_DOCKER_TOOLING_PATHS = new Set([
-  ...LIVE_DOCKER_AUTH_SHELL_TARGETS,
   "src/gateway/gateway-acp-bind.live.test.ts",
   "src/gateway/live-agent-probes.test.ts",
 ]);

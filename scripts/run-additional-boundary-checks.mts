@@ -54,7 +54,6 @@ type RunChecksOptions = Partial<CheckExecutionOptions> & {
 export const BOUNDARY_CHECKS = (
   [
     ["plugin-extension-boundary", "pnpm", ["run", "lint:plugins:no-extension-imports"]],
-    "lint:docker-e2e",
     "lint:tmp:no-random-messaging",
     "lint:tmp:channel-agnostic-boundaries",
     "lint:tmp:tsgo-core-boundary",

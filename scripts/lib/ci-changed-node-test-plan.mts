@@ -244,11 +244,11 @@ export function hasBuildArtifactAffectingChange(changedPaths: string[]) {
 
 // QA-owned surfaces that keep the smoke lane on PRs and main: the qa-lab
 // harness and scenario data, the two channels the smoke profile drives
-// (matrix, telegram), the packaged-CLI docker packaging scripts, and the QA
+// (matrix, telegram), the shared build, and the QA
 // lane's own orchestration (this planner, the CI workflow, composite
 // actions) — changes to the gate must not be able to skip the gated lane.
 const QA_SMOKE_SURFACE_RE =
-  /^(?:extensions\/(?:matrix|qa-lab|telegram)|qa)\/|^scripts\/(?:build-all\.mts|package-openclaw-for-docker\.mts)$|^scripts\/lib\/ci-changed-node-test-plan\.mts$|^\.github\/(?:workflows\/ci\.yml$|actions\/)/u;
+  /^(?:extensions\/(?:matrix|qa-lab|telegram)|qa)\/|^scripts\/build-all\.mts$|^scripts\/lib\/ci-changed-node-test-plan\.mts$|^\.github\/(?:workflows\/ci\.yml$|actions\/)/u;
 
 /**
  * Broad runtime changes deliberately wait for manual/release validation;

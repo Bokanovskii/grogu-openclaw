@@ -440,10 +440,12 @@ async function exerciseOwnerGmail(
   const route = PROTECTED_OWNER_GMAIL_CONNECTION_PATH;
   const callback = () =>
     `${PROTECTED_OWNER_GMAIL_CALLBACK_PATH}?state=${authorization.searchParams.get("state")}&code=synthetic-code`;
-  const browser = {
-    "sec-fetch-site": "cross-site",
-    "x-grogu-profile": "",
-  };
+  const browser = { "sec-fetch-site": "cross-site" };
+  const sendBrowserCallback = (endpoint: string, extra: Record<string, string> = {}) =>
+    realFetch(`${url}${endpoint}`, {
+      headers: { ...browser, ...extra },
+      redirect: "manual",
+    });
   const start = async () => {
     const result = await record("start", await send(route, "POST"), 200);
     assert.ok(Value.Check(ProtectedOwnerGmailSignInSchema, result));
@@ -468,7 +470,7 @@ async function exerciseOwnerGmail(
     };
   };
   const finish = async (name: string, endpoint: string, outcome: string, extra = {}) => {
-    const response = await send(endpoint, "GET", { ...browser, ...extra });
+    const response = await sendBrowserCallback(endpoint, extra);
     assert.equal(
       response.headers.get("location"),
       `/?gmailSignIn=${outcome}`,
@@ -557,7 +559,7 @@ async function exerciseOwnerGmail(
   await start();
   await record(
     "callback-ambiguous",
-    await send(`${callback()}&code=duplicate`, "GET", browser),
+    await sendBrowserCallback(`${callback()}&code=duplicate`),
     400,
   );
   await finish(
@@ -847,7 +849,7 @@ async function exerciseOwnerGmail(
   const drainingCallback = finish("callback-disable-race", callback(), "failed");
   await entered.promise;
   await entry.control("begin");
-  await record("callback-entry-maintenance", await send(callback(), "GET", browser), 503);
+  await record("callback-entry-maintenance", await sendBrowserCallback(callback()), 503);
   const drain = app.drainUserRequests();
   await aborted.promise;
   held.resolve();

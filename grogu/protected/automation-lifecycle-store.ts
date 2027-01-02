@@ -666,6 +666,7 @@ export async function listProtectedMainPosts(
   input: {
     chatId: string;
     postId?: string;
+    sequences?: readonly number[];
     resultId?: string;
     resultIds?: readonly string[];
     automationId?: string;
@@ -691,6 +692,30 @@ export async function listProtectedMainPosts(
   );
   assertCurrent();
   return posts;
+}
+
+export async function listProtectedConversationPostSequences(
+  stateDir: string,
+  authority: ReadAuthority,
+  chatIds: readonly string[],
+) {
+  const context = captureProtectedStateWorkerContext(stateDir);
+  await authority.revalidate();
+  const assertCurrent = () => {
+    context.admission.assertCurrent();
+    authority.assertCurrent();
+  };
+  const rows = await runOpenClawStateWorkerOperation(
+    context,
+    (scope) =>
+      scope.execute({
+        type: "protectedAutomationLifecycle.conversationPostSequences",
+        input: { profileId: authority.profileId, chatIds },
+      }),
+    { assertCurrent },
+  );
+  assertCurrent();
+  return rows;
 }
 
 export async function listProtectedMainPostHistory(

@@ -48,6 +48,8 @@ import {
   ProtectedTurnEventSchema,
 } from "../../packages/gateway-protocol/src/protected.js";
 import { withHostSessionAccess } from "../../src/agents/tools/scoped-session-access.js";
+import { createSessionsHistoryTool } from "../../src/agents/tools/sessions-history-tool.js";
+import { createSessionsSearchTool } from "../../src/agents/tools/sessions-search-tool.js";
 import { createSessionsSendTool } from "../../src/agents/tools/sessions-send-tool.js";
 import { createCanvasDocument } from "../../src/canvas/documents.js";
 import {
@@ -110,6 +112,7 @@ import {
   chatWorkingFiles,
   restrictChatFiles,
 } from "./chat-files.js";
+import { retireProtectedChatPosts } from "./conversation-post-store.js";
 import { createProtectedProxyDisclosureRegistrar } from "./deployment-control.js";
 import { ProtectedError } from "./errors.js";
 import {
@@ -5718,6 +5721,18 @@ void test("protected topics and result posts bind ordinary and side turns to the
   assert.equal(posted[0]?.status, "complete");
   assert.equal(posted[0]?.automationAlert, undefined, "Chat output is not an automation result.");
   assert.equal(turns, 2, "Result delivery must not start another turn.");
+  const { matches: postMatches } = await ok(
+    await invoke("owner", "/chats/search", {
+      method: "POST",
+      body: { query: "posted finding" },
+    }),
+  );
+  assert.ok(
+    postMatches.some(
+      (match: { chatId: string; messageId: string }) =>
+        match.chatId === main.chatId && match.messageId === posted[0]?.id,
+    ),
+  );
   for (const [topicId, chatId] of [
     ["http-origin", chat.id],
     ["http-side", side.id],
@@ -12911,16 +12926,53 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
 void test("Main reports retain automation context when the run chat is gone", async (t) => {
   const testClientId = "d".repeat(32) + ".access";
   const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
+  let modelResults: { unscoped: unknown; scoped: unknown; history: unknown } | undefined;
+  let searchAnchor: { chatId: string; postId: string } | undefined;
   const { call, ok, stateDir, id, chats, seedJournal, appendJournalPost } =
-    await createSharingFixture(t, undefined, undefined, {
-      reportReader: createProtectedReportReader({
-        digest,
-        ownerSubject: subjects.admin,
-        testClientId,
-      }),
-    });
+    await createSharingFixture(
+      t,
+      async (turn) => {
+        assert.ok(searchAnchor);
+        const { chatId, postId } = searchAnchor;
+        const options = {
+          agentSessionKey: turn.target.sessionKey,
+          config: { session: { store: turn.target.storePath } },
+          callGateway: async () => assert.fail("Use the protected host session store."),
+        };
+        await withHostSessionAccess(turn.sessionAccess, async () => {
+          const searchTool = createSessionsSearchTool(options);
+          const unscoped = await searchTool.execute("search-all", { query: "research finding" });
+          const scoped = await searchTool.execute("search-main", {
+            sessionKey: "main",
+            query: "research finding",
+          });
+          const history = await createSessionsHistoryTool(options).execute("open-post", {
+            sessionKey: "main",
+            sessionId: chatId,
+            messageId: postId,
+            limit: 1,
+          });
+          modelResults = {
+            unscoped: unscoped.details,
+            scoped: scoped.details,
+            history: history.details,
+          };
+        });
+      },
+      undefined,
+      {
+        maxFileBytes: null,
+        reportReader: createProtectedReportReader({
+          digest,
+          ownerSubject: subjects.admin,
+          testClientId,
+        }),
+      },
+    );
   const profileId = id("admin");
   const main = await ok(await call("admin", "/conversations/main", {}));
+  const search = async (member: Member, query: string) =>
+    ok(await call(member, "/chats/search", { method: "POST", body: { query } }));
   const catalog = await ok(await call("admin", "/automations/catalog"));
   const { automation } = await ok(
     await call("admin", "/automations", {
@@ -13017,6 +13069,7 @@ void test("Main reports retain automation context when the run chat is gone", as
   await recordRun(chatRunId, "chat", randomUUID());
   const { chat: linked } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
   await seedJournal("admin", linked.id, "Synthetic question", "Synthetic reply.");
+  assert.deepEqual((await search("admin", "keelson")).matches, []);
   const linkedEntry = await chats.readEntry(lifecycle, linked.id);
   assert.ok(linkedEntry.lifecycleRevision);
   const linkedPostId = randomUUID();
@@ -13026,13 +13079,29 @@ void test("Main reports retain automation context when the run chat is gone", as
     now: Date.now(),
     message: {
       id: linkedPostId,
-      text: "Synthetic linked automation finding.",
+      text: "Synthetic linked automation finding. Keelson.",
       role: "assistant",
       status: "complete",
       automationAlert: { automationId, runId, resultId: randomUUID(), audience: "owner" },
     },
   });
   assert.equal(linkedPost.status, "published");
+  await t.test("finds an automation post added after indexing and opens its page", async () => {
+    const { matches, incomplete } = await search("admin", "keelson");
+    assert.equal(incomplete, false);
+    assert.deepEqual(
+      matches.map((match: { chatId: string; messageId: string }) => [
+        match.chatId,
+        match.messageId,
+      ]),
+      [[linked.id, linkedPostId]],
+    );
+    const anchored: ProtectedChatResponse = await ok(
+      await call("admin", `/chats/${linked.id}?limit=1&from=${linkedPostId}`),
+    );
+    assert.equal(anchored.chat.messages[0]?.id, linkedPostId);
+    assert.deepEqual((await search("recipient", "keelson")).matches, []);
+  });
   const linkedReport = await ok(
     await call("admin", "/reports", {
       method: "POST",
@@ -13043,7 +13112,10 @@ void test("Main reports retain automation context when the run chat is gone", as
   const linkedDetail = await ok(await call("admin", `/admin/reports/${linkedReport.report.id}`));
   assert.equal(linkedDetail.report.evidence.state, "available");
   assert.equal(linkedDetail.report.evidence.prompt, "");
-  assert.equal(linkedDetail.report.evidence.response, "Synthetic linked automation finding.");
+  assert.equal(
+    linkedDetail.report.evidence.response,
+    "Synthetic linked automation finding. Keelson.",
+  );
   await ok(
     await call("admin", `/admin/reports/${linkedReport.report.id}`, {
       method: "PATCH",
@@ -13136,7 +13208,37 @@ void test("Main reports retain automation context when the run chat is gone", as
     );
     return { route, detail, ownerDetail, postId };
   };
-  const { route, detail, ownerDetail } = await reportAlert(runId);
+  const { route, detail, ownerDetail, postId: mainPostId } = await reportAlert(runId);
+  await t.test("finds an automation post in a chat without a journal", async () => {
+    assert.equal((await chats.readEntry(lifecycle, main.chatId)).protectedSdkJournal, undefined);
+    const { matches } = await search("admin", "research finding");
+    assert.ok(matches.some((match: { messageId: string }) => match.messageId === mainPostId));
+    const anchored: ProtectedChatResponse = await ok(
+      await call("admin", `/chats/${main.chatId}?limit=1&from=${mainPostId}`),
+    );
+    assert.equal(anchored.chat.messages[0]?.id, mainPostId);
+  });
+  await t.test("the model can search a posts-only chat and read its result", async () => {
+    searchAnchor = { chatId: main.chatId, postId: mainPostId };
+    const { chat: queryChat } = await ok(
+      await call("admin", "/chats", {
+        method: "POST",
+        body: {},
+      }),
+    );
+    const response = await call("admin", `/chats/${queryChat.id}/turns`, {
+      method: "POST",
+      body: { text: "Synthetic search probe", provider: "sparky", model: "synthetic" },
+    });
+    const stream = await response.text();
+    assert.equal(response.status, 200, stream);
+    assert.match(stream, /"type":"done"/u);
+    assert.doesNotMatch(stream, /"type":"error"/u);
+    assert.ok(modelResults);
+    for (const result of [modelResults.unscoped, modelResults.scoped, modelResults.history]) {
+      assert.match(JSON.stringify(result), new RegExp(mainPostId, "u"));
+    }
+  });
   assert.equal(detail.report.metrics.id, runId);
   assert.equal(detail.report.evidence.prompt, "");
   assert.equal(detail.report.evidence.response, "A synthetic Research finding.");
@@ -13218,4 +13320,40 @@ void test("Main reports retain automation context when the run chat is gone", as
   );
   const openAfter = (await ok(await call("development", reader, { headers }))).openCount;
   assert.equal(openAfter, openBefore - 1);
+  await t.test("a deleted post stops matching while its journal stays the same", async () => {
+    await retireProtectedChatPosts(stateDir, profileId, linked.id, lifecycle.assertCurrent);
+    assert.deepEqual((await search("admin", "keelson")).matches, []);
+  });
+  await t.test("deleting a chat removes its delivered posts from search", async () => {
+    const idToDelete = randomUUID();
+    const posted = await publishProtectedMainPost(stateDir, lifecycle, {
+      chatId: linked.id,
+      lifecycleRevision: linkedEntry.lifecycleRevision!,
+      now: Date.now(),
+      message: {
+        id: idToDelete,
+        text: "Synthetic forecast for a catboat.",
+        role: "assistant",
+        status: "complete",
+        automationAlert: { automationId, runId, resultId: randomUUID(), audience: "owner" },
+      },
+    });
+    assert.equal(posted.status, "published");
+    assert.ok(
+      (await search("admin", "catboat")).matches.some(
+        (match: { messageId: string }) => match.messageId === idToDelete,
+      ),
+    );
+    const { chat: current }: ProtectedChatResponse = await ok(
+      await call("admin", `/chats/${linked.id}`),
+    );
+    const deleted = await ok(
+      await call("admin", `/chats/${linked.id}`, {
+        method: "DELETE",
+        headers: { "If-Match": current.version },
+      }),
+    );
+    assert.deepEqual(deleted.deletedChatIds, [linked.id]);
+    assert.deepEqual((await search("admin", "catboat")).matches, []);
+  });
 });

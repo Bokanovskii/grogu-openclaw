@@ -22,6 +22,7 @@ import {
 import { isOwner } from "./protected-automation-results.js";
 import {
   automationConversationPost,
+  readProtectedConversationPostSequences,
   readProtectedConversationPosts,
   retireProtectedConversationPosts,
   sealProtectedConversationPost,
@@ -116,6 +117,10 @@ export const protectedAutomationLifecycleOperations = {
     input: Parameters<typeof readProtectedConversationPosts>[1],
     { open },
   ) => readProtectedConversationPosts(open(), input),
+  "protectedAutomationLifecycle.conversationPostSequences": (
+    input: Parameters<typeof readProtectedConversationPostSequences>[1],
+    { open },
+  ) => readProtectedConversationPostSequences(open(), input),
   "protectedAutomationLifecycle.sealAutomationPost": (
     input: { profileId: string; chatId: string; message: ProtectedMessage },
     { open },

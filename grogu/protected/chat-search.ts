@@ -3,28 +3,57 @@ import type {
   HostSessionSearchCandidate,
   HostSessionTranscriptMessage,
 } from "../../src/agents/tools/scoped-session-access.js";
-import { isSessionWorkStartInvalidatedError } from "../../src/config/sessions/work-start-error.js";
+import {
+  isSessionWorkStartInvalidatedError,
+  SessionWorkStartChangedError,
+} from "../../src/config/sessions/work-start-error.js";
 import type { AuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "../../src/infra/runtime-worker-url.js";
 import { WorkerTaskError, WorkerTaskPool } from "../../src/infra/worker-task-pool.js";
 import { redactToolPayloadText } from "../../src/logging/redact.js";
+import { KeyedAsyncQueue } from "../../src/plugin-sdk/keyed-async-queue.js";
 import { PROTECTED_STORAGE_KEY_FILE_ENV } from "../../src/storage/sqlite-encryption.js";
 import { protectedChatSearchSnapshot as snapshotName } from "./chat-files.js";
 import { chatSearchDiagnostics } from "./chat-search-diagnostics.js";
 import { ProtectedError } from "./errors.js";
 import type { ChatSearchFacts } from "./telemetry-contract.js";
 
-type Revision = { sessionId: string; revision: string };
-type Match = Omit<HostSessionTranscriptMessage, "text"> & Revision & { score: number };
+type Revision = { sessionId: string; revision: string; posts: string };
+type Match = Omit<HostSessionTranscriptMessage, "text"> & {
+  sessionId: string;
+  postSequence: number | null;
+  score: number;
+};
+const excerptId = (id: string, sequence: number | null) =>
+  sequence === null ? `journal:${id}` : `post:${sequence}`;
+const excerptMessage = (
+  { id, role, text }: HostSessionTranscriptMessage,
+  sequence: number | null,
+) => ({
+  id: excerptId(id, sequence),
+  role,
+  text: redactToolPayloadText(text),
+});
 type Journal = { revision: string; messages: HostSessionTranscriptMessage[] };
+type SearchPost = HostSessionTranscriptMessage & { sequence: number };
+type PostSource = {
+  sequences: () => Promise<ReadonlyMap<string, readonly number[]>>;
+  read: (candidate: HostSessionSearchCandidate, sequences: number[]) => Promise<SearchPost[]>;
+};
+type Refresh = {
+  id: string;
+  journal: boolean;
+  posts?: { previous: string; missing: number[] };
+};
 export type ChatSearchTask =
   | { kind: "stale"; profileId: string; candidates: Revision[] }
   | {
       kind: "replace";
       profileId: string;
       chat: Revision;
-      messages: HostSessionTranscriptMessage[];
+      messages?: HostSessionTranscriptMessage[];
+      posts?: { previous: string; messages: SearchPost[] };
       checkpoint: boolean;
     }
   | { kind: "delete"; profileId: string; sessionIds?: readonly string[] }
@@ -44,7 +73,7 @@ export type ChatSearchTask =
       typing?: boolean;
     };
 export type ChatSearchResult =
-  | { kind: "stale"; ids: string[] }
+  | { kind: "stale"; plans: Refresh[] }
   | { kind: "find"; hits: Match[]; stale: boolean }
   | { kind: "excerpt"; excerpts: Array<[string, string]> }
   | { kind: "replace" | "delete" };
@@ -77,6 +106,7 @@ export function createProtectedChatSearch(
     workerClass: "singleton",
     idleTimeoutMs: 0,
   });
+  const searches = new KeyedAsyncQueue();
   let used = false;
   const run = (
     task: ChatSearchTask,
@@ -156,7 +186,7 @@ export function createProtectedChatSearch(
       },
     });
   };
-  return {
+  const index = {
     async search(
       profileId: string,
       // `typing` also finds words that start with the last word, which the member may not have finished.
@@ -165,10 +195,14 @@ export function createProtectedChatSearch(
       read: (candidate: HostSessionSearchCandidate) => Promise<Journal>,
       assertCurrent: () => void,
       assertSnapshotCurrent = assertCurrent,
+      posts?: PostSource,
     ): ReturnType<HostSessionSearch> {
       if (!request.candidates.length) {
         return { hits: [], incomplete: false };
       }
+      assertCurrent();
+      const postSequences = await posts?.sequences();
+      assertCurrent();
       used = true;
       const { candidates, query, limit, withSession, typing, perChat } = request;
       const observe = chatSearchDiagnostics.getStore();
@@ -206,8 +240,21 @@ export function createProtectedChatSearch(
       };
       observe?.(facts);
       const byId = new Map(candidates.map((chat) => [chat.sessionId, chat]));
-      const revisions = () =>
-        [...byId.values()].map(({ sessionId, revision }) => ({ sessionId, revision }));
+      const postRevisions = new Map(
+        [...(postSequences ?? [])].map(([id, sequences]) => [id, JSON.stringify(sequences)]),
+      );
+      const version = ({ sessionId, revision }: HostSessionSearchCandidate): Revision => ({
+        sessionId,
+        revision,
+        posts: postRevisions.get(sessionId) ?? "[]",
+      });
+      const revisions = () => [...byId.values()].map(version);
+      const readPosts = (chat: HostSessionSearchCandidate, sequences: number[]) => {
+        if (!posts) {
+          throw new Error("Conversation post search needs its source.");
+        }
+        return posts.read(chat, sequences);
+      };
       let incomplete = false;
       const trySession = async (chat: HostSessionSearchCandidate, action: () => Promise<void>) => {
         try {
@@ -233,18 +280,20 @@ export function createProtectedChatSearch(
       };
       const replace = async (
         chat: HostSessionSearchCandidate,
-        journal: Journal,
+        journal: Journal | undefined,
+        postUpdate: { previous: string; messages: SearchPost[] } | undefined,
         checkpoint: boolean,
       ) => {
-        const current = { ...chat, revision: journal.revision };
+        const current = journal ? { ...chat, revision: journal.revision } : chat;
         try {
           await measure("refresh_write_ms", () =>
             run(
               {
                 kind: "replace",
                 profileId,
-                chat: { sessionId: chat.sessionId, revision: journal.revision },
-                messages: journal.messages,
+                chat: version(current),
+                messages: journal?.messages,
+                posts: postUpdate,
                 checkpoint,
               },
               assertCurrent,
@@ -278,15 +327,26 @@ export function createProtectedChatSearch(
         if (stale.kind !== "stale") {
           throw new Error("Missing chat search refresh result.");
         }
-        facts.stale_chats += stale.ids.length;
-        const last = stale.ids.at(-1);
-        for (const id of stale.ids) {
+        facts.stale_chats += stale.plans.length;
+        const last = stale.plans.at(-1)?.id;
+        for (const { id, journal, posts: delta } of stale.plans) {
           const chat = byId.get(id);
           if (!chat) {
             throw new Error("Chat search returned a session outside the request.");
           }
           await trySession(chat, async () => {
-            await replace(chat, await measure("refresh_read_ms", () => read(chat)), id === last);
+            const update = journal ? await measure("refresh_read_ms", () => read(chat)) : undefined;
+            let postUpdate: { previous: string; messages: SearchPost[] } | undefined;
+            if (delta) {
+              const messages = delta.missing.length
+                ? await measure("refresh_read_ms", () => readPosts(chat, delta.missing))
+                : [];
+              if (messages.length !== delta.missing.length) {
+                throw new SessionWorkStartChangedError("Conversation posts changed during search.");
+              }
+              postUpdate = { previous: delta.previous, messages };
+            }
+            await replace(chat, update, postUpdate, id === last);
           });
         }
         const ranked = await measure("rank_ms", () =>
@@ -307,24 +367,34 @@ export function createProtectedChatSearch(
             throw new Error("Chat search returned a match outside the request.");
           }
           const opened = await trySession(chat, async () => {
-            const journal = await measure("match_read_ms", () => read(chat));
-            if (journal.revision !== chat.revision) {
-              await replace(chat, journal, true);
+            const matched = ranked.hits.filter((hit) => hit.sessionId === chat.sessionId);
+            const ids = new Set(
+              matched.filter((hit) => hit.postSequence === null).map((hit) => hit.id),
+            );
+            const sequences = matched.flatMap(({ postSequence }) =>
+              postSequence === null ? [] : [postSequence],
+            );
+            const journal = ids.size ? await measure("match_read_ms", () => read(chat)) : undefined;
+            if (journal && journal.revision !== chat.revision) {
+              await replace(chat, journal, undefined, true);
               changed = true;
               return;
             }
-            const ids = new Set(
-              ranked.hits.filter((hit) => hit.sessionId === chat.sessionId).map((hit) => hit.id),
-            );
+            const found = sequences.length
+              ? await measure("match_read_ms", () => readPosts(chat, sequences))
+              : [];
             const result = await measure("snippets_ms", () =>
               run(
                 {
                   kind: "excerpt",
                   query,
                   typing,
-                  messages: journal.messages
-                    .filter((message) => ids.has(message.id))
-                    .map(({ id, role, text }) => ({ id, role, text: redactToolPayloadText(text) })),
+                  messages: [
+                    ...(journal?.messages
+                      .filter((message) => ids.has(message.id))
+                      .map((message) => excerptMessage(message, null)) ?? []),
+                    ...found.map((message) => excerptMessage(message, message.sequence)),
+                  ],
                 },
                 assertCurrent,
               ),
@@ -339,9 +409,9 @@ export function createProtectedChatSearch(
         if (changed && retry) {
           continue;
         }
-        hits = ranked.hits.flatMap(({ sessionId, id, role, timestamp, score }) => {
+        hits = ranked.hits.flatMap(({ sessionId, id, role, timestamp, score, postSequence }) => {
           const chat = byId.get(sessionId);
-          const snippet = excerpts.get(sessionId)?.get(id);
+          const snippet = excerpts.get(sessionId)?.get(excerptId(id, postSequence));
           return chat && snippet !== undefined
             ? [
                 {
@@ -387,5 +457,12 @@ export function createProtectedChatSearch(
       }
     },
     close: () => pool.close(),
+  };
+  return {
+    ...index,
+    search(...args: Parameters<typeof index.search>) {
+      // Capture the ledger inside the queue so an older search cannot replace newer postings.
+      return searches.enqueue(args[0], () => index.search(...args));
+    },
   };
 }

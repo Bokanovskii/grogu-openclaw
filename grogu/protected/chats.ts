@@ -61,7 +61,11 @@ import { escapeMarkdownText } from "../../src/shared/text/escape-markdown.js";
 import { stripMarkdown } from "../../src/shared/text/strip-markdown.js";
 import type { ProtectedAgentCatalog } from "./agents.js";
 import { protectedAttachmentPolicy } from "./attachments.js";
-import { listProtectedMainPostHistory } from "./automation-lifecycle-store.js";
+import {
+  listProtectedConversationPostSequences,
+  listProtectedMainPostHistory,
+  listProtectedMainPosts,
+} from "./automation-lifecycle-store.js";
 import { automationPostNotice, extractAutomationNotice } from "./automation-notification-text.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
 import type {
@@ -1305,28 +1309,58 @@ export function createProtectedChats(options: {
     [...messages, ...posts].toSorted(
       (left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0),
     );
+  const showsChatPosts = (chat: ProtectedChatSummary) => !chat.automationRun && !chat.authoring;
+  const committedSearchRevision = (entry: SessionEntry) =>
+    entry.archivedAt === undefined
+      ? (entry.protectedSdkJournal?.generation ??
+        (entry.protectedSdkJournalPending && showsChatPosts(summary(entry))
+          ? "no-journal"
+          : undefined))
+      : undefined;
+  const postReadAuthority = (
+    authority: ProtectedChatAuthority & { revalidate?: () => Promise<void> },
+  ) => ({
+    ...authority,
+    revalidate: authority.revalidate ?? (async () => authority.assertCurrent()),
+  });
   const readChatPosts = async (
     authority: ProtectedChatAuthority & { revalidate?: () => Promise<void> },
     chat: ProtectedChatSummary,
+    sequences?: readonly number[],
   ) => {
-    if (chat.automationRun || chat.authoring) {
+    if (!showsChatPosts(chat)) {
       return [];
     }
-    const posts = await listProtectedMainPostHistory(
-      options.stateDir,
-      {
-        ...authority,
-        revalidate: authority.revalidate ?? (async () => authority.assertCurrent()),
-      },
-      chat.id,
-    );
-    return posts.map(({ message, postedAt }) => {
+    const reader = postReadAuthority(authority);
+    let posts: Awaited<ReturnType<typeof listProtectedMainPosts>>;
+    if (sequences === undefined) {
+      posts = await listProtectedMainPostHistory(options.stateDir, reader, chat.id);
+    } else {
+      posts = [];
+      const pageSize = 200;
+      for (let offset = 0; offset < sequences.length; offset += pageSize) {
+        posts.push(
+          ...(await listProtectedMainPosts(options.stateDir, reader, {
+            chatId: chat.id,
+            sequences: sequences.slice(offset, offset + pageSize),
+            limit: pageSize,
+          })),
+        );
+      }
+    }
+    return posts.map(({ message, postedAt, sequence }) => {
       if (!chat.main) {
         delete message.automationAlert;
       }
-      return Object.assign(message, { createdAt: postedAt });
+      return { sequence, message: Object.assign(message, { createdAt: postedAt }) };
     });
   };
+  const toolMessage = ({ id, role, text, createdAt }: ProtectedMessage) => ({
+    id,
+    role,
+    text,
+    timestamp: createdAt,
+  });
   const readWithPosts = async (
     authority: ProtectedChatAuthority & { revalidate?: () => Promise<void> },
     id: string,
@@ -1335,8 +1369,8 @@ export function createProtectedChats(options: {
     const result = await readWithUsage(authority, id, admitted);
     const { chat } = result;
     const messages = chat.messages;
-    const postMessages = await readChatPosts(authority, chat);
-    if (!chat.automationRun && !chat.authoring) {
+    const postMessages = (await readChatPosts(authority, chat)).map(({ message }) => message);
+    if (showsChatPosts(chat)) {
       chat.messages = mergeChatPosts(messages, postMessages);
     }
     return { ...result, messages, postMessages };
@@ -1446,7 +1480,7 @@ export function createProtectedChats(options: {
         return await fullPage();
       }
       const savedIndex = index;
-      const posts = chat.automationRun ? [] : await readChatPosts(authority, chat);
+      const posts = (await readChatPosts(authority, chat)).map(({ message }) => message);
       return await source.withReadScope(async () => {
         type Anchor = Pick<ProtectedMessage, "role" | "id" | "createdAt"> &
           ({ exchange: number; row: number } | { post: ProtectedMessage });
@@ -1837,10 +1871,9 @@ export function createProtectedChats(options: {
       });
     },
     list,
+    committedSearchRevision,
     async listCommittedSearchEntries(authority: ProtectedChatAuthority) {
-      return (await ownedEntries(authority)).filter(
-        (entry) => entry.archivedAt === undefined && entry.protectedSdkJournal?.generation,
-      );
+      return (await ownedEntries(authority)).filter(committedSearchRevision);
     },
     async automationRunChats(authority: ProtectedChatAuthority, automationId: string) {
       return (await ownedEntries(authority))
@@ -1897,46 +1930,64 @@ export function createProtectedChats(options: {
       if (scope(authority, expectedSessionId).sessionKey !== sessionKey) {
         throw new Error("The chat changed after session access was granted.");
       }
-      const { chat, entry } = await readWithUsage(authority, expectedSessionId);
-      return entry.protectedSdkJournal
-        ? chat.messages.map(({ id, role, text, createdAt }) => ({
-            id,
-            role,
-            text,
-            timestamp: createdAt,
-          }))
-        : [];
+      const { chat } = await readWithPosts(authority, expectedSessionId);
+      return chat.messages.map(toolMessage);
     },
-    searchCommittedToolTranscripts(
+    async searchCommittedToolTranscripts(
       authority: ProtectedChatAuthority,
       request: Parameters<typeof chatSearch.search>[1],
       assertSnapshotCurrent: () => void,
     ) {
+      const candidates = request.candidates.map(({ sessionId }) => sessionId);
+      const readSearchEntry = async ({
+        sessionKey,
+        sessionId,
+      }: (typeof request.candidates)[number]) => {
+        if (scope(authority, sessionId).sessionKey !== sessionKey) {
+          throw new SessionWorkStartChangedError("The chat changed during search.");
+        }
+        const entry = await readEntry(authority, sessionId);
+        const revision = committedSearchRevision(entry);
+        if (!revision) {
+          throw new SessionWorkStartChangedError("The chat changed during search.");
+        }
+        return { entry, revision };
+      };
       return chatSearch.search(
         authority.profileId,
         request,
-        async ({ sessionKey, sessionId }) => {
-          if (scope(authority, sessionId).sessionKey !== sessionKey) {
-            throw new SessionWorkStartChangedError("The chat changed during search.");
-          }
-          const entry = await readEntry(authority, sessionId);
-          const revision = entry.protectedSdkJournal?.generation;
-          if (entry.archivedAt !== undefined || !revision) {
-            throw new SessionWorkStartChangedError("The chat changed during search.");
-          }
-          const { chat } = await readWithUsage(authority, sessionId, entry);
+        async (candidate) => {
+          const { entry, revision } = await readSearchEntry(candidate);
+          const { chat } = await readWithUsage(authority, candidate.sessionId, entry);
           return {
             revision,
-            messages: chat.messages.map(({ id, role, text, createdAt }) => ({
-              id,
-              role,
-              text,
-              timestamp: createdAt,
-            })),
+            messages: chat.messages.map(toolMessage),
           };
         },
         authority.assertCurrent,
         assertSnapshotCurrent,
+        {
+          async sequences() {
+            const selected = new Map<string, number[]>();
+            for (const { chatId, sequence } of await listProtectedConversationPostSequences(
+              options.stateDir,
+              postReadAuthority(authority),
+              candidates,
+            )) {
+              const chatSequences = selected.get(chatId) ?? [];
+              chatSequences.push(sequence);
+              selected.set(chatId, chatSequences);
+            }
+            return selected;
+          },
+          async read(candidate, selected) {
+            const { entry } = await readSearchEntry(candidate);
+            const posts = await readChatPosts(authority, summary(entry), selected);
+            return posts.map(({ sequence, message }) =>
+              Object.assign(toolMessage(message), { sequence }),
+            );
+          },
+        },
       );
     },
     clearChatSearch: chatSearch.clear,

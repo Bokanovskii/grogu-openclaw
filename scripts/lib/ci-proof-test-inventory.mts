@@ -1031,7 +1031,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/cli/update-cli/update-command-executor-retained.test.ts",
   "src/cli/update-cli/update-command-executor.test.ts",
   "src/cli/update-cli/update-command-include-channel.test.ts",
-  "src/cli/update-cli/update-command-legacy-finalize.test.ts",
   "src/cli/update-cli/update-command-managed-context.test.ts",
   "src/cli/update-cli/update-command-native-start.test.ts",
   "src/cli/update-cli/update-command-plugins.degradation.test.ts",

@@ -133,10 +133,7 @@ const bunCompatibleScopedOwners = new Map([
     "test/vitest/vitest.tooling-isolated.config.ts",
     {
       dir: "",
-      files: [
-        "src/cli/update-cli/update-command-legacy-finalize.test.ts",
-        "test/scripts/control-ui-i18n.test.ts",
-      ],
+      files: ["test/scripts/control-ui-i18n.test.ts"],
     },
   ],
   [

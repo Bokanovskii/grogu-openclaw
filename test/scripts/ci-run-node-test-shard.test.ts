@@ -1165,10 +1165,7 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     {
       config: "test/vitest/vitest.tooling-isolated.config.ts",
       dir: "",
-      targets: [
-        "src/cli/update-cli/update-command-legacy-finalize.test.ts",
-        "test/scripts/control-ui-i18n.test.ts",
-      ],
+      targets: ["test/scripts/control-ui-i18n.test.ts"],
       sibling: "test/scripts/vitest-fork-shutdown.test.ts",
       glob: "**/*.test.ts",
     },

@@ -10,7 +10,6 @@ import {
   startGatewayDiagnosticHeartbeat,
   stopGatewayDiagnosticHeartbeat,
 } from "../logging/diagnostic.js";
-import { resolveQaDiagnosticHeartbeatTimings } from "./server-qa-diagnostic-timings.js";
 import type { GatewayEventLoopHealth } from "./server/event-loop-health.js";
 
 /** The Gateway lifetime owns diagnostics configuration and its heartbeat job. */
@@ -34,7 +33,6 @@ export function createGatewayDiagnosticsConfigurator(params: {
     startGatewayDiagnosticHeartbeat(params.scheduler, undefined, {
       getConfig: getRuntimeConfig,
       startupGraceMs: 60_000,
-      testTimings: resolveQaDiagnosticHeartbeatTimings(process.env),
       sampleLiveness: () => {
         const sample = params.sampleLiveness();
         if (!sample || sample.degradedSinceMs == null) {

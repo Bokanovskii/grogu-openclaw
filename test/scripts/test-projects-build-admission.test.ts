@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { VitestBatchRunParams } from "../../scripts/lib/vitest-batch-runner.mts";
 import {
   listVitestRuntimeConsumerFiles,
   resolveVitestCliEntry,
@@ -57,12 +56,9 @@ const { runManagedCommand: runCliCommand } = await vi.importActual<
 >("../../scripts/lib/managed-child-process.mts");
 
 const modelTarget = "src/agents/embedded-agent-runner/model-resolution-consistency.test.ts";
-const targets = [modelTarget, "extensions/qa-lab/src/suite-process-lifecycle.test.ts"];
+const targets = [modelTarget, "src/infra/update-candidate-canary.integration.test.ts"];
 const lifecycle = targets[1]!;
-const ordinaryQa = "extensions/qa-lab/src/gateway-child.test.ts";
-const qaRuntimeConsumers = listVitestRuntimeConsumerFiles([
-  "test/vitest/vitest.extension-qa.config.ts",
-]);
+const ordinaryInfra = "src/infra/run-node.test.ts";
 const patternFiles = createPatternFileHelper("plugin-build-selection-");
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const e2eTarget = "test/openclaw-launcher-version.e2e.test.ts";
@@ -105,7 +101,6 @@ beforeEach(() => {
   process.exitCode = 0;
   vi.stubEnv("OPENCLAW_TEST_PROJECTS_PARALLEL", "");
   vi.stubEnv("OPENCLAW_NODE_TEST_PLAN_CONTINUE_ON_FAILURE", "");
-  vi.stubEnv("OPENCLAW_BUILD_PRIVATE_QA", "");
   vi.stubEnv("OPENCLAW_E2E_SKIP_BUILD", "");
   vi.stubEnv("OPENCLAW_E2E_USE_PREBUILT_DIST", "");
   vi.stubEnv("OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY", "");
@@ -130,7 +125,7 @@ afterEach(() => {
 describe("CLI runtime admission", () => {
   const posixIt = process.platform === "win32" ? it.skip : it;
   posixIt.for<[name: string, args: string[], implicitRoot?: boolean]>([
-    ["ordinary target", [ordinaryQa]],
+    ["ordinary target", [ordinaryInfra]],
     ["implicit root ordinary directory", ["run", "src/utils"], true],
     ["implicit root watch", ["watch", "src/config"], true],
     ["ordinary CLI config", ["--config", "test/vitest/vitest.cli.config.ts"]],
@@ -157,24 +152,9 @@ describe("CLI runtime admission", () => {
         "server.config-patch.test.ts",
       ],
     ],
-    [
-      "root scoped exclusion",
-      [
-        "--config",
-        "vitest.config.ts",
-        "suite-process-lifecycle",
-        "--exclude",
-        lifecycle.replace("extensions/", ""),
-      ],
-    ],
-    [
-      "scoped exclusion",
-      qaRuntimeConsumers.flatMap((file) => ["--exclude", file.replace("extensions/", "")]),
-    ],
-    ["absolute exclusion", qaRuntimeConsumers.flatMap((file) => ["--exclude", path.resolve(file)])],
     ["alternate root", ["--root", "."]],
     ["alternate directory", ["--dir=extensions"]],
-    ["project override", ["--project", "extension-qa"]],
+    ["project override", ["--project", "infra"]],
     ["custom config", ["--config", "custom.config.ts"]],
     ["list command", ["list"]],
     ["help", ["--help"]],
@@ -199,7 +179,7 @@ syncFixtureBuiltinExports();\n`,
         const configArgs =
           implicitRoot || args.includes("--config")
             ? []
-            : ["--config", "test/vitest/vitest.extension-qa.config.ts"];
+            : ["--config", "test/vitest/vitest.infra.config.ts"];
         let child: ChildProcess | undefined;
         await lifetime.track(
           runCliCommand({
@@ -221,22 +201,20 @@ syncFixtureBuiltinExports();\n`,
     },
   );
   posixIt.for([
-    ["single", "scripts/test-extension.mts", []],
-    ["batch", "scripts/test-extension-batch.mts", ["qa-lab,firecrawl"]],
     [
       "direct watch",
       "scripts/run-vitest.mts",
-      ["watch", "--config=test/vitest/vitest.extension-qa.config.ts"],
+      ["watch", "--config=test/vitest/vitest.infra.config.ts"],
     ],
     [
       "config short control",
       "scripts/run-vitest.mts",
-      ["run", "-c", "test/vitest/vitest.extension-qa.config.ts"],
+      ["run", "-c", "test/vitest/vitest.infra.config.ts"],
     ],
     [
       "config empty long",
       "scripts/run-vitest.mts",
-      ["run", "--config=", "test/vitest/vitest.extension-qa.config.ts"],
+      ["run", "--config=", "test/vitest/vitest.infra.config.ts"],
     ],
     ["root config", "scripts/run-vitest.mts", ["run", "--config", "vitest.config.ts"]],
     ["implicit root directory", "scripts/run-vitest.mts", ["run", "src/config"], "runtime"],
@@ -251,17 +229,6 @@ syncFixtureBuiltinExports();\n`,
         "src/cli/update-dry-run-state.process.test.ts",
       ],
       "runtime",
-    ],
-    [
-      "Codex delivery QA runtime",
-      "scripts/run-vitest.mts",
-      [
-        "run",
-        "--config",
-        "test/vitest/vitest.infra.config.ts",
-        "test/e2e/qa-lab/runtime/gateway-codex-delivery-cache.test.ts",
-      ],
-      "private-qa",
     ],
     [
       "Gateway server selective exclusion",
@@ -293,7 +260,7 @@ syncFixtureBuiltinExports();\n`,
     ],
   ] as const)(
     "blocks %s CLI readers until successful build and preserves SIGTERM",
-    async ([_name, script, args, mode = "private-qa"], { signal, onTestFinished }) => {
+    async ([_name, script, args, mode = "runtime"], { signal, onTestFinished }) => {
       const lifetime = createFixtureLifetime();
       onTestFinished(() => lifetime.cleanup());
       await lifetime.run(async () => {
@@ -347,7 +314,7 @@ syncFixtureBuiltinExports();\n`,
               runCliCommand({
                 bin: process.execPath,
                 args: ["--import", preload, path.resolve(script), ...args],
-                cwd: _name === "single" ? path.resolve("extensions/qa-lab") : process.cwd(),
+                cwd: process.cwd(),
                 env: workerCompiler.env,
                 stdio: ["pipe", "pipe", "pipe"],
                 signal: AbortSignal.any([signal, finished.signal]),
@@ -1211,8 +1178,8 @@ describe("test-projects build admission", () => {
   const toolingConfig = "test/vitest/vitest.tooling.config.ts";
   const infraConfig = "test/vitest/vitest.infra.config.ts";
   const ordinaryTooling = "test/scripts/run-vitest-state-cleanup.test.ts";
-  const runtimeTooling = "test/e2e/qa-lab/runtime/gateway-support-export-runtime.test.ts";
-  const privateQaInfra = "test/e2e/qa-lab/runtime/gateway-codex-delivery-cache.test.ts";
+  const runtimeTooling = "test/scripts/plugin-inventory-module-refs.test.ts";
+  const runtimeInfra = "src/infra/update-managed-service-handoff-lifecycle.test.ts";
   const uiConfig = "test/vitest/vitest.ui-e2e.config.ts";
   const avatarTarget = "ui/src/e2e/chat-agent-avatar.real-gateway.e2e.test.ts";
   const mockUiTarget = "ui/src/e2e/chat-code-block-fences.e2e.test.ts";
@@ -1345,12 +1312,6 @@ describe("test-projects build admission", () => {
   }>([
     { name: "owned Gateway", args: [avatarTarget], build: true },
     { name: "inherited Gateway", args: [uiConfig], include: [avatarTarget], build: true },
-    {
-      name: "native QA Gateway",
-      args: [uiConfig],
-      include: ["extensions/qa-lab/src/control-ui-automation-management.real-gateway.e2e.test.ts"],
-      build: true,
-    },
     { name: "empty include", args: [uiConfig], include: [], build: false },
     { name: "inherited mock", args: [uiConfig], include: [mockUiTarget], build: false },
     { name: "owned mock", args: [mockUiTarget], include: [avatarTarget], build: false },
@@ -1398,9 +1359,9 @@ describe("test-projects build admission", () => {
       build: true,
     },
     {
-      name: "borrowed private-QA infra",
+      name: "borrowed runtime infra",
       args: [infraConfig],
-      include: [privateQaInfra],
+      include: [runtimeInfra],
       build: true,
     },
     { name: "borrowed empty selection", args: [toolingConfig], include: [], build: false },
@@ -1420,17 +1381,6 @@ describe("test-projects build admission", () => {
     { name: "owned runtime over borrowed empty", args: [runtimeTooling], include: [], build: true },
   ])("prepares only the effective config selection: $name", async ({ args, include, build }) => {
     commands.prepare.mockResolvedValue(0);
-    const workerCompiler =
-      args[0] === infraConfig
-        ? createControlledWorkerCompiler(tempDirs.make("private-qa-worker-"), process.env)
-        : undefined;
-    if (workerCompiler) {
-      commands.prepare.mockImplementation((command) =>
-        path.basename(command.args[0]) === "vitest-worker-compiler.mts"
-          ? runCliCommand({ ...command, args: workerCompiler.args(command.args[1]) })
-          : Promise.resolve(0),
-      );
-    }
     const borrowed = include ? patternFiles.writePatternFile("borrowed.json", include) : undefined;
     const original = borrowed
       ? { bytes: fs.readFileSync(borrowed), stat: fs.statSync(borrowed) }
@@ -1465,10 +1415,7 @@ describe("test-projects build admission", () => {
       throw outcome;
     }
     expect(outcome).toMatch(/^\[test\] passed 1 Vitest shard/u);
-    expect(commands.prepare).toHaveBeenCalledTimes((build ? 1 : 0) + (workerCompiler ? 1 : 0));
-    if (workerCompiler) {
-      expect(workerCompiler.read()).toHaveLength(1);
-    }
+    expect(commands.prepare).toHaveBeenCalledTimes(build ? 1 : 0);
     expect(commands.prepareE2e).not.toHaveBeenCalled();
     expect(commands.reader).toHaveBeenCalledOnce();
     expect(selected).toEqual([
@@ -1553,7 +1500,6 @@ describe("test-projects build admission", () => {
           expect(commands.prepare).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({
               args: ["scripts/prepare-vitest-runtime.mjs"],
-              env: expect.objectContaining({ OPENCLAW_BUILD_PRIVATE_QA: "1" }),
             }),
           );
         }
@@ -1602,11 +1548,7 @@ describe("test-projects build admission", () => {
     await start([target]);
     expect(await terminal.promise).toMatch(/^\[test\] passed 1 Vitest shard/u);
     if (build) {
-      expect(commands.prepare).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          env: expect.objectContaining({ OPENCLAW_BUILD_PRIVATE_QA: "" }),
-        }),
-      );
+      expect(commands.prepare).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({}));
     } else {
       expect(commands.prepare).not.toHaveBeenCalled();
     }
@@ -1690,222 +1632,6 @@ describe("test-projects build admission", () => {
           flag || options.pnpmArgs.includes(e2eConfig) ? "1" : "",
         );
       }
-    },
-  );
-});
-
-describe("plugin batch build admission", () => {
-  const qaConfig = "test/vitest/vitest.extension-qa.config.ts";
-  const databaseConfig = "test/vitest/vitest.extension-database-workers.config.ts";
-  const combinedConfig = "test/vitest/vitest.database-worker-watch.config.ts";
-
-  it.each([
-    { parallel: "1", outcome: 0 },
-    { parallel: "2", outcome: 0 },
-    { parallel: "2", outcome: 7 },
-    { parallel: "2", outcome: 143 },
-    { parallel: "2", outcome: "throw" },
-  ] as const)(
-    "holds batch readers behind preparation (parallel=$parallel, outcome=$outcome)",
-    async ({ parallel, outcome }) => {
-      const { resolveExtensionBatchPlan, createExtensionTestProcessTargetChunks } =
-        await import("../../scripts/lib/extension-test-plan.mts");
-      const { runExtensionBatchPlan } = await import("../../scripts/test-extension-batch.mts");
-      const batch = resolveExtensionBatchPlan({
-        extensionIds: outcome === 0 ? ["qa-lab", "matrix", "firecrawl"] : ["qa-lab", "matrix"],
-      });
-      const preparation = createPreparationGate<number>(commands.prepare);
-      const reader = vi.fn().mockResolvedValue(0);
-      const running = runExtensionBatchPlan(batch, {
-        env: { OPENCLAW_EXTENSION_BATCH_PARALLEL: parallel },
-        runGroup: reader,
-      });
-      const checked =
-        outcome === "throw"
-          ? expect(running).rejects.toThrow("build spawn failed")
-          : expect(running).resolves.toBe(outcome);
-      try {
-        await Promise.race([preparation.started, running]);
-        expect(reader).not.toHaveBeenCalled();
-        expect(commands.prepare).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({
-            args: ["scripts/prepare-vitest-runtime.mjs"],
-            env: expect.objectContaining({ OPENCLAW_BUILD_PRIVATE_QA: "1" }),
-          }),
-        );
-      } finally {
-        if (outcome === "throw") {
-          preparation.reject(new Error("build spawn failed"));
-        } else {
-          preparation.resolve(outcome);
-        }
-        await checked;
-      }
-      if (outcome === 0) {
-        expect(reader).toHaveBeenCalledTimes(
-          batch.planGroups.reduce(
-            (sum, group) =>
-              sum + createExtensionTestProcessTargetChunks(group.config, group.roots).length,
-            0,
-          ),
-        );
-      } else {
-        expect(reader).not.toHaveBeenCalled();
-      }
-      expect(commands.prepare).toHaveBeenCalledOnce();
-    },
-  );
-
-  it.each([
-    { name: "full QA", ids: ["qa-lab"], build: true, configs: [databaseConfig, qaConfig] },
-    {
-      name: "shared config, channel only",
-      ids: ["qa-channel"],
-      build: false,
-      configs: [databaseConfig, qaConfig],
-    },
-    {
-      name: "unrelated plugin",
-      ids: ["firecrawl"],
-      build: false,
-      configs: ["test/vitest/vitest.extension-misc.config.ts"],
-    },
-    { name: "ordinary QA file", args: [ordinaryQa], build: false, configs: [combinedConfig] },
-    { name: "lifecycle file", args: [lifecycle], build: true, configs: [combinedConfig] },
-    {
-      name: "absolute lifecycle",
-      args: [path.resolve(lifecycle)],
-      build: true,
-      configs: [combinedConfig],
-    },
-    {
-      name: "selective runtime exclusion",
-      args: ["--exclude", lifecycle],
-      build: true,
-      configs: [databaseConfig, qaConfig],
-    },
-    {
-      name: "exact exclusion",
-      args: qaRuntimeConsumers.flatMap((file) => ["--exclude", file]),
-      build: false,
-      configs: [databaseConfig, qaConfig],
-    },
-    {
-      name: "equals exclusion",
-      args: qaRuntimeConsumers.map((file) => `--exclude=${file}`),
-      build: false,
-      configs: [databaseConfig, qaConfig],
-    },
-    {
-      name: "scoped exclusion",
-      args: qaRuntimeConsumers.flatMap((file) => ["--exclude", file.replace("extensions/", "")]),
-      build: false,
-      configs: [databaseConfig, qaConfig],
-    },
-    {
-      name: "absolute exclusion",
-      args: qaRuntimeConsumers.flatMap((file) => ["--exclude", path.resolve(file)]),
-      build: false,
-      configs: [databaseConfig, qaConfig],
-    },
-    {
-      name: "glob exclusion",
-      args: qaRuntimeConsumers.flatMap((file) => [
-        "--exclude",
-        `${path.posix.dirname(file)}/**/*.test.ts`,
-      ]),
-      build: false,
-      configs: [combinedConfig],
-    },
-    {
-      name: "all QA excluded",
-      args: ["--exclude=extensions/qa-lab/**"],
-      build: false,
-      configs: [combinedConfig],
-    },
-    { name: "empty include", include: [], build: false, configs: [databaseConfig, qaConfig] },
-    {
-      name: "unrelated include",
-      include: [ordinaryQa],
-      build: false,
-      configs: [databaseConfig, qaConfig],
-    },
-    {
-      name: "lifecycle include",
-      include: [lifecycle],
-      build: true,
-      configs: [databaseConfig, qaConfig],
-    },
-    {
-      name: "absolute lifecycle include",
-      include: [path.resolve(lifecycle)],
-      build: true,
-      configs: [databaseConfig, qaConfig],
-    },
-    {
-      name: "scoped lifecycle include",
-      include: [lifecycle.replace("extensions/", "")],
-      build: true,
-      configs: [databaseConfig, qaConfig],
-    },
-    {
-      name: "runtime include outside config directory",
-      include: ["test/e2e/qa-lab/runtime/gateway-support-export-runtime.test.ts"],
-      args: ["test/e2e/qa-lab/runtime/gateway-support-export-runtime.test.ts"],
-      build: false,
-      configs: [combinedConfig],
-    },
-    {
-      name: "include outside emitted roots",
-      ids: ["qa-channel"],
-      include: [lifecycle],
-      build: false,
-      configs: [databaseConfig, qaConfig],
-    },
-    {
-      name: "cross-root CLI with include",
-      ids: ["qa-channel"],
-      args: [lifecycle],
-      include: [lifecycle],
-      build: true,
-      configs: [combinedConfig],
-    },
-    {
-      name: "include outside explicit target",
-      args: [ordinaryQa],
-      include: [lifecycle],
-      build: true,
-      configs: [combinedConfig],
-    },
-    {
-      name: "existing exact-exclude expansion",
-      args: [ordinaryQa, "--exclude", "extensions/codex/src/app-server/run-attempt.test.ts"],
-      build: true,
-      configs: [combinedConfig],
-    },
-    { name: "no groups", ids: [], build: false, configs: [] },
-  ])(
-    "prepares the actual invocation selection: $name",
-    async ({ ids = ["qa-lab"], args = [], include, build, configs }) => {
-      const { resolveExtensionBatchPlan } =
-        await import("../../scripts/lib/extension-test-plan.mts");
-      const { runExtensionBatchPlan } = await import("../../scripts/test-extension-batch.mts");
-      const env = include
-        ? { OPENCLAW_VITEST_INCLUDE_FILE: patternFiles.writePatternFile("include.json", include) }
-        : {};
-      commands.prepare.mockResolvedValue(0);
-      const reader = vi
-        .fn<(params: VitestBatchRunParams) => Promise<number>>()
-        .mockResolvedValue(0);
-      await expect(
-        runExtensionBatchPlan(resolveExtensionBatchPlan({ extensionIds: ids }), {
-          runGroup: reader,
-          env,
-          vitestArgs: args,
-        }),
-      ).resolves.toBe(0);
-      expect(commands.prepare).toHaveBeenCalledTimes(build ? 1 : 0);
-      expect(reader.mock.calls.map(([invocation]) => invocation.config)).toEqual(configs);
     },
   );
 });

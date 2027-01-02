@@ -382,7 +382,7 @@ const CODEX_MCP_PROJECTION_PLUGIN_SDK_SUBPATH = "codex-mcp-projection";
 const CODEX_SESSION_TRANSCRIPT_PLUGIN_SDK_SUBPATH = "codex-session-transcript-runtime";
 const NATIVE_HOOK_RELAY_RUNTIME_PLUGIN_SDK_SUBPATH = "native-hook-relay-runtime";
 const CONFIGURED_LOCAL_ORIGIN_RUNTIME_PLUGIN_SDK_SUBPATH = "ssrf-runtime-internal";
-const PRIVATE_QA_ONLY_PLUGIN_SDK_SUBPATHS = new Set([
+const TEST_ONLY_PLUGIN_SDK_SUBPATHS = new Set([
   "agent-runtime-test-contracts",
   "channel-contract-testing",
   "channel-ingress-test-runtime",
@@ -395,10 +395,6 @@ const PRIVATE_QA_ONLY_PLUGIN_SDK_SUBPATHS = new Set([
   "plugin-test-runtime",
   "provider-http-test-mocks",
   "provider-test-contracts",
-  "qa-channel",
-  "qa-channel-protocol",
-  "qa-lab",
-  "qa-runtime",
   "reply-payload-testing",
   "sqlite-runtime-testing",
   "test-env",
@@ -412,14 +408,12 @@ const PRIVATE_QA_ONLY_PLUGIN_SDK_SUBPATHS = new Set([
 type PrivatePluginSdkSubpathOwner = {
   bundledPluginId: string;
   officialInstalledPackageName?: string;
-  allowPrivateQaCli: boolean;
   subpaths: readonly string[];
 };
 const PRIVATE_PLUGIN_SDK_SUBPATH_OWNERS: readonly PrivatePluginSdkSubpathOwner[] = [
   {
     bundledPluginId: "codex",
     officialInstalledPackageName: "@openclaw/codex",
-    allowPrivateQaCli: true,
     subpaths: [
       CODEX_MCP_PROJECTION_PLUGIN_SDK_SUBPATH,
       CODEX_SESSION_TRANSCRIPT_PLUGIN_SDK_SUBPATH,
@@ -428,18 +422,15 @@ const PRIVATE_PLUGIN_SDK_SUBPATH_OWNERS: readonly PrivatePluginSdkSubpathOwner[]
   },
   {
     bundledPluginId: "ollama",
-    allowPrivateQaCli: false,
     subpaths: [CONFIGURED_LOCAL_ORIGIN_RUNTIME_PLUGIN_SDK_SUBPATH],
   },
   {
     bundledPluginId: "browser",
-    allowPrivateQaCli: false,
     subpaths: [CONFIGURED_LOCAL_ORIGIN_RUNTIME_PLUGIN_SDK_SUBPATH],
   },
   {
     bundledPluginId: "llama-cpp",
     officialInstalledPackageName: "@openclaw/llama-cpp-provider",
-    allowPrivateQaCli: false,
     subpaths: [CONFIGURED_LOCAL_ORIGIN_RUNTIME_PLUGIN_SDK_SUBPATH],
   },
 ];
@@ -611,12 +602,9 @@ function readBundledPluginPackageName(packageJsonPath: string): string | null {
   return name.startsWith("@openclaw/") ? name : null;
 }
 
-function listBundledPluginPublicSurfaceSourceBasenames(params: {
-  extensionSourceRoot: string;
-  includePrivateQa: boolean;
-}): string[] {
+function listBundledPluginPublicSurfaceSourceBasenames(extensionSourceRoot: string): string[] {
   try {
-    return readPluginCacheDirectory(params.extensionSourceRoot)
+    return readPluginCacheDirectory(extensionSourceRoot)
       .filter((entry) => entry.isFile())
       .map((entry) => entry.name)
       .flatMap((fileName) => {
@@ -627,7 +615,7 @@ function listBundledPluginPublicSurfaceSourceBasenames(params: {
           return [];
         }
         const basename = fileName.slice(0, -ext.length);
-        return (basename !== "test-api" || params.includePrivateQa) &&
+        return basename !== "test-api" &&
           BUNDLED_PLUGIN_PUBLIC_SURFACE_SOURCE_PATTERN.test(basename)
           ? [basename]
           : [];
@@ -664,7 +652,6 @@ function resolveBundledPluginPublicSurfaceAliasTarget(params: {
 type PluginLoaderAliasContext = {
   packageRoot: string | null;
   orderedKinds: PluginSdkAliasCandidateKind[];
-  includePrivateQa: boolean;
   trustedPrivateOwners: string[];
   bundledPlugin: boolean;
 };
@@ -672,12 +659,12 @@ type PluginLoaderAliasContext = {
 function resolveBundledPluginPackagePublicSurfaceAliasMap(
   context: PluginLoaderAliasContext,
 ): Record<string, string> {
-  const { packageRoot, orderedKinds, includePrivateQa } = context;
+  const { packageRoot, orderedKinds } = context;
   if (!packageRoot) {
     return {};
   }
   const cachedBundledPluginPublicSurfaceAliasMaps = sdkHost(packageRoot).bundledAliasesByMode;
-  const cacheKey = `${packageRoot}::${orderedKinds.join(",")}::privateQa=${includePrivateQa ? "1" : "0"}`;
+  const cacheKey = `${packageRoot}::${orderedKinds.join(",")}`;
   const cached = cachedBundledPluginPublicSurfaceAliasMaps.get(cacheKey);
   if (cached) {
     return cached;
@@ -702,10 +689,9 @@ function resolveBundledPluginPackagePublicSurfaceAliasMap(
     if (!packageName) {
       continue;
     }
-    for (const basename of listBundledPluginPublicSurfaceSourceBasenames({
-      extensionSourceRoot: path.join(extensionsRoot, dirName),
-      includePrivateQa,
-    })) {
+    for (const basename of listBundledPluginPublicSurfaceSourceBasenames(
+      path.join(extensionsRoot, dirName),
+    )) {
       const target = resolveBundledPluginPublicSurfaceAliasTarget({
         packageRoot,
         dirName,
@@ -840,8 +826,8 @@ function shouldIncludePrivateLocalOnlyPluginSdkSubpath(
   context: PluginLoaderAliasContext,
   subpath: string,
 ) {
-  if (PRIVATE_QA_ONLY_PLUGIN_SDK_SUBPATHS.has(subpath)) {
-    return context.includePrivateQa;
+  if (TEST_ONLY_PLUGIN_SDK_SUBPATHS.has(subpath)) {
+    return false;
   }
   const owners = PRIVATE_PLUGIN_SDK_SUBPATH_OWNERS.filter((owner) =>
     owner.subpaths.includes(subpath),
@@ -849,13 +835,9 @@ function shouldIncludePrivateLocalOnlyPluginSdkSubpath(
   if (owners.length === 0) {
     // Demoted public helpers remain available to bundled plugins; sensitive
     // helpers retain their explicitly captured owner grants.
-    return context.bundledPlugin || context.includePrivateQa;
+    return context.bundledPlugin;
   }
-  return owners.some(
-    (owner) =>
-      context.trustedPrivateOwners.includes(owner.bundledPluginId) ||
-      (owner.allowPrivateQaCli && context.includePrivateQa),
-  );
+  return owners.some((owner) => context.trustedPrivateOwners.includes(owner.bundledPluginId));
 }
 
 function listDistPluginSdkArtifactSubpaths(packageRoot: string): Set<string> {
@@ -873,7 +855,7 @@ function listDistPluginSdkArtifactSubpaths(packageRoot: string): Set<string> {
 }
 
 function pluginSdkAuthorityCacheKey(context: PluginLoaderAliasContext): string {
-  return `${context.packageRoot}::privateQa=${context.includePrivateQa ? "1" : "0"}::privateOwners=${context.trustedPrivateOwners.join(",")}::bundled=${context.bundledPlugin ? "1" : "0"}`;
+  return `${context.packageRoot}::privateOwners=${context.trustedPrivateOwners.join(",")}::bundled=${context.bundledPlugin ? "1" : "0"}`;
 }
 
 function listPluginSdkExportedSubpaths(context: PluginLoaderAliasContext): string[] {
@@ -983,7 +965,6 @@ export function preparePluginLoaderAliases(
       isProduction: process.env.NODE_ENV === "production",
       pluginSdkResolution: params.pluginSdkResolution,
     }),
-    includePrivateQa: process.env.OPENCLAW_ENABLE_PRIVATE_QA_CLI === "1",
     trustedPrivateOwners: ownerPackageRoot
       ? listTrustedPrivatePluginSdkOwnerKeys({ packageRoot: ownerPackageRoot, modulePath })
       : [],

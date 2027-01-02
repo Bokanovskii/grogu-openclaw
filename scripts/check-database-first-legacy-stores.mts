@@ -255,8 +255,6 @@ const allowedRuntimeMigrationPaths = [
   "src/commands/doctor-state-migrations.test.ts",
 ];
 
-const allowedFixturePaths = new Set(["extensions/qa-lab/src/providers/shared/auth-store.ts"]);
-
 const sourceFileExtensions = new Set([".cjs", ".cts", ".js", ".mjs", ".mts", ".ts", ".tsx"]);
 
 const sourceTestExtensions = ["js", "mjs", "ts"];
@@ -280,7 +278,6 @@ const sourceTestSuffixes = [
 
 function isAllowedLegacyOwnerPath(relativePath: string) {
   return (
-    allowedFixturePaths.has(relativePath) ||
     allowedRuntimeMigrationPaths.some((allowed) => relativePath.startsWith(allowed)) ||
     /^extensions\/[^/]+\/(?:doctor-contract-api|legacy-state-migrations-api)\.ts$/u.test(
       relativePath,

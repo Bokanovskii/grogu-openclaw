@@ -302,7 +302,6 @@ export function loadPluginManifest(
       raw.sessionRouteStateOwners === undefined
         ? undefined
         : coerceDoctorSessionRouteStateOwners(raw.sessionRouteStateOwners),
-    qaRunners: setupNormalizers.normalizeManifestQaRunners(raw.qaRunners),
   };
   const dashboardResult = setupNormalizers.normalizeManifestDashboard(raw.dashboard);
   if (!dashboardResult.ok) {

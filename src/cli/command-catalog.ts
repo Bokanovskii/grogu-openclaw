@@ -37,12 +37,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     policy: { configGuard: "skip", loadPlugins: "never", ensureCliPath: false },
   },
   {
-    commandPath: ["qa"],
-    // Private QA commands create or inspect repo-owned fixtures. They must not
-    // read, validate, migrate, or inherit proxy policy from operator state.
-    policy: { configGuard: "skip", loadPlugins: "never", networkProxy: "bypass" },
-  },
-  {
     commandPath: ["database"],
     // Release-local database inspection must not observe default state or load runtime policy.
     policy: { ...PASSIVE_STARTUP_POLICY, hideBanner: true },

@@ -17,7 +17,6 @@ export type BundledPluginPathPair = {
 const RUNTIME_SIDECAR_ARTIFACTS = new Set([
   "helper-api.js",
   "light-runtime-api.js",
-  "qa-runner-api.js",
   "runtime-api.js",
   "runtime-setter-api.js",
   "thread-bindings-runtime.js",

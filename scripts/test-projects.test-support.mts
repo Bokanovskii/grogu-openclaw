@@ -273,7 +273,6 @@ const EXTENSION_MISC_VITEST_CONFIG = "test/vitest/vitest.extension-misc.config.t
 const EXTENSION_PROVIDER_OPENAI_VITEST_CONFIG =
   "test/vitest/vitest.extension-provider-openai.config.ts";
 const EXTENSION_PROVIDERS_VITEST_CONFIG = "test/vitest/vitest.extension-providers.config.ts";
-const EXTENSION_QA_VITEST_CONFIG = "test/vitest/vitest.extension-qa.config.ts";
 const EXTENSION_DATABASE_WORKERS_VITEST_CONFIG =
   "test/vitest/vitest.extension-database-workers.config.ts";
 const EXTENSION_VOICE_CALL_VITEST_CONFIG = "test/vitest/vitest.extension-voice-call.config.ts";
@@ -542,7 +541,6 @@ const VITEST_CONFIG_BY_KIND: Record<string, string> = {
   extensionMisc: EXTENSION_MISC_VITEST_CONFIG,
   extensionProviderOpenAi: EXTENSION_PROVIDER_OPENAI_VITEST_CONFIG,
   extensionProvider: EXTENSION_PROVIDERS_VITEST_CONFIG,
-  extensionQa: EXTENSION_QA_VITEST_CONFIG,
   extensionFull: FULL_EXTENSIONS_VITEST_CONFIG,
   channel: CHANNEL_VITEST_CONFIG,
   extension: EXTENSIONS_VITEST_CONFIG,
@@ -718,10 +716,6 @@ const SOURCE_TEST_TARGETS = new Map([
   [
     "test/helpers/agents/happy-path-prompt-snapshots.ts",
     HAPPY_PATH_PROMPT_SNAPSHOT_HELPER_TEST_TARGETS,
-  ],
-  [
-    "test/e2e/qa-lab/runtime/heartbeat-active-hours-runtime.ts",
-    ["test/e2e/qa-lab/runtime/heartbeat-active-hours-runtime.test.ts"],
   ],
   ["src/plugins/runtime-sidecar-paths-baseline.ts", RUNTIME_SIDECAR_BASELINE_OWNER_TEST_TARGETS],
   ["src/plugins/runtime-sidecar-paths.ts", RUNTIME_SIDECAR_PATH_CONSUMER_TEST_TARGETS],
@@ -2977,7 +2971,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     ],
   ],
   [/^scripts\/pr-lib\/worktree\.sh$/u, ["test/vitest/vitest.tooling.config.ts"]],
-  [/^scripts\/dev\/gateway-smoke\.ts$/u, ["test/e2e/qa-lab/runtime/gateway-smoke.e2e.test.ts"]],
   [/^scripts\/e2e\/mock-openai-server\.mjs$/u, ["e2e-mock-config-limits"]],
   [/^apps\/android\/scripts\/build-release-artifacts\.ts$/u, ["android-release-artifacts"]],
   [
@@ -3221,30 +3214,12 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   [/^scripts\/docker\/sandbox\/Dockerfile\.common$/u, [dockerCache]],
   [
     new RegExp(
-      [
-        "^(?:scripts\\/e2e|test\\/e2e\\/qa-lab\\/runtime)\\/agent-bundle-mcp-tools-doc",
-        "ker(?:-client)?\\.(?:sh|ts)$",
-      ].join(""),
+      ["^scripts\\/e2e\\/agent-bundle-mcp-tools-doc", "ker(?:-client)?\\.(?:sh|ts)$"].join(""),
       "u",
     ),
     [
       "src/agents/agent-bundle-mcp-runtime.test.ts",
       "src/agents/agent-bundle-mcp-tools.materialize.test.ts",
-    ],
-  ],
-  [
-    /^test\/e2e\/qa-lab\/runtime\/system-agent-first-run-docker-client\.ts$/u,
-    [
-      "src/cli/program/register.onboard.test.ts",
-      "src/cli/run-main.test.ts",
-      "src/cli/run-main.exit.test.ts",
-      "src/commands/system-agent-with-inference.test.ts",
-      "src/system-agent/assistant.configured.test.ts",
-      "src/system-agent/assistant.test.ts",
-      "src/system-agent/system-agent.test.ts",
-      "src/system-agent/operations.test.ts",
-      "src/system-agent/overview.test.ts",
-      "src/system-agent/audit.test.ts",
     ],
   ],
   [
@@ -3254,10 +3229,9 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   [
     new RegExp(
       [
-        "^(?:scripts\\/e2e\\/(?!(?:cron-mcp-cleanup-docker-client\\.ts)$)(?:agent-bu",
+        "^scripts\\/e2e\\/(?!(?:cron-mcp-cleanup-docker-client\\.ts)$)(?:agent-bu",
         "ndle-mcp-tools|mcp-[^/]+-docker|cron-mcp-cleanup-docker|",
-        "bundled-plugin-install-uninstall|plugin-update-unchanged).+|",
-        "test\\/e2e\\/qa-lab\\/runtime\\/mcp-channels-docker-client\\.ts)$",
+        "bundled-plugin-install-uninstall|plugin-update-unchanged).+$",
       ].join(""),
       "u",
     ),
@@ -3276,14 +3250,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   [
     /^scripts\/lib\/plugin-npm-package-manifest\.(?:mjs|mts)$/u,
     ["plugin-npm-package-manifest-args", "test/plugin-npm-package-manifest.test.ts"],
-  ],
-  [
-    /^test\/e2e\/qa-lab\/runtime\/openai-image-auth-docker-client\.ts$/u,
-    [
-      "openai-image-auth-docker-client",
-      "extensions/openai/image-generation-provider.test.ts",
-      "src/image-generation/openai-compatible-image-provider.test.ts",
-    ],
   ],
   [/^scripts\/e2e\/lib\/env-limits\.mjs$/u, ["e2e-helper-env-limits"]],
   [/^scripts\/e2e\/npm-onboard-channel-agent-docker\.sh$/u, [pluginPrerelease]],
@@ -3337,8 +3303,7 @@ function hasToolingSourceOwner(changedPath: string, implementationPath: string):
     changedPath.startsWith(".agents/") ||
     isToolingScriptPath(implementationPath) ||
     (facts.surface === "app" && /\/(?:fastlane|scripts)\//u.test(changedPath)) ||
-    (facts.surface === "extension" && /\/(?:scripts\/|package\.json$)/u.test(changedPath)) ||
-    (facts.surface === "rootTest" && changedPath.startsWith("test/e2e/qa-lab/"))
+    (facts.surface === "extension" && /\/(?:scripts\/|package\.json$)/u.test(changedPath))
   );
 }
 

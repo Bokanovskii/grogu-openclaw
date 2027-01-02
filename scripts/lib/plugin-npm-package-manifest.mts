@@ -830,7 +830,7 @@ export function resolveAugmentedPluginNpmPackageJson(params: PluginPackageParams
     };
   }
 
-  const plan = resolvePluginNpmRuntimeBuildPlan({ repoRoot, packageDir, profile: params.profile });
+  const plan = resolvePluginNpmRuntimeBuildPlan({ repoRoot, packageDir });
   if (!plan) {
     return {
       packageJsonPath,
@@ -856,7 +856,6 @@ export function resolveAugmentedPluginNpmPackageJson(params: PluginPackageParams
     openclaw: {
       ...plan.packageJson.openclaw,
       ...(packagedChannel ? { channel: packagedChannel } : {}),
-      ...(plan.profile === "qa-gateway-fixture" ? { extensions: plan.runtimeExtensions } : {}),
       runtimeExtensions: plan.runtimeExtensions,
       ...(plan.runtimeSetupEntry
         ? {
@@ -1013,14 +1012,7 @@ export function resolveAugmentedPluginNpmManifest(params: PluginPackageParams) {
   }
 
   const manifest = readJsonFile(manifestPath);
-  const fixturePlan =
-    params.profile === "qa-gateway-fixture"
-      ? resolvePluginNpmRuntimeBuildPlan({ repoRoot, packageDir, profile: params.profile })
-      : undefined;
-  let publicationManifest = fixturePlan?.manifest ?? manifest;
-  if (fixturePlan && params.clawhubMetadataDir) {
-    throw new Error("Private QA Gateway fixtures cannot use publication metadata.");
-  }
+  let publicationManifest = manifest;
   if (params.clawhubMetadataDir) {
     const metadataDir = path.resolve(params.clawhubMetadataDir);
     const metadata = readJsonFile(path.join(metadataDir, "openclaw.plugin.json"));
@@ -1055,18 +1047,11 @@ export function resolveAugmentedPluginNpmManifest(params: PluginPackageParams) {
   const pluginId =
     typeof manifest.id === "string" && manifest.id ? manifest.id : path.basename(packageDir);
   const generatedChannelConfigs = readGeneratedBundledChannelConfigs(repoRoot).get(pluginId);
-  if (
-    params.profile === "qa-gateway-fixture" &&
-    pluginId === "qa-channel" &&
-    !generatedChannelConfigs?.["qa-channel"]
-  ) {
-    throw new Error("QA Channel fixtures require the canonical generated channel config metadata.");
-  }
   // Manifest-only overlays have no package runtime to rewrite.
   const runtimePlan =
     (manifest.providerCatalogEntry || manifest.capabilityCatalogEntry) &&
     fs.existsSync(path.join(packageDir, "package.json"))
-      ? resolvePluginNpmRuntimeBuildPlan({ repoRoot, packageDir, profile: params.profile })
+      ? resolvePluginNpmRuntimeBuildPlan({ repoRoot, packageDir })
       : null;
   const augmentedManifest = mergeGeneratedChannelConfigs(
     runtimePlan
@@ -1104,13 +1089,7 @@ export function withAugmentedPluginNpmManifestForPackage<T>(
   const repoRoot = path.resolve(params.repoRoot ?? ".");
   const packageDir = resolvePackageDir(repoRoot, params.packageDir);
   const packageJsonPath = path.join(packageDir, "package.json");
-  const packageJson =
-    params.profile === "qa-gateway-fixture"
-      ? resolvePluginNpmRuntimeBuildPlan({ repoRoot, packageDir, profile: params.profile })
-          ?.packageJson
-      : fs.existsSync(packageJsonPath)
-        ? readJsonFile(packageJsonPath)
-        : undefined;
+  const packageJson = fs.existsSync(packageJsonPath) ? readJsonFile(packageJsonPath) : undefined;
   const patchedDependencies = packageJson
     ? collectWorkspacePatchedDependencies(repoRoot, packageDir, packageJson)
     : [];
@@ -1158,14 +1137,12 @@ function withPluginNpmManifestOverlay<T>(
     repoRoot,
     packageDir,
     clawhubMetadataDir: params.clawhubMetadataDir,
-    profile: params.profile,
   });
   const resolvedPackageJson = resolveAugmentedPluginNpmPackageJson({
     repoRoot,
     packageDir,
     bundleDependencies: params.bundleDependencies,
     patchedDependencies: params.patchedDependencies,
-    profile: params.profile,
   });
 
   const originalManifest =
@@ -1215,7 +1192,7 @@ function withPluginNpmManifestOverlay<T>(
 }
 
 const RUN_USAGE =
-  "usage: node scripts/lib/plugin-npm-package-manifest.mjs --run <package-dir> [--clawhub-metadata <package-dir> | --qa-gateway-fixture] -- <command> [args...]";
+  "usage: node scripts/lib/plugin-npm-package-manifest.mjs --run <package-dir> [--clawhub-metadata <package-dir>] -- <command> [args...]";
 
 export function parseRunArgs(argv: string[]):
   | { help: true; packageDir: string; command: string; args: string[] }
@@ -1224,7 +1201,6 @@ export function parseRunArgs(argv: string[]):
       command: string;
       args: string[];
       clawhubMetadataDir?: string;
-      profile?: "qa-gateway-fixture";
       help?: undefined;
     } {
   if (argv[0] === "--help" || argv[0] === "-h") {
@@ -1241,11 +1217,9 @@ export function parseRunArgs(argv: string[]):
   if (separatorIndex === -1 || separatorIndex === argv.length - 1) {
     throw new Error(RUN_USAGE);
   }
-  const fixture = argv[2] === "--qa-gateway-fixture";
   const clawhubMetadataDir = argv[2] === "--clawhub-metadata" ? argv[3] : undefined;
   if (
     separatorIndex !== 2 &&
-    !(fixture && separatorIndex === 3) &&
     (separatorIndex !== 4 || !clawhubMetadataDir || clawhubMetadataDir.startsWith("--"))
   ) {
     throw new Error(`unexpected plugin npm package manifest run argument: ${argv[2]}`);
@@ -1257,7 +1231,6 @@ export function parseRunArgs(argv: string[]):
   return {
     packageDir,
     ...(clawhubMetadataDir ? { clawhubMetadataDir: path.resolve(clawhubMetadataDir) } : {}),
-    ...(fixture ? { profile: "qa-gateway-fixture" as const } : {}),
     command,
     args: argv.slice(separatorIndex + 2),
   };
@@ -1275,7 +1248,6 @@ function main(argv: string[] = process.argv.slice(2)) {
       packageDir,
       bundleDependencies: process.env.OPENCLAW_PLUGIN_NPM_BUNDLE_DEPENDENCIES,
       clawhubMetadataDir: parsedArgs.clawhubMetadataDir,
-      profile: parsedArgs.profile,
     },
     ({ packageDir: cwd }) => {
       const commandArgs = [...args];

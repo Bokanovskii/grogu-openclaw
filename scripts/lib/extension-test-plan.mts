@@ -18,7 +18,6 @@ import {
   isProviderExtensionRoot,
   isProviderOpenAiExtensionRoot,
 } from "../../test/vitest/vitest.extension-provider-paths.mjs";
-import { isQaExtensionRoot } from "../../test/vitest/vitest.extension-qa-paths.mjs";
 import { isVoiceCallExtensionRoot } from "../../test/vitest/vitest.extension-voice-call-paths.mjs";
 import { isSharedVitestExcludedPath } from "../../test/vitest/vitest.pattern-file.ts";
 import { isPluginControlUiPath } from "../../test/vitest/vitest.ui-paths.mjs";
@@ -74,7 +73,6 @@ const EXTENSION_TEST_COST_MULTIPLIERS: Record<string, number> = {
   "test/vitest/vitest.extension-misc.config.ts": 0.73,
   "test/vitest/vitest.extension-provider-openai.config.ts": 0.912,
   "test/vitest/vitest.extension-providers.config.ts": 1.675,
-  "test/vitest/vitest.extension-qa.config.ts": 1.125,
   "test/vitest/vitest.extension-voice-call.config.ts": 0.486,
   "test/vitest/vitest.extensions.config.ts": 0.642,
 };
@@ -91,9 +89,8 @@ const EXTENSION_TEST_JOB_FILE_LIMITS = new Map<string, number>([
   // The 468-file catch-all took 528–829s on two detected CPUs. Six jobs leave
   // room for checkout/setup without changing its non-isolated worker lifecycle.
   ["test/vitest/vitest.extensions.config.ts", 90],
-  // Run 33449014227: QA took 203s and isolated providers 271s on two detected
+  // Run 33449014227: isolated providers took 271s on two detected
   // CPUs. Reuse the job-only bound; Vitest keeps each config's file lifecycle.
-  ["test/vitest/vitest.extension-qa.config.ts", 90],
   ["test/vitest/vitest.extension-providers.config.ts", 90],
 ]);
 const EXTENSION_TEST_CONFIG_ROUTES: Array<[(root: string) => boolean, string]> = [
@@ -105,7 +102,6 @@ const EXTENSION_TEST_CONFIG_ROUTES: Array<[(root: string) => boolean, string]> =
   [isMediaExtensionRoot, "test/vitest/vitest.extension-media.config.ts"],
   [isMemoryExtensionRoot, "test/vitest/vitest.extension-memory.config.ts"],
   [isMiscExtensionRoot, "test/vitest/vitest.extension-misc.config.ts"],
-  [isQaExtensionRoot, "test/vitest/vitest.extension-qa.config.ts"],
   [isDatabaseWorkerExtensionRoot, "test/vitest/vitest.extension-database-workers.config.ts"],
   [isVoiceCallExtensionRoot, "test/vitest/vitest.extension-voice-call.config.ts"],
   [isProviderOpenAiExtensionRoot, "test/vitest/vitest.extension-provider-openai.config.ts"],

@@ -1558,15 +1558,11 @@ const RELEASE_ONLY_UI_TEST_FILES = new Set([
   "ui/src/components/app-sidebar.stress.browser.test.ts",
   "ui/src/e2e/cron-duration-save.real-gateway.e2e.test.ts",
   "ui/src/e2e/desktop-resize.real-gateway.e2e.test.ts",
-  "extensions/qa-lab/src/control-ui-automation-management.real-gateway.e2e.test.ts",
   "ui/src/e2e/quota-reset-status.real-gateway.e2e.test.ts",
   "ui/src/e2e/session-pr-reader-lifetime.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-collaborator-scroll.real-gateway.e2e.test.ts",
   "ui/src/e2e/mcp-app-conformance.e2e.test.ts",
   "ui/src/e2e/usage-sessions-owner-attribution.e2e.test.ts",
-  "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
-  "extensions/qa-lab/src/control-ui-media-transcript.real-gateway.e2e.test.ts",
-  "extensions/qa-lab/src/session-host-command-state.real-gateway.e2e.test.ts",
 ]);
 
 const sharedUiE2eInputs = [
@@ -3030,10 +3026,7 @@ export function createVitestCacheWarmGroups(
     return [
       {
         configs: ["test/vitest/vitest.tooling.config.ts"],
-        includePatterns: [
-          "test/scripts/ci-workflow-evidence.test.ts",
-          "test/scripts/ci-run-node-test-shard.test.ts",
-        ],
+        includePatterns: ["test/scripts/ci-run-node-test-shard.test.ts"],
         shard_name: "cache-warm:hosted-tooling",
       },
       ...(
@@ -5341,12 +5334,9 @@ function createCompactNodeTestShardBundles(
     const timings = readRuntimePlacementTimings("blacksmith");
     const placementJobs = compactJobs.filter(
       (job) =>
-        job.pretestBuildMode !== "private-qa" &&
         !job.requiresDist &&
         runnerRank(job) >= 0 &&
-        job.groups.every(
-          (group) => group.pretestBuildMode !== "private-qa" && !isExclusiveCompactGroup(group),
-        ),
+        job.groups.every((group) => !isExclusiveCompactGroup(group)),
     );
     const measured = (group: NodeTestShardGroup) => resolveRuntimePlacementSeconds(group, timings);
     if (placementJobs.some((job) => job.groups.some((group) => measured(group) !== undefined))) {

@@ -6,7 +6,6 @@ import { beforeEach, describe, expect, onTestFinished, vi } from "vitest";
 import * as liveGatewayDistFence from "../../scripts/lib/live-gateway-dist-fence.mts";
 import {
   BUILD_STAMP,
-  DIST_ENTRY,
   ROOT_PACKAGE,
   ROOT_SRC,
   ROOT_TSCONFIG,
@@ -18,9 +17,7 @@ import {
   runNodeCommand,
   runStatusCommand,
   setupStampedProject,
-  setupTrackedProject,
 } from "../../test/scripts/run-node.test-support.js";
-import { withTestDir } from "../test-helpers/temp-dir.js";
 
 beforeEach(() => {
   const fence = vi
@@ -145,65 +142,4 @@ describe("run-node live Gateway dist fence", () => {
     expect(stderr.join("")).toContain("Refusing to rebuild dist");
     expect(spawnCalls).toEqual([]);
   });
-
-  it.each([
-    {
-      command: "parity-report",
-      reportScript: "qa-parity-report.ts",
-      reportArgs: [
-        "--candidate-summary",
-        ".artifacts/qa-e2e/openai-candidate/qa-suite-summary.json",
-        "--baseline-summary",
-        ".artifacts/qa-e2e/anthropic-baseline/qa-suite-summary.json",
-      ],
-    },
-    {
-      command: "coverage",
-      reportScript: "qa-coverage-report.ts",
-      reportArgs: [
-        "--json",
-        "--tools",
-        "--summary",
-        ".artifacts/qa-e2e/runtime-pair-core/qa-suite-summary.json",
-      ],
-    },
-  ])(
-    "keeps source-only QA $command on Node before the live dist fence when Bun is selected",
-    async ({ command, reportScript, reportArgs }) => {
-      await withTestDir({ prefix: "openclaw-run-node-" }, async (tmp) => {
-        await setupTrackedProject(tmp, {
-          files: { "extensions/qa-lab/src/cli.runtime.ts": "export {};\n" },
-          buildPaths: [DIST_ENTRY, BUILD_STAMP],
-        });
-        const resolveLiveGatewayDistFence = vi
-          .spyOn(liveGatewayDistFence, "resolveLiveManagedGatewayDistFence")
-          .mockResolvedValue({
-            refuse: true,
-            message:
-              "[openclaw] Refusing to rebuild dist while a managed Gateway is still running.",
-          });
-        const spawnCalls: string[][] = [];
-        const spawn = (cmd: string, args: string[]) => {
-          spawnCalls.push([cmd, ...args]);
-          return createExitedProcess(0);
-        };
-        const exitCode = await runNodeCommand(tmp, {
-          args: ["qa", command, ...reportArgs],
-          env: { OPENCLAW_VITEST_RUNTIME: "bun" },
-          spawn,
-        });
-        expect(exitCode).toBe(0);
-        expect(resolveLiveGatewayDistFence).not.toHaveBeenCalled();
-        expect(spawnCalls).toEqual([
-          [
-            process.execPath,
-            "--import",
-            "tsx",
-            path.join(tmp, "scripts", reportScript),
-            ...reportArgs,
-          ],
-        ]);
-      });
-    },
-  );
 });

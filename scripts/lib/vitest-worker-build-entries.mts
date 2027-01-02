@@ -106,7 +106,6 @@ export const preservedModuleBuildSources = [
   "extensions/acpx/src/runtime.admission-retention.test-support.ts",
   "scripts/lib/tsdown-declaration-boundary.mts",
   "scripts/lib/sqlite-reliability-writer.ts",
-  "scripts/check-plugin-gateway-gauntlet.mts",
   "scripts/lib/managed-child-process.mts",
   "scripts/run-tsgo-core-test-shards.mts",
   "scripts/check-tsgo-core-boundary.mts",

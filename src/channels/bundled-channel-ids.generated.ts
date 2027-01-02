@@ -8,11 +8,4 @@ type BundledChannelIdMetadata = {
   label?: string;
 };
 
-export const GENERATED_BUNDLED_CHANNEL_IDS: readonly BundledChannelIdMetadata[] = [
-  {
-    channelId: "qa-channel",
-    order: 999,
-    configurable: false,
-    label: "QA Channel",
-  },
-];
+export const GENERATED_BUNDLED_CHANNEL_IDS: readonly BundledChannelIdMetadata[] = [];

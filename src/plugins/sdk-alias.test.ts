@@ -454,7 +454,7 @@ describe("plugin sdk alias helpers", () => {
     expect(subpaths).toEqual(["core", "runtime"]);
   });
 
-  it("resolves a private-local bundled helper without enabling private QA mode", () => {
+  it("resolves a private-local helper only for bundled plugins", () => {
     const fixture = createPluginSdkAliasFixture({
       packageExports: {
         "./plugin-sdk/core": { default: "./dist/plugin-sdk/core.js" },
@@ -462,19 +462,12 @@ describe("plugin sdk alias helpers", () => {
     });
     fs.writeFileSync(
       path.join(fixture.root, "scripts", "lib", "plugin-sdk-private-local-only-subpaths.json"),
-      JSON.stringify(["qa-runner-runtime", "qa-runtime"], null, 2),
+      JSON.stringify(["demoted-helper"]),
       "utf-8",
     );
     writePluginSdkSubpathArtifacts(fixture.root, ["core"]);
-    const sourceQaRunnerPath = path.join(fixture.root, "src", "plugin-sdk", "qa-runner-runtime.ts");
-    const sourcePrivateQaRuntimePath = path.join(
-      fixture.root,
-      "src",
-      "plugin-sdk",
-      "qa-runtime.ts",
-    );
-    fs.writeFileSync(sourceQaRunnerPath, "export const qaRunnerRuntime = true;\n", "utf-8");
-    fs.writeFileSync(sourcePrivateQaRuntimePath, "export const qaRuntime = true;\n", "utf-8");
+    const sourceHelperPath = path.join(fixture.root, "src", "plugin-sdk", "demoted-helper.ts");
+    fs.writeFileSync(sourceHelperPath, "export const privateValue = true;\n", "utf-8");
     const sourcePluginEntry = writePluginEntry(
       fs.realpathSync(fixture.root),
       bundledPluginFile("demo", "src/index.ts"),
@@ -488,11 +481,10 @@ describe("plugin sdk alias helpers", () => {
       () => buildPluginLoaderAliasMap(sourcePluginEntry),
     );
 
-    expect(subpaths).toEqual(["core", "qa-runner-runtime"]);
-    expect(fs.realpathSync(aliases["openclaw/plugin-sdk/qa-runner-runtime"] ?? "")).toBe(
-      fs.realpathSync(sourceQaRunnerPath),
+    expect(subpaths).toEqual(["core", "demoted-helper"]);
+    expect(fs.realpathSync(aliases["openclaw/plugin-sdk/demoted-helper"] ?? "")).toBe(
+      fs.realpathSync(sourceHelperPath),
     );
-    expect(aliases["openclaw/plugin-sdk/qa-runtime"]).toBeUndefined();
 
     const { pluginEntry: externalEntry } = writeInstalledPluginEntry({
       installRoot: makeTempDir(),
@@ -502,7 +494,7 @@ describe("plugin sdk alias helpers", () => {
       { OPENCLAW_ENABLE_PRIVATE_QA_CLI: undefined, NODE_ENV: undefined },
       () => buildPluginLoaderAliasMap(externalEntry, path.join(fixture.root, "openclaw.mjs")),
     );
-    expect(externalAliases["openclaw/plugin-sdk/qa-runner-runtime"]).toBeUndefined();
+    expect(externalAliases["openclaw/plugin-sdk/demoted-helper"]).toBeUndefined();
   });
 
   it("adds the non-QA private Codex helper subpath only for trusted Codex plugins", () => {
@@ -605,54 +597,6 @@ describe("plugin sdk alias helpers", () => {
     expect(shadowCodexSubpaths).toEqual(["core"]);
   });
 
-  it("does not reuse a non-private cached subpath list after private qa gets enabled", () => {
-    const fixture = createPluginSdkAliasFixture({
-      packageExports: {
-        "./plugin-sdk/core": { default: "./dist/plugin-sdk/core.js" },
-      },
-    });
-    writePluginSdkSubpathArtifacts(fixture.root, ["core"]);
-    fs.writeFileSync(
-      path.join(fixture.root, "src", "plugin-sdk", "qa-channel.ts"),
-      "export const qaChannel = true;\n",
-      "utf-8",
-    );
-    fs.writeFileSync(
-      path.join(fixture.root, "src", "plugin-sdk", "qa-channel-protocol.ts"),
-      "export const qaChannelProtocol = true;\n",
-      "utf-8",
-    );
-    fs.writeFileSync(
-      path.join(fixture.root, "src", "plugin-sdk", "qa-runtime.ts"),
-      "export const qaRuntime = true;\n",
-      "utf-8",
-    );
-    fs.writeFileSync(
-      path.join(fixture.root, "dist", "plugin-sdk", "qa-lab.js"),
-      "export const qaLab = true;\n",
-      "utf-8",
-    );
-
-    expect(
-      listPluginSdkExportedSubpaths({
-        modulePath: path.join(fixture.root, "src", "plugins", "loader.ts"),
-      }),
-    ).toEqual(["core"]);
-
-    const privateSubpaths = withEnv({ OPENCLAW_ENABLE_PRIVATE_QA_CLI: "1" }, () =>
-      listPluginSdkExportedSubpaths({
-        modulePath: path.join(fixture.root, "src", "plugins", "loader.ts"),
-      }),
-    );
-    expect(privateSubpaths).toEqual([
-      "core",
-      "qa-channel",
-      "qa-channel-protocol",
-      "qa-lab",
-      "qa-runtime",
-    ]);
-  });
-
   it.each([
     {
       name: "does not derive plugin-sdk subpaths from cwd fallback when package root is not an OpenClaw root",
@@ -719,52 +663,6 @@ describe("plugin sdk alias helpers", () => {
     expectPluginSdkAliasTargets(distAliases, {
       channelRuntimePath: distChannelRuntimePath,
     });
-  });
-
-  it("adds private qa plugin-sdk aliases for source plugins when enabled", () => {
-    const fixture = createPluginSdkAliasFixture({
-      packageExports: {
-        "./plugin-sdk/core": { default: "./dist/plugin-sdk/core.js" },
-      },
-    });
-    const sourceQaChannelPath = path.join(fixture.root, "src", "plugin-sdk", "qa-channel.ts");
-    const sourceQaChannelProtocolPath = path.join(
-      fixture.root,
-      "src",
-      "plugin-sdk",
-      "qa-channel-protocol.ts",
-    );
-    const sourceQaRuntimePath = path.join(fixture.root, "src", "plugin-sdk", "qa-runtime.ts");
-    const distQaLabPath = path.join(fixture.root, "dist", "plugin-sdk", "qa-lab.js");
-    fs.writeFileSync(sourceQaChannelPath, "export const qaChannel = true;\n", "utf-8");
-    fs.writeFileSync(
-      sourceQaChannelProtocolPath,
-      "export const qaChannelProtocol = true;\n",
-      "utf-8",
-    );
-    fs.writeFileSync(sourceQaRuntimePath, "export const qaRuntime = true;\n", "utf-8");
-    fs.writeFileSync(distQaLabPath, "export const qaLab = true;\n", "utf-8");
-    const sourcePluginEntry = writePluginEntry(
-      fixture.root,
-      bundledPluginFile("qa-runner-fixture", "src/index.ts"),
-    );
-
-    const aliases = withEnv({ OPENCLAW_ENABLE_PRIVATE_QA_CLI: "1", NODE_ENV: undefined }, () =>
-      buildPluginLoaderAliasMap(sourcePluginEntry),
-    );
-
-    expect(fs.realpathSync(aliases["openclaw/plugin-sdk/qa-runtime"] ?? "")).toBe(
-      fs.realpathSync(sourceQaRuntimePath),
-    );
-    expect(fs.realpathSync(aliases["openclaw/plugin-sdk/qa-channel"] ?? "")).toBe(
-      fs.realpathSync(sourceQaChannelPath),
-    );
-    expect(fs.realpathSync(aliases["openclaw/plugin-sdk/qa-channel-protocol"] ?? "")).toBe(
-      fs.realpathSync(sourceQaChannelProtocolPath),
-    );
-    expect(fs.realpathSync(aliases["openclaw/plugin-sdk/qa-lab"] ?? "")).toBe(
-      fs.realpathSync(distQaLabPath),
-    );
   });
 
   it("aliases non-QA private plugin-sdk subpaths for trusted Codex runtime loading", () => {
@@ -1479,22 +1377,6 @@ describe("plugin sdk alias helpers", () => {
     );
     expect(aliases["@openclaw/slack/test-api.js"]).toBeUndefined();
     expect(aliases["@openclaw/slack/internal.js"]).toBeUndefined();
-  });
-
-  it("aliases bundled plugin package test surfaces only in private QA mode", () => {
-    const { fixture, sourceTestApiPath } = createBundledPluginPackagePublicSurfaceAliasFixture();
-    const sourcePluginEntry = writePluginEntry(
-      fixture.root,
-      bundledPluginFile("qa-lab", "src/live-transports/slack/slack-live.runtime.ts"),
-    );
-
-    const aliases = withEnv({ OPENCLAW_ENABLE_PRIVATE_QA_CLI: "1", NODE_ENV: undefined }, () =>
-      buildPluginLoaderAliasMap(sourcePluginEntry),
-    );
-
-    expect(fs.realpathSync(aliases["@openclaw/slack/test-api.js"] ?? "")).toBe(
-      fs.realpathSync(sourceTestApiPath),
-    );
   });
 
   it("aliases bundled plugin package public surfaces to dist when dist resolution is requested", () => {

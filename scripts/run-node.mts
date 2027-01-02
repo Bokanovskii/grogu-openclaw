@@ -11,10 +11,7 @@ import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../src/cli/profile.ts";
-import {
-  getCommandArgsWithRootOptions,
-  getRootOptionAwareCommandPath,
-} from "../src/infra/cli-root-options.ts";
+import { getRootOptionAwareCommandPath } from "../src/infra/cli-root-options.ts";
 import {
   distArtifactEntryArgs,
   withDistArtifactOwnership,
@@ -26,7 +23,6 @@ import {
   resolveGitHead,
   writeRuntimePostBuildStamp as writeDistRuntimePostBuildStamp,
 } from "./lib/local-build-metadata.mts";
-import { resolveQaCodexApiKeyEnvPatch } from "./lib/qa-codex-auth-env.mts";
 import {
   captureRunNodeInputState,
   type RunNodeInputState,
@@ -83,7 +79,6 @@ type RunNodeRequirementDeps = {
   distRoot: string;
   env: NodeJS.ProcessEnv;
   fs: typeof fs;
-  privateQaRequiredDistEntries?: string[];
   sourceRoots: Array<{ name: string; path: string }>;
   spawnSync: RunNodeSpawnSync;
 };
@@ -121,25 +116,6 @@ type RunNodeExit = number | NodeJS.Signals;
 export { runNodeWatchedPaths };
 
 const RUN_NODE_DEFAULT_SHUTDOWN_GRACE_MS = 5_000;
-const RUN_NODE_MAX_SHUTDOWN_GRACE_MS = 5 * 60_000;
-const RUN_NODE_SHUTDOWN_GRACE_MESSAGE_TYPE = "openclaw:shutdown-grace";
-
-function resolveRunNodeShutdownGraceMessage(message: unknown): number | undefined {
-  if (
-    !message ||
-    typeof message !== "object" ||
-    !("type" in message) ||
-    message.type !== RUN_NODE_SHUTDOWN_GRACE_MESSAGE_TYPE ||
-    !("graceMs" in message) ||
-    typeof message.graceMs !== "number" ||
-    !Number.isSafeInteger(message.graceMs) ||
-    message.graceMs <= 0 ||
-    message.graceMs > RUN_NODE_MAX_SHUTDOWN_GRACE_MS
-  ) {
-    return undefined;
-  }
-  return Math.max(RUN_NODE_DEFAULT_SHUTDOWN_GRACE_MS, message.graceMs);
-}
 
 const statMtime = (filePath: string, fsImpl: typeof fs = fs) => {
   try {
@@ -149,10 +125,6 @@ const statMtime = (filePath: string, fsImpl: typeof fs = fs) => {
   }
 };
 
-const resolvePrivateQaRequiredDistEntries = (distRoot: string) => [
-  path.join(distRoot, "plugin-sdk", "qa-lab.js"),
-  path.join(distRoot, "plugin-sdk", "qa-runtime.js"),
-];
 const isExcludedSource = (filePath: string, sourceRoot: string, sourceRootName: string) => {
   const relativePath = normalizePath(path.relative(sourceRoot, filePath));
   // A basename starting with ".." still belongs to the source root.
@@ -488,14 +460,6 @@ export const resolveBuildRequirement = (
   if (deps.env.OPENCLAW_FORCE_BUILD === "1") {
     return { shouldBuild: true, reason: "force_build" };
   }
-  if (
-    deps.env.OPENCLAW_BUILD_PRIVATE_QA === "1" &&
-    (deps.privateQaRequiredDistEntries ?? resolvePrivateQaRequiredDistEntries(deps.distRoot)).some(
-      (entry) => statMtime(entry, deps.fs) == null,
-    )
-  ) {
-    return { shouldBuild: true, reason: "missing_private_qa_dist" };
-  }
   const stamp = readBuildStamp(deps);
   if (stamp.mtime == null) {
     return { shouldBuild: true, reason: "missing_build_stamp" };
@@ -690,7 +654,6 @@ const BUILD_REASON_LABELS = {
   dirty_watched_tree: "dirty watched source tree",
   missing_bundled_plugin_dist_entry: "bundled plugin dist entry missing",
   source_mtime_newer: "source mtime newer than build stamp",
-  missing_private_qa_dist: "private QA dist entry missing",
   clean: "clean",
 };
 
@@ -1044,28 +1007,11 @@ const signalSpawnedProcess = (
   }
 };
 
-const waitForSpawnedProcess = async (
-  childProcess: ChildProcess,
-  deps: RunNodeDeps,
-  acceptShutdownGrace = false,
-) => {
+const waitForSpawnedProcess = async (childProcess: ChildProcess, deps: RunNodeDeps) => {
   let forwardedSignal: NodeJS.Signals | null = null;
   let forceKillTimer: NodeJS.Timeout | null = null;
   let cleanedForwardedSignalGroup = false;
-  let shutdownGraceMs = RUN_NODE_DEFAULT_SHUTDOWN_GRACE_MS;
   const useProcessGroup = shouldUseRunNodeChildProcessGroup(deps);
-
-  const onMessage = (message: unknown) => {
-    // The child declares lifecycle needs before interruption; freezing this at
-    // the first signal prevents late messages from extending shutdown forever.
-    if (forwardedSignal) {
-      return;
-    }
-    const requestedGraceMs = resolveRunNodeShutdownGraceMessage(message);
-    if (requestedGraceMs !== undefined) {
-      shutdownGraceMs = requestedGraceMs;
-    }
-  };
 
   const cleanupSignals = () => {
     if (forceKillTimer) {
@@ -1074,7 +1020,6 @@ const waitForSpawnedProcess = async (
     for (const [signal, handler] of signalHandlers) {
       deps.process.off(signal, handler);
     }
-    childProcess.off?.("message", onMessage);
   };
 
   const forwardSignal = (signal: NodeJS.Signals) => {
@@ -1087,12 +1032,9 @@ const waitForSpawnedProcess = async (
       forceKillTimer = null;
       cleanedForwardedSignalGroup = true;
       signalSpawnedProcess(childProcess, "SIGKILL", useProcessGroup, deps);
-    }, shutdownGraceMs);
+    }, RUN_NODE_DEFAULT_SHUTDOWN_GRACE_MS);
   };
 
-  if (acceptShutdownGrace) {
-    childProcess.on("message", onMessage);
-  }
   const signalHandlers = FORWARDED_SIGNALS.map(
     (signal) => [signal, () => forwardSignal(signal)] as const,
   );
@@ -1139,27 +1081,14 @@ const getInterruptedSpawnOutcome = (
 const runNodeChild = async (deps: RunNodeDeps, args: string[], execPath = deps.execPath) => {
   deps.cancellation.signal.throwIfAborted();
   const useProcessGroup = shouldUseRunNodeChildProcessGroup(deps);
-  // The parent route grants lifecycle IPC; generic children must not extend
-  // the launcher's five-second force-kill boundary with a shaped message.
-  const acceptShutdownGrace =
-    getCommandArgsWithRootOptions([deps.execPath, "openclaw.mjs", ...deps.args], {
-      commandPath: ["qa", "mantis", "run"],
-      mode: "command-path",
-    }) !== null;
   const nodeProcess = deps.spawn(execPath, args, {
     cwd: deps.cwd,
     detached: useProcessGroup,
     env: deps.env,
-    stdio: deps.outputTee
-      ? acceptShutdownGrace
-        ? ["inherit", "pipe", "pipe", "ipc"]
-        : ["inherit", "pipe", "pipe"]
-      : acceptShutdownGrace
-        ? ["inherit", "inherit", "inherit", "ipc"]
-        : "inherit",
+    stdio: deps.outputTee ? ["inherit", "pipe", "pipe"] : "inherit",
   });
   pipeSpawnedOutput(nodeProcess, deps);
-  const res = await waitForSpawnedProcess(nodeProcess, deps, acceptShutdownGrace);
+  const res = await waitForSpawnedProcess(nodeProcess, deps);
   const interrupted = getInterruptedSpawnOutcome(res, deps.platform);
   if (interrupted !== null) {
     return interrupted;
@@ -1577,30 +1506,6 @@ const canUseStampedGatewayClientDist = (deps: RunNodeDeps) => {
   }).shouldSync;
 };
 
-type QaReportScript = "qa-parity-report.ts" | "qa-coverage-report.ts";
-
-const resolveQaReportSourceScript = (deps: RunNodeDeps, buildRequirement: BuildRequirement) => {
-  const sourceEntrypoint = path.join(deps.cwd, "extensions", "qa-lab", "src", "cli.runtime.ts");
-  if (
-    buildRequirement.reason !== "missing_private_qa_dist" ||
-    deps.args[0] !== "qa" ||
-    deps.env.OPENCLAW_FORCE_BUILD === "1" ||
-    statMtime(sourceEntrypoint, deps.fs) == null
-  ) {
-    return null;
-  }
-  return deps.args[1] === "parity-report"
-    ? "qa-parity-report.ts"
-    : deps.args[1] === "coverage"
-      ? "qa-coverage-report.ts"
-      : null;
-};
-
-const runQaReportFromSource = (deps: RunNodeDeps, script: QaReportScript) => {
-  const sourceEntrypoint = path.join(deps.cwd, "scripts", script);
-  return runNodeChild(deps, ["--import", "tsx", sourceEntrypoint, ...deps.args.slice(2)]);
-};
-
 function createRunNodeDeps(params: RunNodeMainParams) {
   const postbuild: NonNullable<RunNodeMainParams["runRuntimePostBuild"]> =
     params.runRuntimePostBuild ?? runRuntimePostBuild;
@@ -1636,7 +1541,6 @@ function createRunNodeDeps(params: RunNodeMainParams) {
     runtimePostBuildStampPath: path.join(distRoot, RUNTIME_POSTBUILD_STAMP_FILE),
     sourceRoots: runNodeSourceRoots.map((name) => ({ name, path: path.join(cwd, name) })),
     configFiles: runNodeConfigFiles.map((filePath) => path.join(cwd, filePath)),
-    privateQaRequiredDistEntries: resolvePrivateQaRequiredDistEntries(distRoot),
     ...mutableState,
   };
 }
@@ -1666,18 +1570,6 @@ export function resolveRunNodePreparation(
 
 export async function runNodeMain(params: RunNodeMainParams = {}): Promise<RunNodeExit> {
   const deps = createRunNodeDeps(params);
-  if (deps.args[0] === "qa") {
-    deps.env.OPENCLAW_BUILD_PRIVATE_QA = "1";
-    deps.env.OPENCLAW_ENABLE_PRIVATE_QA_CLI = "1";
-    deps.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS ??= "0";
-    Object.assign(
-      deps.env,
-      resolveQaCodexApiKeyEnvPatch({
-        args: deps.args,
-        env: deps.env,
-      }),
-    );
-  }
   deps.outputTee = createRunNodeOutputTee(deps);
   // Children own signal forwarding; retain cancellation across in-process steps
   // and join active work before releasing its locks.
@@ -1718,16 +1610,6 @@ export async function runNodeMain(params: RunNodeMainParams = {}): Promise<RunNo
           formatBuildReason(buildRequirement.reason),
         ),
       );
-    }
-    const qaReportScript = resolveQaReportSourceScript(deps, buildRequirement);
-    if (qaReportScript) {
-      const reportName = qaReportScript === "qa-parity-report.ts" ? "parity" : "coverage";
-      logRunner(
-        `Running QA ${reportName} report from source without rebuilding private QA dist.`,
-        deps,
-      );
-      exitCode = await runQaReportFromSource(deps, qaReportScript);
-      return await finishRun(exitCode);
     }
     if (!buildRequirement.shouldBuild) {
       const runtimePostBuildRequirement = resolveRuntimePostBuildRequirement(deps);

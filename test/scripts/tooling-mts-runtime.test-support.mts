@@ -6,12 +6,6 @@ export const toolingMtsEntrypoints = {
     sourceExtension: ".mts",
     distWorkerPath: "legacy-finalizer/scripts/lib/tsdown-declaration-boundary.js",
   },
-  pluginGatewayGauntlet: {
-    currentModuleUrl: import.meta.url,
-    sourceWorkerName: "../../scripts/check-plugin-gateway-gauntlet",
-    sourceExtension: ".mts",
-    distWorkerPath: "legacy-finalizer/scripts/check-plugin-gateway-gauntlet.js",
-  },
   managedChildProcess: {
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "../../scripts/lib/managed-child-process",

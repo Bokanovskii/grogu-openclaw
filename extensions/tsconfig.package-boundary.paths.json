@@ -395,9 +395,6 @@
       "openclaw/plugin-sdk/keyed-async-queue": [
         "../packages/plugin-sdk/dist/src/plugin-sdk/keyed-async-queue.d.ts"
       ],
-      "openclaw/plugin-sdk/qa-runner-runtime": [
-        "../packages/plugin-sdk/dist/src/plugin-sdk/qa-runner-runtime.d.ts"
-      ],
       "openclaw/plugin-sdk/memory-core-host-embedding-registry": [
         "../packages/plugin-sdk/dist/src/plugin-sdk/memory-core-host-embedding-registry.d.ts"
       ],

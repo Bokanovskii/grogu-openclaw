@@ -15,8 +15,6 @@ import { createManagedHandoffBuildConfigs } from "./scripts/lib/managed-handoff-
 import { createPluginInventoryModuleRefsPlugin } from "./scripts/lib/plugin-inventory-module-refs.mts";
 import {
   buildPluginSdkEntrySources,
-  pluginSdkEntrypoints,
-  privateQaPluginSdkEntrypoints,
   productionPluginSdkEntrypoints,
   publicPluginSdkEntrypoints,
 } from "./scripts/lib/plugin-sdk-entries.mts";
@@ -326,10 +324,6 @@ function nodeWorkspacePackageBuildConfig(packageDir: string, config: UserConfig 
 
 const bundledPluginBuildInventory = createBundledPluginBuildInventory();
 const bundledPluginBuildEntries = collectBundledPluginBuildEntries(bundledPluginBuildInventory);
-const shouldBuildPrivateQaEntries = process.env.OPENCLAW_BUILD_PRIVATE_QA === "1";
-const selectedPluginSdkEntrypoints = shouldBuildPrivateQaEntries
-  ? [...pluginSdkEntrypoints, ...privateQaPluginSdkEntrypoints]
-  : productionPluginSdkEntrypoints;
 
 function buildBundledHookEntries(): Record<string, string> {
   const hooksRoot = path.join(process.cwd(), "src", "hooks", "bundled");
@@ -713,7 +707,7 @@ function buildUnifiedDistEntries(): Record<string, string> {
     "plugin-sdk/codex-session-transcript-runtime":
       "src/plugin-sdk/codex-session-transcript-runtime.ts",
     ...Object.fromEntries(
-      Object.entries(buildPluginSdkEntrySources(selectedPluginSdkEntrypoints)).map(
+      Object.entries(buildPluginSdkEntrySources(productionPluginSdkEntrypoints)).map(
         ([entry, source]) => [`plugin-sdk/${entry}`, source],
       ),
     ),
@@ -750,7 +744,7 @@ function buildUnifiedDeclarationGroups(
   const sortedEntries = Object.entries(entries)
     .filter(([name]) =>
       name.startsWith("plugin-sdk/")
-        ? shouldBuildPrivateQaEntries || publicPluginSdkEntryNames.has(name)
+        ? publicPluginSdkEntryNames.has(name)
         : name === "index" || Object.hasOwn(pluginContracts, name),
     )
     .toSorted(([left], [right]) => left.localeCompare(right));

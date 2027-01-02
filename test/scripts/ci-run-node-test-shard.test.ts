@@ -1254,13 +1254,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       glob: "**/*.test.ts",
     },
     {
-      config: "test/vitest/vitest.extension-qa.config.ts",
-      dir: "extensions",
-      targets: ["extensions/qa-lab/src/multipass.runtime.test.ts"],
-      sibling: "extensions/qa-lab/src/suite-provider-selection.test.ts",
-      glob: "**/*.test.ts",
-    },
-    {
       config: "test/vitest/vitest.gateway.config.ts",
       dir: ".",
       targets: [gatewayWorkspaceHashTarget],

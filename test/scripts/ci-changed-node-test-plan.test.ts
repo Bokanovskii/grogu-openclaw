@@ -332,7 +332,7 @@ describe("CI changed Node test plan", () => {
     expect(files.some(isCiProofTestFile)).toBe(false);
     const dedicatedProofs = [
       "test/scripts/doctor-config-preflight-plugin-index.built-cli.e2e.test.ts",
-      "test/e2e/qa-lab/plugins/discord-show-widget-contextual-presenter.e2e.test.ts",
+
       "test/scripts/sqlite-sessions-transcripts-flip-proof.built-cli.e2e.test.ts",
     ];
     for (const changedPaths of [[...dedicatedProofs, ordinary], ["package.json"]]) {
@@ -570,7 +570,7 @@ describe("CI changed Node test plan", () => {
     expect(buildVitestRunPlans([target]).map((plan) => plan.config)).toContain(
       "test/vitest/vitest.e2e.config.ts",
     );
-    expect(row.pretestBuildMode).toBe("private-qa");
+    expect(row.pretestBuildMode).toBe("runtime");
   });
 
   it("retains selected compact coverage when time splitting exceeds the non-dist matrix cap", async () => {
@@ -733,7 +733,7 @@ describe("CI changed Node test plan", () => {
         for (const target of shard.targets!) {
           expect(shard.pretestBuildMode).toBe(
             e2eTargets.includes(target)
-              ? "private-qa"
+              ? "runtime"
               : runtimeTargets.includes(target)
                 ? "runtime"
                 : undefined,

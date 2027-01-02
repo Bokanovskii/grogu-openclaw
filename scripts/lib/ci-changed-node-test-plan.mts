@@ -242,11 +242,6 @@ export function hasBuildArtifactAffectingChange(changedPaths: string[]) {
   );
 }
 
-// QA-owned surfaces that keep the smoke lane on PRs and main: the qa-lab
-// harness and scenario data, the two channels the smoke profile drives
-// (matrix, telegram), the shared build, and the QA
-// lane's own orchestration (this planner, the CI workflow, composite
-// actions) — changes to the gate must not be able to skip the gated lane.
 // UI artifacts and their own build/performance policy retain explicit ownership;
 // workspace packages use their direct UI import edges instead of a global fallback.
 const CONTROL_UI_PERFORMANCE_SURFACE_RE =
@@ -416,7 +411,6 @@ const PR_SMOKE_TEST_FILES = [
   "src/config/io.compat.test.ts",
   "src/config/utility-model-separation-migration.io.test.ts",
   "src/plugins/loader.runtime-registry.test.ts",
-  "test/qa-channel-message-tool-delivery.test.ts",
 ];
 const AGGRESSIVE_PR_SMOKE_TEST_FILES = [
   "src/config/io.load-async.test.ts",
@@ -596,7 +590,7 @@ function createChangedTargetShards(
   // Target children use source routing, even when selection remaps their canonical owner.
   const buildModeOf = (chunk: typeof targets) =>
     chunk.some(({ sourcePlans }) => sourcePlans.some((plan) => plan.config === E2E_VITEST_CONFIG))
-      ? "private-qa"
+      ? "runtime"
       : resolveVitestPretestBuildMode([{ includePatterns: chunk.map(({ target }) => target) }]);
   const targetChunks: (typeof targets)[] = [];
   if (rowBudget !== undefined) {
@@ -978,14 +972,13 @@ export function createChangedNodeTestShards(
   const canonicalTargets = prTargetPlans
     .filter(({ target }) => !target.startsWith("extensions/"))
     .filter(
-      ({ target, plans }) =>
+      ({ plans }) =>
         plans.every((plan) => plan.includePatterns) &&
         plans.every(
           (plan) =>
             plan.config !== BOUNDARY_NODE_TEST_CONFIG && plan.config !== "ui/vitest.config.ts",
         ) &&
         (prTargetPlans.length > 96 ||
-          resolveVitestPretestBuildMode([{ includePatterns: [target] }]) === "private-qa" ||
           plans.some(({ config }) => nodeTestConfigRequiresCanonicalMetadata(config))) &&
         plans.every((plan) => isCanonicalNodeTestConfig(plan.config)),
     )

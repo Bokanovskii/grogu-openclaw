@@ -16,7 +16,6 @@ import {
   providerExtensionTestRoots,
   providerOpenAiExtensionTestRoots,
 } from "./vitest.extension-provider-paths.mjs";
-import { qaExtensionTestRoots } from "./vitest.extension-qa-paths.mjs";
 import { voiceCallExtensionTestRoots } from "./vitest.extension-voice-call-paths.mjs";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 import { pluginControlUiPathGlob } from "./vitest.ui-paths.mjs";
@@ -32,7 +31,6 @@ export const extensionCatchAllExcludedTestRoots = [
   miscExtensionTestRoots,
   providerOpenAiExtensionTestRoots,
   providerExtensionTestRoots,
-  qaExtensionTestRoots,
   databaseWorkerExtensionTestRoots,
   voiceCallExtensionTestRoots,
 ].flat();

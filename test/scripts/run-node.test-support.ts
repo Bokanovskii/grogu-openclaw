@@ -71,8 +71,6 @@ export const DIST_STABLE_ROOT_RUNTIME_SOURCE_ALT = "dist/model-catalog.runtime-E
 export const DIST_STABLE_ROOT_RUNTIME_ALIAS = "dist/model-catalog.runtime.js";
 export const DIST_LEGACY_ROOT_RUNTIME_TARGET = "dist/text-transforms.runtime.js";
 export const DIST_LEGACY_ROOT_RUNTIME_COMPAT = "dist/text-transforms.runtime-sEqsN4pN.js";
-export const QA_LAB_PLUGIN_SDK_ENTRY = "dist/plugin-sdk/qa-lab.js";
-export const QA_RUNTIME_PLUGIN_SDK_ENTRY = "dist/plugin-sdk/qa-runtime.js";
 export const EXTENSION_INDEX = bundledPluginFile("demo", "index.ts");
 export const EXTENSION_SRC = bundledPluginFile("demo", "src/index.ts");
 export const EXTENSION_EXTRA_SRC = bundledPluginFile("demo", "src/extra.ts");
@@ -466,13 +464,6 @@ export async function runStatusCommand({
   ...options
 }: RunCommandParams): Promise<RunNodeResult> {
   return await runNodeCommand(tmp, options);
-}
-
-export async function runQaCommand(params: RunCommandParams): Promise<RunNodeResult> {
-  return await runStatusCommand({
-    ...params,
-    args: ["qa", "suite", "--transport", "qa-channel", "--provider-mode", "mock-openai"],
-  });
 }
 
 export async function expectManifestId(tmp: string, relativePath: string, id: string) {

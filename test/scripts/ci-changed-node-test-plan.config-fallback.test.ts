@@ -18,10 +18,7 @@ import {
 } from "../../scripts/lib/extension-test-plan.mts";
 import * as extensionTestPlan from "../../scripts/lib/extension-test-plan.mts";
 import * as buildPrerequisites from "../../scripts/lib/vitest-build-prerequisites.mts";
-import {
-  buildVitestRunPlans,
-  resolveChangedTestTargetPlan,
-} from "../../scripts/test-projects.test-support.mts";
+import { resolveChangedTestTargetPlan } from "../../scripts/test-projects.test-support.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { isSharedVitestExcludedPath } from "../vitest/vitest.pattern-file.ts";
@@ -56,7 +53,6 @@ function listExecutableExtensionFiles(roots: string[]) {
 
 it.each([
   ["test/vitest/vitest.extensions.config.ts", "extensions/copilot/index.ts"],
-  ["test/vitest/vitest.extension-qa.config.ts", "extensions/qa-lab/src/cli.runtime.ts"],
   ["test/vitest/vitest.extension-providers.config.ts", "extensions/anthropic/index.ts"],
 ])("emits each affected-package file once through %s", async (config, changedPath) => {
   const root = changedPath.split("/").slice(0, 2).join("/");
@@ -71,36 +67,6 @@ it.each([
     expectedFiles.toSorted(),
   );
   expect(partitions.every((group) => (group.includePatterns?.length ?? 0) <= 90)).toBe(true);
-  if (root === "extensions/qa-lab") {
-    for (const group of partitions) {
-      expect(group).toMatchObject({ configs: [config] });
-      expect(group.includePatterns?.length).toBeGreaterThan(0);
-    }
-    const lifecycle = "extensions/qa-lab/src/suite-process-lifecycle.test.ts";
-    const lifecycleJob = shards.find((job) =>
-      fallbackGroups([job]).some((group) => group.includePatterns?.includes(lifecycle)),
-    );
-    expect(lifecycleJob).toMatchObject({ pretestBuildMode: "private-qa", planConcurrency: 1 });
-    const workerGroups = groups.filter((group) =>
-      group.configs.includes("test/vitest/vitest.extension-database-workers.config.ts"),
-    );
-    expect(workerGroups).toEqual([
-      expect.objectContaining({
-        configs: ["test/vitest/vitest.extension-database-workers.config.ts"],
-        includePatterns: [
-          "extensions/qa-lab/src/codex-plugin-lifecycle.test.ts",
-          "extensions/qa-lab/src/execution-identity-storage-inspection.test.ts",
-          "extensions/qa-lab/src/gateway-child-auth-handoff.test.ts",
-          "extensions/qa-lab/src/gateway-child-auth-profiles.test.ts",
-          "extensions/qa-lab/src/gateway-child-lifecycle.test.ts",
-          "extensions/qa-lab/src/gateway-child.test.ts",
-          "extensions/qa-lab/src/providers/shared/auth-store.test.ts",
-        ],
-        requiresDist: false,
-      }),
-    ]);
-    expect(workerGroups[0]).not.toHaveProperty("pretestBuildMode");
-  }
   const env = {
     OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64: encodeNodeTestGroups(partitions),
     OPENCLAW_NODE_TEST_PLAN_CONCURRENCY: "1",
@@ -396,81 +362,11 @@ describe("CI changed Node test plan", () => {
         configs: [],
         requiresDist: false,
         runner: "blacksmith-8vcpu-ubuntu-2404",
-        pretestBuildMode: "private-qa",
+        pretestBuildMode: "runtime",
       });
       expect(shard.targets!.length).toBeLessThanOrEqual(12);
       expect(shard.planConcurrency).toBeUndefined();
     }
-  });
-
-  it("retains delivery-cache coverage and private QA preparation", () => {
-    const target = "test/e2e/qa-lab/runtime/gateway-codex-delivery-cache.test.ts";
-    expect(resolveChangedTestTargetPlan([target]).targets).toEqual([
-      target,
-      "test/scripts/ci-changed-node-test-plan.config-fallback.test.ts",
-      "test/scripts/ci-node-test-plan.test.ts",
-      "test/scripts/test-projects-build-admission.test.ts",
-    ]);
-    const shards = createChangedNodeTestShards([target]);
-    expect(shards).not.toBeNull();
-    const groups = fallbackGroups(shards ?? []);
-    expect(groups.flatMap((group) => group.includePatterns ?? []).toSorted()).toEqual([
-      target,
-      "test/scripts/ci-changed-node-test-plan.config-fallback.test.ts",
-      "test/scripts/ci-node-test-plan.test.ts",
-      "test/scripts/test-projects-build-admission.test.ts",
-    ]);
-    const qaOwners = shards?.filter((shard) =>
-      shard.groups?.some((group) => group.includePatterns?.includes(target)),
-    );
-    expect(qaOwners).toHaveLength(1);
-    expect(qaOwners?.[0]).toMatchObject({
-      pretestBuildMode: "private-qa",
-      planConcurrency: 1,
-    });
-    expect(groups.find((group) => group.includePatterns?.includes(target))).toMatchObject({
-      configs: ["test/vitest/vitest.infra.config.ts"],
-      pretestBuildMode: "private-qa",
-    });
-    const isolated = groups.filter((group) => group.shard_name === "core-tooling-isolated");
-    expect(isolated).toHaveLength(1);
-    expect(isolated[0]?.configs).toEqual(["test/vitest/vitest.tooling-isolated.config.ts"]);
-    expect(isolated[0]?.includePatterns).toEqual([
-      "test/scripts/test-projects-build-admission.test.ts",
-    ]);
-    expect(isolated[0]?.env?.OPENCLAW_VITEST_MAX_WORKERS).toBe("2");
-    expect(shards?.find((job) => job.groups?.includes(isolated[0]!))?.planConcurrency).toBe(1);
-    expect(
-      buildVitestRunPlans(["test/scripts/test-projects-build-admission.test.ts"])[0]?.config,
-    ).toBe("test/vitest/vitest.tooling-isolated.config.ts");
-    expect(shards?.some((shard) => shard.requiresDist)).toBe(false);
-    expect(shards).toContainEqual(
-      expect.objectContaining({ configs: ["test/vitest/vitest.boundary.config.ts"] }),
-    );
-    expect(buildVitestRunPlans([target])).toEqual([
-      expect.objectContaining({
-        config: "test/vitest/vitest.infra.config.ts",
-        includePatterns: [target],
-      }),
-    ]);
-  });
-
-  it("routes lifecycle edits to the prepared QA config without losing boundary coverage", () => {
-    const target = "extensions/qa-lab/src/suite-process-lifecycle.test.ts";
-    const shards = createChangedNodeTestShards([target]);
-    expect(shards).not.toBeNull();
-    const qaShards = shards?.filter((shard) => shard.pretestBuildMode === "private-qa") ?? [];
-    expect(qaShards).toHaveLength(1);
-    for (const shard of qaShards) {
-      expect(shard).toMatchObject({
-        configs: ["test/vitest/vitest.extension-qa.config.ts"],
-        includePatterns: [target],
-        pretestBuildMode: "private-qa",
-      });
-    }
-    expect(shards?.filter((shard) => !qaShards.includes(shard))).toEqual([
-      expect.objectContaining({ configs: ["test/vitest/vitest.boundary.config.ts"] }),
-    ]);
   });
 
   it("keeps unowned root sources and dependency hubs away from unrelated directory tests", () => {

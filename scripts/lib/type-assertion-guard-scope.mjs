@@ -60,8 +60,6 @@ export const CHAINED_ASSERTION_EXCLUDED_ROOTS = [
   "extensions/github-copilot/index.ts", // config merge patches are intentionally deeper than Partial<OpenClawConfig>
   "extensions/google/realtime-voice-provider.ts", // LINE batch overload requires a bounded tuple that slice cannot retain
   "extensions/llm-task/index.ts", // Teams SDK public and deep-import types disagree across package boundaries
-  "extensions/qa-lab/src/harness-runtime.ts", // test harness runtime implements the public PluginRuntime surface
-  "extensions/qa-lab/src/suite-runtime-agent-session.ts", // Telegraf message input narrows into the ingress message contract
   "extensions/voice-call/src/webhook.ts", // Baileys WebSocket and emitter cleanup use undeclared runtime capabilities
   "extensions/workboard/src/store-core.ts", // optional zca-js runtime is loaded through a local lazy module facade
   "packages/ai/src/providers/anthropic.ts", // Anthropic compaction blocks are absent from the SDK content union
@@ -99,7 +97,6 @@ export const CHAINED_ASSERTION_EXCLUDED_ROOTS = [
   "src/meeting-bot/platform-adapter.ts", // Generic parsers add adapter-owned health and transcript fields.
   "src/meeting-bot/plugin-shell.ts", // Type-only plugin namespace factory has no runtime value.
   "src/plugin-sdk/channel-config-helpers.ts", // Public SDK accessor generics are intentionally decoupled.
-  "src/plugin-sdk/qa-runtime.ts", // Public SDK lazy module exposes a narrower runtime surface.
   "src/plugins/hook-isolation.ts", // Optional WebAssembly globals bridge runtime type namespaces.
   "src/plugins/interactive.ts", // Dynamic plugin context keys cross the generic handler seam.
   "src/plugins/loader-runtime-load.ts", // Discovery-only runtime is widened by the registry proxy.

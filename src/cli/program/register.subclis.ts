@@ -7,7 +7,6 @@ import {
   type CommandGroupDescriptorSpec,
 } from "./command-group-descriptors.js";
 import { removeCommandByName } from "./command-tree.js";
-import { loadPrivateQaCliModule } from "./private-qa-cli.js";
 import {
   findCommandGroupEntry,
   registerCommandGroupByName,
@@ -108,17 +107,6 @@ const entrySpecs: readonly CommandGroupDescriptorSpec<
   ],
   [["dns"], async (program) => (await import("../dns-cli.js")).registerDnsCli(program)],
   [["docs"], async (program) => (await import("../docs-cli.js")).registerDocsCli(program)],
-  [
-    ["qa"],
-    async (program) => {
-      // This registrar comes from a source-checkout artifact, not a statically known module.
-      const { registerQaLabCli } = await loadPrivateQaCliModule();
-      if (typeof registerQaLabCli !== "function") {
-        throw new Error("Missing program command registrar: registerQaLabCli");
-      }
-      await registerQaLabCli(program);
-    },
-  ],
   [["proxy"], async (program) => (await import("../proxy-cli.js")).registerProxyCli(program)],
   [["hooks"], async (program) => (await import("../hooks-cli.js")).registerHooksCli(program)],
   [

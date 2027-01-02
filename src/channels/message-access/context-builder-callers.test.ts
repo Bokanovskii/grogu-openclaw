@@ -6,17 +6,6 @@ function source(relativePath: string): string {
 }
 
 describe("channel context builder callers", () => {
-  it("binds QA ingress to the context produced by its scoped builder", () => {
-    const inbound = source("extensions/qa-channel/src/inbound.ts");
-    expect(inbound).toContain("channelIngress: access");
-    expect(inbound).toContain("contextBinding");
-    expect(inbound).toContain("params.buildContext ?? buildChannelInboundEventContext");
-    expect(inbound).not.toContain("runtime.channel.inbound.buildContext");
-    expect(source("extensions/qa-channel/src/gateway.ts")).toContain(
-      "channelRuntime?.inbound.buildContext ?? buildChannelInboundEventContext",
-    );
-  });
-
   it("preserves ingress and the chosen builder on shared paths", () => {
     const directDm = source("src/channels/direct-dm.ts");
     expect(directDm).toContain("channelIngress: params.channelIngress");

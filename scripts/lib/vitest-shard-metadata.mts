@@ -7,10 +7,8 @@ export const COMPACT_HYBRID_GROUP_SECONDS_SCALE = 0.87;
 
 // Five broad PR runs 36208291831..36208949888: 52 runtime builds on the
 // 8-class took 41–55s (median 47s). Retain five seconds above that maximum.
-// Private-QA retains its separate 104s sample; preparation is once per job.
 export const VITEST_PRETEST_BUILD_SECONDS: Record<VitestPretestBuildMode, number> = {
   runtime: 60,
-  "private-qa": 104,
 };
 
 export type VitestShardTimingSpec = {
@@ -208,7 +206,6 @@ const STRIPE_FILE_SECONDS_HINTS = new Map<string, number>([
   ["src/commands/models/model-selection.runtime.test.ts", 21.6],
   // Serial file-boundary intervals from run 33364935118, including import/setup.
   // Runtime prerequisites are charged once per batch, separately from test work.
-  ["test/e2e/qa-lab/runtime/gateway-support-export-runtime.test.ts", 6],
   ["test/scripts/plugin-release-git-lifecycle.test.ts", 35],
   ["test/plugin-npm-package-manifest.test.ts", 26],
   ["test/scripts/ci-node-test-plan.test.ts", 24],

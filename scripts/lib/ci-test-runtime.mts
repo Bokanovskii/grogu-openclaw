@@ -220,13 +220,6 @@ const bunCompatibleScopedOwners = new Map([
     },
   ],
   [
-    "test/vitest/vitest.extension-qa.config.ts",
-    {
-      dir: "extensions",
-      files: ["extensions/qa-lab/src/multipass.runtime.test.ts"],
-    },
-  ],
-  [
     "test/vitest/vitest.gateway.config.ts",
     {
       dir: ".",

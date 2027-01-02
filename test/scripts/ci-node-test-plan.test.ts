@@ -101,21 +101,15 @@ describe("Control UI release-only inventories", () => {
   const sidebar = "ui/src/components/app-sidebar.stress.browser.test.ts";
   const embed = "ui/src/e2e/native-embed-settings.e2e.test.ts";
   const entry = "ui/src/e2e/chat-session-entry.e2e.test.ts";
-  const automationManagement =
-    "extensions/qa-lab/src/control-ui-automation-management.real-gateway.e2e.test.ts";
   const releaseOnlyRealGateway = new Set([
     "ui/src/e2e/activity-run-inspector.real-gateway.e2e.test.ts",
     "ui/src/e2e/cron-duration-save.real-gateway.e2e.test.ts",
     "ui/src/e2e/desktop-resize.real-gateway.e2e.test.ts",
-    automationManagement,
     "ui/src/e2e/quota-reset-status.real-gateway.e2e.test.ts",
     "ui/src/e2e/session-pr-reader-lifetime.real-gateway.e2e.test.ts",
     "ui/src/e2e/chat-collaborator-scroll.real-gateway.e2e.test.ts",
     "ui/src/e2e/mcp-app-conformance.e2e.test.ts",
     "ui/src/e2e/usage-sessions-owner-attribution.e2e.test.ts",
-    "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
-    "extensions/qa-lab/src/control-ui-media-transcript.real-gateway.e2e.test.ts",
-    "extensions/qa-lab/src/session-host-command-state.real-gateway.e2e.test.ts",
   ]);
   function expectRealGatewayCoverage(
     e2eGroups: Parameters<typeof createUiRealGatewayTestShards>[0],
@@ -190,11 +184,9 @@ describe("Control UI release-only inventories", () => {
     expectRealGatewayCoverage(
       createUiTestShardGroups({
         includeReleaseOnlyTests: false,
-        changedPaths: [automationManagement, "ui/src/e2e", "ui/src/pages/usage/usage-page.ts"],
+        changedPaths: ["ui/src/e2e", "ui/src/pages/usage/usage-page.ts"],
       }).e2e,
-      uiE2eRealGatewayTestFiles.filter(
-        (file) => !releaseOnlyRealGateway.has(file) || file === automationManagement,
-      ),
+      uiE2eRealGatewayTestFiles.filter((file) => !releaseOnlyRealGateway.has(file)),
     );
   });
 
@@ -263,7 +255,6 @@ describe("startup corpus coverage", () => {
 
 const PLUGIN_PRERELEASE_NPM_SPEC_TEST = "src/plugins/install.npm-spec.test.ts";
 const RELEASE_REPORT_OWNER_TEST = "test/scripts/vitest-report-owner.test.ts";
-const PRIVATE_QA_TOOLING_TEST = "test/e2e/qa-lab/runtime/gateway-codex-delivery-cache.test.ts";
 const MEASURED_STORAGE_RECOVERY_TEST =
   "src/agents/main-session-recovery/main-session-restart-recovery.test.ts";
 const DEFAULT_NODE_TEST_RUNNER = "blacksmith-8vcpu-ubuntu-2404";
@@ -3037,7 +3028,7 @@ describe("scripts/lib/ci-node-test-plan.mts", () => {
     "shares one prepared runtime across affordable %s groups",
     (runnerBackend) => {
       const targets = [
-        PRIVATE_QA_TOOLING_TEST,
+        "src/infra/update-managed-service-handoff-lifecycle.test.ts",
         "src/infra/update-candidate-canary.integration.test.ts",
       ];
       vi.spyOn(testTimings, "readCompactGroupTimings").mockReturnValue(
@@ -3047,7 +3038,7 @@ describe("scripts/lib/ci-node-test-plan.mts", () => {
       expect(plan).not.toBeNull();
       const readers = plan!.filter((shard) => !shard.requiresDist);
       expect(readers).toHaveLength(1);
-      expect(readers[0]).toMatchObject({ pretestBuildMode: "private-qa", planConcurrency: 1 });
+      expect(readers[0]).toMatchObject({ pretestBuildMode: "runtime" });
       expect(readers[0]!.predictedSeconds).toBeLessThanOrEqual(
         runnerBackend === "github" ? 210 : 150,
       );

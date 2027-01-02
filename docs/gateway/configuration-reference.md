@@ -131,10 +131,9 @@ Moved to [Configuration — gateway](/gateway/config-gateway). Sections: OpenAI-
 
 ## Cloud worker environments
 
-Moved to [Configuration — cloud worker environments](/gateway/config-cloud-workers). Sections: Crabbox profile, Static SSH development profile.
+Moved to [Configuration — cloud worker environments](/gateway/config-cloud-workers). Sections: Crabbox profile, worker profile fields.
 
 <a id="crabbox-profile"></a>
-<a id="static-ssh-development-profile"></a>
 
 ## Hooks
 

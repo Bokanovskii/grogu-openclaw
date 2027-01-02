@@ -104,11 +104,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     testFile,
     watchGlobs: ["extensions/openai/**"],
   })),
-  ...[
-    "extensions/qa-lab/src/cli.runtime.test.ts",
-    "extensions/qa-lab/src/profile-evidence-plan.test.ts",
-    "extensions/qa-lab/src/scenario-retained-final.test.ts",
-  ].map((testFile): PolicyTestWatch => ({
+  ...[].map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: ["qa/scenarios/**"],
   })),
@@ -183,10 +179,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "extensions/memory-core/src/memory/manager-search.worker.ts",
     ],
   })),
-  ...[
-    "extensions/qa-lab/src/cli.runtime.test.ts",
-    "extensions/qa-lab/src/profile-evidence-plan.test.ts",
-  ].map((testFile): PolicyTestWatch => ({
+  ...[].map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: ["taxonomy.yaml"],
   })),
@@ -1134,10 +1127,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   },
   {
-    testFile: "test/e2e/qa-lab/runtime/gateway-support-export-runtime.test.ts",
-    watchGlobs: ["src/cli/gateway-cli/register.ts"],
-  },
-  {
     testFile: "extensions/browser/chrome-extension/background.fetch-continuation.test.ts",
     watchGlobs: [
       "extensions/browser/chrome-extension/background.js",
@@ -1151,18 +1140,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   {
     testFile: "extensions/logbook/src/store-batch-images.test.ts",
     watchGlobs: ["extensions/logbook/src/store.worker.ts"],
-  },
-  {
-    testFile: "extensions/qa-lab/src/profile-evidence-sharding.test.ts",
-    watchGlobs: ["qa/scenarios/**", "taxonomy.yaml"],
-  },
-  {
-    testFile: "extensions/qa-lab/src/scenario-flow-runner.test.ts",
-    watchGlobs: ["qa/scenarios/**"],
-  },
-  {
-    testFile: "extensions/qa-lab/src/test-file-scenario-runner.child-bundle.test.ts",
-    watchGlobs: ["extensions/qa-lab/test-api.ts"],
   },
   {
     testFile: "src/commands/doctor-config-flow.canvas-migration.test.ts",
@@ -1238,13 +1215,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     testFile: "src/cron/service/owner-hardening.test.ts",
     watchGlobs: ["src/cron/store/run-admission.worker.ts"],
   },
-  {
-    testFile: "test/e2e/qa-lab/runtime/gateway-codex-delivery-cache.test.ts",
-    watchGlobs: [
-      "extensions/codex/src/app-server/turn-params.ts",
-      "extensions/codex/src/app-server/dynamic-tools.ts",
-    ],
-  },
   ...[
     "extensions/memory-core/src/memory/index.test.ts",
     "extensions/memory-core/src/memory/manager-search-provenance.test.ts",
@@ -1270,10 +1240,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "extensions/memory-core/src/memory/manager-index.worker.ts",
       "extensions/memory-core/src/memory/manager-publication.worker.ts",
     ],
-  },
-  {
-    testFile: "extensions/qa-lab/src/suite-process-lifecycle.test.ts",
-    watchGlobs: ["src/index.ts"],
   },
   {
     testFile: "src/agents/agent-command-local.test.ts",

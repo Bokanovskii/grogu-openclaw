@@ -423,7 +423,6 @@ export function buildPluginManifestRecord(params: {
     packageInstall: params.candidate.packageManifest?.install,
     trustedOfficialInstall: params.trust.reason === "trusted-official" ? true : undefined,
     trust: params.trust,
-    qaRunners: params.manifest.qaRunners,
     dashboard: params.manifest.dashboard,
     controlUi: params.manifest.controlUi,
     uiCapabilities: params.manifest.uiCapabilities,

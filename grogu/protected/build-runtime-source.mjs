@@ -9,8 +9,8 @@ import { protectedRuntimeSourceFile } from "./runtime-source-archive.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const out = path.join(root, "dist", "protected-runtime-source");
-const sourceCommit = process.argv[2];
-if (process.argv.length !== 3 || !sourceCommit || !/^[a-f0-9]{40}$/u.test(sourceCommit)) {
+const [sourceCommit, metafileOut] = process.argv.slice(2);
+if (process.argv.length > 4 || !sourceCommit || !/^[a-f0-9]{40}$/u.test(sourceCommit)) {
   throw new Error("Pass the full reviewed backend source commit to build-runtime-source.");
 }
 const git = (...args) =>
@@ -106,4 +106,7 @@ await writeFile(
     files,
   })}\n`,
 );
+if (metafileOut) {
+  await writeFile(metafileOut, `${JSON.stringify(graph.metafile)}\n`, { flag: "wx" });
+}
 console.log(JSON.stringify({ modules: sources.length, bytes: offset }));

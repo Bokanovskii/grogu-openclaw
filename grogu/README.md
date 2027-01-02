@@ -34,7 +34,7 @@ they changed, and do not rerun checks when their inputs did not change.
 
 GitHub schedules the daily Linux job on `main` for 03:30 Pacific time. To run
 the same jobs on demand, use **Run workflow** and enable `nightly`. Leave
-`nightly` off to run the ordinary offline source gate. The daily job discovers
+`nightly` off to run the ordinary offline source gate. The portable job discovers
 tracked Grogu Node and Python tests and runs at most three groups at once.
 It leaves whole files covered by Grogu CI to their existing jobs. It still
 runs files that those jobs cover only in part. The Research Vitest job
@@ -43,13 +43,35 @@ Swift and macOS-only cases still need their platform fixtures. Run
 `grogu/protected/http.test.ts` through `grogu/protected/test-http-isolated.sh`
 on macOS, where the launcher can isolate its network. The browser composition
 test `grogu/deploy/tests/member_worker_browser.test.py` needs the operator's pinned
-browser module and network policy fixtures. If a file fails, the daily job
+browser module and network policy fixtures. If a file fails, the portable job
 tries it once more. A file that passes on retry appears in the shard summary
 with its first error. A file that fails twice makes the job fail.
 
-If a test file needs a fixture that a public Linux runner cannot supply, add
-`grogu-daily-requires: <reason>` as a source comment. The daily job lists each
-such file and its reason in the run summary. Do not use this marker for a failing
+The shipped-module job discovers offline tests under `src/` and `packages/`.
+It uses the host build, the listener source manifest, and the two app packages.
+A test qualifies if its name or a direct import points to a shipped source.
+Qualified names such as `history.privacy.test.ts` can match `history.ts`.
+The job starts with imports on the listener's startup path, imports from
+protected code, and the workers they launch. It does not follow other lazy
+branches solely because the build includes them. It reports both counts.
+Each shard runs Vitest and Node suites with their own test runners. It reports
+file outcomes without merging full Vitest reports. It continues after test
+failures and lists exact failed, missing, and unexpected paths in the CI
+summary. Any of these results or a runner error fails the shard. The summary
+also counts skipped Vitest files. This lane excludes full-system tests,
+provider live tests, and tests that import the retired Gateway boot fixtures.
+Vitest identifies suites that need the full legacy build. This lane does not
+select those suites because its jobs share the smaller Alcove host build.
+
+An absent import does not prove that a file is unused. Look at build entries,
+worker names, manifests, fixtures, and test selectors before deleting the file.
+Equal build output does not prove that a test can go. Resolve qualified test
+names to their final source owner and read what the test covers. Keep the test
+if it covers behavior that Alcove still uses.
+
+If a portable test needs a fixture that a public Linux runner cannot supply,
+add `grogu-daily-requires: <reason>` as a source comment. The portable job lists
+each such file and its reason. Do not use this marker for a failing
 test that can run on Linux. The real browser case reports a separate omission
 only if the runner refuses to start the pinned Chromium with its sandbox on.
 

@@ -332,14 +332,15 @@ export function resolveVitestRuntimeConfigScopes(config: string) {
 }
 
 /**
- * Test files under `configs` that need a built runtime. Callers use this to keep
+ * Test files that need a built runtime, optionally restricted to `configs`. Callers use this to keep
  * those files in one shard: the pretest build is charged per job, so spreading
  * them across stripes makes every stripe pay for it.
  */
-export function listVitestRuntimeConsumerFiles(configs: readonly string[]): string[] {
+export function listVitestRuntimeConsumerFiles(configs?: readonly string[]): string[] {
   return runtimeConsumers
-    .filter((consumer) =>
-      consumer.configs.some((candidate) => includesRuntimeConfig(configs, candidate)),
+    .filter(
+      (consumer) =>
+        !configs || consumer.configs.some((candidate) => includesRuntimeConfig(configs, candidate)),
     )
     .map((consumer) => consumer.file);
 }

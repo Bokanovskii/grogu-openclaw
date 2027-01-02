@@ -28,9 +28,12 @@ describe("upstream automation quarantine", () => {
     });
     const nightly = "github.event_name == 'schedule' || inputs.nightly == true";
     expect(jobs["portable-tests"].if).toBe(nightly);
+    expect(jobs["shipped-test-build"].if).toBe(nightly);
+    expect(jobs["shipped-tests"].if).toBe(nightly);
     expect(jobs["daily-tests"].if).toBe(`always() && (${nightly})`);
-    expect(jobs["daily-tests"].needs).toBe("portable-tests");
+    expect(jobs["daily-tests"].needs).toEqual(["portable-tests", "shipped-tests"]);
     expect(jobs["portable-tests"].steps[0]).toEqual(jobs["offline-shard"].steps[0]);
+    expect(jobs["shipped-test-build"].steps[0]).toEqual(jobs["offline-shard"].steps[0]);
     for (const job of ["offline-shard", "offline-build", "offline-sharing-http", "offline"]) {
       expect(jobs[job].if).toContain("github.event_name != 'schedule' && inputs.nightly != true");
     }

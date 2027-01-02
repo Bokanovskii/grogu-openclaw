@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       nightly:
-        description: Run the nightly portable tests instead of the offline source gate
+        description: Run the nightly portable and shipped-module tests instead of the offline source gate
         type: boolean
         default: false
       target_sha:
@@ -471,17 +471,78 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
         run: node grogu/run-portable-tests.mjs "$SHARD"
+  shipped-test-build:
+    if: github.event_name == 'schedule' || inputs.nightly == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *admit-dispatch-target
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "26.12.1"
+      - uses: ./.github/actions/setup-ripgrep
+      - name: Build once and discover tests of shipped modules
+        run: |
+          npm install --global "pnpm@$(node -p "require('./grogu/toolchain.json').pnpm")"
+          pnpm install --frozen-lockfile
+          node --import ./scripts/tsx.mjs scripts/build-all.mts alcoveHost
+          node grogu/protected/build-runtime-source.mjs "$(git rev-parse HEAD)" "$RUNNER_TEMP/listener-metafile.json"
+          node --import ./scripts/tsx.mjs grogu/run-shipped-tests.mts --list "$RUNNER_TEMP/listener-metafile.json" > "$RUNNER_TEMP/shipped-tests.txt"
+          selected=$(wc -l < "$RUNNER_TEMP/shipped-tests.txt")
+          echo "Selected $selected shipped-module test files." | tee -a "$GITHUB_STEP_SUMMARY"
+          tar -cf "$RUNNER_TEMP/shipped-test-build.tar" dist packages/*/dist
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: shipped-test-build
+          path: |
+            ${{ runner.temp }}/shipped-tests.txt
+            ${{ runner.temp }}/shipped-test-build.tar
+          retention-days: 1
+  shipped-tests:
+    if: github.event_name == 'schedule' || inputs.nightly == true
+    needs: shipped-test-build
+    name: shipped-module tests (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "26.12.1"
+      - uses: ./.github/actions/setup-ripgrep
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: shipped-test-build
+          path: ${{ runner.temp }}
+      - name: Restore build and run the discovered shard
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          npm install --global "pnpm@$(node -p "require('./grogu/toolchain.json').pnpm")"
+          pnpm install --frozen-lockfile
+          tar -xf "$RUNNER_TEMP/shipped-test-build.tar"
+          node --import ./scripts/tsx.mjs grogu/run-shipped-tests.mts "$RUNNER_TEMP/shipped-tests.txt" "$SHARD/12"
   daily-tests:
     if: always() && (github.event_name == 'schedule' || inputs.nightly == true)
-    needs: portable-tests
+    needs: [portable-tests, shipped-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require every portable test shard
+      - name: Require every nightly test shard
         env:
-          RESULT: ${{ needs.portable-tests.result }}
+          PORTABLE_RESULT: ${{ needs.portable-tests.result }}
+          SHIPPED_RESULT: ${{ needs.shipped-tests.result }}
         run: |
-          if [[ "$RESULT" != "success" ]]; then
-            echo "::error::Grogu daily tests did not pass. See the portable test shard logs and summaries."
+          if [[ "$PORTABLE_RESULT" != "success" || "$SHIPPED_RESULT" != "success" ]]; then
+            echo "::error::Grogu daily tests did not pass. See the portable and shipped-module test shard logs and summaries."
             exit 1
           fi

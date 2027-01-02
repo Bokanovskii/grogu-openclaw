@@ -143,23 +143,9 @@ const migratedSessionAccessorFiles = new Set([
 
 const migratedBundledPluginSessionAccessorFiles = new Set([
   "extensions/codex/src/conversation-binding.ts",
-  "extensions/discord/src/monitor/native-command-model-picker-ui.ts",
-  "extensions/discord/src/monitor/native-command-model-picker-apply.ts",
-  "extensions/discord/src/monitor/thread-session-close.ts",
-  "extensions/feishu/src/reasoning-preview.ts",
   "extensions/memory-core/src/dreaming-phases.ts",
   "extensions/memory-core/src/dreaming-narrative.ts",
-  "extensions/mattermost/src/mattermost/model-picker.ts",
-  "extensions/matrix/src/matrix/monitor/handler.ts",
-  "extensions/matrix/src/session-route.ts",
-  "extensions/slack/src/monitor/slash.ts",
-  "extensions/telegram/src/bot-core.ts",
-  "extensions/telegram/src/bot-handlers.runtime.ts",
-  "extensions/telegram/src/bot.ts",
-  "extensions/telegram/src/bot-message-dispatch.ts",
-  "extensions/telegram/src/bot-native-commands.ts",
   "extensions/voice-call/src/response-generator.ts",
-  "extensions/whatsapp/src/auto-reply/monitor/group-activation.ts",
 ]);
 
 const migratedEmbeddedAgentSessionTargetFiles = new Set([
@@ -562,9 +548,7 @@ export const findSessionLifecycleCleanupBoundaryViolations = namedBoundaryRule(
 // ratchet below; keeping one list prevents the two scans from drifting apart.
 const readSourceRootPaths = [
   "packages/memory-host-sdk/src/host",
-  "extensions/discord/src/monitor",
   "extensions/memory-core/src",
-  "extensions/telegram/src",
   "extensions/voice-call/src",
   "src/acp",
   "src/agents",

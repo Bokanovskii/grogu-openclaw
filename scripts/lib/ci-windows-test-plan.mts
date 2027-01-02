@@ -20,8 +20,6 @@ const fileSeconds: Readonly<Record<string, number>> = {
   "extensions/lobster/src/lobster-runner.test.ts": 6.4,
   "extensions/memory-core/src/memory-extra-file-path.windows.test.ts": 11,
   "extensions/memory-wiki/src/obsidian.discovery.test.ts": 1.6,
-  "extensions/msteams/src/media-helpers.test.ts": 9.8,
-  "extensions/msteams/src/messenger.test.ts": 12.2,
   "extensions/mxc/test/fs-bridge.test.ts": 17.3,
   "extensions/mxc/test/mxc-backend.test.ts": 8.1,
   "extensions/mxc/test/path-comparison.test.ts": 1.6,

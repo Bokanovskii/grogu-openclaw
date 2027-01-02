@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { expectNoReaddirSyncDuring } from "../../test-utils/fs-scan-assertions.js";
 import {
@@ -210,36 +210,6 @@ afterEach(() => {
 
 describe("bundled channel entry shape guards", () => {
   const bundledPluginRoots = listSourceBundledPluginRoots();
-  let realBundledSourceTreeProbe: {
-    hasAccountInspector: boolean;
-    pluginIds: readonly string[];
-  };
-
-  beforeAll(async () => {
-    vi.doMock("../../plugins/bundled-channel-runtime.js", async (importOriginal) => {
-      const actual =
-        await importOriginal<typeof import("../../plugins/bundled-channel-runtime.js")>();
-      return {
-        ...actual,
-        listBundledChannelPluginMetadata: (params: {
-          includeChannelConfigs: boolean;
-          includeSyntheticChannelConfigs: boolean;
-        }) =>
-          actual
-            .listBundledChannelPluginMetadata(params)
-            .filter((metadata) => metadata.manifest.id === "slack"),
-      };
-    });
-    const bundled = await importFreshModule<typeof import("./bundled.js")>(
-      import.meta.url,
-      "./bundled.js?scope=real-bundled-source-tree-preload",
-    );
-    realBundledSourceTreeProbe = {
-      hasAccountInspector: typeof bundled.getBundledChannelAccountInspector("slack") === "function",
-      pluginIds: [...bundled.listBundledChannelPluginIds()],
-    };
-  });
-
   it("lists source bundled plugin roots without in-process directory scans", () => {
     expectNoReaddirSyncDuring(() => {
       const roots = listSourceBundledPluginRoots();
@@ -266,11 +236,6 @@ describe("bundled channel entry shape guards", () => {
 
     expect(bundled.listBundledChannelPlugins()).toStrictEqual([]);
     expect(bundled.listBundledChannelSetupPlugins()).toStrictEqual([]);
-  });
-
-  it("loads real bundled channel entry contracts from the source tree", async () => {
-    expect(realBundledSourceTreeProbe.pluginIds).toEqual(["slack"]);
-    expect(realBundledSourceTreeProbe.hasAccountInspector).toBe(true);
   });
 
   it("fills sparse bundled channel plugin metadata from package metadata", async () => {
@@ -1083,14 +1048,6 @@ describe("bundled channel entry shape guards", () => {
     expect(source).not.toContain("getChatChannelMeta");
   });
 
-  it("keeps bundled hot runtime barrels off the broad core SDK surface", () => {
-    const offenders = ["extensions/googlechat/runtime-api.ts"].filter((filePath) =>
-      fs.readFileSync(path.resolve(filePath), "utf8").includes("openclaw/plugin-sdk/core"),
-    );
-
-    expect(offenders).toStrictEqual([]);
-  });
-
   it("keeps runtime helper surfaces off bootstrap-registry", () => {
     const offenders = [
       "src/config/markdown-tables.ts",
@@ -1108,21 +1065,6 @@ describe("bundled channel entry shape guards", () => {
     const source = fs.readFileSync(path.resolve("src/plugin-sdk/extension-shared.ts"), "utf8");
 
     expect(source).not.toContain('from "./runtime.js"');
-  });
-
-  it("keeps bundled doctor surfaces off the broad runtime barrel", () => {
-    const offenders = [
-      "extensions/discord/src/doctor.ts",
-      "extensions/slack/src/doctor.ts",
-      "extensions/telegram/src/doctor.ts",
-      "extensions/zalouser/src/doctor.ts",
-    ].filter((filePath) =>
-      fs
-        .readFileSync(path.resolve(filePath), "utf8")
-        .includes('from "openclaw/plugin-sdk/runtime"'),
-    );
-
-    expect(offenders).toStrictEqual([]);
   });
 
   it("breaks reentrant bundled channel discovery cycles with an empty fallback", async () => {

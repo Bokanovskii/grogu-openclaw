@@ -1,18 +1,22 @@
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isCrablineServerChannel, OPENCLAW_CRABLINE_DEFAULT_CHANNEL } from "@openclaw/crabline";
 import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import { parseStrictNonNegativeInteger } from "openclaw/plugin-sdk/number-runtime";
 import {
   isRecord,
   normalizeLowercaseStringOrEmpty,
+  uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createQaArtifactRunId } from "./artifact-run-id.js";
+import { assertQaCrablinePluginsAvailable } from "./bundled-plugin-staging.js";
 import { ensureRepoBoundDirectory, resolveRepoRelativeOutputDir } from "./cli-paths.js";
 import type { QaCliBackendAuthMode } from "./gateway-child.js";
 import type { QaProviderMode } from "./model-selection.js";
 import { readQaScenarioPack, type QaSeedScenarioWithSource } from "./scenario-catalog.js";
 import {
   describeQaProviderLaneMismatches,
+  expandQaScenarioExecutionCells,
   scenarioMatchesQaProviderLane,
 } from "./scenario-lane.js";
 import type { QaScorecardChannelDriver } from "./scorecard-taxonomy.js";
@@ -30,6 +34,7 @@ const QA_IMPLICIT_ISOLATION_FLOW_CALLS = new Set([
 type QaSeedScenario = QaSeedScenarioWithSource;
 
 function selectQaScenarioDefinitionsForChannelResolution(params: {
+  scenarioDefinitions?: readonly QaSeedScenario[];
   scenarioIds: string[];
   providerMode: QaProviderMode;
   primaryModel: string;
@@ -37,7 +42,7 @@ function selectQaScenarioDefinitionsForChannelResolution(params: {
   channel?: string | null;
   claudeCliAuthMode?: QaCliBackendAuthMode;
 }) {
-  const scenarios = readQaScenarioPack().scenarios;
+  const scenarios = params.scenarioDefinitions ?? readQaScenarioPack().scenarios;
   if (params.scenarioIds.length > 0) {
     const scenarioById = new Map(scenarios.map((scenario) => [scenario.id, scenario]));
     return params.scenarioIds.flatMap((scenarioId) => {
@@ -472,6 +477,48 @@ async function resolveQaSuiteOutputDir(repoRoot: string, outputDir?: string) {
   return await ensureRepoBoundDirectory(repoRoot, resolved, "QA suite outputDir", {
     mode: 0o700,
   });
+}
+
+export function resolveQaCliSuiteChannels(
+  params: Parameters<typeof selectQaScenarioDefinitionsForChannelResolution>[0] & {
+    repoRoot: string;
+    runner: "host" | "multipass";
+    liveChannelId?: string;
+    expandScenarioChannels?: boolean;
+  },
+) {
+  if (params.channelDriver !== "crabline") {
+    return { channelId: params.liveChannelId, hostScenarioIds: params.scenarioIds };
+  }
+  // The host suite launcher partitions mixed runs across declared channels.
+  const scenarios = selectQaScenarioDefinitionsForChannelResolution(params);
+  const selection = {
+    defaultChannel: OPENCLAW_CRABLINE_DEFAULT_CHANNEL,
+    explicitChannel: params.channel,
+    scenarios,
+  };
+  const channels = resolveQaSuiteScenarioChannels(selection);
+  if (params.runner === "multipass" && channels.length > 1) {
+    resolveQaSuiteScenarioChannel(selection);
+  }
+  const channelId = channels.length === 1 ? channels[0] : params.liveChannelId;
+  const requiredChannels =
+    params.runner === "host" && params.expandScenarioChannels
+      ? expandQaScenarioExecutionCells({
+          scenarios,
+          channelDriver: params.channelDriver,
+          channel: channelId,
+          defaultChannel: selection.defaultChannel,
+          supportsChannel: isCrablineServerChannel,
+          expandChannels: true,
+        }).flatMap(({ channel }) => (channel ? [channel] : []))
+      : channels;
+  assertQaCrablinePluginsAvailable(params.repoRoot, uniqueStrings(requiredChannels));
+  const hostScenarioIds =
+    params.runner === "host" && channels.length > 1 && params.scenarioIds.length === 0
+      ? scenarios.filter((scenario) => scenario.execution.kind === "flow").map(({ id }) => id)
+      : params.scenarioIds;
+  return { channelId, hostScenarioIds };
 }
 
 export {

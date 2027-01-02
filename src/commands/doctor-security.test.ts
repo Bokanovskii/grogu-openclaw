@@ -2,7 +2,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js";
 import { REDACTED_SENTINEL } from "../config/redact-snapshot.js";
@@ -774,91 +773,70 @@ describe("noteSecurityWarnings gateway exposure", () => {
     expect(message).toContain("Run: openclaw security audit --deep");
   });
 
-  it.each([
-    { channel: "discord", label: "Discord" },
-    { channel: "feishu", label: "Feishu" },
-  ])(
-    "keeps intentional $label open groupPolicy advisory in Doctor and update lint",
-    async ({ channel, label }) => {
-      const { loadBundledPluginFacade } =
-        await import("../test-utils/bundled-plugin-public-surface.js");
-      const channelPlugin =
-        channel === "discord"
-          ? (
-              await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
-                pluginId: "discord",
-                artifactBasename: "api.js",
-              })
-            ).discordPlugin
-          : (
-              await loadBundledPluginFacade<{ feishuPlugin: ChannelPlugin }>({
-                pluginId: "feishu",
-                artifactBasename: "api.js",
-              })
-            ).feishuPlugin;
-      const { createCoreHealthChecks } = await import("../flows/doctor-core-checks.js");
-      const { exitCodeFromFindings } = await import("../flows/doctor-lint-flow.js");
+  it("keeps a channel's open groupPolicy advisory in Doctor and update lint", async () => {
+    const channel = "fixture-chat";
+    const label = "Fixture Chat";
+    const { createCoreHealthChecks } = await import("../flows/doctor-core-checks.js");
+    const { exitCodeFromFindings } = await import("../flows/doctor-lint-flow.js");
 
-      pluginRegistry.list = [
-        {
-          id: channel,
-          meta: { label },
-          config: {
-            listAccountIds: () => ["default"],
-            resolveAccount: channelPlugin.config.resolveAccount,
-            isEnabled: () => true,
-            isConfigured: () => true,
-          },
-          security: {
-            collectWarnings: channelPlugin.security?.collectWarnings,
-          },
+    pluginRegistry.list = [
+      {
+        id: channel,
+        meta: { label },
+        config: {
+          listAccountIds: () => ["default"],
+          resolveAccount: () => ({}),
+          isEnabled: () => true,
+          isConfigured: () => true,
         },
-      ];
-
-      const cfg: OpenClawConfig = {
-        channels: {
-          [channel]: {
-            groupPolicy: "open",
-            ...(channel === "feishu" ? { appId: "cli_test", appSecret: "test-secret" } : {}),
-          },
+        security: {
+          collectWarnings: () => ['- groupPolicy="open" allows all groups'],
         },
-      };
+      },
+    ];
 
-      const plainFindings = await noteSecurityWarnings(cfg);
+    const cfg: OpenClawConfig = {
+      channels: {
+        [channel]: {
+          groupPolicy: "open",
+        },
+      },
+    };
 
-      const securityCheck = createCoreHealthChecks().find(
-        (check) => check.id === "core/doctor/security",
-      );
-      expect(securityCheck).toBeDefined();
+    const plainFindings = await noteSecurityWarnings(cfg);
 
-      const healthFindings = await securityCheck!.detect({
-        mode: "lint",
-        runtime: { log() {}, error() {}, exit() {} },
-        cfg,
-      });
-      expect(exitCodeFromFindings(healthFindings, "error")).toBe(0);
-      expect(
-        plainFindings.filter((finding) => finding.detail.includes('groupPolicy="open"')),
-      ).toEqual([expect.objectContaining({ severity: "warn" })]);
-      expect(lastMessage()).toContain("openclaw security audit --deep");
+    const securityCheck = createCoreHealthChecks().find(
+      (check) => check.id === "core/doctor/security",
+    );
+    expect(securityCheck).toBeDefined();
 
-      const openGroupFindings = healthFindings.filter((finding) =>
-        finding.message.includes('groupPolicy="open"'),
-      );
-      expect(openGroupFindings).toEqual([
-        expect.objectContaining({
-          checkId: "core/doctor/security",
-          severity: "warning",
-          message: expect.stringContaining(`${label} security warning`),
-        }),
-      ]);
-      expect(openGroupFindings.some((finding) => finding.severity === "error")).toBe(false);
+    const healthFindings = await securityCheck!.detect({
+      mode: "lint",
+      runtime: { log() {}, error() {}, exit() {} },
+      cfg,
+    });
+    expect(exitCodeFromFindings(healthFindings, "error")).toBe(0);
+    expect(
+      plainFindings.filter((finding) => finding.detail.includes('groupPolicy="open"')),
+    ).toEqual([expect.objectContaining({ severity: "warn" })]);
+    expect(lastMessage()).toContain("openclaw security audit --deep");
 
-      // Candidate update lint uses --severity-min error; the advisory must remain visible under warning.
-      expect(exitCodeFromFindings(openGroupFindings, "error")).toBe(0);
-      expect(exitCodeFromFindings(openGroupFindings, "warning")).toBe(1);
-    },
-  );
+    const openGroupFindings = healthFindings.filter((finding) =>
+      finding.message.includes('groupPolicy="open"'),
+    );
+    expect(openGroupFindings).toEqual([
+      expect.objectContaining({
+        checkId: "core/doctor/security",
+        severity: "warning",
+        message: expect.stringContaining(`${label} security warning`),
+      }),
+    ]);
+    expect(openGroupFindings.some((finding) => finding.severity === "error")).toBe(false);
+
+    // Candidate update lint uses --severity-min error; the advisory must remain visible under warning.
+    expect(exitCodeFromFindings(openGroupFindings, "error")).toBe(0);
+    expect(exitCodeFromFindings(openGroupFindings, "warning")).toBe(1);
+  });
 
   it("skips heartbeat directPolicy warning when delivery is internal-only or explicit", async () => {
     const cfg = {

@@ -11,7 +11,6 @@ import {
   type RuntimePlacementTiming,
 } from "./ci-test-timings-schema.mts";
 import {
-  canOverlapTelegramSingletonProcesses,
   createExtensionTestTimingKey,
   splitExtensionTestProcessTargets,
 } from "./extension-test-plan.mts";
@@ -672,12 +671,6 @@ function readCompactLog(
             ? parallelReceipts[0]
             : undefined
           : 1;
-      const parallelQualified =
-        innerParallelism !== 2 ||
-        (workerCeiling === 2 &&
-          group?.configs.length === 1 &&
-          !runtimeModes.has(key) &&
-          canOverlapTelegramSingletonProcesses(group.configs[0]!, selectedFiles));
       const sampledEnv: Record<string, string> = {
         ...group?.env,
         ...(typeof workerCeiling === "number"
@@ -697,7 +690,7 @@ function readCompactLog(
           extensionGroup &&
           group.configs.length === 1 &&
           innerParallelism !== undefined &&
-          parallelQualified
+          innerParallelism !== 2
         ) {
           exactKey = createExtensionTestTimingKey(group.configs[0]!, selectedFiles, env);
         } else if (workerCeiling === 2 && key.endsWith("#file-parallel-2")) {
@@ -780,7 +773,7 @@ function readCompactLog(
       if (
         group &&
         workerCeiling !== null &&
-        (!extensionGroup || (innerParallelism !== undefined && parallelQualified))
+        (!extensionGroup || (innerParallelism !== undefined && innerParallelism !== 2))
       ) {
         const observation = {
           configs: group.configs,

@@ -40,8 +40,6 @@ import {
   databaseWorkerExtensionTestFiles,
   databaseWorkerExtensionTestRoots,
 } from "../test/vitest/vitest.extension-database-workers-paths.mjs";
-import { matrixExtensionTestRoots } from "../test/vitest/vitest.extension-matrix-paths.mjs";
-import { telegramExtensionTestRoots } from "../test/vitest/vitest.extension-telegram-paths.mjs";
 import {
   gatewayDatabaseWorkerTestFiles,
   gatewayPluginTestFiles,
@@ -269,30 +267,16 @@ const EXTENSION_CODEX_APP_SERVER_TOOLS_VITEST_CONFIG =
 const EXTENSION_CODEX_SURFACE_VITEST_CONFIG =
   "test/vitest/vitest.extension-codex-surface.config.ts";
 const EXTENSION_DIFFS_VITEST_CONFIG = "test/vitest/vitest.extension-diffs.config.ts";
-const EXTENSION_DISCORD_VITEST_CONFIG = "test/vitest/vitest.extension-discord.config.ts";
-const EXTENSION_FEISHU_VITEST_CONFIG = "test/vitest/vitest.extension-feishu.config.ts";
-const EXTENSION_IMESSAGE_VITEST_CONFIG = "test/vitest/vitest.extension-imessage.config.ts";
-const EXTENSION_IRC_VITEST_CONFIG = "test/vitest/vitest.extension-irc.config.ts";
-const EXTENSION_LINE_VITEST_CONFIG = "test/vitest/vitest.extension-line.config.ts";
-const EXTENSION_MATTERMOST_VITEST_CONFIG = "test/vitest/vitest.extension-mattermost.config.ts";
 const EXTENSION_MEDIA_VITEST_CONFIG = "test/vitest/vitest.extension-media.config.ts";
-const EXTENSION_MATRIX_VITEST_CONFIG = "test/vitest/vitest.extension-matrix.config.ts";
 const EXTENSION_MEMORY_VITEST_CONFIG = "test/vitest/vitest.extension-memory.config.ts";
-const EXTENSION_MSTEAMS_VITEST_CONFIG = "test/vitest/vitest.extension-msteams.config.ts";
-const EXTENSION_MESSAGING_VITEST_CONFIG = "test/vitest/vitest.extension-messaging.config.ts";
 const EXTENSION_MISC_VITEST_CONFIG = "test/vitest/vitest.extension-misc.config.ts";
 const EXTENSION_PROVIDER_OPENAI_VITEST_CONFIG =
   "test/vitest/vitest.extension-provider-openai.config.ts";
 const EXTENSION_PROVIDERS_VITEST_CONFIG = "test/vitest/vitest.extension-providers.config.ts";
 const EXTENSION_QA_VITEST_CONFIG = "test/vitest/vitest.extension-qa.config.ts";
-const EXTENSION_SIGNAL_VITEST_CONFIG = "test/vitest/vitest.extension-signal.config.ts";
-const EXTENSION_SLACK_VITEST_CONFIG = "test/vitest/vitest.extension-slack.config.ts";
 const EXTENSION_DATABASE_WORKERS_VITEST_CONFIG =
   "test/vitest/vitest.extension-database-workers.config.ts";
-const EXTENSION_TELEGRAM_VITEST_CONFIG = "test/vitest/vitest.extension-telegram.config.ts";
 const EXTENSION_VOICE_CALL_VITEST_CONFIG = "test/vitest/vitest.extension-voice-call.config.ts";
-const EXTENSION_WHATSAPP_VITEST_CONFIG = "test/vitest/vitest.extension-whatsapp.config.ts";
-const EXTENSION_ZALO_VITEST_CONFIG = "test/vitest/vitest.extension-zalo.config.ts";
 const EXTENSIONS_VITEST_CONFIG = "test/vitest/vitest.extensions.config.ts";
 const FULL_AGENTIC_VITEST_CONFIG = "test/vitest/vitest.full-agentic.config.ts";
 const FULL_EXTENSIONS_VITEST_CONFIG = "test/vitest/vitest.full-extensions.config.ts";
@@ -319,8 +303,6 @@ const UNIT_SRC_VITEST_CONFIG = "test/vitest/vitest.unit-src.config.ts";
 const UNIT_SUPPORT_VITEST_CONFIG = "test/vitest/vitest.unit-support.config.ts";
 const EXTENSION_TEST_PROCESS_ROOTS = new Map([
   [EXTENSION_CODEX_VITEST_CONFIG, codexExtensionTestRoots],
-  [EXTENSION_MATRIX_VITEST_CONFIG, matrixExtensionTestRoots],
-  [EXTENSION_TELEGRAM_VITEST_CONFIG, telegramExtensionTestRoots],
   [
     EXTENSION_DATABASE_WORKERS_VITEST_CONFIG,
     [...databaseWorkerExtensionTestRoots, ...databaseWorkerExtensionTestFiles],
@@ -366,18 +348,13 @@ const FULL_SUITE_CONFIG_WEIGHT = new Map([
   [CRON_VITEST_CONFIG, 135],
   ["test/vitest/vitest.wizard.config.ts", 130],
   [UNIT_SRC_VITEST_CONFIG, 125],
-  [EXTENSION_MATRIX_VITEST_CONFIG, 100],
-  [EXTENSION_DISCORD_VITEST_CONFIG, 98],
   [EXTENSION_PROVIDERS_VITEST_CONFIG, 96],
-  [EXTENSION_TELEGRAM_VITEST_CONFIG, 94],
-  [EXTENSION_WHATSAPP_VITEST_CONFIG, 92],
   [AUTO_REPLY_CORE_VITEST_CONFIG, 90],
   [CLI_PROCESS_VITEST_CONFIG, 87],
   [CLI_VITEST_CONFIG, 86],
   [MEDIA_VITEST_CONFIG, 84],
   [PLUGINS_VITEST_CONFIG, 82],
   [BUNDLED_VITEST_CONFIG, 80],
-  [EXTENSION_SLACK_VITEST_CONFIG, 78],
   [COMMANDS_LIGHT_VITEST_CONFIG, 48],
   [PLUGIN_SDK_VITEST_CONFIG, 46],
   [AUTO_REPLY_TOP_LEVEL_VITEST_CONFIG, 45],
@@ -388,19 +365,10 @@ const FULL_SUITE_CONFIG_WEIGHT = new Map([
   ["test/vitest/vitest.tooling-isolated.config.ts", 1],
   [UNIT_SECURITY_VITEST_CONFIG, 30],
   [UNIT_SUPPORT_VITEST_CONFIG, 28],
-  [EXTENSION_ZALO_VITEST_CONFIG, 24],
-  [EXTENSION_IRC_VITEST_CONFIG, 20],
-  [EXTENSION_FEISHU_VITEST_CONFIG, 18],
-  [EXTENSION_MATTERMOST_VITEST_CONFIG, 16],
-  [EXTENSION_MESSAGING_VITEST_CONFIG, 14],
-  [EXTENSION_IMESSAGE_VITEST_CONFIG, 13],
-  [EXTENSION_LINE_VITEST_CONFIG, 12],
-  [EXTENSION_SIGNAL_VITEST_CONFIG, 11],
   [EXTENSION_ACPX_VITEST_CONFIG, 10],
   [EXTENSION_DIFFS_VITEST_CONFIG, 8],
   [EXTENSION_ACTIVE_MEMORY_VITEST_CONFIG, 7],
   [EXTENSION_MEMORY_VITEST_CONFIG, 6],
-  [EXTENSION_MSTEAMS_VITEST_CONFIG, 4],
 ]);
 
 function resolveSpecSortWeight(
@@ -567,28 +535,14 @@ const VITEST_CONFIG_BY_KIND: Record<string, string> = {
   extensionCodex: EXTENSION_CODEX_VITEST_CONFIG,
   extensionDiffs: EXTENSION_DIFFS_VITEST_CONFIG,
   extensionBrowser: EXTENSION_BROWSER_VITEST_CONFIG,
-  extensionDiscord: EXTENSION_DISCORD_VITEST_CONFIG,
-  extensionFeishu: EXTENSION_FEISHU_VITEST_CONFIG,
-  extensionImessage: EXTENSION_IMESSAGE_VITEST_CONFIG,
-  extensionIrc: EXTENSION_IRC_VITEST_CONFIG,
-  extensionLine: EXTENSION_LINE_VITEST_CONFIG,
-  extensionMattermost: EXTENSION_MATTERMOST_VITEST_CONFIG,
   extensionDatabaseWorkers: EXTENSION_DATABASE_WORKERS_VITEST_CONFIG,
-  extensionTelegram: EXTENSION_TELEGRAM_VITEST_CONFIG,
   extensionVoiceCall: EXTENSION_VOICE_CALL_VITEST_CONFIG,
-  extensionWhatsApp: EXTENSION_WHATSAPP_VITEST_CONFIG,
-  extensionZalo: EXTENSION_ZALO_VITEST_CONFIG,
-  extensionMatrix: EXTENSION_MATRIX_VITEST_CONFIG,
   extensionMedia: EXTENSION_MEDIA_VITEST_CONFIG,
   extensionMemory: EXTENSION_MEMORY_VITEST_CONFIG,
   extensionMisc: EXTENSION_MISC_VITEST_CONFIG,
-  extensionMsTeams: EXTENSION_MSTEAMS_VITEST_CONFIG,
-  extensionMessaging: EXTENSION_MESSAGING_VITEST_CONFIG,
   extensionProviderOpenAi: EXTENSION_PROVIDER_OPENAI_VITEST_CONFIG,
   extensionProvider: EXTENSION_PROVIDERS_VITEST_CONFIG,
   extensionQa: EXTENSION_QA_VITEST_CONFIG,
-  extensionSignal: EXTENSION_SIGNAL_VITEST_CONFIG,
-  extensionSlack: EXTENSION_SLACK_VITEST_CONFIG,
   extensionFull: FULL_EXTENSIONS_VITEST_CONFIG,
   channel: CHANNEL_VITEST_CONFIG,
   extension: EXTENSIONS_VITEST_CONFIG,
@@ -639,21 +593,6 @@ const PRECISE_SOURCE_TEST_TARGETS = new Map<string, string[]>([
     ],
   ],
   [
-    "extensions/slack/src/monitor/enterprise-install.ts",
-    [
-      "extensions/slack/src/monitor/enterprise-install.test.ts",
-      "extensions/slack/src/monitor/provider.auth-test-token.test.ts",
-    ],
-  ],
-  [
-    "extensions/slack/src/channel-actions.ts",
-    [
-      "extensions/slack/src/actions.reactions-limit.test.ts",
-      "extensions/slack/src/channel-actions-setup-status.contract.test.ts",
-      "extensions/slack/src/message-tools.test.ts",
-    ],
-  ],
-  [
     "src/gateway/worker-environments/worker-turn-launcher.ts",
     [
       "src/gateway/worker-environments/worker-turn-launcher.test.ts",
@@ -680,8 +619,6 @@ const GROUP_VISIBLE_REPLY_TEST_TARGETS = [
   "src/auto-reply/reply/dispatch-from-config.lifecycle.test.ts",
   "src/auto-reply/reply/followup-runner.test.ts",
   "src/auto-reply/reply/groups.test.ts",
-  "extensions/discord/src/monitor/message-handler.process.test.ts",
-  "extensions/slack/src/monitor.tool-result.test.ts",
 ];
 const GROUP_VISIBLE_REPLY_PROMPT_TEST_TARGETS = [
   "src/agents/system-prompt.test.ts",
@@ -700,27 +637,6 @@ const CHANNEL_CONTRACT_REGISTRY_BACKED_TARGETS = [
         `src/channels/plugins/contracts/${suite}.registry-backed-shard-${shard}.contract.test.ts`,
     ),
 );
-const CHANNEL_PLUGIN_SHAPE_PARITY_TEST_TARGET =
-  "src/channels/plugins/contracts/plugin-shape.contract.test.ts";
-const CHANNEL_PLUGIN_SHAPE_PARITY_WIRING_PATHS = new Set([
-  "extensions/imessage/message-tool-api.ts",
-  "extensions/imessage/src/actions.ts",
-  "extensions/imessage/src/channel.ts",
-  "extensions/slack/message-tool-api.ts",
-  "extensions/slack/src/channel-actions.ts",
-  "extensions/slack/src/channel.ts",
-  "extensions/mattermost/gateway-auth-api.ts",
-  "extensions/mattermost/src/channel.ts",
-  "extensions/feishu/session-key-api.ts",
-  "extensions/feishu/src/channel.ts",
-  "extensions/telegram/session-key-api.ts",
-  "extensions/telegram/src/channel.ts",
-  "extensions/discord/session-key-api.ts",
-  "extensions/discord/thread-binding-api.ts",
-  "extensions/discord/src/channel.ts",
-  "extensions/matrix/thread-binding-api.ts",
-  "extensions/matrix/src/channel.ts",
-]);
 const TEST_HELPER_NORMALIZE_TEXT_TARGETS = [
   "src/auto-reply/reply/commands-status.test.ts",
   "src/auto-reply/status.test.ts",
@@ -807,10 +723,6 @@ const SOURCE_TEST_TARGETS = new Map([
     "test/e2e/qa-lab/runtime/heartbeat-active-hours-runtime.ts",
     ["test/e2e/qa-lab/runtime/heartbeat-active-hours-runtime.test.ts"],
   ],
-  [
-    "test/e2e/qa-lab/runtime/telegram-bot-token-runtime.ts",
-    ["test/e2e/qa-lab/runtime/telegram-bot-token-runtime.test.ts"],
-  ],
   ["src/plugins/runtime-sidecar-paths-baseline.ts", RUNTIME_SIDECAR_BASELINE_OWNER_TEST_TARGETS],
   ["src/plugins/runtime-sidecar-paths.ts", RUNTIME_SIDECAR_PATH_CONSUMER_TEST_TARGETS],
   ["ui/config/control-ui-chunking.ts", ["ui/src/app/control-ui-chunking.test.ts"]],
@@ -819,14 +731,6 @@ const SOURCE_TEST_TARGETS = new Map([
     ["ui/src/app/control-ui-chunking.test.ts", "ui/src/app/vite-config.node.test.ts"],
   ],
   ["ui/config/control-ui-locales.ts", ["ui/src/app/vite-config.node.test.ts"]],
-  [
-    "src/plugin-sdk/test-helpers/directory-ids.ts",
-    [
-      "extensions/discord/src/directory-contract.test.ts",
-      "extensions/slack/src/directory-contract.test.ts",
-      "extensions/telegram/src/directory-contract.test.ts",
-    ],
-  ],
   [
     "src/channels/message/reply-pipeline.ts",
     ["src/plugins/contracts/plugin-sdk-subpaths.test.ts", ...GROUP_VISIBLE_REPLY_TEST_TARGETS],
@@ -876,19 +780,6 @@ const SOURCE_TEST_TARGETS = new Map([
   ],
   ["extensions/google-meet/src/create.ts", ["extensions/google-meet/index.test.ts"]],
   ["extensions/google-meet/src/oauth.ts", ["extensions/google-meet/src/oauth.test.ts"]],
-  [
-    "extensions/discord/src/monitor/message-handler.ts",
-    [
-      "extensions/discord/src/channel-actions.contract.test.ts",
-      "extensions/discord/src/channel.message-adapter.test.ts",
-      "extensions/discord/src/channel.test.ts",
-      "extensions/discord/src/durable-delivery.test.ts",
-      "extensions/discord/src/monitor/message-handler.bot-self-filter.test.ts",
-      "extensions/discord/src/monitor/message-handler.queue.test.ts",
-      "extensions/discord/src/monitor/provider.skill-dedupe.test.ts",
-      "extensions/discord/src/monitor/provider.test.ts",
-    ],
-  ],
   ["src/commands/doctor-memory-search.ts", ["src/commands/doctor-memory-search.test.ts"]],
   [
     "src/agents/test-helpers/live-model-turn-probes.ts",
@@ -2749,9 +2640,6 @@ function resolveToolingChangedTestTargets(
       return null;
     }
     targets.push(...testTargets);
-    if (CHANNEL_PLUGIN_SHAPE_PARITY_WIRING_PATHS.has(changedPath)) {
-      targets.push(CHANNEL_PLUGIN_SHAPE_PARITY_TEST_TARGET);
-    }
   }
   return [...new Set(targets)];
 }
@@ -4020,9 +3908,6 @@ function resolveBoundedChangedTestTargetPlan(
       ownerAreas.push(...areas);
     }
     targets.push(...owners, ...importers);
-    if (CHANNEL_PLUGIN_SHAPE_PARITY_WIRING_PATHS.has(changedPath)) {
-      targets.push(CHANNEL_PLUGIN_SHAPE_PARITY_TEST_TARGET);
-    }
   }
   if (options.aggressive) {
     const manifests = uniqueOrdered(
@@ -4087,16 +3972,12 @@ export function resolveChangedTestTargetPlan(
   const targets = [];
   const skippedBroadFallbackPaths = [];
   for (const changedPath of executableChangedPaths) {
-    const needsPluginShapeParity = CHANNEL_PLUGIN_SHAPE_PARITY_WIRING_PATHS.has(changedPath);
     const preciseTargets = resolvePreciseChangedTestTargets(changedPath, {
       ...options,
       skipImportGraph,
     });
     if (preciseTargets) {
       targets.push(...preciseTargets);
-      if (needsPluginShapeParity) {
-        targets.push(CHANNEL_PLUGIN_SHAPE_PARITY_TEST_TARGET);
-      }
       continue;
     }
     const needsBroadFallback = shouldKeepBroadChangedRun([changedPath]) || changedLanes.lanes.all;
@@ -4109,9 +3990,6 @@ export function resolveChangedTestTargetPlan(
     }
     if (isRoutableChangedTarget(changedPath)) {
       targets.push(changedPath);
-    }
-    if (needsPluginShapeParity) {
-      targets.push(CHANNEL_PLUGIN_SHAPE_PARITY_TEST_TARGET);
     }
   }
   if (

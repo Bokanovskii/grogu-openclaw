@@ -247,17 +247,6 @@ export function hasBuildArtifactAffectingChange(changedPaths: string[]) {
 // (matrix, telegram), the shared build, and the QA
 // lane's own orchestration (this planner, the CI workflow, composite
 // actions) — changes to the gate must not be able to skip the gated lane.
-const QA_SMOKE_SURFACE_RE =
-  /^(?:extensions\/(?:matrix|qa-lab|telegram)|qa)\/|^scripts\/build-all\.mts$|^scripts\/lib\/ci-changed-node-test-plan\.mts$|^\.github\/(?:workflows\/ci\.yml$|actions\/)/u;
-
-/**
- * Broad runtime changes deliberately wait for manual/release validation;
- * automatic PR and main runs select the same QA-owned surfaces.
- */
-export function hasQaSmokeAffectingChange(changedPaths: string[]) {
-  return changedPaths.some((changedPath) => QA_SMOKE_SURFACE_RE.test(changedPath));
-}
-
 // UI artifacts and their own build/performance policy retain explicit ownership;
 // workspace packages use their direct UI import edges instead of a global fallback.
 const CONTROL_UI_PERFORMANCE_SURFACE_RE =

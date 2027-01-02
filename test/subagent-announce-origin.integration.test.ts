@@ -13,7 +13,6 @@ import {
 } from "../src/infra/outbound/session-binding-service.js";
 import { normalizeLegacySessionEntryDelivery } from "../src/infra/state-migrations.legacy-session-store.js";
 import { setActivePluginRegistry } from "../src/plugins/runtime.js";
-import { loadBundledPluginFacade } from "../src/test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -139,20 +138,33 @@ describe("resolveAnnounceOrigin threaded route targets", () => {
 });
 
 describe("resolveSubagentCompletionOrigin", () => {
-  beforeEach(async () => {
-    const { slackPlugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
-      pluginId: "slack",
-      artifactBasename: "api.js",
-    });
+  beforeEach(() => {
     setActivePluginRegistry(
       createTestRegistry([
-        { pluginId: "slack", source: "test", plugin: slackPlugin },
+        {
+          pluginId: "slack",
+          source: "test",
+          plugin: {
+            ...createChannelTestPluginBase({ id: "slack" }),
+            messaging: {
+              targetIdComparison: "lowercase",
+              resolveDeliveryTarget: ({ conversationId }: { conversationId: string }) => ({
+                to: `channel:${conversationId.toLowerCase()}`,
+              }),
+            },
+          },
+        },
         {
           pluginId: "discord",
           source: "test",
           plugin: createChannelTestPluginBase({ id: "discord" }),
         },
         { pluginId: "folded-chat", source: "test", plugin: foldedChatPlugin },
+        {
+          pluginId: "telegram",
+          source: "test",
+          plugin: createChannelTestPluginBase({ id: "telegram" }),
+        },
         {
           pluginId: "matrix",
           source: "test",
@@ -377,11 +389,12 @@ describe("completion delivery route fallback", () => {
     ["room:topic:root:sender:a", { id: "room:topic:root:sender:a", baseConversationId: "room" }],
   ]);
 
-  beforeEach(async () => {
-    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
-      pluginId: "telegram",
-      artifactBasename: "api.js",
-    });
+  const topicTargets = new Map([
+    ["123", { id: "123" }],
+    ["123:topic:99", { id: "123", threadId: "99" }],
+    ["123:topic:100", { id: "123", threadId: "100" }],
+  ]);
+  beforeEach(() => {
     setActivePluginRegistry(
       createTestRegistry([
         {
@@ -395,7 +408,18 @@ describe("completion delivery route fallback", () => {
         {
           pluginId: "telegram",
           source: "test",
-          plugin: telegramPlugin,
+          plugin: {
+            ...createChannelTestPluginBase({ id: "telegram" }),
+            messaging: {
+              resolveSessionConversation: ({ rawId }: { rawId: string }) =>
+                topicTargets.get(rawId) ?? null,
+            },
+          },
+        },
+        {
+          pluginId: "matrix",
+          source: "test",
+          plugin: createChannelTestPluginBase({ id: "matrix" }),
         },
         { pluginId: "folded-chat", source: "test", plugin: foldedChatPlugin },
         {

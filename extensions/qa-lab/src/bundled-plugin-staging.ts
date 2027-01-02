@@ -62,6 +62,17 @@ function findQaBundledPluginDirsByManifestId(params: {
   return candidates;
 }
 
+export function assertQaCrablinePluginsAvailable(repoRoot: string, channels: readonly string[]) {
+  const missing = channels.filter(
+    (pluginId) => findQaBundledPluginDirsByManifestId({ repoRoot, pluginId }).length === 0,
+  );
+  if (missing.length > 0) {
+    throw new Error(
+      `Crabline QA requires bundled plugins for ${missing.join(", ")}. Use --channel-driver qa-channel or pass --repo-root for a candidate that contains those plugins.`,
+    );
+  }
+}
+
 export async function resolveQaOwnerPluginIdsForProviderIds(params: {
   repoRoot: string;
   providerIds: readonly string[];

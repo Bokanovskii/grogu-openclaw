@@ -61,13 +61,6 @@ const DEPRECATED_TEST_ALIAS_ALLOWED_REFERENCE_FILES = new Set([
   "src/plugins/compat/registry.ts",
   "src/plugins/contracts/plugin-sdk-package-contract-guardrails.test.ts",
 ]);
-const MATRIX_RUNTIME_DEPS = [
-  "@matrix-org/matrix-sdk-crypto-wasm",
-  "@matrix-org/matrix-sdk-crypto-nodejs",
-  "fake-indexeddb",
-  "matrix-js-sdk",
-  "music-metadata",
-] as const;
 const trackedFilesByRoot = new Map<string, readonly string[] | null>();
 
 function toRepoRelativePath(filePath: string): string {
@@ -279,18 +272,6 @@ function readRootPackageJson(): {
     dependencies?: Record<string, string>;
     optionalDependencies?: Record<string, string>;
     files?: string[];
-  };
-}
-
-function readMatrixPackageJson(): {
-  dependencies?: Record<string, string>;
-  optionalDependencies?: Record<string, string>;
-} {
-  return JSON.parse(
-    fs.readFileSync(resolve(REPO_ROOT, "extensions/matrix/package.json"), "utf8"),
-  ) as {
-    dependencies?: Record<string, string>;
-    optionalDependencies?: Record<string, string>;
   };
 }
 
@@ -724,18 +705,9 @@ describe("plugin-sdk package contract guardrails", () => {
     });
   });
 
-  it("keeps Matrix dependencies local to the Matrix plugin", () => {
+  it("keeps workspace plugin contracts out of root runtime dependencies", () => {
     const rootPackageJson = readRootPackageJson();
     const rootRuntimeDeps = collectRuntimeDependencySpecs(rootPackageJson);
-    const matrixPackageJson = readMatrixPackageJson();
-    const matrixRuntimeDeps = collectRuntimeDependencySpecs(matrixPackageJson);
-
-    expect(rootPackageJson.files).toContain("!dist/extensions/matrix/**");
-    for (const dep of MATRIX_RUNTIME_DEPS) {
-      expect(matrixRuntimeDeps.get(dep)).toBeTypeOf("string");
-      expect(matrixRuntimeDeps.get(dep)).not.toBe("");
-      expect(rootRuntimeDeps.has(dep)).toBe(false);
-    }
     expect(rootRuntimeDeps.has("@openclaw/plugin-package-contract")).toBe(false);
   });
 

@@ -52,7 +52,6 @@ const {
   runQaProfileCommand,
   runQaProviderServerCommand,
   runQaSuiteCommand,
-  runQaTelegramCommand,
   runMantisBeforeAfterCommand,
   runMantisDesktopBrowserSmokeCommand,
   runMantisDiscordSmokeCommand,
@@ -68,7 +67,6 @@ const {
   runQaProfileCommand: vi.fn(),
   runQaProviderServerCommand: vi.fn(),
   runQaSuiteCommand: vi.fn(),
-  runQaTelegramCommand: vi.fn(),
   runMantisBeforeAfterCommand: vi.fn(),
   runMantisDesktopBrowserSmokeCommand: vi.fn(),
   runMantisDiscordSmokeCommand: vi.fn(),
@@ -80,15 +78,6 @@ const { listQaRunnerCliContributions } = vi.hoisted(() => ({
     createAvailableQaRunnerContribution(),
   ]),
 }));
-
-function requireQaTelegramOptions() {
-  const [call] = runQaTelegramCommand.mock.calls;
-  if (!call) {
-    throw new Error("expected qa telegram command call");
-  }
-  const [options] = call;
-  return options;
-}
 
 function requireQaSuiteOptions() {
   const [call] = runQaSuiteCommand.mock.calls;
@@ -102,10 +91,6 @@ function requireQaSuiteOptions() {
 vi.mock("openclaw/plugin-sdk/qa-runner-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/qa-runner-runtime")>()),
   listQaRunnerCliContributions,
-}));
-
-vi.mock("./live-transports/telegram/cli.runtime.js", () => ({
-  runQaTelegramCommand,
 }));
 
 vi.mock("./mantis/cli.runtime.js", () => ({
@@ -149,7 +134,6 @@ describe("qa cli registration", () => {
     runQaProfileCommand.mockReset();
     runQaProviderServerCommand.mockReset();
     runQaSuiteCommand.mockReset();
-    runQaTelegramCommand.mockReset();
     runMantisBeforeAfterCommand.mockReset();
     runMantisDesktopBrowserSmokeCommand.mockReset();
     runMantisDiscordSmokeCommand.mockReset();
@@ -164,14 +148,13 @@ describe("qa cli registration", () => {
     vi.clearAllMocks();
   });
 
-  it("registers discovered and built-in live transport subcommands", () => {
+  it("registers discovered transport and built-in QA subcommands", () => {
     const qa = program.commands.find((command) => command.name() === "qa");
     if (!qa) {
       throw new Error("expected qa command");
     }
     const commandNames = qa.commands.map((command) => command.name());
     expect(commandNames).toContain(TEST_QA_RUNNER.commandName);
-    expect(commandNames).toContain("telegram");
     expect(commandNames).toContain("mantis");
     expect(commandNames).toContain("credentials");
     expect(commandNames).toContain("coverage");
@@ -697,25 +680,6 @@ describe("qa cli registration", () => {
     );
   });
 
-  it("routes telegram CLI defaults into the lane runtime", async () => {
-    await parseQa(["telegram"]);
-
-    expect(runQaTelegramCommand).toHaveBeenCalledWith({
-      repoRoot: undefined,
-      outputDir: undefined,
-      providerMode: "live-frontier",
-      primaryModel: undefined,
-      alternateModel: undefined,
-      fastMode: undefined,
-      allowFailures: false,
-      scenarioIds: [],
-      listScenarios: false,
-      sutAccountId: "sut",
-      credentialSource: undefined,
-      credentialRole: undefined,
-    });
-  });
-
   it.each([
     ["suite", ["qa", "suite"]],
     ["profile", ["qa", "run", "--qa-profile", "smoke-ci"]],
@@ -728,20 +692,6 @@ describe("qa cli registration", () => {
       runQaProfileCommand.mock.calls[0]?.[0] ??
       runQaManualLaneCommand.mock.calls[0]?.[0];
     expect(call?.fastMode).toBeUndefined();
-  });
-
-  it("forwards --list-scenarios for telegram runs", async () => {
-    await parseQa(["telegram", "--list-scenarios"]);
-
-    const options = requireQaTelegramOptions();
-    expect(options.listScenarios).toBe(true);
-  });
-
-  it("forwards --allow-failures for telegram runs", async () => {
-    await parseQa(["telegram", "--allow-failures"]);
-
-    const options = requireQaTelegramOptions();
-    expect(options.allowFailures).toBe(true);
   });
 
   it("forwards --allow-failures for suite runs", async () => {

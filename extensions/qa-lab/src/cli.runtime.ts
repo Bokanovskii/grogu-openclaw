@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { OPENCLAW_CRABLINE_DEFAULT_CHANNEL } from "@openclaw/crabline";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { parseBooleanValue, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -96,11 +95,7 @@ import {
 import { isQaSelfCheckSuccessful } from "./self-check.js";
 import { runQaSuiteWithInfraRetry } from "./suite-infra-retry.js";
 import { runQaFlowSuiteFromRuntime, runQaSuite } from "./suite-launch.runtime.js";
-import {
-  resolveQaSuiteScenarioChannel,
-  resolveQaSuiteScenarioChannels,
-  selectQaScenarioDefinitionsForChannelResolution,
-} from "./suite-planning.js";
+import { resolveQaCliSuiteChannels } from "./suite-planning.js";
 import {
   readCompletedQaSuiteSummaryFile,
   readQaSuiteFailedOrSkippedScenarioCountFromFile,
@@ -880,42 +875,19 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
   if (opts.preflight === true && runner !== "host") {
     throw new Error("--preflight requires --runner host.");
   }
-  const channelDriverScenarios =
-    channelDriver === "crabline"
-      ? selectQaScenarioDefinitionsForChannelResolution({
-          scenarioIds,
-          providerMode,
-          primaryModel: primaryModel ?? defaultQaModelForMode(providerMode),
-          channelDriver,
-          // Without an override, discover every declared channel here; the host suite launcher
-          // owns partitioning mixed Crabline runs, while explicit scenario IDs bypass this filter.
-          channel: opts.channel,
-          claudeCliAuthMode,
-        })
-      : [];
-  const channelDriverChannels =
-    channelDriver === "crabline"
-      ? resolveQaSuiteScenarioChannels({
-          defaultChannel: OPENCLAW_CRABLINE_DEFAULT_CHANNEL,
-          explicitChannel: opts.channel,
-          scenarios: channelDriverScenarios,
-        })
-      : [];
-  if (runner === "multipass" && channelDriverChannels.length > 1) {
-    resolveQaSuiteScenarioChannel({
-      defaultChannel: OPENCLAW_CRABLINE_DEFAULT_CHANNEL,
-      explicitChannel: opts.channel,
-      scenarios: channelDriverScenarios,
-    });
-  }
-  const [singleChannelDriverChannel] = channelDriverChannels;
-  const channelId = channelDriverChannels.length === 1 ? singleChannelDriverChannel : liveChannelId;
-  const hostScenarioIds =
-    runner === "host" && channelDriverChannels.length > 1 && scenarioIds.length === 0
-      ? channelDriverScenarios
-          .filter((scenario) => scenario.execution.kind === "flow")
-          .map((scenario) => scenario.id)
-      : scenarioIds;
+  const { channelId, hostScenarioIds } = resolveQaCliSuiteChannels({
+    repoRoot,
+    runner,
+    scenarioDefinitions: opts.scenarioDefinitions,
+    scenarioIds,
+    providerMode,
+    primaryModel: primaryModel ?? defaultQaModelForMode(providerMode),
+    channelDriver,
+    channel: opts.channel,
+    claudeCliAuthMode,
+    liveChannelId,
+    expandScenarioChannels: opts.expandScenarioChannels,
+  });
   if (
     runner === "host" &&
     (opts.image !== undefined ||

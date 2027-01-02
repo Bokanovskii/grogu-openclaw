@@ -32,7 +32,6 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
     ["OPENCLAW_LIVE_CODEX_RESTRICTED_MCP"],
   ],
   ["extensions/ollama/ollama.live.test.ts", ["OPENCLAW_LIVE_OLLAMA"]],
-  ["extensions/twitch/src/plugin.live.test.ts", ["TWITCH_LIVE_TEST"]],
   [
     "extensions/codex/src/app-server/native-subagent-monitor.live.test.ts",
     ["OPENCLAW_LIVE_CODEX_NATIVE_SUBAGENT"],

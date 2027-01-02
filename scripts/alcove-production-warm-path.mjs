@@ -5,14 +5,14 @@ import { createHash, randomInt, randomUUID } from "node:crypto";
 import { closeSync, openSync, writeFileSync } from "node:fs";
 import { setTimeout } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { alcoveProofSshArgs } from "./lib/alcove-proof-release.mjs";
 import {
-  alcoveProofFetch,
   readAlcoveOwnerProofHeaders,
+  readAlcoveProofTarget,
   runAlcoveProofTransport,
 } from "./lib/alcove-proof-transport.mjs";
 import { catalogSelection, warmReplyMatchesModel } from "./lib/alcove-warm-selection.mjs";
 
-const origin = "https://chat.bokanovski.com";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const models = ["gpt-6-luna", "claude-haiku-5.5"];
 const {
@@ -28,6 +28,7 @@ assert(
     deadline <= Date.now() + 15 * 60_000,
   "Supply --host with the exact live commit, --until with a UTC deadline within 15 minutes, and --witness with a new private file.",
 );
+const proofTarget = readAlcoveProofTarget();
 const fd = openSync(witness, "wx", 0o600);
 const emit = (value) => writeFileSync(fd, `${JSON.stringify(value)}\n`);
 const chatPath = (id) => {
@@ -36,11 +37,11 @@ const chatPath = (id) => {
 };
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const remote = (command) =>
-  execFileSync(
-    "/usr/bin/ssh",
-    ["-T", "-o", "BatchMode=yes", "-o", "User=root", "grogubot", command],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 },
-  ).trim();
+  execFileSync("/usr/bin/ssh", alcoveProofSshArgs(proofTarget.sshDestination, command, "root"), {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+    timeout: 30_000,
+  }).trim();
 const liveHost = () =>
   remote(
     "cd /; /usr/bin/plutil -extract commit raw /Users/groguProtected/service/dist/build-info.json",
@@ -77,9 +78,8 @@ const call = (path, { method = "GET", body, version, plainTestClient } = {}) => 
   if (version) {
     requestHeaders.set("If-Match", version);
   }
-  return alcoveProofFetch(`${origin}/api/protected/v1${path}`, {
+  return proofTarget.fetch(`${proofTarget.origin}/api/protected/v1${path}`, {
     method,
-    redirect: "error",
     cache: "no-store",
     signal: AbortSignal.timeout(Math.min(120_000, remaining)),
     headers: requestHeaders,
@@ -557,7 +557,7 @@ async function automationCase() {
 let stage = "preflight";
 try {
   assert.equal(liveHost(), host);
-  headers = await runAlcoveProofTransport(() => readAlcoveOwnerProofHeaders(origin));
+  headers = await runAlcoveProofTransport(() => readAlcoveOwnerProofHeaders(proofTarget));
   const me = await json("/me");
   emit({ host, isolatedOwnerTestHttp: me.status, isolatedOwnerTestError: me.error });
   assert(

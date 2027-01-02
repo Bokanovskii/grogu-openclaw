@@ -7,11 +7,12 @@ test("live writes do not start if the release lock consumes their settlement res
   t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   t.mock.module("node:child_process", {
     exports: {
-      execFileSync(command) {
+      execFileSync(command, args) {
         if (command === "git") {
           return "";
         }
         assert.equal(command, "/usr/bin/ssh");
+        assert.deepEqual(args.slice(-3, -1), ["--", "fixture.example"]);
         if (releaseLocked) {
           releaseLocked = false;
           throw Object.assign(new Error("release locked"), { status: 75, stdout: commit });
@@ -23,14 +24,18 @@ test("live writes do not start if the release lock consumes their settlement res
   t.mock.module("./alcove-proof-transport.mjs", {
     exports: {
       readAlcoveOwnerProofHeaders: () => new Headers({ "X-Grogu-Owner-Test-Token": "synthetic" }),
-      async alcoveProofFetch(url, init) {
-        assert(url.endsWith("/me"), "Sent a write without time to settle.");
-        assert.equal(init.method, "GET");
-        return Response.json({
-          capabilities: { admin: init.headers.has("X-Grogu-Owner-Test-Token") },
-          user: { id: "ca714373-4253-4ceb-9b82-deb240fa5d17" },
-        });
-      },
+      readAlcoveProofTarget: () => ({
+        origin: "https://fixture.example",
+        sshDestination: "fixture.example",
+        async fetch(url, init) {
+          assert.equal(url, "https://fixture.example/api/protected/v1/me");
+          assert.equal(init.method, "GET", "Sent a write without time to settle.");
+          return Response.json({
+            capabilities: { admin: init.headers.has("X-Grogu-Owner-Test-Token") },
+            user: { id: "ca714373-4253-4ceb-9b82-deb240fa5d17" },
+          });
+        },
+      }),
     },
   });
   const { openLiveLane } = await import("./alcove-eval-lane.mjs");

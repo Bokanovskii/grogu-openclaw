@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-import { verifyAlcoveProofRelease } from "./alcove-proof-release.mjs";
-import { alcoveProofFetch, readAlcoveOwnerProofHeaders } from "./alcove-proof-transport.mjs";
+import { alcoveProofSshArgs, verifyAlcoveProofRelease } from "./alcove-proof-release.mjs";
+import { readAlcoveOwnerProofHeaders, readAlcoveProofTarget } from "./alcove-proof-transport.mjs";
 
-const origin = "https://chat.bokanovski.com";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const revision = /^[0-9a-f]{40}$/u;
 const selectedProfileResearchFix = "017629624925e21aad06bbf66c46c3b170b6368d";
@@ -26,17 +25,13 @@ WHERE (t.request_id = ?1 OR t.trace_id = ?1) AND t.ended_at_ms IS NOT NULL
 AND e.type IN ('tool.call', 'model.request')
 `;
 
-function ssh(command, input) {
-  return execFileSync(
-    "/usr/bin/ssh",
-    ["-T", "-o", "BatchMode=yes", "-o", "User=root", "grogubot", command],
-    {
-      encoding: "utf8",
-      timeout: 15_000,
-      stdio: ["pipe", "pipe", "pipe"],
-      input,
-    },
-  ).trim();
+function ssh(destination, command, input) {
+  return execFileSync("/usr/bin/ssh", alcoveProofSshArgs(destination, command, "root"), {
+    encoding: "utf8",
+    timeout: 15_000,
+    stdio: ["pipe", "pipe", "pipe"],
+    input,
+  }).trim();
 }
 
 export function queryLiveTelemetry(run, sql) {
@@ -71,18 +66,23 @@ export async function openLiveLane(config) {
     "An authorized live window of at most 30 minutes is required.",
   );
   const identity = { kind: "live", hostCommit: config.commit };
+  const target = readAlcoveProofTarget();
   const verify = () =>
     verifyAlcoveProofRelease(config.commit, {
+      destination: target.sshDestination,
       user: "root",
       readRevision:
         "/usr/bin/plutil -extract commit raw /Users/groguProtected/service/dist/build-info.json",
     });
-  const base = `${origin}${prefix}`;
-  const headers = readAlcoveOwnerProofHeaders(origin);
+  const base = `${target.origin}${prefix}`;
+  const headers = readAlcoveOwnerProofHeaders(target);
   const readMetrics = (requestId) => {
     assert(uuid.test(requestId));
     const sql = telemetry.replaceAll("?1", `'${requestId}'`);
-    const rows = queryLiveTelemetry(ssh, sql);
+    const rows = queryLiveTelemetry(
+      (command, input) => ssh(target.sshDestination, command, input),
+      sql,
+    );
     return rows ? JSON.parse(rows) : [];
   };
   await verify();
@@ -107,16 +107,17 @@ export async function openLiveLane(config) {
     if (version !== undefined) {
       init.set("If-Match", String(version));
     }
-    const response = await alcoveProofFetch(`${base}${route}`, {
-      method,
-      headers: init,
-      redirect: "manual",
-      signal: time,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    }).catch((error) => {
-      time.throwIfAborted();
-      throw error;
-    });
+    const response = await target
+      .fetch(`${base}${route}`, {
+        method,
+        headers: init,
+        signal: time,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      .catch((error) => {
+        time.throwIfAborted();
+        throw error;
+      });
     return requireResponse(response, route, method, allowMissing);
   }
 

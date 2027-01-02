@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { verifyAlcoveProofRelease } from "../../../scripts/lib/alcove-proof-release.mjs";
 import {
-  alcoveProofFetch,
+  readAlcoveProofTarget,
   readAlcoveOwnerProofHeaders,
   runAlcoveProofTransport,
 } from "../../../scripts/lib/alcove-proof-transport.mjs";
@@ -16,8 +16,6 @@ import {
   matchesCandidateHealthOutcome,
 } from "./candidate-proof-lane-client.mjs";
 
-const origin = "https://chat.bokanovski.com";
-const base = `${origin}/api/protected/v1`;
 const { values } = parseArgs({
   options: {
     host: { type: "string" },
@@ -29,9 +27,13 @@ assert(
   /^[a-f0-9]{40}$/u.test(values.host ?? "") && values.evidence,
   "Supply --host with the exact installed release commit and --evidence with a new private path.",
 );
+const target = readAlcoveProofTarget();
+const { origin } = target;
+const base = `${origin}/api/protected/v1`;
 
 async function assertServingRelease() {
   const [directory, processDirectory, pid, started] = await verifyAlcoveProofRelease(values.host, {
+    destination: target.sshDestination,
     user: "root",
     witness: [
       "service=/Users/groguProtected/service",
@@ -58,7 +60,7 @@ async function assertServingRelease() {
   return { pid, started, directory };
 }
 
-const headers = await runAlcoveProofTransport(() => readAlcoveOwnerProofHeaders(origin));
+const headers = await runAlcoveProofTransport(() => readAlcoveOwnerProofHeaders(target));
 /** @type {typeof fetch} */
 const proofFetch = (input, init) => {
   assert(typeof input === "string" && input.startsWith(`${base}/`), "Unexpected proof origin.");
@@ -66,10 +68,9 @@ const proofFetch = (input, init) => {
   for (const [name, value] of headers) {
     requestHeaders.set(name, value);
   }
-  return alcoveProofFetch(input, {
+  return target.fetch(input, {
     ...init,
     headers: requestHeaders,
-    redirect: "error",
     cache: "no-store",
     signal: init?.signal ?? AbortSignal.timeout(120_000),
   });

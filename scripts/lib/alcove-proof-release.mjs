@@ -4,9 +4,21 @@ const releaseLock = "/var/run/ai.grogu.protected.release";
 const retryMs = 5_000;
 const limitMs = 120_000;
 
+export function isAlcoveProofSshDestination(value) {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/u.test(value);
+}
+
+export function alcoveProofSshArgs(destination, command, user) {
+  if (!isAlcoveProofSshDestination(destination)) {
+    throw new Error("An Alcove proof needs a configured SSH host or alias.");
+  }
+  return ["-T", "-o", "BatchMode=yes", ...(user ? ["-l", user] : []), "--", destination, command];
+}
+
 export async function verifyAlcoveProofRelease(
   expected,
   {
+    destination,
     user,
     readRevision = "/usr/bin/plutil -extract sourceCommit raw /Users/groguProtected/service/grogu-release.json",
     witness = "",
@@ -28,7 +40,7 @@ fi
 if test "$was_held" = yes || held; then exit 75; fi
 ${witness}
 if held; then exit 75; fi`;
-  const args = ["-T", "-o", "BatchMode=yes", ...(user ? ["-l", user] : []), "grogubot", command];
+  const args = alcoveProofSshArgs(destination, command, user);
   const deadline = Date.now() + limitMs;
   while (Date.now() < deadline) {
     let output;

@@ -34,8 +34,10 @@ For website access tests, use the guest's Linux ARM64 browser. In a December
 of the guest browser.
 
 For installed proof, use `--live`, one lane with `kind: "live"`, the installed
-`commit` and approved UTC cutoff `until`, and a new private witness. The runner
-only accepts bundled live cases on the isolated owner-test profile. For chats,
+`commit` and approved UTC cutoff `until`, and a new private witness. Set up the
+[real-account proof configuration](release-verification.md#configure-real-account-proofs)
+and store the owner test grant under its exact origin. The runner only accepts
+bundled live cases on the isolated owner-test profile. For chats,
 the local Git history must show that the installed commit includes the
 [selected-profile Research fix](https://github.com/Bokanovskii/grogu-openclaw/pull/2013).
 The runner saves the assigned checker directly without a draft chat. On live
@@ -291,7 +293,7 @@ also clears this grant.
 
 Set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` through the existing
 credential helper. Use `node scripts/alcove-owner-test.mjs --origin
-https://chat.bokanovski.com list`, `read CHAT_ID`, or `turn CHAT_ID --provider
+HTTPS_ORIGIN list`, `read CHAT_ID`, or `turn CHAT_ID --provider
 PROVIDER --model MODEL` (prompt on stdin, response stream on stdout). Add
 `--server-account` to use the owner's saved model account, and `--owner-storage`
 to use the owner's own storage. Keep

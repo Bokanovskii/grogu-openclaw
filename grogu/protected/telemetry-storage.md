@@ -39,15 +39,25 @@ their traffic group over roughly one second, keeping the latest time and
 largest header latency.
 App retries with the same report ID count once.
 
-Schema 4 adds optional `file`, `line`, and `column` columns for app crashes.
-The file is a JavaScript basename, not a path or URL. Its stem contains
-1 to 100 ASCII letters, digits, underscores, or hyphens. Line and column
-are integers from 1 to 9,999,999. A missing or invalid value leaves all
-three columns null and does not reject the crash. Health groups crashes
-by these columns. No message, address, or function name is stored.
-The migration preserves existing rows. Update the public entry and runtime
-together. After migration, fix forward because schema 3 runtimes cannot
-read or write a schema 4 store.
+Schema 5 puts details that apply only to certain failure kinds in `facts_json`.
+Read `$.field` for a rejected HTTP input and `$.schema_path` for an app
+schema path. Read `$.file`, `$.line`, and `$.column` for an app crash location.
+Health groups crashes by those three values. The file is a JavaScript
+basename, not a path or URL. Its stem contains 1 to 100 ASCII letters,
+digits, underscores, or hyphens. Line and column are integers from 1 to
+9,999,999. If any location value is missing or invalid in a new report,
+the writer stores the crash without a location.
+
+The query columns still include `trace_id` for run joins and `request_id`
+for request lookup. `build` identifies the app version across failure kinds.
+`error` identifies the error class across app failures. `latency_ms` keeps
+the header latency used when the writer combines repeated HTTP failures.
+The `at_ms` index supports recent reads and cleanup.
+
+One transaction moves every old row and non-null value. It keeps the same
+retention and removes the five old columns. Update the public entry and
+runtime together. This migration is one way. After it runs, older runtimes
+cannot open the store, and queries that name the old columns no longer work.
 
 `chat.run_stream` records one event per admitted live reply join when the reader
 ends. It records a count, catch-up bytes, and the time until the host queues the

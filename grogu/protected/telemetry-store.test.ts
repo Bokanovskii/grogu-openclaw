@@ -202,7 +202,7 @@ test("groups protected warm and automation action failures by redacted routes", 
   }
 });
 
-test("migrates crash locations and groups valid places without dropping unlocated crashes", async (t) => {
+test("migrates failure details and still groups crashes by location", async (t) => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "alcove-crash-location-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const crash = {
@@ -236,13 +236,46 @@ test("migrates crash locations and groups valid places without dropping unlocate
   const db = new DatabaseSync(path.join(stateDir, "telemetry", "telemetry.sqlite"));
   try {
     db.exec(`
-      ALTER TABLE failures DROP COLUMN file;
-      ALTER TABLE failures DROP COLUMN line;
-      ALTER TABLE failures DROP COLUMN column;
-      PRAGMA user_version=3;
+      ALTER TABLE failures DROP COLUMN facts_json;
+      ALTER TABLE failures ADD COLUMN field TEXT;
+      ALTER TABLE failures ADD COLUMN schema_path TEXT;
+      ALTER TABLE failures ADD COLUMN file TEXT;
+      ALTER TABLE failures ADD COLUMN line INTEGER;
+      ALTER TABLE failures ADD COLUMN "column" INTEGER;
+      PRAGMA user_version=4;
     `);
+    const at = existing.at_ms - 60_000;
+    db.prepare(`
+      INSERT INTO failures (
+        failure_id, at_ms, kind, reason, count, file, line, "column", build, error
+      ) VALUES ('old-crash', ?, 'crash', 'uncaught_error', 8, ?, ?, 1, 'dev', 'TypeError')
+    `).run(at, place.file, place.line);
+    db.prepare(`
+      INSERT INTO failures (
+        failure_id, at_ms, kind, reason, count, field, route, method, status, latency_ms, test_traffic
+      ) VALUES ('old-http', ?, 'http', 'invalid_input', 3, 'text', '/api/protected/v1/chats',
+                'POST', 400, 17, 1)
+    `).run(at);
+    db.prepare(`
+      INSERT INTO failures (
+        failure_id, at_ms, kind, reason, count, schema_path, route, method, status, build
+      ) VALUES ('old-response', ?, 'response', 'invalid_json', 2, '/chat/activity/:n',
+                '/api/protected/v1/chats', 'GET', 200, 'dev')
+    `).run(at);
+    const oldRows = db.prepare("SELECT * FROM failures ORDER BY failure_id").all();
+    const selected = new Set(oldRows.map(({ failure_id }) => failure_id));
+    const oldFacts = (row: (typeof oldRows)[number]) => {
+      const { field, schema_path, file, line, column, ...shared } = row;
+      const facts = Object.fromEntries(
+        Object.entries({ field, schema_path, file, line, column }).filter(
+          ([, value]) => value !== null,
+        ),
+      );
+      return { ...shared, facts };
+    };
+    const writtenCrash = report({ ...crash, ...place, count: 3, message: "Not a failure fact" });
     await write([
-      report({ ...crash, ...place, count: 3, message: "Not a failure fact" }),
+      writtenCrash,
       report({ ...crash, ...place }),
       report({ ...crash, ...place, column: 2 }),
       report({ ...crash, file: place.file, line: place.line }),
@@ -261,15 +294,33 @@ test("migrates crash locations and groups valid places without dropping unlocate
         ...place,
       }),
     ]);
-    assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 4);
+    assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 5);
+    const rows = db.prepare("SELECT * FROM failures ORDER BY failure_id").all();
     assert.deepEqual(
-      {
-        ...db
-          .prepare("SELECT file, line, column FROM failures WHERE failure_id = ?")
-          .get(existing.failure_id),
-      },
-      { file: null, line: null, column: null },
+      rows
+        .filter(({ failure_id }) => selected.has(failure_id))
+        .map(({ facts_json, ...shared }) =>
+          Object.assign(shared, { facts: JSON.parse(String(facts_json)) }),
+        ),
+      oldRows.map(oldFacts),
     );
+    assert.deepEqual(
+      JSON.parse(
+        String(rows.find(({ failure_id }) => failure_id === writtenCrash.failure_id)?.facts_json),
+      ),
+      place,
+    );
+    const system = await readAdminTelemetry(
+      stateDir,
+      `SELECT json_extract(facts_json, '$.field'), json_extract(facts_json, '$.schema_path')
+       FROM failures WHERE failure_id IN ('old-http', 'old-response') ORDER BY failure_id`,
+      t.signal,
+    );
+    assert.equal(system.failed, false, system.text);
+    assert.deepEqual(JSON.parse(system.text).rows, [
+      ["text", null],
+      [null, "/chat/activity/:n"],
+    ]);
     const reader = createTraceHealthReader(stateDir);
     try {
       const health = await reader.read({
@@ -512,17 +563,13 @@ test("commits linked evidence despite invalid siblings and gives each rejected r
         "failures.route TEXT",
         "failures.method TEXT",
         "failures.status INTEGER",
-        "failures.field TEXT",
         "failures.latency_ms INTEGER",
         "failures.error TEXT",
-        "failures.schema_path TEXT",
         "failures.request_id TEXT",
         "failures.build TEXT",
         "failures.count INTEGER!",
         "failures.test_traffic INTEGER",
-        "failures.file TEXT",
-        "failures.line INTEGER",
-        "failures.column INTEGER",
+        "failures.facts_json TEXT!",
         "spans.trace_id TEXT!:1",
         "spans.span_id TEXT!:2",
         "spans.parent_span_id TEXT",
@@ -1335,9 +1382,9 @@ test("replays writes that could not reach SQLite and does not duplicate them aft
 
   // Restore pre-cleanup bytes and a partial append left by an interrupted writer.
   db.exec(`
-    ALTER TABLE failures DROP COLUMN file;
-    ALTER TABLE failures DROP COLUMN line;
-    ALTER TABLE failures DROP COLUMN column;
+    ALTER TABLE failures DROP COLUMN facts_json;
+    ALTER TABLE failures ADD COLUMN field TEXT;
+    ALTER TABLE failures ADD COLUMN schema_path TEXT;
     ALTER TABLE failures DROP COLUMN test_traffic;
     PRAGMA user_version=2;
   `);
@@ -1351,7 +1398,7 @@ test("replays writes that could not reach SQLite and does not duplicate them aft
   t.after(() => restarted.close());
   await restarted.write(batch("after-torn"));
   await restarted.close();
-  assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 4);
+  assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 5);
   assert.equal(
     db.prepare("SELECT test_traffic FROM failures WHERE failure_id = ?").get(failure.failure_id)
       ?.test_traffic,

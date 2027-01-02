@@ -11,8 +11,12 @@ import {
   getImportGraphAliases,
   resolveImportSpecifiers,
 } from "../scripts/test-projects.test-support.mts";
-import { normalizeTrackedRepoPath, readJsonFile } from "../scripts/test-report-utils.mts";
+import { readJsonFile } from "../scripts/test-report-utils.mts";
 import { runtimeProcessEntrypoints } from "../src/infra/runtime-process-entrypoints.js";
+import {
+  recordShippedTestFile,
+  type ShippedTestFileOutcome,
+} from "./shipped-test-files-reporter.mts";
 
 const sourceExtension = /\.[cm]?[jt]sx?$/u;
 const testSuffix = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
@@ -145,8 +149,8 @@ async function getPrioritySources(metafile: string) {
     logLevel: "error",
   });
   for (const file of loadEagerModules(compiled.metafile.inputs, [...workers])) {
-    for (const [, module] of readFileSync(file, "utf8").matchAll(/^\/\/#region (.+)$/gmu)) {
-      sources.add(module.trim());
+    for (const [region] of readFileSync(file, "utf8").matchAll(/^\/\/#region .+$/gmu)) {
+      sources.add(region.slice("//#region ".length).trim());
     }
   }
   return sources;
@@ -210,9 +214,8 @@ async function discoverTests(metafile: string) {
   return selected.toSorted();
 }
 
-type FileOutcome = "passed" | "failed" | "skipped";
-
-function runNodeTest(file: string, outcomes: Map<string, FileOutcome>, errors: string[]) {
+function runNodeTest(file: string, reportPath: string, errors: string[]) {
+  const started = performance.now();
   const result = spawnSync(
     process.execPath,
     [
@@ -232,65 +235,69 @@ function runNodeTest(file: string, outcomes: Map<string, FileOutcome>, errors: s
     );
     return;
   }
-  outcomes.set(file, result.status !== 0 ? "failed" : "passed");
+  recordShippedTestFile(
+    reportPath,
+    file,
+    result.status !== 0 ? "failed" : "passed",
+    performance.now() - started,
+  );
 }
 
-function runVitestFiles(files: string[], outcomes: Map<string, FileOutcome>, errors: string[]) {
+function runVitestFiles(files: string[], reportPath: string, errors: string[]) {
   if (!files.length) {
     return;
   }
-  const scratch = mkdtempSync(path.join(tmpdir(), "alcove-shipped-tests-"));
-  const reportPath = path.join(scratch, "files.txt");
-  try {
-    writeFileSync(reportPath, "");
-    const test = spawnSync(
-      "pnpm",
-      [
-        "test",
-        ...files,
-        "--",
-        "--reporter=default",
-        "--reporter=./grogu/shipped-test-files-reporter.mts",
-      ],
-      {
-        stdio: "inherit",
-        env: {
-          ...process.env,
-          ALCOVE_SHIPPED_TEST_FILES_REPORT: reportPath,
-          OPENCLAW_NODE_TEST_PLAN_CONTINUE_ON_FAILURE: "1",
-        },
+  const test = spawnSync(
+    "pnpm",
+    [
+      "test",
+      ...files,
+      "--",
+      "--reporter=default",
+      "--reporter=./grogu/shipped-test-files-reporter.mts",
+    ],
+    {
+      stdio: "inherit",
+      env: {
+        ...process.env,
+        ALCOVE_SHIPPED_TEST_FILES_REPORT: reportPath,
+        OPENCLAW_NODE_TEST_PLAN_CONTINUE_ON_FAILURE: "1",
       },
+    },
+  );
+  if (test.error || test.status !== 0) {
+    errors.push(
+      `Vitest exited unsuccessfully (${test.error?.message ?? test.signal ?? test.status}).`,
     );
-    if (test.error || test.status !== 0) {
-      errors.push(
-        `Vitest exited unsuccessfully (${test.error?.message ?? test.signal ?? test.status}).`,
-      );
-    }
-    for (const line of readFileSync(reportPath, "utf8").split("\n")) {
-      if (!line) {
-        continue;
-      }
-      const [state, rawPath, ...extra] = line.split("\t");
-      if (
-        extra.length ||
-        !rawPath ||
-        (state !== "passed" && state !== "failed" && state !== "skipped")
-      ) {
-        errors.push("Vitest wrote an invalid file outcome.");
-        continue;
-      }
-      const file = normalizeTrackedRepoPath(rawPath);
-      const previous = outcomes.get(file);
-      if (!previous || state === "failed" || (state === "passed" && previous === "skipped")) {
-        outcomes.set(file, state);
-      }
-    }
-  } finally {
-    rmSync(scratch, { recursive: true });
   }
 }
 
-function runShard(inventoryPath: string, shard: number, shards: number) {
+function readFileOutcomes(reportPath: string, errors: string[]) {
+  const outcomes = new Map<string, ShippedTestFileOutcome>();
+  for (const line of readFileSync(reportPath, "utf8").split("\n")) {
+    if (!line) {
+      continue;
+    }
+    const [state, duration, file, ...extra] = line.split("\t");
+    if (
+      extra.length ||
+      !file ||
+      !duration ||
+      !/^\d+$/u.test(duration) ||
+      (state !== "passed" && state !== "failed" && state !== "skipped")
+    ) {
+      errors.push("Test runner wrote an invalid file outcome.");
+      continue;
+    }
+    const previous = outcomes.get(file);
+    if (!previous || state === "failed" || (state === "passed" && previous === "skipped")) {
+      outcomes.set(file, state);
+    }
+  }
+  return outcomes;
+}
+
+function runShard(inventoryPath: string, shard: number, shards: number, reportPath: string) {
   const text = readFileSync(inventoryPath, "utf8").trim();
   const inventory = text ? text.split("\n") : [];
   if (
@@ -312,12 +319,13 @@ function runShard(inventoryPath: string, shard: number, shards: number) {
     }
     (runner === "node" ? native : vitest).push(file);
   }
-  const outcomes = new Map<string, FileOutcome>();
   const errors: string[] = [];
-  runVitestFiles(vitest, outcomes, errors);
+  writeFileSync(reportPath, "");
+  runVitestFiles(vitest, reportPath, errors);
   for (const file of native) {
-    runNodeTest(file, outcomes, errors);
+    runNodeTest(file, reportPath, errors);
   }
+  const outcomes = readFileOutcomes(reportPath, errors);
   const failed = files.filter((file) => outcomes.get(file) === "failed");
   const skipped = files.filter((file) => outcomes.get(file) === "skipped");
   const missing = files.filter((file) => !outcomes.has(file));
@@ -363,6 +371,16 @@ if (import.meta.main) {
         "Usage: node --import ./scripts/tsx.mjs grogu/run-shipped-tests.mts --list METAFILE | INVENTORY SHARD/TOTAL",
       );
     }
-    process.exitCode = runShard(inventory, shard, shards);
+    const reportPath = process.env.ALCOVE_SHIPPED_TEST_FILES_REPORT;
+    if (reportPath) {
+      process.exitCode = runShard(inventory, shard, shards, path.resolve(reportPath));
+    } else {
+      const scratch = mkdtempSync(path.join(tmpdir(), "alcove-shipped-tests-"));
+      try {
+        process.exitCode = runShard(inventory, shard, shards, path.join(scratch, "files.tsv"));
+      } finally {
+        rmSync(scratch, { recursive: true });
+      }
+    }
   }
 }

@@ -26,6 +26,7 @@ describe("upstream automation quarantine", () => {
       type: "boolean",
       default: false,
     });
+
     const nightly = "github.event_name == 'schedule' || inputs.nightly == true";
     expect(jobs["portable-tests"].if).toBe(nightly);
     expect(jobs["shipped-test-build"].if).toBe(nightly);
@@ -37,6 +38,28 @@ describe("upstream automation quarantine", () => {
     for (const job of ["offline-shard", "offline-build", "offline-sharing-http", "offline"]) {
       expect(jobs[job].if).toContain("github.event_name != 'schedule' && inputs.nightly != true");
     }
+  });
+
+  it("keeps the shipped-test report upload outside the test step's timeout", () => {
+    const { jobs } = parse(fs.readFileSync(".github/workflows/grogu-ci.yml", "utf8"));
+    const shipped = jobs["shipped-tests"];
+    const run = shipped.steps.find((step: { env?: Record<string, string> }) =>
+      Boolean(step.env?.ALCOVE_SHIPPED_TEST_FILES_REPORT),
+    );
+    const upload = shipped.steps.find((step: { with?: { path?: string } }) =>
+      Boolean(run && step.with?.path === run.env.ALCOVE_SHIPPED_TEST_FILES_REPORT),
+    );
+    expect(upload).toMatchObject({
+      if: "always()",
+      uses: expect.stringMatching(/^actions\/upload-artifact@/u),
+    });
+    const timeouts = shipped.steps.map(
+      (step: { "timeout-minutes"?: number }) => step["timeout-minutes"],
+    );
+    expect(timeouts.every((timeout: number | undefined) => timeout !== undefined)).toBe(true);
+    expect(timeouts.reduce((total: number, timeout: number) => total + timeout, 0)).toBeLessThan(
+      shipped["timeout-minutes"],
+    );
   });
 
   it("keeps the full lint stage local while preserving the hosted source gate", () => {

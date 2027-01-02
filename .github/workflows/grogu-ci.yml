@@ -506,31 +506,45 @@ jobs:
     needs: shipped-test-build
     name: shipped-module tests (${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 3
         with:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        timeout-minutes: 3
         with:
           node-version: "26.12.1"
       - uses: ./.github/actions/setup-ripgrep
+        timeout-minutes: 2
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 5
         with:
           name: shipped-test-build
           path: ${{ runner.temp }}
       - name: Restore build and run the discovered shard
+        timeout-minutes: 70
         env:
           SHARD: ${{ matrix.shard }}
+          ALCOVE_SHIPPED_TEST_FILES_REPORT: ${{ runner.temp }}/shipped-test-files.tsv
         run: |
           npm install --global "pnpm@$(node -p "require('./grogu/toolchain.json').pnpm")"
           pnpm install --frozen-lockfile
           tar -xf "$RUNNER_TEMP/shipped-test-build.tar"
           node --import ./scripts/tsx.mjs grogu/run-shipped-tests.mts "$RUNNER_TEMP/shipped-tests.txt" "$SHARD/12"
+      - name: Upload completed file outcomes
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: shipped-test-files-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shipped-test-files.tsv
+          retention-days: 7
   daily-tests:
     if: always() && (github.event_name == 'schedule' || inputs.nightly == true)
     needs: [portable-tests, shipped-tests]

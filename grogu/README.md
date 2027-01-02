@@ -55,8 +55,11 @@ The job starts with imports on the listener's startup path, imports from
 protected code, and the workers they launch. It does not follow other lazy
 branches solely because the build includes them. It reports both counts.
 Each shard runs Vitest and Node suites with their own test runners. It reports
-file outcomes without merging full Vitest reports. It continues after test
-failures and lists exact failed, missing, and unexpected paths in the CI
+each file outcome and duration as the file finishes. It uploads those results
+even if the test step fails or times out. Each job has 90 minutes. Its test
+step has 70 minutes, which leaves time for setup and upload. If a job stops
+before the upload, look for `[shipped-file]` in the job log. The shard
+continues after test failures and lists failed, missing, and unexpected paths in the CI
 summary. Any of these results or a runner error fails the shard. The summary
 also counts skipped Vitest files. This lane excludes full-system tests,
 provider live tests, and tests that import the retired Gateway boot fixtures.

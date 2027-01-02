@@ -457,7 +457,12 @@ Checks that skip or refuse work before admission get their own trace.
 The same model and tool recorders attach events to the run trace. A failed
 turn records its phase, reason, and any HTTP status. This slice does not record
 per-turn timing spans for these runs. Inbox writes and known delivery failures
-add separate events. They do not prove push delivery. Each `automation.push`
+add separate events. They do not prove push delivery. An authenticated receipt
+without a matching event returns `404 push_event_not_found`. The HTTP failure
+recorder stores the reason without the receipt token or notification text.
+The push payload binds a late retry to the intended profile. The client reports
+an opaque receipt redirect separately as `connection / redirect_required`.
+Each `automation.push`
 event records the attempt before sending. The provider and the service worker
 update the same event, even if they report out of order or the host restarts.
 The event records the provider kind and acceptance, receipt, and display acknowledgment

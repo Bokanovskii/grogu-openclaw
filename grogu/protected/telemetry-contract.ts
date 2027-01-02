@@ -1003,4 +1003,4 @@ export const telemetryWorkerCommand = z.union([
 ]);
 export type TelemetryWorkerCommand = z.infer<typeof telemetryWorkerCommand>;
 
-export type TelemetryWriteResult = "committed" | "rejected";
+export type TelemetryWriteResult = "committed" | "rejected" | "push_event_not_found";

@@ -8874,7 +8874,40 @@ async function automationTopicPush(t: TestContext, deferMain: boolean) {
     const clock = t.mock.method(Date, "now", () => receivedAtMs + 100);
     try {
       const receipt = { receiptToken, receivedAtMs, shownAtMs: receivedAtMs + 10 };
-      await ok(await call("recipient", "/push/receipt", { method: "POST", body: receipt }), 204);
+      const unmatched = await call("recipient", "/push/receipt", { method: "POST", body: receipt });
+      assert.equal(unmatched.status, 404);
+      const { error } = await unmatched.json();
+      assert.equal(error.code, "push_event_not_found");
+      assert.partialDeepStrictEqual(
+        protectedApiFailure(
+          "/api/protected/v1/push/receipt",
+          "POST",
+          unmatched.status,
+          error.code,
+          0,
+        ),
+        {
+          kind: "http",
+          route: "/api/protected/v1/push/receipt",
+          reason: "push_event_not_found",
+          count: 1,
+        },
+      );
+      const redirect = encodeProtectedClientFailure({
+        kind: "connection",
+        reason: "redirect_required",
+        error: "OpaqueRedirect",
+        build: "dev",
+        method: "POST",
+        path: "/api/protected/v1/push/receipt",
+      });
+      assert.ok(redirect);
+      assert.partialDeepStrictEqual(protectedAppFailure(redirect), {
+        kind: "connection",
+        reason: "redirect_required",
+        route: "/api/protected/v1/push/receipt",
+        error: "OpaqueRedirect",
+      });
       assert.equal(attempt.get(run.id)?.delay, null);
       await ok(await call("owner", "/push/receipt", { method: "POST", body: receipt }), 204);
       assert.equal(attempt.get(run.id)?.delay, delay);

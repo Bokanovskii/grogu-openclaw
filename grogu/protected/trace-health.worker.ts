@@ -7,6 +7,7 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../src/infra/kys
 import { openNodeSqliteDatabase } from "../../src/infra/node-sqlite.js";
 import { runSqliteDeferredTransactionSync } from "../../src/infra/sqlite-transaction.js";
 import { serveOwnedWorkerTasks } from "../../src/infra/worker-task-server.js";
+import { modelAccountReconnectLabel } from "./api-response-outcomes.js";
 import {
   protectedTelemetryRetentionMs,
   telemetryEvent,
@@ -166,7 +167,14 @@ function readApiResponses(database: DatabaseSync, from: number, to: number) {
       FROM failures WHERE kind = 'http' AND at_ms >= ? AND at_ms < ?
       GROUP BY method, route, status, reason ORDER BY MIN(at_ms)
     `)
-      .all(from, to),
+      .all(from, to)
+      .map((group) => {
+        const reasonLabel = modelAccountReconnectLabel(group.reason);
+        if (reasonLabel) {
+          group.reasonLabel = reasonLabel;
+        }
+        return group;
+      }),
     clientFailures: database
       .prepare(`
       SELECT kind, reason, method, route, status, schema_path AS schemaPath,

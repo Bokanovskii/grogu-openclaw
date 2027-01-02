@@ -1,4 +1,8 @@
-import { hostFailureReasons, protectedFailure } from "./api-response-outcomes.js";
+import {
+  hostFailureReasons,
+  modelAccountReconnectLabels,
+  protectedFailure,
+} from "./api-response-outcomes.js";
 import { preparedTelemetryWrite, telemetryEvent } from "./telemetry-contract.js";
 
 export type WriteDiagnostic =
@@ -28,6 +32,9 @@ const telemetryWriteDiagnostics = {
 
 const { traces, spans } = preparedTelemetryWrite.shape;
 const { facts: _facts, ...eventColumns } = telemetryEvent.options[0].shape;
+const modelAccountReasons = Object.entries(modelAccountReconnectLabels)
+  .map(([code, label]) => `${code} (${label})`)
+  .join(", ");
 
 export const telemetryCatalog = [
   [
@@ -51,7 +58,7 @@ export const telemetryCatalog = [
   [
     "table",
     "failures",
-    `HTTP, app, and host failures. Host reasons: ${hostFailureReasons.options.join(", ")}. Sum count, not rows. Group test_traffic = 1 separately; NULL means unclassified. trace_id joins runs; request_id is a client alias. App Send failures use kind = 'send' and have no trace or request ID. For crashes, file, line, and column identify an optional JavaScript location; group by all three.`,
+    `HTTP, app, and host failures. Host reasons: ${hostFailureReasons.options.join(", ")}. HTTP model account reconnect reasons: ${modelAccountReasons}. Older rows can use model_account_reconnect_required. Sum count, not rows. Group test_traffic = 1 separately; NULL means unclassified. trace_id joins runs; request_id is a client alias. App Send failures use kind = 'send' and have no trace or request ID. For crashes, file, line, and column identify an optional JavaScript location; group by all three.`,
     [...new Set(protectedFailure.options.flatMap(({ shape }) => Object.keys(shape)))],
   ],
   [

@@ -18,7 +18,8 @@ import unittest
 from unittest.mock import patch
 import uuid
 
-sys.path.insert(0, str(Path(__file__).parent))
+DEPLOY = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(DEPLOY))
 import member_worker_relay as relay_module
 import member_worker_relay_engine as engine_module
 import member_worker_relay_files as files_module
@@ -62,7 +63,7 @@ def portable_custody(root):
 
 
 def guest_boot_owner():
-    spec = importlib.util.spec_from_file_location("source_browser_boot", Path(__file__).with_name("member-worker-guest.py"))
+    spec = importlib.util.spec_from_file_location("source_browser_boot", DEPLOY / "member-worker-guest.py")
     owner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(owner)
     return owner

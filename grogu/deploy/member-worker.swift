@@ -767,14 +767,14 @@ func exchangeHealth(fd: Int32) -> Bool {
       guard arguments.count == 3 || operation != nil,
         !copilotProof || operation == "relay-proof",
         operation == nil
-          || ["bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof"]
+          || ["bootstrap", "apt-plan", "runtime", "proof", "sandbox", "relay-proof"]
             .contains(
               operation!),
         let deadline = Int(arguments[2]), (1...(operation == nil ? 120 : 1200)).contains(deadline)
       else {
         FileHandle.standardError.write(
           Data(
-            "Usage: member-worker /absolute/private/stage DEADLINE_SECONDS [--control bootstrap|apt-plan|runtime|proof|sandbox|capacity|relay-proof [--copilot-control-proof]]\n"
+            "Usage: member-worker /absolute/private/stage DEADLINE_SECONDS [--control bootstrap|apt-plan|runtime|proof|sandbox|relay-proof [--copilot-control-proof]]\n"
               .utf8))
         exit(64)
       }

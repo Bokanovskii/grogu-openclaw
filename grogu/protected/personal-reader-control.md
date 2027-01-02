@@ -200,7 +200,7 @@ enable either read gate. The standalone entry bundle stays unchanged.
 
 #### macOS host control source (not installed)
 
-[`personal_reader_control.py`](../deploy/personal_reader_control.py) is the
+[`personal_reader_control.py`](../deploy/integrations/personal_reader_control.py) is the
 root-side command. It accepts no arguments and reads one JSON object, at most
 4096 bytes, from standard input. Requests have only `action` and `binding`.
 `status` takes `profileId`, `sessionId` (a lowercase SHA-256 hex digest),

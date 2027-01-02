@@ -82,7 +82,7 @@ grant, stop the protected listener and use the fixed maintenance helper's
 `luna-test-grant revoke`. The command only changes the configured owner-to-test
 grant and never prints credentials.
 
-Use `grogu/deploy/candidate-tool-rerun-proof.mjs` with an admitted
+Use `grogu/deploy/proof/candidate-tool-rerun-proof.mjs` with an admitted
 `member-worker-warm-lane.mjs` lease. Pass `--stage`, `--host`, `--host-commit`,
 `--inputs`, `--pin`, and a new private `--receipt` path. The proof checks tool
 calls in regular, side, Main, and automation chats, then observes one restart
@@ -112,7 +112,7 @@ From the operator Mac, run the real-account proof through the public origin
 using the existing Cloudflare Access service token and owner test grant:
 
 ```sh
-node grogu/deploy/candidate-proof-lane.mjs --host FULL_LIVE_HOST_SHA \
+node grogu/deploy/proof/candidate-proof-lane.mjs --host FULL_LIVE_HOST_SHA \
   --evidence /private/new-candidate-receipt.jsonl \
   [--gmail-query 'in:inbox newer_than:30d']
 ```
@@ -131,7 +131,7 @@ ID and `GET /first-turns/:requestId` to find the chat without sending again.
 The side chat is forked only after the parent Send settles.
 
 In Release's Research, WebKit, timing, and parity drivers, use the same
-`openCandidateProofEvidence` writer in `grogu/deploy/candidate-proof-evidence.mjs`.
+`openCandidateProofEvidence` writer in `grogu/deploy/proof/candidate-proof-evidence.mjs`.
 Collect existing bounded receipts under the candidate's own owner grant. Flush
 them before fixture cleanup, then stream those JSONL files into the private
 operator receipt before the managed media lease ends. Keep a settled fixture
@@ -151,6 +151,28 @@ separate production warm-path check below for the timing matrix.
 Production configuration never sets `loopbackOwnerDigest`, `candidatePort`, or
 `memberWorkerEndpoint`; the host refuses them behind the release entry. Telemetry
 marks candidate requests as `testLane: "candidate"`.
+
+#### Ordinary upload release gate
+
+Start `grogu/deploy/proof/member-worker-warm-lane.mjs` with
+`--member-files --ordinary-upload` on the unmodified candidate host and guest.
+This prepares the account and mount without forcing a Bash tool call.
+
+```sh
+node grogu/deploy/proof/candidate-upload-proof.mjs \
+  --stage "$GROGU_STAGE" --host "$HOST" --host-commit "$CANDIDATE_SHA" \
+  --inputs "$PINNED_INPUTS" --pin "$PIN" --receipt "$NEW_RECEIPT"
+```
+
+The gate runs one ordinary upload per model: Luna and Haiku 5.5. Each turn
+must finish and include the file's random marker in the saved answer. The
+strict two-line prompt runs separately and does not block release. The gate
+does not retry.
+
+Keep the receipt even on failure. A failed turn records the request and chat
+IDs, tool events, and saved messages before verified deletion. Tool events
+show completion, not the path or result bytes. If a read completed but the
+answer lacks the marker, the gate does not infer where it was lost.
 
 ### Production warm path
 

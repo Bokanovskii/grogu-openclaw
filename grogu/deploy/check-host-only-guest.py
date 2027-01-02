@@ -26,7 +26,7 @@ MEDIA_INPUTS = {
     "member-worker-health.py", "member-worker-root-check.sh",
     "member-worker-build.sh", "member-worker.entitlements.plist", "member-worker.swift",
     "member-worker-boot.swift", "member-worker-json.swift", "member-worker-network.swift",
-    "member-worker-service.swift",
+    "member-worker-service.swift", "member_worker_resources.py",
 }
 
 

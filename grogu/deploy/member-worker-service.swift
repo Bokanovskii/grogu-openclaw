@@ -1987,7 +1987,6 @@ final class WorkerService: VMOwner {
   private var consoleReader: GuestConsoleReader?
   #if MEMBER_WORKER_TEST
   var proofConsole: (@Sendable (Data) -> Void)?
-  var proofClockReady: (() -> Bool)?
   var proofStopped: ((Bool) -> Void)?
   #endif
   lazy var controls = WorkerControls(listener: listener, peer: peer)

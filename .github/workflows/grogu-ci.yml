@@ -83,7 +83,7 @@ jobs:
             --test-concurrency=1 --test-timeout=90000 \
             --test-name-pattern="native Sparky keeps grant reads flat only for ordinary data" \
             grogu/protected/member-scripts.test.ts
-          python3 -B grogu/deploy/member_worker_relay.test.py
+          python3 -B grogu/deploy/tests/member_worker_relay.test.py
       - name: Run protected streaming authority guards
         run: |
           node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test \
@@ -347,7 +347,7 @@ jobs:
           test/scripts/vitest-worker-artifacts.test.ts
       - name: Test member worker boot and release tooling
         if: matrix.shard == 'tests'
-        run: python3 -B grogu/deploy/member-worker-test.py
+        run: python3 -B grogu/deploy/tests/member-worker-test.py
       - name: Report runner disk
         if: always()
         run: |

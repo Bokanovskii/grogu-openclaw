@@ -23,7 +23,12 @@ Find the operating guide or API contract for the task at hand.
 - [Release recovery](release-recovery.md): Resume an already promoted backend after a failed release.
 - [Release and production verification](release-verification.md): Find offline release gates, candidate proofs, and production smoke.
 - [Isolated HTTP verification](isolated-verification.md): Run protected HTTP checks with synthetic identities, loopback networking, and task-owned state.
-- [Candidate upload proof](../deploy/candidate-upload-proof.md): Prove uploads on an isolated candidate.
+- [Candidate upload proof](release-verification.md#ordinary-upload-release-gate): Prove uploads on an isolated candidate.
+
+The deployment root, `grogu/deploy/`, holds the setup, build, and release tools.
+The `proof/` directory holds release checks that use disposable state.
+The `integrations/` directory holds tools for optional Personal Connections.
+The `tests/` directory holds worker tests.
 
 ## Chats
 

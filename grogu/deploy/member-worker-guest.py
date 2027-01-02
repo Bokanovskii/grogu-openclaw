@@ -446,7 +446,7 @@ def verify_media():
     COPILOT_CONTROL_PROOF = (OPERATION in ("relay-proof", "service")
                              and data.get("copilotControlProof") is True)
     OWNER_COPILOT = production and data.get("ownerCopilot") is True
-    keys = {"kind", "operation", "files"} | ({"imageDigest"} if OPERATION in ("proof", "sandbox", "capacity", "relay-proof", "service") else set())
+    keys = {"kind", "operation", "files"} | ({"imageDigest"} if OPERATION in ("proof", "sandbox", "relay-proof", "service") else set())
     if production:
         keys.add("liveImageDigest")
     if COPILOT_CONTROL_PROOF:
@@ -466,7 +466,7 @@ def verify_media():
     expected = {"docker.tgz", "buildkit.tgz", "seccomp.json"}
     if OPERATION in ("apt-plan", "runtime"):
         expected |= {"inputs.tar", "recipe.tar"}
-    elif OPERATION in ("proof", "sandbox", "capacity", "relay-proof", "service"):
+    elif OPERATION in ("proof", "sandbox", "relay-proof", "service"):
         expected.add("inputs.tar")
         IMAGE_DIGEST = data["imageDigest"]
         require(isinstance(IMAGE_DIGEST, str) and len(IMAGE_DIGEST) == 71
@@ -915,37 +915,18 @@ def job(image, command, browser=False):
         name = f"grogu-proof-{JOB_SEQUENCE}"
         ACTIVE.add(name)
         ACTIVE_BROWSER |= browser
-    # This fixed, trusted predeployment measurement never changes the member/default policy.
-    capacity_trial = browser and OPERATION == "capacity"
-    browser_policy = browser and not capacity_trial
-    limits, shm_mib = job_policy(name, capacity_trial, browser=browser_policy)
+    limits, shm_mib = job_policy(name, browser=browser)
     task_limit = int(limits["pids.max"])
-    group = create_leaf(name, capacity_trial, browser=browser_policy)
+    group = create_leaf(name, browser=browser)
     args = container_args(name, name, image, ROOT / "browser-seccomp.json" if browser
-                          else ROOT / "seccomp.json", capacity_trial=capacity_trial,
-                          browser=browser_policy)
+                          else ROOT / "seccomp.json", browser=browser)
     args += [image, "bash", "-c", 'mkdir -m 700 /work/home && exec "$@"',
              "grogu-synthetic", *command]
     created = False
-    sample_stop = threading.Event()
-    sample_peak = [0]
-    sample_errors = []
-    sampler = None
-
-    def sample_tasks():
-        try:
-            while not sample_stop.wait(0.05):
-                sample_peak[0] = max(sample_peak[0], int((group / "pids.current").read_text()))
-        except (OSError, ValueError) as error:
-            sample_errors.append(str(error))
-
     started = time.monotonic()
     try:
         execute(args)
         created = True
-        if capacity_trial:
-            sampler = threading.Thread(target=sample_tasks)
-            sampler.start()
         reason = None
         try:
             _, output = execute(docker("start", "--attach", name), seconds=EXECUTION_SECONDS,
@@ -957,32 +938,20 @@ def job(image, command, browser=False):
             if state["Running"]:
                 execute(docker("kill", name), seconds=5)
         state = json.loads(execute(docker("inspect", "--format={{json .State}}", name))[1])
-        sample_stop.set()
-        if sampler:
-            sampler.join(timeout=2)
-            require(not sampler.is_alive() and not sample_errors,
-                    f"Operator task sampling failed: {sample_errors}")
-            require(sample_peak[0] > 0, "The operator trial collected no live task sample.")
         try:
             memory_peak = (group / "memory.peak").read_text().strip()
         except OSError:
             memory_peak = "unavailable"
         return {"exit": state["ExitCode"], "oom": state["OOMKilled"], "reason": reason,
                 "output": output.decode(errors="replace"),
-                "operatorCapacityTrial": capacity_trial, "taskLimit": task_limit,
+                "taskLimit": task_limit,
                 "privateShmBytes": shm_mib * 1024**2,
-                "sampledTaskPeak": sample_peak[0] if capacity_trial else None,
-                "taskSampleIntervalMilliseconds": 50 if capacity_trial else None,
                 "seconds": round(time.monotonic() - started, 3),
                 "cgroup": {"memory.peak": memory_peak, **{
                     key: (group / key).read_text().strip() for key in
                     ("cpu.max", "cpu.stat", "memory.max", "memory.high", "memory.swap.max",
                      "memory.events", "pids.max", "pids.events", "io.stat")}}}
     finally:
-        sample_stop.set()
-        if sampler:
-            sampler.join(timeout=2)
-            require(not sampler.is_alive(), "Operator task sampler retained custody.")
         if created:
             execute(docker("rm", "--force", name), seconds=5)
         require(not (group / "cgroup.procs").read_text().strip() and not any(p.is_dir() for p in group.iterdir()),
@@ -1070,17 +1039,11 @@ def prove_jobs(image, sandbox_only=False):
     def prove_browser():
         results["browser-boundary"] = job(image, boundary_command, browser=True)
         check_boundary(results["browser-boundary"])
-        if OPERATION == "capacity":
-            probe = Path("/usr/local/lib/member-worker-capacity.mjs").read_text()
-            require(len(probe.encode()) <= TEXT_LIMIT, "Operator MCP probe exceeds its code budget.")
-            results["content"] = job(image, ["node", "--input-type=module", "-e", probe], browser=True)
-        else:
-            results["content"] = job(image, ["node", "/opt/member-runtime/smoke.mjs"], browser=True)
+        results["content"] = job(image, ["node", "/opt/member-runtime/smoke.mjs"], browser=True)
         if results["content"]["exit"] != 0 or results["content"]["reason"] is not None:
             EVIDENCE["sandboxKernelTail"] = execute(["dmesg"])[1][-4096:].decode(errors="replace")
         require(results["content"]["exit"] == 0 and results["content"]["reason"] is None,
-                "The fixed operator MCP capacity trial failed." if OPERATION == "capacity"
-                else "Pinned content/Chromium sandbox proof failed under the approved envelope.")
+                "Pinned content/Chromium sandbox proof failed under the approved envelope.")
 
     if sandbox_only:
         prove_browser()
@@ -1753,7 +1716,7 @@ def main():
                     artifact = build()
                     if artifact:
                         import_runtime(artifact, EVIDENCE["imageDigest"])
-                elif OPERATION in ("proof", "sandbox", "capacity", "relay-proof"):
+                elif OPERATION in ("proof", "sandbox", "relay-proof"):
                     layout = ROOT / "proof-layout"
                     extract(MEDIA / "inputs.tar", layout)
                     EVIDENCE["imageDigest"], _ = inspect_oci(layout, IMAGE_DIGEST)

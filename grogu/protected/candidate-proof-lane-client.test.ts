@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
-import { createCandidateLaneClient } from "../deploy/candidate-proof-lane-client.mjs";
+import { createCandidateLaneClient } from "../deploy/proof/candidate-proof-lane-client.mjs";
 import { createResearchTopicsTool } from "../plugins/research-topics/index.js";
 import { managedResearchId } from "./managed-research.js";
 import { createSharingFixture, subjects } from "./sharing-fixture.test-support.js";

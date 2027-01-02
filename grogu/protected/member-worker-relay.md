@@ -426,10 +426,10 @@ No local packet grants browser authority or bypasses host destination policy.
 Run the focused source tests without an engine, VM, service, or native grant:
 
 ```sh
-/usr/bin/python3 -B -I grogu/deploy/member_worker_relay.test.py
-/usr/bin/python3 -B -I grogu/deploy/member_worker_bootstrap.test.py
-/usr/bin/python3 -B -I grogu/deploy/member_worker_relay_proof.test.py
-/usr/bin/python3 -B -I grogu/deploy/member-worker-test.py
+/usr/bin/python3 -B -I grogu/deploy/tests/member_worker_relay.test.py
+/usr/bin/python3 -B -I grogu/deploy/tests/member_worker_bootstrap.test.py
+/usr/bin/python3 -B -I grogu/deploy/tests/member_worker_relay_proof.test.py
+/usr/bin/python3 -B -I grogu/deploy/tests/member-worker-test.py
 git diff --check
 ```
 

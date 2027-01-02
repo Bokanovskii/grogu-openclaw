@@ -156,16 +156,10 @@ def verify_aggregate():
         raise RuntimeError("The fixed backing-device I/O limit is unavailable.")
 
 
-def job_policy(name, capacity_trial=False, browser=False):
+def job_policy(name, *, browser=False):
     if not name.startswith(("grogu-proof-", "grogu-relay-")) or not all(
             c in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in name):
         raise ValueError("Invalid supervisor-generated cgroup name.")
-    if capacity_trial:
-        if browser:
-            raise ValueError("Browser jobs cannot use the separate capacity diagnostic policy.")
-        if not name.startswith("grogu-proof-"):
-            raise ValueError("Capacity diagnostics cannot change member resource policy.")
-        return {**LEAF_LIMITS, "pids.max": "128"}, 32
     return ({**LEAF_LIMITS, "pids.max": str(BROWSER_TASKS)} if browser else LEAF_LIMITS), 64
 
 
@@ -173,10 +167,10 @@ class LeafSetupUnsettled(OSError):
     """The cgroup created by this request could not be removed."""
 
 
-def create_leaf(name, capacity_trial=False, *, browser=False):
+def create_leaf(name, *, browser=False):
     if browser and not name.startswith("grogu-proof-"):
         raise ValueError("Member workspaces must acquire their browser task budget at launch.")
-    limits, _ = job_policy(name, capacity_trial, browser=browser)
+    limits, _ = job_policy(name, browser=browser)
     group = CGROUP / name
     group.mkdir()
     try:
@@ -197,11 +191,9 @@ def docker(*args):
 
 
 def container_args(name, group_name, image, seccomp, scratch=None, network_socket=None,
-                   capacity_trial=False, browser=False, *, chat_workspace=None):
+                   *, browser=False, chat_workspace=None):
     """Inputs are supervisor-held facts, never fields from a member request."""
-    limits, shm_mib = job_policy(group_name, capacity_trial, browser)
-    if capacity_trial and not name.startswith("grogu-proof-"):
-        raise ValueError("Capacity diagnostics cannot change member container policy.")
+    limits, shm_mib = job_policy(group_name, browser=browser)
     args = docker(
         "create", "--name", name, "--network=none", "--user=10001:10001",
         "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
@@ -220,7 +212,7 @@ def container_args(name, group_name, image, seccomp, scratch=None, network_socke
             raise ValueError("Scratch is outside the supervisor-owned guest root.")
         args += ["--mount", f"type=bind,source={scratch},target=/work"]
     if chat_workspace is not None:
-        if (scratch is None or capacity_trial or chat_workspace.parent.name != "chats"
+        if (scratch is None or chat_workspace.parent.name != "chats"
                 or chat_workspace.parent.parent.parent != MEMBER_FILES_MOUNT / "members"):
             raise ValueError("Chat workspace is outside the admitted member files share.")
         args += ["--mount", f"type=bind,source={chat_workspace},target=/work/uploads,"

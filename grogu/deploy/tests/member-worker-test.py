@@ -26,8 +26,12 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, mock_open, patch
 
 
-def load(name):
-    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + ".py"))
+DEPLOY = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(DEPLOY))
+
+
+def load(name, directory=DEPLOY):
+    spec = importlib.util.spec_from_file_location(name, directory / (name + ".py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -40,13 +44,12 @@ service_media = load("compose-member-worker-service")
 resources = load("member_worker_resources")
 sys.modules["member_worker_resources"] = resources
 control = load("member-worker-guest")
-retained_proof = load("member-worker-retained-proof")
-native_measurement = load("member_worker_native_measurement")
+retained_proof = load("member-worker-retained-proof", DEPLOY / "proof")
 
 
 def matching_service_engine_pin():
     revision, pins = media.SERVICE_RELAY_SOURCE
-    engine = Path(__file__).with_name("member_worker_relay_engine.py")
+    engine = (DEPLOY / "member_worker_relay_engine.py")
     return patch.object(media, "SERVICE_RELAY_SOURCE",
                         (revision, {**pins, engine.name: media.digest(engine)}))
 
@@ -176,7 +179,7 @@ class BootstrapTests(unittest.TestCase):
                 "exit 1\n"
             )
             checker.chmod(0o700)
-            hook = Path(__file__).with_name("member-worker-root-check.sh").read_text()
+            hook = (DEPLOY / "member-worker-root-check.sh").read_text()
             hook = (hook.replace("/usr/sbin/grogu-e2fsck", f'"{checker}"')
                     .replace("/run/grogu-root-check.", f'"{root}"/grogu-root-check.')
                     .replace(">/dev/console", f'>>"{console}"'))
@@ -375,7 +378,7 @@ class BootstrapTests(unittest.TestCase):
     def test_offline_host_send_open_is_accepted_by_relay(self):
         from member_worker_relay_protocol import VERSION, Refused, validate_request
 
-        support = (Path(__file__).resolve().parents[1] / "protected"
+        support = (DEPLOY.parent / "protected"
                    / "member-worker-host-send.proof-support.mjs").as_uri()
         identifier = "11111111-1111-4111-8111-111111111111"
         frame = {"type": "open", "sessionId": identifier, "model": "sparky/owner-proof",
@@ -476,7 +479,7 @@ class BootstrapTests(unittest.TestCase):
                             retained_proof.native_fixture()
 
     def test_retained_proof_timing_fields_match_host_contract(self):
-        contract = Path(__file__).parents[1] / "protected" / "member-worker-contract.ts"
+        contract = DEPLOY.parent / "protected" / "member-worker-contract.ts"
         boundaries = re.search(r"^const nativeSdkBoundaries = \{\n(.*?)^\};",
                                contract.read_text(), re.MULTILINE | re.DOTALL)
         self.assertIsNotNone(boundaries)
@@ -530,62 +533,6 @@ class BootstrapTests(unittest.TestCase):
             retained_proof.admit_media_pair(matching, installer, False, False)
 
     @unittest.skipUnless(sys.platform == "darwin" and os.getuid() != 0, "native operator host only")
-    def test_native_measurement_refuses_an_unreviewed_retained_disk_before_boot(self):
-        original = Path.cwd()
-        with tempfile.TemporaryDirectory() as directory:
-            stage = Path(directory).resolve()
-            run = stage / "run"
-            run.mkdir(mode=0o700)
-            disk = run / "disk.img"
-            disk.touch(mode=0o600)
-            try:
-                with (patch.object(retained_proof, "admit"),
-                      patch.object(retained_proof, "run_boot") as boot):
-                    info = disk.stat()
-                    with self.assertRaisesRegex(RuntimeError, "reviewed identity"):
-                        retained_proof.native_measurement_pair(
-                            stage, stage, "unused", stage, "unused",
-                            (info.st_dev, info.st_ino + 1, info.st_size))
-                boot.assert_not_called()
-                self.assertTrue(disk.is_file())
-            finally:
-                os.chdir(original)
-
-    def test_native_measurement_refuses_missing_or_invalid_console_evidence(self):
-        with tempfile.TemporaryDirectory() as directory:
-            console = Path(directory) / "next-console.log"
-            console.touch(mode=0o600)
-            with self.assertRaisesRegex(RuntimeError, "evidence was incomplete"):
-                retained_proof.read_native_measurements(console)
-            console.write_bytes(
-                b'GROGU_DISPOSABLE_NATIVE_MEASUREMENT {"phase":"sdk-ready","text":"unexpected"}\n')
-            with self.assertRaisesRegex(RuntimeError, "did not match the measured counters"):
-                retained_proof.read_native_measurements(console)
-            with self.assertRaisesRegex(RuntimeError, "baseline emitted instrumented"):
-                retained_proof.read_native_measurements(console, instrumented=False)
-
-    def test_native_measurement_preserves_working_set_inputs_and_pressure(self):
-        with tempfile.TemporaryDirectory() as directory:
-            group = Path(directory)
-            counters = {
-                "memory.current": "512\n",
-                "memory.peak": "512\n",
-                "memory.stat": "anon 70\nfile 410\nkernel 20\nactive_file 10\ninactive_file 400\n",
-                "memory.events": "low 0\nhigh 1\nmax 2\noom 0\noom_kill 0\n",
-                "memory.pressure": ("some avg10=0.01 avg60=0.00 avg300=0.00 total=50\n"
-                                    "full avg10=0.00 avg60=0.00 avg300=0.00 total=20\n"),
-                "cpu.stat": "usage_usec 12\nnr_throttled 0\nthrottled_usec 0\n",
-            }
-            for name, content in counters.items():
-                (group / name).write_text(content)
-            sample = native_measurement._counters(group)
-            self.assertEqual(sample["memoryBytes"],
-                             {"anon": 70, "file": 410, "kernel": 20, "active_file": 10})
-            self.assertEqual(sample["memoryPressureUs"], {"some": 50, "full": 20})
-            (group / "memory.pressure").write_text(counters["memory.pressure"].splitlines()[0])
-            with self.assertRaises(KeyError):
-                native_measurement._counters(group)
-
     def test_retained_proof_requires_both_settled_shutdown_and_success(self):
         started = b"Disposable native control listener started.\n"
         stopped = b"Disposable VM stopped.\n"
@@ -612,47 +559,18 @@ class BootstrapTests(unittest.TestCase):
                 child.stdout = io.BytesIO(started + marker)
                 child.poll.return_value = None if exit_code == 143 else exit_code
                 child.wait.return_value = exit_code
-                measurements = {}
                 if expected is None:
-                    self.assertEqual(retained_proof.run_boot(directory, Path("/proof"), "next",
-                                                             measurements=measurements), 3)
-                    self.assertEqual(measurements, {"shutdownExitCode": 143})
+                    self.assertEqual(retained_proof.run_boot(directory, Path("/proof"), "next"), 3)
                     child.terminate.assert_called_once()
                 else:
                     with self.assertRaisesRegex(RuntimeError, expected) as raised:
-                        retained_proof.run_boot(directory, Path("/proof"), "next",
-                                                measurements=measurements)
-                    self.assertEqual(measurements, {})
+                        retained_proof.run_boot(directory, Path("/proof"), "next")
                     if marker and probe_failure:
                         self.assertIs(raised.exception, failure)
                         self.assertIn("stopped after a failure", stderr.getvalue())
                 self.assertFalse(Path(retained_proof.ENDPOINT).exists())
 
     @unittest.skipUnless(sys.platform == "darwin" and os.getuid() != 0, "native operator host only")
-    def test_native_measurement_refuses_mismatched_boot_inputs(self):
-        original = Path.cwd()
-        with tempfile.TemporaryDirectory() as directory:
-            stage = Path(directory).resolve()
-            run = stage / "run"
-            run.mkdir(mode=0o700)
-            disk = run / "disk.img"
-            disk.touch(mode=0o600)
-            common = {"worker": "launcher", "old": {"seed.iso": "old"}}
-            next_media = dict.fromkeys(retained_proof.MEDIA, "baseline")
-            baseline = {**common, "next": next_media}
-            measured = {**common, "next": {**next_media, "seed.iso": "measured", "kernel": "changed"}}
-            try:
-                with (patch.object(retained_proof, "admit",
-                                   side_effect=[(stage, baseline), (stage, measured)]),
-                      patch.object(retained_proof, "run_boot") as boot):
-                    with self.assertRaisesRegex(RuntimeError, "differ only by its next seed"):
-                        retained_proof.native_measurement_pair(
-                            stage, stage, "baseline", stage, "measured",
-                            retained_proof.disk_identity(disk))
-                boot.assert_not_called()
-            finally:
-                os.chdir(original)
-
     def test_browser_artifact_refuses_wrong_pin_size_links_and_modes_before_fetch(self):
         payload = b"a" * 29905
         pin = hashlib.sha256(payload).hexdigest()
@@ -774,7 +692,7 @@ class BootstrapTests(unittest.TestCase):
         payload = b"a" * media.BROWSER_PROOF_BYTES
         descriptor = {"bytes": media.BROWSER_PROOF_BYTES,
                       "sha256": media.BROWSER_PROOF_SHA256}
-        proof_path = Path(__file__).with_name("member_worker_relay_proof.py")
+        proof_path = (DEPLOY / "member_worker_relay_proof.py")
         proof_pins = {node.targets[0].id: ast.literal_eval(node.value)
                       for node in ast.parse(proof_path.read_bytes()).body
                       if isinstance(node, ast.Assign) and len(node.targets) == 1
@@ -1096,7 +1014,7 @@ class BootstrapTests(unittest.TestCase):
             loader.run_path.return_value = {"prepare": composer}
             service_media.main(args, None)
             self.assertEqual(loader.run_path.call_args.args,
-                             (str(Path(__file__).with_name("member-worker-media.py")),))
+                             (str((DEPLOY / "member-worker-media.py")),))
             composer.assert_called_once_with(
                 Path("/synthetic/stage"), "service", Path("/synthetic/image.tar"), "a" * 64,
                 image_digest=image, copilot_control_proof=False, owner_copilot=False,
@@ -1105,7 +1023,7 @@ class BootstrapTests(unittest.TestCase):
 
     def test_production_composition_admits_manifest_and_refuses_image_or_profile_override(self):
         sources = {name: "pass\n" for name in prepare.RELAY_FILES}
-        sources["member_worker_relay.py"] = Path(__file__).with_name("member_worker_relay.py").read_text()
+        sources["member_worker_relay.py"] = (DEPLOY / "member_worker_relay.py").read_text()
         admitted = {
             "image": "docker.io/library/grogu-runtime@sha256:8884fda9e7d483da2689fd95cf1553e43d9da2863cbb908e8b7869cc72386aba",
             "seccomp": "/var/lib/grogu-worker/seccomp.json",
@@ -1540,13 +1458,13 @@ else:
         self.assertIn("      print('synthetic')", seed)
         self.assertIn("package_update: false", seed)
         self.assertIn("resize_rootfs: false", seed)
-        control_seed = prepare.seed_user_data("print('synthetic')", "capacity", "a" * 64)
+        control_seed = prepare.seed_user_data("print('synthetic')", "sandbox", "a" * 64)
         self.assertIn("path: /usr/local/lib/member_worker_resources.py", control_seed)
         self.assertIn("path: /usr/local/lib/member-worker-guest.py", control_seed)
 
     def test_service_stop_keeps_engine_children_alive_during_grace(self):
         relay_sources = {
-            name: Path(__file__).with_name(name).read_text() for name in prepare.RELAY_FILES
+            name: (DEPLOY / name).read_text() for name in prepare.RELAY_FILES
         }
         seed = prepare.seed_user_data("print('synthetic')", "service", "a" * 64,
                                       relay_sources, "c" * 40)
@@ -1559,7 +1477,7 @@ else:
 
     def test_service_seed_changes_instance_identity_only_when_contents_change(self):
         relay_sources = {
-            name: Path(__file__).with_name(name).read_text() for name in prepare.RELAY_FILES
+            name: (DEPLOY / name).read_text() for name in prepare.RELAY_FILES
         }
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory)
@@ -1599,31 +1517,25 @@ else:
 
     def test_shared_policy_keeps_task_boundaries_without_workspace_memory_caps(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(resources, "CGROUP", Path(directory)):
-            for name, trial, browser, tasks, shm in (
-                ("grogu-relay-ordinary", False, False, "64", "64"),
-                ("grogu-proof-default", False, False, "64", "64"),
-                ("grogu-proof-capacity", True, False, "128", "32"),
-                ("grogu-proof-browser", False, True, "1024", "64"),
+            for name, browser, tasks, shm in (
+                ("grogu-relay-ordinary", False, "64", "64"),
+                ("grogu-proof-default", False, "64", "64"),
+                ("grogu-proof-browser", True, "1024", "64"),
             ):
-                group = resources.create_leaf(name, capacity_trial=trial, browser=browser)
+                group = resources.create_leaf(name, browser=browser)
                 self.assertEqual((group / "pids.max").read_text(), tasks)
                 self.assertEqual((group / "memory.max").read_text(), "max")
                 self.assertEqual((group / "memory.high").read_text(), "max")
                 self.assertEqual((group / "memory.swap.max").read_text(), "0")
                 args = resources.container_args(name, name, "fixture-image", Path("/fixture"),
-                                                capacity_trial=trial, browser=browser)
+                                                browser=browser)
                 for flag in ("--pids-limit=" + tasks, "--shm-size=" + shm + "m",
                              "--network=none", "--read-only", "--cap-drop=ALL"):
                     self.assertIn(flag, args)
                 self.assertFalse(any(arg.startswith("--memory") for arg in args))
             with self.assertRaises(ValueError):
-                resources.create_leaf("grogu-relay-forbidden", capacity_trial=True)
-            with self.assertRaises(ValueError):
                 resources.create_leaf("grogu-relay-forbidden", browser=True)
             self.assertFalse((Path(directory) / "grogu-relay-forbidden").exists())
-            with self.assertRaises(ValueError):
-                resources.container_args("grogu-relay-forbidden", "grogu-proof-capacity",
-                                         "fixture-image", Path("/fixture"), capacity_trial=True)
 
     def test_refuse_unsafe_archive(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1754,7 +1666,7 @@ else:
                 self.assertFalse((Path(directory) / "escape").exists())
 
     def test_docker_context_includes_all_local_copy_sources(self):
-        recipe = Path(__file__).resolve().parents[1] / "member-runtime"
+        recipe = DEPLOY.parent / "member-runtime"
         tracked = subprocess.check_output(
             ["git", "ls-files", "-z", "--", "."], cwd=recipe, text=True
         ).split("\0")
@@ -1800,7 +1712,7 @@ else:
         self.assertFalse(excluded, f"COPY paths excluded by .dockerignore: {sorted(excluded)}")
 
     def test_build_admits_canonical_recipe_but_refuses_unknown_files_before_inputs(self):
-        recipe = Path(__file__).resolve().parents[1] / "member-runtime"
+        recipe = DEPLOY.parent / "member-runtime"
         host_only_tests = {
             "copilot-native-prompt-parity.test.mjs",
             "copilot-native-sparky.test.mjs",

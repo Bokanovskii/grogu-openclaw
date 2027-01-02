@@ -11,7 +11,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
-sys.path.insert(0, str(Path(__file__).parent))
+DEPLOY = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(DEPLOY))
 import member_worker_relay as service_module
 import member_worker_relay_engine as engine_module
 import member_worker_relay_protocol as protocol
@@ -19,7 +20,7 @@ import member_worker_resources as resources
 
 
 guest_spec = importlib.util.spec_from_file_location(
-    "member_worker_guest", Path(__file__).with_name("member-worker-guest.py"))
+    "member_worker_guest", DEPLOY / "member-worker-guest.py")
 guest_module = importlib.util.module_from_spec(guest_spec)
 guest_spec.loader.exec_module(guest_module)
 

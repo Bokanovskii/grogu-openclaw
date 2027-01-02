@@ -4,12 +4,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { verifyAlcoveProofRelease } from "../../scripts/lib/alcove-proof-release.mjs";
+import { verifyAlcoveProofRelease } from "../../../scripts/lib/alcove-proof-release.mjs";
 import {
   alcoveProofFetch,
   readAlcoveOwnerProofHeaders,
   runAlcoveProofTransport,
-} from "../../scripts/lib/alcove-proof-transport.mjs";
+} from "../../../scripts/lib/alcove-proof-transport.mjs";
 import { openCandidateProofEvidence } from "./candidate-proof-evidence.mjs";
 import {
   createCandidateLaneClient,

@@ -137,7 +137,7 @@ Use the reviewed, root-owned operator file as input. Render the plist to a
 review location outside any `LaunchAgents` directory:
 
 ```sh
-python3 -B -I -S grogu/deploy/personal-mcp-launch-agent.py \
+python3 -B -I -S grogu/deploy/integrations/personal-mcp-launch-agent.py \
   --domain "$REVIEWED_DOMAIN" --node "$PINNED_NODE" --source "$SOURCE" \
   --config "$OPERATOR_FILE" --admission-dir "$REVIEWED_ADMISSION_DIR" > "$REVIEW_PLIST"
 plutil -lint -- "$REVIEW_PLIST"

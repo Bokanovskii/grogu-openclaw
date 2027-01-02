@@ -6,6 +6,7 @@ import { test } from "node:test";
 import {
   assertLiveLane,
   laneIdentity,
+  loadPackagedLaneClient,
   RELEASE_STOP_SUMMARY,
   rerunFailures,
   toolCoverage,
@@ -23,6 +24,23 @@ const timing = (atMs, ending, interruption_reason) => ({
 });
 const fullTools = ["web_search", "web_fetch", "create", "view", "bash", "research_topics"];
 const trace = (events, outcome = "completed") => ({ run: { outcome }, events });
+
+test("rerun proof loads the client from the admitted host in either release layout", async (t) => {
+  const host = mkdtempSync(path.join(process.env.TMPDIR || "/tmp", "alcove-rerun-client-"));
+  t.after(() => rmSync(host, { recursive: true, force: true }));
+  const deploy = path.join(host, "grogu/deploy");
+  mkdirSync(path.join(deploy, "proof"), { recursive: true });
+  writeFileSync(
+    path.join(deploy, "candidate-proof-lane-client.mjs"),
+    "export const layout = 'predecessor';",
+  );
+  assert.equal((await loadPackagedLaneClient(host)).layout, "predecessor");
+  writeFileSync(
+    path.join(deploy, "proof/candidate-proof-lane-client.mjs"),
+    "export const layout = 'current';",
+  );
+  assert.equal((await loadPackagedLaneClient(host)).layout, "current");
+});
 
 test("tool coverage passes only with a completed call for every capability", () => {
   assert.deepEqual(toolCoverage(trace(fullTools.map((tool) => call(tool)))).failures, []);

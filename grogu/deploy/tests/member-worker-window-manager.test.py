@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 
-path = Path(__file__).resolve().parents[1] / "member-runtime/browser-window-manager.py"
+path = Path(__file__).resolve().parents[2] / "member-runtime/browser-window-manager.py"
 spec = importlib.util.spec_from_file_location("window_manager", path)
 manager = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(manager)

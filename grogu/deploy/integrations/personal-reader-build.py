@@ -16,7 +16,7 @@ import tempfile
 
 
 HERE = Path(__file__).resolve().parent
-CALENDAR = HERE.parent / "protected" / "calendar-mcp"
+CALENDAR = HERE.parents[1] / "protected" / "calendar-mcp"
 LABEL = "ai.grogu.personal-reader"
 CALENDAR_ID = "ai.grogu.calendar-reader"
 APP = "Grogu Calendar Reader.app"

@@ -452,6 +452,29 @@ describe("plugin-sdk facade loader", () => {
     );
   });
 
+  it("loads an external TypeScript source package with a JavaScript import specifier", () => {
+    const root = createTempDirSync("openclaw-external-facade-");
+    const modulePath = path.join(root, "runtime-api.ts");
+    fs.writeFileSync(
+      path.join(root, "package.json"),
+      '{"name":"openclaw-external-ts-runtime","type":"module"}\n',
+    );
+    fs.writeFileSync(
+      modulePath,
+      'import { marker } from "./runtime-helper.js";\nexport const loadedVia = marker;\n',
+    );
+    fs.writeFileSync(
+      path.join(root, "runtime-helper.ts"),
+      'export const marker = "external-source";\n',
+    );
+
+    expect(
+      loadFacadeModuleAtLocationSync<{ loadedVia: string }>({
+        location: { modulePath, boundaryRoot: root },
+      }).loadedVia,
+    ).toBe("external-source");
+  });
+
   it("loads a facade when Windows reports the root and module through physical aliases", () => {
     const tempRoot = createTempDirSync("openclaw-facade-loader-root-alias-");
     const physicalRoot = path.join(tempRoot, "physical-root");

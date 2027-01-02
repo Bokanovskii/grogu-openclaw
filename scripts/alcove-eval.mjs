@@ -6,7 +6,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { openCandidateProofEvidence } from "../grogu/deploy/candidate-proof-evidence.mjs";
+import { openCandidateProofEvidence } from "../grogu/deploy/proof/candidate-proof-evidence.mjs";
 import { compareTrials, evaluateCase } from "./lib/alcove-eval-core.mjs";
 import { assertSupportedModel, openLiveLane } from "./lib/alcove-eval-lane.mjs";
 import { createEvalOperations } from "./lib/alcove-eval-operations.mjs";

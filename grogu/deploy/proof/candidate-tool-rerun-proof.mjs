@@ -281,6 +281,16 @@ export function assertLiveLane({ host, inputs, pin, token, launched }) {
   }
 }
 
+export function loadPackagedLaneClient(host) {
+  const deploy = path.join(host, "grogu/deploy");
+  const pathInProof = path.join(deploy, "proof/candidate-proof-lane-client.mjs");
+  // Paired release comparisons can still admit the sealed predecessor layout.
+  const module = lstatSync(pathInProof, { throwIfNoEntry: false })
+    ? pathInProof
+    : path.join(deploy, "candidate-proof-lane-client.mjs");
+  return import(pathToFileURL(module).href);
+}
+
 async function runProof() {
   const { values } = parseArgs({
     options: {
@@ -330,9 +340,7 @@ async function runProof() {
     cleanup: [],
     failures: [],
   };
-  const { createCandidateLaneClient } = await import(
-    pathToFileURL(path.join(host, "grogu/deploy/candidate-proof-lane-client.mjs")).href
-  );
+  const { createCandidateLaneClient } = await loadPackagedLaneClient(host);
   const timedFetch = (input, init = {}) => {
     const url = new URL(input);
     const body =

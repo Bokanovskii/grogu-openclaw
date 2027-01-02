@@ -17,7 +17,7 @@ if [ "${2-}" = --retained-proof ]; then
   xcrun swiftc -O -warnings-as-errors -parse-as-library -D MEMBER_WORKER_TEST \
     "$source_dir/member-worker.swift" "$source_dir/member-worker-service.swift" \
     "$source_dir/member-worker-network.swift" "$source_dir/member-worker-json.swift" \
-    "$source_dir/member-worker-boot.swift" "$source_dir/member-worker-retained-proof.swift" \
+    "$source_dir/member-worker-boot.swift" "$source_dir/proof/member-worker-retained-proof.swift" \
     -o "$stage/member-worker-retained-proof"
   /usr/bin/codesign --force --sign - --entitlements "$source_dir/member-worker.entitlements.plist" \
     "$stage/member-worker-retained-proof"
@@ -34,7 +34,7 @@ if [ "${2-}" = --tests ]; then
       exit 66
     fi
   done
-  cp "$source_dir/member-worker-tests.swift" "$stage/main.swift"
+  cp "$source_dir/tests/member-worker-tests.swift" "$stage/main.swift"
   trap 'if [ "$?" -eq 0 ]; then rm -f "$stage/main.swift"; fi' EXIT
   xcrun swiftc -O -warnings-as-errors -D MEMBER_WORKER_TEST \
     "$source_dir/member-worker.swift" "$source_dir/member-worker-service.swift" \

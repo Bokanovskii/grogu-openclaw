@@ -24,7 +24,7 @@ export function matchesCandidateHealthOutcome(outcome, expected) {
   return terminalHealthOutcomes.has(outcome) && (expected === undefined || outcome === expected);
 }
 
-/** @param {ReturnType<typeof import("../protected/trace-health-view.js").traceHealthDetail>} evidence */
+/** @param {ReturnType<typeof import("../../protected/trace-health-view.js").traceHealthDetail>} evidence */
 function candidateHealthReceipt({ run, events, spans }) {
   return {
     run: {
@@ -88,7 +88,7 @@ function candidateHealthReceipt({ run, events, spans }) {
   };
 }
 
-/** @param {import("../../packages/gateway-protocol/src/protected-turn-diagnostics.js").ProtectedTurnIssue} issue */
+/** @param {import("../../../packages/gateway-protocol/src/protected-turn-diagnostics.js").ProtectedTurnIssue} issue */
 function candidateIssue({ phase, reason, httpStatus, toolName }) {
   return {
     phase,
@@ -100,7 +100,7 @@ function candidateIssue({ phase, reason, httpStatus, toolName }) {
   };
 }
 
-/** @param {import("../../packages/gateway-protocol/src/protected-automation-results.js").ProtectedAutomationLifecycleRun} run */
+/** @param {import("../../../packages/gateway-protocol/src/protected-automation-results.js").ProtectedAutomationLifecycleRun} run */
 function candidateResearchFailure(run) {
   const { errorCode, providerFailure, diagnostics, startedAtMs, finishedAtMs } = run;
   return {
@@ -274,10 +274,10 @@ export function createCandidateLaneClient({
         throw new Error("Browser proof setup did not save the candidate profile name.");
       }
     },
-    /** @param {import("../../packages/gateway-protocol/src/protected.js").ProtectedFirstTurnRequest & { provider: "github-copilot" | "sparky"; model: string }} input
+    /** @param {import("../../../packages/gateway-protocol/src/protected.js").ProtectedFirstTurnRequest & { provider: "github-copilot" | "sparky"; model: string }} input
      * @param {(chatId: string) => void | Promise<void>} onAdmitted
      * @param {File} [upload]
-     * @param {(event: import("../../packages/gateway-protocol/src/protected-activity.js").ProtectedActivity) => void} [onActivity] */
+     * @param {(event: import("../../../packages/gateway-protocol/src/protected-activity.js").ProtectedActivity) => void} [onActivity] */
     async firstTurn(input, onAdmitted, upload, onActivity) {
       await warmDraft(input.requestId, input.provider, input.model);
       const started = performance.now();
@@ -547,7 +547,7 @@ export function createCandidateLaneClient({
   };
 }
 
-/** @param {Response} response @param {(event: import("../../packages/gateway-protocol/src/protected.js").ProtectedTurnEvent) => void | Promise<void>} [onEvent] */
+/** @param {Response} response @param {(event: import("../../../packages/gateway-protocol/src/protected.js").ProtectedTurnEvent) => void | Promise<void>} [onEvent] */
 async function readTurnStream(response, onEvent, started = performance.now()) {
   /** @type {{ firstDeltaMs?: number; tools: { kind: string; tool?: string; status: string }[]; text: string; outcome: string }} */
   const result = { firstDeltaMs: undefined, tools: [], text: "", outcome: "incomplete" };

@@ -709,48 +709,6 @@ The Ready exchange bounds the difference between the two clocks. Its round
 trip is not the Send transit time. A missing or ambiguous pair gives no
 measurement.
 
-### Disposable native resource baseline
-
-Run this proof outside the installed service. Use a stopped disposable disk and
-a reviewed proof launcher that checks its device, inode, and size on the open disk.
-Do not reuse an installed disk or run this proof during live qualification.
-
-1. Prepare the unmodified baseline inputs and their proof manifest.
-2. Run `member-worker-native-measurement-seed.py` with a new private output directory and the exact control manifest SHA-256.
-   If you composed an image other than the pinned service image, also pass the
-   exact `imageDigest` from the same control manifest as the last argument.
-3. Prepare a second proof manifest with that seed in `next`. Never install this seed.
-4. Run the paired proof below with the reviewed manifest hashes and disk identity.
-
-```bash
-python3 -B member-worker-retained-proof.py /private/stage /reviewed/baseline BASELINE_SHA256 \
-  --native-measurement-pair /reviewed/measured MEASURED_SHA256 DEVICE INODE SIZE
-```
-
-The proof checks both manifests before boot. Only the next seed can differ.
-Before the launcher sets its clock reference, it waits for the guest's
-initial time synchronization. The proof fails if the guest does not become
-ready before the deadline. The installed worker does not use this wait.
-The baseline must not emit measurement samples. The measured run adds numeric
-cgroup counters without changing the worker protocol or resource limits.
-This optional diagnostic records anonymous memory, kernel memory, active
-file cache, memory events, and pressure stall times. The working set adds the
-first three measurements. Samples can miss peaks between measurements.
-The release does not require this diagnostic.
-Require exit code `143` on both boot receipts before returning the retained disk.
-If shutdown is uncertain, keep the disk fenced. A confirmed stop after a
-failed proof still fails the diagnostic. A confirmed stop needs no restore.
-
-The measured boot starts after the baseline on the same writable disk. It can
-inherit caches and other guest writes. Treat the receipt as two sequential
-observations, not a controlled estimate of measurement overhead.
-
-The receipt separates elapsed time observed by the host control client from
-first-text time reported by the guest SDK. It does not measure the graphical
-client, guest-only workspace admission, or a live provider. The fixed-capacity
-fixture offers five workspaces for one member and one for another. It requires
-two overlapping completions and four explicit capacity refusals.
-
 Installed proof is not a prerequisite for the first artifact pins. Use this order:
 
 1. Review the native candidate source and freeze its fixed `productionDistribution` marker. The current `member-worker-source-qualified-candidate-v1` marker qualifies source only. Exact candidate construction still needs separate approval after source review and publication; no build or signing is authorized by this marker.
@@ -1113,7 +1071,7 @@ is for one-time adoption of the old launcher, not a paired release step.
 [`protected-release-bootstrap-macos.sh`](../deploy/protected-release-bootstrap-macos.sh)
 requires `0700` for first installation; later entry updates and syncs also
 accept the prepared `0710` home with the dedicated group.
-[`personal-mcp-host-preflight.py`](../deploy/personal-mcp-host-preflight.py)
+[`personal-mcp-host-preflight.py`](../deploy/integrations/personal-mcp-host-preflight.py)
 still requires `0700` for the separate Personal Connections provider state,
 not the protected runtime's `state` directory.
 
@@ -1202,7 +1160,7 @@ the approved proof group. Keep the inputs unchanged until both boots settle.
 
 ```sh
 bash grogu/deploy/member-worker-build.sh "$stage" --retained-proof
-/usr/bin/python3 -B -I grogu/deploy/member-worker-retained-proof.py "$stage" "$reviewed_inputs" "$pins_sha"
+/usr/bin/python3 -B -I grogu/deploy/proof/member-worker-retained-proof.py "$stage" "$reviewed_inputs" "$pins_sha"
 ```
 
 On the deployment host, the retained-disk driver checks live `/healthz` before each
@@ -1234,7 +1192,7 @@ the host Send proof with the exact host build and worker media. Rebuild
 `@openclaw/gateway-protocol` from the reviewed host commit before the proof.
 
 ```sh
-python3 -B member-worker-retained-proof.py /private/stage /reviewed/inputs INPUTS_SHA256 \
+python3 -B grogu/deploy/proof/member-worker-retained-proof.py /private/stage /reviewed/inputs INPUTS_SHA256 \
   --native-host-send /path/to/node /reviewed/host HOST_SHA /reviewed/backend.tgz BACKEND_SHA256
 ```
 
@@ -1277,7 +1235,7 @@ both baseline boots. Use that predecessor for the first candidate boot and the
 replacement for the second.
 Build and verify the backend artifacts before acquiring either proof media
 lease. After media is sealed, let the native media producer run
-`python3 -B -I -S grogu/deploy/proof-media-consumer.py`. The root comparison
+`python3 -B -I -S grogu/deploy/proof/proof-media-consumer.py`. The root comparison
 controller touches `consumer.heartbeat` inside each exact media lease while it
 still needs that media. Renew at least once a minute and touch `consumer.done`
 after the last use, including aborts. The producer exits if it sees no fresh

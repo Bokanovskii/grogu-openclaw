@@ -278,7 +278,7 @@ On the worker host, export the two transit observations for the full arm window:
 Run the comparison where both telemetry databases are readable:
 
 ```bash
-python3 -B grogu/deploy/send-gate-sdk-send.py \
+python3 -B grogu/deploy/proof/send-gate-sdk-send.py \
   "$baseline_rows" "$baseline_db" "$candidate_rows" "$candidate_db" \
   --baseline-sdk-package "$baseline_sdk" --candidate-sdk-package "$candidate_sdk" \
   --baseline-worker-log "$baseline_worker_log" --candidate-worker-log "$candidate_worker_log" \

@@ -147,8 +147,7 @@ side. Match the warm-up conditions between sides.
 The end of this interval is when the worker sends the request to the model
 provider. Host-to-worker dispatch is not the same event. Keep provider response
 and first output as telemetry. If the outbound timestamp is missing, report
-the gate as unmeasured. Do not use `grogu/deploy/alcove-latency-gate.py` for
-this gate. It measures first-visible output.
+the gate as unmeasured.
 
 The SDK can vary built-in tools by model. Compare dispatch inventories only
 for the same effective provider, model, and phase. Contrast automation-only
@@ -252,25 +251,6 @@ browser call starts a fresh browser; the failed action is not replayed.
 Browser failure receipts keep a known cause when the SDK supplies one. Otherwise,
 they distinguish an exception, an error result, and a failure with no error
 details. The worker keeps known exception classes, not the browser error text.
-
-For the disposable headed renderer matrix, use
-`grogu/deploy/member-worker-renderer-proof-seed.py` as the unprivileged
-operator with a fresh private stage. Pass the SHA-256 of `manifest.json` inside
-the admitted `control.iso`, not the host's `pins.json` seal. For this proof
-those digests start with `beb0fc06` and `344b2377`, respectively.
-This proof seed is not a release artifact. Never install it as a service.
-On the disposable boot, open workspace
-`14200000-0000-4000-8000-000000000001` with an isolated synthetic member key,
-start native job `14200000-0000-4000-8000-000000000002` without cache or timing
-options, then poll `native.exchange` with no frame until admitted. Do not send
-an SDK open or provider credentials. Wait for the four `GROGU_DISPOSABLE_RENDERER`
-receipts and completion marker, then close the workspace and delete the
-disposable disk after verifying shutdown. A failed-arm marker is not a pass.
-The seed admits only two reviewed payloads in the selected native container.
-It reports owned process flag booleans, X11 map state and bounds, frame counts,
-and the result of a single synthetic selector click per fresh browser. The
-window-manager arm uses a minimal non-compositing mapping manager, not a
-desktop environment.
 
 Native sessions tell the model to use Playwright for browser actions and to
 open the same URL in Playwright when `web_fetch` fails, is refused (such as

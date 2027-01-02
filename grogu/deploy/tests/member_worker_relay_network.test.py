@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 
-HERE = Path(__file__).parent
+HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 from member_worker_relay_network import create_fixed_network_fixture
 from member_worker_relay_protocol import Refused

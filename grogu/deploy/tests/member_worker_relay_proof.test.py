@@ -12,7 +12,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import member_worker_relay_engine as engine_module
 import member_worker_relay_network as network_module
 import member_worker_relay_proof as proof

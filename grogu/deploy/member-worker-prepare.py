@@ -248,7 +248,7 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
     contents = "\n".join("      " + line for line in probe.splitlines())
     control = ""
     if operation:
-        if operation not in ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof", "service"):
+        if operation not in ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "relay-proof", "service"):
             raise ValueError("Unknown trusted control operation.")
         if len(manifest_sha or "") != 64 or any(c not in "0123456789abcdef" for c in manifest_sha):
             raise ValueError("The control manifest needs a SHA-256 pin.")
@@ -288,17 +288,6 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
     content: {resource_content}
 """
         control += relay_control
-        if operation == "capacity":
-            probe_source = Path(__file__).with_name("member-worker-capacity.mjs").read_text()
-            if len(probe_source.encode()) > 65536:
-                raise ValueError("The fixed operator probe exceeds its code budget.")
-            probe_source = "\n".join("      " + line for line in probe_source.splitlines())
-            control += f"""  - path: /usr/local/lib/member-worker-capacity.mjs
-    owner: root:root
-    permissions: '0600'
-    content: |
-{probe_source}
-"""
     command = "member-worker-guest.py" if operation else "member-worker-health.py"
     run = ("runcmd:\n"
            "  - [modprobe, vmw_vsock_virtio_transport]\n"

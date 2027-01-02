@@ -22,7 +22,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, PropertyMock, mock_open, patch
 
 
-HERE = Path(__file__).parent
+HERE = Path(__file__).resolve().parents[1]
 for name in ("member_worker_resources", "member_worker_relay_network",
              "member_worker_relay_protocol", "member_worker_relay_files", "member_worker_relay_ipc",
              "member_worker_relay_engine", "member_worker_relay"):

@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-spec = importlib.util.spec_from_file_location("media", Path(__file__).with_name("member-worker-media.py"))
+spec = importlib.util.spec_from_file_location("media", Path(__file__).resolve().parents[1] / "member-worker-media.py")
 media = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(media)
 

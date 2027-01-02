@@ -6,7 +6,6 @@ private final class ProofConsole: @unchecked Sendable {
   private let file: FileHandle
   private let lock = NSLock()
   private var remaining = 128 * 1024
-  private var clock = ProofClockConsole()
 
   init(path: String) throws {
     let fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -17,7 +16,6 @@ private final class ProofConsole: @unchecked Sendable {
   func append(_ bytes: Data) {
     lock.lock()
     defer { lock.unlock() }
-    clock.consume(bytes)
     guard remaining > 0 else { return }
     let bounded = bytes.prefix(remaining)
     do {
@@ -29,11 +27,6 @@ private final class ProofConsole: @unchecked Sendable {
     }
   }
 
-  func clockReady() -> Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    return clock.synchronized
-  }
 }
 
 // This entry point is not linked into either shipped worker.
@@ -46,7 +39,7 @@ enum RetainedWorkerProof {
       let hostSendFiles = args.last == "--host-send-member-files"
       let memberFiles = hostSendFiles || args.last == "--member-files"
       if memberFiles { args.removeLast() }
-      try require((args.count == 5 || args.count == 6 || args.count == 9 || args.count == 10)
+      try require((args.count == 5 || args.count == 6)
         && args[1].hasPrefix("/")
         && args[2].hasPrefix("/") && getuid() != 0
         && getuid() == geteuid() && VZVirtualMachine.isSupported,
@@ -61,12 +54,6 @@ enum RetainedWorkerProof {
       let previousOwnerMedia = args.count == 6
       try require(!previousOwnerMedia || (phase == "old" && args[5] == "--previous-owner-media"),
         "Unexpected retained proof mode.")
-      let pinnedDisk = args.count >= 9
-      try require(!pinnedDisk || (phase == "next" && args[5] == "--retained-disk"),
-        "Unexpected retained disk mode.")
-      let elastic = args.count == 10
-      try require(!elastic || args[9] == "--elastic-memory-proof", "Unexpected elastic proof mode.")
-      let memory: WorkerMemoryEnvelope = elastic ? .elastic : .fixed
       guard let listener = Int32(args[4]), listener > STDERR_FILENO else {
         throw WorkerError.refused("The private diagnostic listener is missing.")
       }
@@ -84,13 +71,7 @@ enum RetainedWorkerProof {
         "The diagnostic does not own its retained disk.")
       var info = stat()
       try require(fstat(disk, &info) == 0, "Cannot inspect the diagnostic disk.")
-      if pinnedDisk {
-        try require(dev_t(args[6]) == info.st_dev && ino_t(args[7]) == info.st_ino
-          && off_t(args[8]) == info.st_size && info.st_uid == getuid()
-          && info.st_mode & 0o177777 == 0o100600 && info.st_nlink == 1,
-          "The locked proof disk does not match its reviewed identity.")
-      }
-      if phase == "next" && !pinnedDisk {
+      if phase == "next" {
         try prepareDiskForBoot(disk)
       } else {
         try admitDiskReservation(size: info.st_size, available: hostDiskAvailableBytes(disk))
@@ -111,7 +92,7 @@ enum RetainedWorkerProof {
       }
       let configuration = try makeConfiguration(stage: media,
         disk: URL(fileURLWithPath: "/dev/fd/\(disk)"), console: console, control: true,
-        production: true, nativeNetwork: nativeNetwork, memory: memory,
+        production: true, nativeNetwork: nativeNetwork, memory: .fixed,
         memberFilesRoot: memberFilesRoot)
       guard let boot = configuration.bootLoader as? VZLinuxBootLoader else {
         throw WorkerError.refused("The retained boot configuration changed.")
@@ -129,13 +110,12 @@ enum RetainedWorkerProof {
       if phase == "next" || previousOwnerMedia {
         boot.commandLine += " systemd.journald.forward_to_console=1"
       }
-      try validateIsolation(configuration, control: true, nativeNetwork: nativeNetwork, memory: memory,
+      try validateIsolation(configuration, control: true, nativeNetwork: nativeNetwork, memory: .fixed,
         memberFilesRoot: memberFilesRoot)
       let service = WorkerService(configuration: configuration, listener: listener, disk: disk,
         peer: PeerIdentity(uid: getuid(), gid: getgid()), console: console)
       let capture = try ProofConsole(path: stage.appendingPathComponent("\(phase)-console.log").path)
       service.proofConsole = { capture.append($0) }
-      if pinnedDisk { service.proofClockReady = { capture.clockReady() } }
       service.proofStopped = { clean in
         let report = clean ? "Disposable guest shut down cleanly.\n" : "Disposable VM stopped.\n"
         FileHandle.standardOutput.write(Data(report.utf8))

@@ -42,7 +42,7 @@ still owns its registered files. Native
 Swift and macOS-only cases still need their platform fixtures. Run
 `grogu/protected/http.test.ts` through `grogu/protected/test-http-isolated.sh`
 on macOS, where the launcher can isolate its network. The browser composition
-test `grogu/deploy/member_worker_browser.test.py` needs the operator's pinned
+test `grogu/deploy/tests/member_worker_browser.test.py` needs the operator's pinned
 browser module and network policy fixtures. If a file fails, the daily job
 tries it once more. A file that passes on retry appears in the shard summary
 with its first error. A file that fails twice makes the job fail.

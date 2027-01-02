@@ -1,12 +1,10 @@
 """Boot admitted old and new guest media on one disposable disk. Never run as root."""
 
 import base64
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
-from math import ceil
 import os
 from pathlib import Path
 import re
@@ -19,9 +17,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import threading
 import time
-from urllib.parse import quote
 import uuid
 
 
@@ -108,7 +104,7 @@ def admit(inputs, expected, sealed_worker_media=False, serve=False):
     require(inputs.is_absolute() and inputs.resolve() == inputs,
             "The reviewed inputs must use a canonical root-owned path.")
     spec = importlib.util.spec_from_file_location(
-        "member_worker_install", Path(__file__).with_name("member-worker-install.py"))
+        "member_worker_install", Path(__file__).resolve().parents[1] / "member-worker-install.py")
     installer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(installer)
 
@@ -220,8 +216,8 @@ def native_ready_timings(ready):
     return timings
 
 
-def native_fixture(*, scenario="plain", timings=None, member_key=None, before_inference=None):
-    require(scenario in ("plain", "host-tool", "browser", "member-files", "protected-process"),
+def native_fixture(*, scenario="plain"):
+    require(scenario in ("plain", "member-files", "protected-process"),
             "Unknown native fixture scenario.")
     workspace = {"workspaceId": str(uuid.uuid4())}
     job = {**workspace, "jobId": str(uuid.uuid4())}
@@ -244,11 +240,9 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
     turn_id = str(uuid.uuid4())
     model = f"sparky/{FIXTURE_MODEL}"
     expected_text = f"{FIXTURE_REPLY} {uuid.uuid4()}"
-    started = time.monotonic_ns()
-    require(exchange("workspace.open", **workspace, memberKey=member_key or str(uuid.uuid4()))
+    require(exchange("workspace.open", **workspace, memberKey=str(uuid.uuid4()))
             .get("opened") is True,
             "The disposable native workspace was not admitted.")
-    opened = time.monotonic_ns()
     deadline = time.monotonic() + 120
 
     def native(frame=None):
@@ -276,7 +270,7 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
         require(reply["frame"] is None, "Native job sent a frame before session open.")
         ready = event({"type": "open", "sessionId": str(uuid.uuid4()), "model": model,
                        "github": None, "sparky": {"model": FIXTURE_MODEL}})
-        ready_timings = native_ready_timings(ready)
+        native_ready_timings(ready)
         reasoning = {"streamReasoning": True} if ready.get("streamReasoning") is True else {}
         frames = []
         activities = {}
@@ -356,51 +350,16 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
                  "function": {"name": tools[0], "arguments": json.dumps(args)}},
             ]}, "tool_calls")
 
-        tools = [{"name": "host_fixture_tool", "description": "Read a synthetic host value.",
-                  "parameters": {"type": "object", "additionalProperties": False}}]
-        sent = time.monotonic_ns()
         request_id, body = request_body(event({
             "type": "turn", "turnId": turn_id, "model": model, "prompt": FIXTURE_PROMPT,
-            "tools": tools if scenario == "host-tool" else [], **reasoning,
+            "tools": [], **reasoning,
         }))
         require(body["model"] == FIXTURE_MODEL and body["stream"] is True
                 and any(item["role"] == "user" and isinstance(item["content"], str)
                         and FIXTURE_PROMPT in item["content"] for item in body["messages"]),
                 "The disposable native SDK changed the proof model or prompt.")
 
-        if scenario == "host-tool":
-            answer_tool(request_id, body, "host_fixture_tool", "host-proof-call", {})
-            frame = next_event()
-            while frame.get("type") in ("activity", "usage"):
-                require(frame.get("turnId") == turn_id, "Native host-tool activity lost turn binding.")
-                frame = next_event()
-            require(frame.get("type") == "tool" and frame.get("turnId") == turn_id
-                    and frame.get("name") == "host_fixture_tool" and frame.get("arguments") == {},
-                    "The native host tool did not reach the bound proof transport.")
-            value = str(uuid.uuid4())
-            next_frame = native({"type": "toolResult", "turnId": turn_id,
-                                 "callId": frame["callId"], "text": value})["frame"]
-            request_id, body = request_body(next_frame)
-            require(any(item.get("role") == "tool" and item.get("tool_call_id") == "host-proof-call"
-                        and value in str(item.get("content"))
-                        for item in body["messages"]),
-                    "The SDK did not include the returned host value.")
-        elif scenario == "browser":
-            navigate = "alcove_browser-browser_navigate"
-            require(any(tool.get("type") == "function" and tool["function"]["name"] == navigate
-                        for tool in body.get("tools", ())),
-                    "The first native inference request did not expose Playwright navigation.")
-            value = str(uuid.uuid4())
-            answer_tool(request_id, body, navigate, "browser-proof-call",
-                        {"url": "data:text/html," + quote(f"<title>{value}</title><h1>{value}</h1>")})
-            request_id, body = request_body()
-            require(activities.get("browser-proof-call") ==
-                    [("browser_navigate", "running"), ("browser_navigate", "done")],
-                    "Playwright did not report a completed navigation.")
-            require(any(item.get("role") == "tool" and item.get("tool_call_id") == "browser-proof-call"
-                        and item.get("content") for item in body["messages"]),
-                    "The next SDK request did not carry the browser result.")
-        elif chat_directory is not None:
+        if chat_directory is not None:
             original = "sdk-original"
             edited = "sdk-edited"
             path = "sdk-proof.txt"
@@ -462,14 +421,11 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
                     and (chat_directory / "late.txt").read_text() == "host upload after ready",
                     "The guest changed the host's saved upload directory.")
 
-        if before_inference is not None:
-            before_inference()
         answer(request_id, {"role": "assistant", "content": expected_text}, "stop")
 
         text = ""
         count = 0
-        first = None
-        sdk_first_text = None
+        saw_delta = False
         timing_received = False
         answer_ready = False
         while True:
@@ -477,7 +433,7 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
             count += 1
             if frame.get("type") == "answerReady":
                 require(set(frame) == {"type", "turnId"} and frame["turnId"] == turn_id
-                        and first is not None and not answer_ready,
+                        and saw_delta and not answer_ready,
                         "The disposable native reply contained invalid answerReady.")
                 answer_ready = True
                 continue
@@ -584,112 +540,16 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
                          or type(frame["sdkFirstTextMs"]) is int and 0 <= frame["sdkFirstTextMs"] <= 120_000),
                     "The disposable native reply contained invalid text fields.")
             if frame["type"] == "delta":
-                if first is None and frame["text"]:
-                    first = time.monotonic_ns()
-                    sdk_first_text = frame.get("sdkFirstTextMs")
+                saw_delta |= bool(frame["text"])
                 text += frame["text"]
                 require(expected_text.startswith(text), "The disposable native stream changed text.")
             if frame["type"] == "complete":
                 require(not frames and text == frame["text"] == expected_text,
                         "The disposable native SDK lost streamed text or completion.")
-                if timings is not None:
-                    require(first is not None, "The native fixture did not stream a first delta.")
-                    timings.append({
-                        "hostWorkspaceOpenMs": (opened - started) / 1_000_000,
-                        "hostSendToFirstDeltaMs": (first - sent) / 1_000_000,
-                        "guestSdkFirstTextMs": sdk_first_text,
-                        **ready_timings,
-                    })
                 return count
     finally:
         # An active native job still owns its container and scratch when close begins.
         close_workspace(workspace, deadline=time.monotonic() + 120)
-
-
-def native_measurement_fixture(evidence):
-    count = 0
-    for scenario in ("plain", "host-tool", "browser"):
-        samples = []
-        for _ in range(5):
-            count += native_fixture(scenario=scenario, timings=samples)
-        evidence[scenario] = {"turns": len(samples)}
-        for metric in samples[0]:
-            ordered = sorted(sample[metric] for sample in samples if sample[metric] is not None)
-            if not ordered:
-                continue
-            evidence[scenario][metric] = {
-                "samples": len(ordered),
-                **{f"p{p}": round(ordered[ceil(len(ordered) * p / 100) - 1], 1)
-                   for p in (50, 95)},
-            }
-
-    primary, other = str(uuid.uuid4()), str(uuid.uuid4())
-    ready = threading.Barrier(3, timeout=35)
-    release = threading.Event()
-
-    def hold():
-        ready.wait()
-        require(release.wait(8), "The two running turns did not receive a release.")
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        running = [pool.submit(native_fixture, member_key=key, before_inference=hold)
-                   for key in (primary, other)]
-        try:
-            ready.wait()
-            for _ in range(4):
-                workspace = {"workspaceId": str(uuid.uuid4())}
-                response = exchange("workspace.open", **workspace, memberKey=primary)
-                if response.get("opened") is True:
-                    close_workspace(workspace, deadline=time.monotonic() + 10)
-                require(response == {"error": "capacity"},
-                        "The fixed-slot baseline did not refuse the extra offered workspace.")
-        finally:
-            release.set()
-        count += sum(turn.result() for turn in running)
-    evidence["overload"] = {"offeredByMember": [5, 1], "completed": 2, "capacityRefusals": 4}
-    return count
-
-
-def read_native_measurements(console, *, instrumented=True):
-    prefix = b"GROGU_DISPOSABLE_NATIVE_MEASUREMENT "
-    phases = {"workspace-open": 17, "sdk-ready": 17, "turn-complete": 17,
-              "host-tool-request": 5, "browser-complete": 5}
-    group = {"currentBytes": None, "peakBytes": None,
-             "memoryBytes": dict.fromkeys(("anon", "file", "kernel", "active_file")),
-             "memoryEvents": dict.fromkeys(("high", "max", "oom", "oom_kill")),
-             "memoryPressureUs": dict.fromkeys(("some", "full")),
-             "cpu": dict.fromkeys(("usage_usec", "nr_throttled", "throttled_usec"))}
-    schema = {"guestMonotonicNs": None, "guestAvailableBytes": None,
-              "session": group, "aggregate": group}
-
-    def matches(value, shape):
-        if shape is None:
-            return type(value) is int and 0 <= value < 2**63
-        return (type(value) is dict and value.keys() == shape.keys()
-                and all(matches(value[key], child) for key, child in shape.items()))
-
-    rows = []
-    counts = dict.fromkeys(phases, 0)
-    private(console, stat.S_IFREG, 0o600)
-    with console.open("rb") as stream:
-        for line in stream:
-            require(b"GROGU_DISPOSABLE_NATIVE_MEASUREMENT_REFUSED " not in line,
-                    "The guest refused a required resource sample.")
-            if prefix not in line:
-                continue
-            require(instrumented, "The baseline emitted instrumented samples.")
-            encoded = line.split(prefix, 1)[1]
-            require(len(encoded) <= 1024 and len(rows) < sum(phases.values()),
-                    "The disposable resource evidence was unbounded.")
-            row = json.loads(encoded)
-            require(type(row) is dict, "The resource sample was not a record.")
-            phase = row.pop("phase", None)
-            require(isinstance(phase, str) and phase in phases and matches(row, schema),
-                    "The disposable resource evidence did not match the measured counters.")
-            counts[phase] += 1
-            rows.append({"phase": phase, **row})
-    require(not instrumented or counts == phases, "The disposable resource evidence was incomplete.")
-    return rows
 
 
 def stream_sha256(stream):
@@ -834,7 +694,7 @@ def serve_until_stopped(child):
     return {"served": True}
 
 
-def probe(phase, child, native_mode=None, measurements=None, host_send=None):
+def probe(phase, child, native_mode=None, host_send=None):
     deadline = time.monotonic() + 150
     while time.monotonic() < deadline:
         require(child.poll() is None, "The disposable worker exited before admission.")
@@ -860,8 +720,6 @@ def probe(phase, child, native_mode=None, measurements=None, host_send=None):
             return serve_until_stopped(child)
         if host_send is not None:
             return host_send_fixture(*host_send)
-        if measurements is not None:
-            return native_measurement_fixture(measurements)
         if native_mode == "native":
             return native_fixture()
         if native_mode in ("member-files", "protected-process"):
@@ -920,8 +778,7 @@ def stop_boot(child):
     return exit_code, clean
 
 
-def run_boot(stage, launcher, phase, native_mode=None, measurements=None, disk_identity=None,
-             host_send=None, mount_member_files=False):
+def run_boot(stage, launcher, phase, native_mode=None, *, host_send=None, mount_member_files=False):
     qualification.require_isolated_operator()
     qualification.require_live_health()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
@@ -931,8 +788,6 @@ def run_boot(stage, launcher, phase, native_mode=None, measurements=None, disk_i
             args = [str(launcher), str(stage), str(launcher.parent), phase, str(listener.fileno())]
             if phase == "old" and (host_send is not None or native_mode is not None):
                 args.append("--previous-owner-media")
-            if disk_identity is not None:
-                args.extend(["--retained-disk", *map(str, disk_identity)])
             if mount_member_files and phase == "next":
                 args.append("--host-send-member-files" if host_send not in (None, SERVE) else "--member-files")
             child = subprocess.Popen(
@@ -947,7 +802,7 @@ def run_boot(stage, launcher, phase, native_mode=None, measurements=None, disk_i
                         require(ready and child.stdout.readline(128) ==
                                 b"Disposable native control listener started.\n",
                                 "The disposable control listener did not start.")
-                        result = probe(phase, child, native_mode, measurements, host_send)
+                        result = probe(phase, child, native_mode, host_send)
                     except BaseException:
                         exit_code, _ = stop_boot(child)
                         if exit_code != 143:
@@ -964,8 +819,6 @@ def run_boot(stage, launcher, phase, native_mode=None, measurements=None, disk_i
             require(exit_code == 143,
                     f"The disposable VM stopped, but the native proof failed (exit {exit_code}).")
             require(clean, "The disposable VM stopped without a clean guest shutdown.")
-            if measurements is not None:
-                measurements["shutdownExitCode"] = exit_code
             return result
         finally:
             Path(ENDPOINT).unlink()
@@ -977,81 +830,6 @@ def admit_stage(stage):
     private(stage, stat.S_IFDIR, 0o700)
     os.umask(0o077)
     os.chdir(stage)
-
-
-def disk_identity(disk):
-    info = private(disk, stat.S_IFREG, 0o600)
-    return info.st_dev, info.st_ino, info.st_size
-
-
-def native_measurement_image(control):
-    manifest = subprocess.check_output(
-        ["/usr/bin/tar", "-xOf", str(control), "manifest.json"], timeout=15,
-    )
-    require(len(manifest) <= 4096, "The measured control manifest exceeds its byte bound.")
-    record = json.loads(manifest)
-    image = record["imageDigest"]
-    archive = record["files"]["inputs.tar"]["sha256"]
-    require(record["kind"] == "member-worker-service-v1" and record["operation"] == "service"
-            and re.fullmatch(r"sha256:[0-9a-f]{64}", image) and re.fullmatch(r"[0-9a-f]{64}", archive),
-            "The measured control does not identify an exact service OCI.")
-    return {"digest": image, "archiveSHA256": archive}
-
-
-def native_measurement_pair(stage, baseline, baseline_pin, measured, measured_pin, reviewed_disk):
-    admit_stage(stage)
-    run = Path("run")
-    disk = run / "disk.img"
-    private(run, stat.S_IFDIR, 0o700)
-    require(disk_identity(disk) == reviewed_disk,
-            "The retained disk does not match its reviewed identity.")
-    first, baseline_pins = admit(baseline, baseline_pin)
-    second, measured_pins = admit(measured, measured_pin)
-    require(baseline_pins["worker"] == measured_pins["worker"]
-            and baseline_pins["old"] == measured_pins["old"]
-            and baseline_pins["next"]["seed.iso"] != measured_pins["next"]["seed.iso"]
-            and all(baseline_pins["next"][name] == measured_pins["next"][name]
-                    for name in MEDIA if name != "seed.iso"),
-            "The measured boot must differ only by its next seed.")
-    console = Path("next-console.log")
-    require(not os.path.lexists(console) and not os.path.lexists(ENDPOINT),
-            "Keep custody until the prior proof console and socket are reconciled.")
-    evidence = {
-        "disk": dict(zip(("device", "inode", "size"), reviewed_disk)),
-        "comparison": "sequential-retained-disk-observations",
-        "image": native_measurement_image(measured / "next/control.iso"),
-    }
-    for phase, launcher, pin in (("baseline", first, baseline_pin), ("measure", second, measured_pin)):
-        result = {"manifestSha256": pin}
-        result["events"] = run_boot(
-            stage, launcher, "next", measurements=result, disk_identity=reviewed_disk)
-        require(disk_identity(disk) == reviewed_disk,
-                "The native measurement changed its retained disk identity.")
-        samples = read_native_measurements(console, instrumented=phase == "measure")
-        if phase == "measure":
-            result["resources"] = samples
-            result["memory"] = {}
-            for group in ("session", "aggregate"):
-                readings = [row[group] for row in samples]
-                result["memory"][group] = {
-                    "peakBytes": max(row["peakBytes"] for row in readings),
-                    "sampledAnonPeakBytes": max(row["memoryBytes"]["anon"] for row in readings),
-                    "sampledWorkingSetPeakBytes": max(
-                        sum(row["memoryBytes"][key] for key in ("anon", "kernel", "active_file"))
-                        for row in readings
-                    ),
-                    "memoryEventsMax": {
-                        key: max(row["memoryEvents"][key] for row in readings)
-                        for key in ("high", "max", "oom", "oom_kill")
-                    },
-                    "memoryPressureMaxUs": {
-                        key: max(row["memoryPressureUs"][key] for row in readings)
-                        for key in ("some", "full")
-                    },
-                }
-        console.unlink()
-        evidence[phase] = result
-    print(json.dumps({"nativeMeasurement": evidence}))
 
 
 def main(stage, inputs, pin, native_mode=None, host_send=None, serve_member_files=False):
@@ -1116,12 +894,7 @@ if __name__ == "__main__":
             "--native-member-files": "member-files",
             "--native-protected-process": "protected-process",
         }
-        if len(sys.argv) == 10 and sys.argv[4] == "--native-measurement-pair":
-            require(all(re.fullmatch(r"[1-9][0-9]{0,19}", part) for part in sys.argv[7:]),
-                    "Pass the reviewed device, inode and size of the retained disk.")
-            native_measurement_pair(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3],
-                                    Path(sys.argv[5]), sys.argv[6], tuple(map(int, sys.argv[7:])))
-        elif sys.argv[4:] in (["--serve"], ["--serve", "--member-files"]):
+        if sys.argv[4:] in (["--serve"], ["--serve", "--member-files"]):
             main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], host_send=SERVE,
                  serve_member_files=len(sys.argv) == 6)
         elif len(sys.argv) == 10 and sys.argv[4] == "--native-host-send":
@@ -1132,9 +905,8 @@ if __name__ == "__main__":
             require(len(sys.argv) == 4 or (len(sys.argv) == 5 and sys.argv[4] in modes),
                     "Usage: member-worker-retained-proof.py /private/stage /reviewed/inputs PIN_SHA "
                     "[--owner-copilot-native|--native-member-files|--native-protected-process"
-                    "|--serve [--member-files]|--native-host-send /path/to/node /reviewed/host HOST_SHA /reviewed/backend.tgz BACKEND_SHA"
-                    "|--native-measurement-pair /reviewed/measured PIN_SHA "
-                    "DEVICE INODE SIZE]")
+                    "|--serve [--member-files]|--native-host-send /path/to/node /reviewed/host "
+                    "HOST_SHA /reviewed/backend.tgz BACKEND_SHA]")
             main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3],
                  modes[sys.argv[4]] if len(sys.argv) == 5 else None)
     except KeyboardInterrupt:

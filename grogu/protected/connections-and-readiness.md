@@ -59,7 +59,7 @@ Run this command from the reviewed checkout. Use an approved observer
 that can already inspect both sets of paths. Do not loosen permissions to run it.
 
 ```sh
-python3 -B -I -S grogu/deploy/personal-mcp-host-preflight.py \
+python3 -B -I -S grogu/deploy/integrations/personal-mcp-host-preflight.py \
   --host 127.0.0.1 --port "$REVIEWED_PORT" \
   --service-uid "$SERVICE_UID" --runtime-uid "$RUNTIME_UID" \
   --launch-agent "$LAUNCH_AGENT" --service-executable "$SERVICE_EXECUTABLE" \

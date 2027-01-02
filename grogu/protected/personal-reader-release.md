@@ -27,7 +27,7 @@ still owns host retirement.
 The release lead can check a prepared Seaglass payload without running it:
 
 ```sh
-/usr/bin/python3 grogu/deploy/personal-reader-build.py check-seaglass-payload \
+/usr/bin/python3 grogu/deploy/integrations/personal-reader-build.py check-seaglass-payload \
   --payload "$G_SEAGLASS_PAYLOAD" --manifest "$G_SEAGLASS_MANIFEST" \
   --manifest-sha256 "$G_REVIEWED_SEAGLASS_MANIFEST_SHA256"
 ```
@@ -53,7 +53,7 @@ unchanged top-level `payload/` and keep the post-sign manifest and release pins
 outside it. Run from the reviewed backend revision:
 
 ```sh
-/usr/bin/python3 -I -S -B grogu/deploy/personal-reader-build.py check-seaglass-payload \
+/usr/bin/python3 -I -S -B grogu/deploy/integrations/personal-reader-build.py check-seaglass-payload \
   --payload "$G_SEAGLASS_PAYLOAD" --manifest "$G_SEAGLASS_POST_SIGN_MANIFEST" \
   --release-pins "$G_REVIEWED_SEAGLASS_RELEASE_PINS"
 ```
@@ -186,7 +186,7 @@ sign, stop the companion upgrade and leave the installed reader in place.
 Use a canonical absolute, private `0700` staging directory:
 
 ```sh
-/usr/bin/python3 grogu/deploy/personal-reader-build.py \
+/usr/bin/python3 grogu/deploy/integrations/personal-reader-build.py \
   --signing local --stage "$G_PRIVATE_STAGE" --pins "$G_READER_PINS_JSON" \
   --identity "$G_READER_SIGNING_SHA1" \
   --seaglass-payload "$G_SEAGLASS_PAYLOAD" \
@@ -235,7 +235,7 @@ before staging the launcher, app, and `launch.plist`. Package that companion
 for G separately:
 
 ```sh
-/usr/bin/python3 grogu/deploy/personal-reader-build.py \
+/usr/bin/python3 grogu/deploy/integrations/personal-reader-build.py \
   --stage "$G_PRIVATE_STAGE" --pins "$G_READER_PINS_JSON" \
   --identity "$G_DEVELOPER_ID_APPLICATION_SHA1" --team "$G_APPLE_TEAM_ID" \
   --calendar-only
@@ -338,8 +338,8 @@ Install the controller from the same reviewed checkout. It must be a regular
 root-owned `0755` file with one link:
 
 ```sh
-/usr/bin/shasum -a 256 grogu/deploy/personal_reader_control.py
-/usr/bin/sudo /usr/bin/install -o root -g wheel -m 0755 grogu/deploy/personal_reader_control.py \
+/usr/bin/shasum -a 256 grogu/deploy/integrations/personal_reader_control.py
+/usr/bin/sudo /usr/bin/install -o root -g wheel -m 0755 grogu/deploy/integrations/personal_reader_control.py \
   /Library/PrivilegedHelperTools/ai.grogu.personal-reader-control
 /usr/bin/shasum -a 256 /Library/PrivilegedHelperTools/ai.grogu.personal-reader-control
 ```

@@ -29,7 +29,7 @@ PINS = {
         "3320527d4568265ac97a077609b1bfd4cfd0d789eeb9239b7e094b1526675406",
     ),
 }
-OPERATIONS = ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof")
+OPERATIONS = ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "relay-proof")
 LIMIT = 2 * 1024**3
 BROWSER_PROOF_BYTES = 32910
 BROWSER_PROOF_SHA256 = "5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048"
@@ -70,7 +70,7 @@ OWNER_SERVICE_RELAY_SOURCE = (
     "a04af72d309990fa6438846bdafac51fd989f536",
     {
         **SERVICE_RELAY_SOURCE[1],
-        "member_worker_resources.py": "43e5b2d341945c5031c32d732dadee576c3cf61fdbf6857c1968b97acb3ddce9",
+        "member_worker_resources.py": "09e55c368d919e69529841842290967c031b9cb9185c40d095793a33dcd90580",
         "member_worker_relay.py": "747d7c8b9432ead4b46a2ddf6d50ddac09caa1ae2de98d284e6f8c226e764d13",
         "member_worker_relay_engine.py": "08bf3c573bdc911e18fe33ada8a4edb93e4fb4c1f914eb67c10ded4be1e42ee2",
         "member_worker_relay_files.py": "72d045e6ff748818fd66fcba30113a1101fe0e580451537601f3dafb4ffe5c6e",
@@ -214,7 +214,7 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
         raise ValueError("A live run owns this stage.")
     if operation in ("apt-plan", "runtime") and not (inputs and inputs_sha and recipe):
         raise ValueError("This operation requires exact-hash inputs and a reviewed recipe archive.")
-    if operation in ("proof", "sandbox", "capacity", "relay-proof") or production:
+    if operation in ("proof", "sandbox", "relay-proof") or production:
         if not (inputs and inputs_sha and (image_digest or production)) or recipe:
             raise ValueError("Proof requires only a verified OCI archive and its image digest.")
         if image_digest and (not image_digest.startswith("sha256:") or len(image_digest) != 71

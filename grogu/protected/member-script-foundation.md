@@ -17,7 +17,7 @@ launcher as shown in setup. Then prepare runtime media:
 ```sh
 python3 -B -I -S grogu/deploy/member-worker-media.py "$STAGE" runtime \
   --inputs "$INPUTS" --inputs-sha256 "$INPUTS_SHA256" --recipe "$RECIPE"
-python3 -B -I grogu/deploy/member-worker-runtime.py "$STAGE" --native-sha256 "$NATIVE_SHA256"
+python3 -B -I grogu/deploy/proof/member-worker-runtime.py "$STAGE" --native-sha256 "$NATIVE_SHA256"
 ```
 
 Set `NATIVE_SHA256` to the independently admitted hash of the signed launcher.
@@ -31,6 +31,10 @@ Use the same reviewed OCI archive and hashes as the image `proof` operation.
 Select `relay-proof` in the media producer and the launcher. The producer
 also admits the exact relay files from a pinned source revision. The guest
 checks the files again before it runs the proof.
+
+Use the reviewed checkout for that proof variant. Its `member_worker_resources.py`
+must match the digest in the selected relay source pins. The current setup
+checkout matches the owner service pins, not the historical relay proof pins.
 
 For the fixed SDK fixture, pass `--copilot-control-proof` to both commands.
 For the separate browser variant, pass `--browser-proof-artifact` to the

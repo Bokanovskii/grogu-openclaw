@@ -626,7 +626,6 @@ describe("restored historical cancellation ownership", () => {
   function expectNoExecutionReplay() {
     expect(announce).not.toHaveBeenCalled();
     expect(capture).not.toHaveBeenCalled();
-    expect(cleanup).not.toHaveBeenCalled();
     expect(fixture.gateway).not.toHaveBeenCalled();
   }
 

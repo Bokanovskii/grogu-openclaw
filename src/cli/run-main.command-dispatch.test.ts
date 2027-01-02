@@ -189,20 +189,6 @@ describe("runCli exit behavior", () => {
     tryRouteCliMock,
   });
 
-  it.each([["root shorthand", cliArgs("--update", "--dry-run", "--json")]])(
-    "reads source-only proxy config for the update dry-run %s",
-    async (_name, argv) => {
-      tryRouteCliMock.mockResolvedValueOnce(true);
-      readSourceConfigBestEffortMock.mockResolvedValueOnce({ proxy: { selected: "dry-run" } });
-
-      await runCli(argv);
-
-      expect(readSourceConfigBestEffortMock).toHaveBeenCalledOnce();
-      expect(loadConfigMock).not.toHaveBeenCalled();
-      expect(startProxyMock).toHaveBeenCalledWith({ selected: "dry-run" });
-    },
-  );
-
   it.each([["lint", ["--lint", "--json"]]])(
     "reads source-only proxy config before Doctor %s owns state access",
     async (_mode, args) => {
@@ -322,11 +308,11 @@ describe("runCli exit behavior", () => {
   });
 
   it("suggests close known commands for unowned command roots before proxy startup", async () => {
-    const error = await runCli(cliArgs("upate")).catch((cause: unknown) => cause);
+    const error = await runCli(cliArgs("bakcup")).catch((cause: unknown) => cause);
 
     expect(error).toBeInstanceOf(ExpectedCliError);
     expect((error as ExpectedCliError).humanOutput).toContain(
-      "Did you mean this?\n  openclaw update\n",
+      "Did you mean this?\n  openclaw backup\n",
     );
 
     expect(startProxyMock).not.toHaveBeenCalled();

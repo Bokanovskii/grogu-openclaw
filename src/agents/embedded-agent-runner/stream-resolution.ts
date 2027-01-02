@@ -5,7 +5,6 @@ import { createBoundaryAwareStreamFnForModel } from "@openclaw/ai/transports";
 import { hasNonEmptyString as hasResolvedRuntimeApiKey } from "@openclaw/normalization-core/string-coerce";
 import { getStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
 import "../ai-transport-runtime-host.js";
-import { createAnthropicVertexStreamFnForModel } from "../anthropic-vertex-stream.js";
 import { buildGuardedModelFetch } from "../provider-transport-fetch.js";
 import { assertRequestModelDestination } from "../request-model-credential.js";
 import type { StreamFn } from "../runtime/index.js";
@@ -165,21 +164,6 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
   }
 
   const currentStreamFn = params.currentStreamFn ?? llmRuntime.streamSimple;
-  if (params.model.provider === "anthropic-vertex") {
-    const vertexStreamFn = createAnthropicVertexStreamFnForModel(params.model);
-    return {
-      streamFn:
-        params.signal || params.assertCurrent
-          ? wrapEmbeddedAgentStreamFn(vertexStreamFn, {
-              runSignal: params.signal,
-              assertCurrent: params.assertCurrent,
-            })
-          : vertexStreamFn,
-      strategy: "anthropic-vertex",
-      wrapApiKey: keepStreamAuth,
-    };
-  }
-
   // Lifecycle-owned session streams retain their native transport through the
   // runtime binding even when auth/retry wrappers change function identity.
   if (

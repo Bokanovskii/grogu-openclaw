@@ -1,6 +1,5 @@
 // Bridges OpenAI ChatGPT OAuth credentials into provider plugin auth.
 import type { OAuthCredentials } from "../llm/oauth.js";
-import { loadActivatedBundledPluginPublicSurfaceModuleSync } from "../plugin-sdk/facade-runtime.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
 import { resolveProviderRuntimePlugin } from "./provider-hook-runtime.js";
@@ -24,19 +23,6 @@ type OpenAICodexOAuthLoginParams = {
   onManualCodeInput?: () => Promise<string>;
   localBrowserMessage?: string;
 };
-
-type OpenAICodexOAuthFacade = {
-  loginOpenAICodexOAuth: (
-    params: OpenAICodexOAuthLoginParams & Pick<ProviderAuthContext, "oauth">,
-  ) => Promise<OAuthCredentials | null>;
-};
-
-function loadOpenAICodexOAuthFacade(): OpenAICodexOAuthFacade {
-  return loadActivatedBundledPluginPublicSurfaceModuleSync<OpenAICodexOAuthFacade>({
-    dirName: "openai",
-    artifactBasename: "api.js",
-  });
-}
 
 function isOAuthCredential(value: unknown): value is OAuthCredentials {
   if (!value || typeof value !== "object") {
@@ -65,10 +51,7 @@ export async function loginOpenAICodexOAuth(
   });
   const oauth = provider?.auth?.find((method) => method.id === OPENAI_CODEX_OAUTH_METHOD_ID);
   if (!oauth) {
-    return await loadOpenAICodexOAuthFacade().loginOpenAICodexOAuth({
-      ...params,
-      oauth: oauthHandlers,
-    });
+    throw new Error("OpenAI OAuth login is unavailable without an active provider.");
   }
 
   const context: OpenAICodexOAuthBridgeContext = {

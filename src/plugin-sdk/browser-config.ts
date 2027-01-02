@@ -9,4 +9,6 @@ export {
 } from "./browser-profiles.js";
 export { parseBrowserHttpUrl, redactCdpUrl } from "./browser-cdp.js";
 export { movePathToTrash } from "./browser-trash.js";
-export type { BrowserControlAuth } from "./browser-control-auth.js";
+
+/** Credentials accepted by a browser control endpoint. */
+export type BrowserControlAuth = { token?: string; password?: string };

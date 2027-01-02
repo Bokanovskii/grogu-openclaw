@@ -128,9 +128,6 @@ describe("doctor command", () => {
   });
 
   it("routes browser readiness through health contributions", async () => {
-    const { noteChromeMcpBrowserReadiness } = await import("./doctor-browser.js");
-    const browserReadiness = vi.mocked(noteChromeMcpBrowserReadiness);
-    browserReadiness.mockClear();
     mockDoctorConfigSnapshot({
       config: {
         browser: {
@@ -141,9 +138,10 @@ describe("doctor command", () => {
 
     await runDoctorNonInteractive();
 
-    expect(browserReadiness).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ browser: { defaultProfile: "user" } }),
-    );
+    requireTerminalNote({
+      title: "Browser",
+      messageIncludes: "Browser health check is unavailable",
+    });
   });
 
   it("warns about active OpenCode provider overrides", async () => {

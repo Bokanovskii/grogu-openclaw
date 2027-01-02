@@ -1,13 +1,11 @@
 // Sandbox management tests cover browser runtime listing/removal metadata and
 // backend manager wiring.
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   listSandboxBrowsers,
   removeSandboxContainer,
   removeSandboxBrowserContainer,
 } from "./manage.js";
-
-let BROWSER_BRIDGES: typeof import("./browser-bridges.js").BROWSER_BRIDGES;
 
 const configMocks = vi.hoisted(() => ({
   getRuntimeConfig: vi.fn(),
@@ -25,16 +23,8 @@ const backendMocks = vi.hoisted(() => ({
   removeRuntime: vi.fn(),
 }));
 
-const bridgeMocks = vi.hoisted(() => ({
-  stopBrowserBridgeServer: vi.fn(async () => undefined),
-}));
-
 vi.mock("../../config/config.js", () => ({
   getRuntimeConfig: configMocks.getRuntimeConfig,
-}));
-
-vi.mock("../../plugin-sdk/browser-bridge.js", () => ({
-  stopBrowserBridgeServer: bridgeMocks.stopBrowserBridgeServer,
 }));
 
 vi.mock("./registry.js", () => ({
@@ -56,10 +46,6 @@ vi.mock("./docker-backend.js", () => ({
     removeRuntime: vi.fn(),
   },
 }));
-
-beforeAll(async () => {
-  ({ BROWSER_BRIDGES } = await import("./browser-bridges.js"));
-});
 
 function firstDescribeRuntimeInput(): { agentId?: string; entry?: { configLabelKind?: string } } {
   const input = backendMocks.describeRuntime.mock.calls[0]?.[0] as
@@ -104,8 +90,6 @@ describe("listSandboxBrowsers", () => {
     registryMocks.removeRegistryEntry.mockReset();
     backendMocks.describeRuntime.mockReset();
     backendMocks.removeRuntime.mockReset();
-    BROWSER_BRIDGES.clear();
-    bridgeMocks.stopBrowserBridgeServer.mockReset().mockResolvedValue(undefined);
 
     configMocks.getRuntimeConfig.mockReturnValue({
       agents: {
@@ -161,11 +145,6 @@ describe("listSandboxBrowsers", () => {
 
   it("removes browser runtimes with BrowserImage config label kind", async () => {
     const order: string[] = [];
-    const cached = { containerName: "browser-1", bridge: { server: {} } as never };
-    BROWSER_BRIDGES.set("agent:coder:main", cached);
-    bridgeMocks.stopBrowserBridgeServer.mockImplementationOnce(async () => {
-      order.push("bridge");
-    });
     backendMocks.removeRuntime.mockImplementationOnce(async () => {
       order.push("runtime");
     });
@@ -175,8 +154,7 @@ describe("listSandboxBrowsers", () => {
 
     await removeSandboxBrowserContainer("browser-1");
 
-    expect(order).toEqual(["bridge", "runtime", "registry"]);
-    expect(BROWSER_BRIDGES.has("agent:coder:main")).toBe(false);
+    expect(order).toEqual(["runtime", "registry"]);
     const removeInput = firstRemoveRuntimeInput();
     expect(removeInput?.entry?.containerName).toBe("browser-1");
     expect(removeInput?.entry?.configLabelKind).toBe("BrowserImage");
@@ -206,22 +184,17 @@ describe("listSandboxBrowsers", () => {
     expect(registryMocks.removeRegistryEntry).not.toHaveBeenCalled();
   });
 
-  it("retains the exact bridge owner when cleanup fails", async () => {
-    const cached = { containerName: "browser-1", bridge: { server: {} } as never };
-    BROWSER_BRIDGES.set("agent:coder:main", cached);
-    bridgeMocks.stopBrowserBridgeServer.mockRejectedValueOnce(new Error("bridge cleanup failed"));
+  it("retains the browser registry entry when runtime removal fails", async () => {
+    backendMocks.removeRuntime.mockRejectedValueOnce(new Error("runtime removal failed"));
 
     await expect(removeSandboxBrowserContainer("browser-1")).rejects.toThrow(
-      "bridge cleanup failed",
+      "runtime removal failed",
     );
 
-    expect(BROWSER_BRIDGES.get("agent:coder:main")).toBe(cached);
-    expect(backendMocks.removeRuntime).not.toHaveBeenCalled();
     expect(registryMocks.removeBrowserRegistryEntry).not.toHaveBeenCalled();
 
     await expect(removeSandboxBrowserContainer("browser-1")).resolves.toBeUndefined();
-    expect(BROWSER_BRIDGES.has("agent:coder:main")).toBe(false);
-    expect(backendMocks.removeRuntime).toHaveBeenCalledOnce();
+    expect(backendMocks.removeRuntime).toHaveBeenCalledTimes(2);
     expect(registryMocks.removeBrowserRegistryEntry).toHaveBeenCalledOnce();
   });
 });

@@ -1,4 +1,3 @@
-import { asOptionalObjectRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtimes.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
@@ -43,9 +42,6 @@ type BundledHealthApi = {
     registerHealthCheck: typeof registerHealthCheck;
   }) => void;
   pluginStateIsolatedDoctorCheckIds?: readonly string[];
-  registerCuaDriverDoctorChecks?: (host: {
-    registerHealthCheck: typeof registerHealthCheck;
-  }) => void;
   registerMemoryCoreDoctorChecks?: (host: {
     getHealthCheck: typeof getHealthCheck;
     registerHealthCheck: typeof registerHealthCheck;
@@ -54,7 +50,6 @@ type BundledHealthApi = {
     ) => EmbeddingProviderSetupInspectionResult | Promise<EmbeddingProviderSetupInspectionResult>;
     memoryCoreActive: boolean;
   }) => void;
-  registerPolicyDoctorChecks?: (host: { registerHealthCheck: typeof registerHealthCheck }) => void;
 };
 
 type WorkerProviderHealthApi = {
@@ -105,8 +100,6 @@ function defineHealthCheckRegistration(
 const HEALTH_CHECK_REGISTRATIONS = [
   defineHealthCheckRegistration(registerMemoryCoreHealthChecks, "post-plugin"),
   defineHealthCheckRegistration(registerCodexHealthChecks),
-  defineHealthCheckRegistration(registerPolicyHealthChecks),
-  defineHealthCheckRegistration(registerCuaHealthChecks),
   defineHealthCheckRegistration(registerBundledWorkerProviderHealthChecks),
 ];
 
@@ -294,30 +287,6 @@ function registerCodexHealthChecks(
   return [];
 }
 
-function registerPolicyHealthChecks(
-  params: BundledHealthCheckParams,
-  registerCheck: typeof registerHealthCheck,
-): void {
-  if (shouldRegisterPolicyHealth(params.cfg)) {
-    loadBundledPluginPublicArtifactModuleSync<BundledHealthApi>({
-      dirName: "policy",
-      artifactBasename: "api.js",
-    }).registerPolicyDoctorChecks?.({ registerHealthCheck: registerCheck });
-  }
-}
-
-function registerCuaHealthChecks(
-  params: BundledHealthCheckParams,
-  registerCheck: typeof registerHealthCheck,
-): void {
-  if (shouldRegisterPluginHealth(params.cfg, "cua-computer")) {
-    loadBundledPluginPublicArtifactModuleSync<BundledHealthApi>({
-      dirName: "cua-computer",
-      artifactBasename: "api.js",
-    }).registerCuaDriverDoctorChecks?.({ registerHealthCheck: registerCheck });
-  }
-}
-
 function registerBundledWorkerProviderHealthChecks(
   params: BundledHealthCheckParams,
   registerCheck: typeof registerHealthCheck,
@@ -378,33 +347,4 @@ function isMemoryCoreActive(cfg: OpenClawConfig): boolean {
       allowRestrictiveAllowlistBypass: explicitlySelected,
     })
   );
-}
-
-function shouldRegisterPluginHealth(cfg: OpenClawConfig, pluginId: string): boolean {
-  const entry = cfg.plugins?.entries?.[pluginId];
-  if (entry?.enabled !== true) {
-    return false;
-  }
-  return passesManifestOwnerBasePolicy({
-    plugin: { id: pluginId },
-    normalizedConfig: normalizePluginsConfig(cfg.plugins),
-  });
-}
-
-function shouldRegisterPolicyHealth(cfg: OpenClawConfig): boolean {
-  const entry = cfg.plugins?.entries?.policy;
-  const config = readRecord(entry?.config) ?? {};
-  if (entry === undefined || entry.enabled === false || config.enabled === false) {
-    return false;
-  }
-  // Policy doctor checks are bundled, but still respect the same manifest owner gate as runtime.
-  if (
-    !passesManifestOwnerBasePolicy({
-      plugin: { id: "policy" },
-      normalizedConfig: normalizePluginsConfig(cfg.plugins),
-    })
-  ) {
-    return false;
-  }
-  return entry.enabled === true || config.enabled === true;
 }

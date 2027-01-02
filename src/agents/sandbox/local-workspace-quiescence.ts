@@ -1,5 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { BROWSER_BRIDGES } from "./browser-bridges.js";
 import {
   bindPodmanSandboxEngine,
   DOCKER_SANDBOX_ENGINE,
@@ -67,20 +66,12 @@ export async function quiesceLocalWorkspace(params: {
   persist: (runtimes: LocalWorkspacePausedRuntime[]) => void | Promise<void>;
   assertCurrent: () => void;
 }) {
-  const selected = (await readLocalWorkspaceRuntimes(params.workspaceDir)).map((runtime) => ({
-    runtime,
-    bridges:
-      runtime.kind === "browser"
-        ? [...BROWSER_BRIDGES].filter(
-            ([, bridge]) => bridge.containerName === runtime.entry.containerName,
-          )
-        : [],
-  }));
+  const selected = await readLocalWorkspaceRuntimes(params.workspaceDir);
   params.assertCurrent();
   let paused = [...params.retained];
   const releases: Array<() => Promise<void>> = [];
   const retirements: Array<() => Promise<void>> = [];
-  for (const { runtime, bridges } of selected) {
+  for (const runtime of selected) {
     const { entry } = runtime;
     const backendId = runtime.kind === "browser" ? "docker" : runtime.entry.backendId;
     const backendTarget = runtime.kind === "container" ? runtime.entry.backendTarget : undefined;
@@ -100,7 +91,6 @@ export async function quiesceLocalWorkspace(params: {
           runtime,
           engine,
           id,
-          bridges,
           assertCurrent: params.assertCurrent,
         });
       });

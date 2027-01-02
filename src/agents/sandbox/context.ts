@@ -3,14 +3,6 @@ import fs from "node:fs/promises";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import {
-  ensureBrowserControlAuth,
-  resolveBrowserControlAuth,
-} from "../../plugin-sdk/browser-control-auth.js";
-import {
-  DEFAULT_BROWSER_EVALUATE_ENABLED,
-  resolveBrowserConfig,
-} from "../../plugin-sdk/browser-profiles.js";
 import { defaultRuntime } from "../../runtime.js";
 import { captureChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
@@ -33,7 +25,6 @@ import {
   withWorktreePreparationTiming,
 } from "../worktrees/preparation-timing.js";
 import { createSandboxBackend, getSandboxBackendWorkdirResolver } from "./backend.js";
-import { ensureSandboxBrowser } from "./browser.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_GITHUB_CONFIG_DIR } from "./constants.js";
 import { resolveSandboxDockerUser } from "./docker-user.js";
@@ -307,6 +298,9 @@ async function resolveProvisionedSandboxContext(
   const selected = await prepareSandboxWorkspaceSelection(params, resolved);
   params.assertCurrent?.();
   const { rawSessionKey, runtime, cfg, localWorkspace } = selected;
+  if (cfg.browser.enabled) {
+    throw new Error("Legacy browser sandboxes are unavailable in Alcove.");
+  }
   const config = params.config;
   const allowGitHub =
     config && resolveAgentConfig(config, runtime.agentId)?.tools?.github?.allowInSandbox === true;
@@ -434,51 +428,6 @@ async function resolveProvisionedSandboxContext(
   );
   params.assertCurrent?.();
 
-  const resolvedBrowserConfig = resolvedCfg.browser.enabled
-    ? resolveBrowserConfig(params.config?.browser, params.config)
-    : undefined;
-  const evaluateEnabled =
-    resolvedBrowserConfig?.evaluateEnabled ?? DEFAULT_BROWSER_EVALUATE_ENABLED;
-
-  const bridgeAuth = cfg.browser.enabled
-    ? await (async () => {
-        // Sandbox browser bridge server runs on a loopback TCP port; always wire up
-        // the same auth that loopback browser clients will send (token/password).
-        const cfgForAuth =
-          params.config ?? (await import("../../config/config.js")).getRuntimeConfig();
-        let browserAuth = resolveBrowserControlAuth(cfgForAuth);
-        try {
-          params.assertCurrent?.();
-          const ensured = await ensureBrowserControlAuth({ cfg: cfgForAuth });
-          params.assertCurrent?.();
-          browserAuth = ensured.auth;
-        } catch (error) {
-          params.assertCurrent?.();
-          const message = error instanceof Error ? error.message : JSON.stringify(error);
-          defaultRuntime.error?.(`Sandbox browser auth ensure failed: ${message}`);
-        }
-        return browserAuth;
-      })()
-    : undefined;
-  if (resolvedCfg.browser.enabled && backend.capabilities?.browser !== true) {
-    throw new Error(`Sandbox backend "${backend.id}" does not support browser sandboxes yet.`);
-  }
-  const browser =
-    resolvedCfg.browser.enabled && backend.capabilities?.browser === true
-      ? await ensureSandboxBrowser({
-          scopeKey,
-          workspaceDir,
-          agentWorkspaceDir,
-          skillsWorkspaceDir,
-          cfg: resolvedCfg,
-          evaluateEnabled,
-          bridgeAuth,
-          ssrfPolicy: resolvedBrowserConfig?.ssrfPolicy,
-          withWorkspace: localWorkspace?.provision,
-          assertCurrent: localWorkspace?.assertCurrent ?? params.assertCurrent,
-        })
-      : null;
-
   const sandboxContext: SandboxContext & { backend: typeof backend } = {
     enabled: true,
     ...(runtime.sandboxRequired ? { required: true } : {}),
@@ -501,7 +450,6 @@ async function resolveProvisionedSandboxContext(
     docker: executionCfg.docker,
     tools: resolvedCfg.tools,
     browserAllowHostControl: resolvedCfg.browser.allowHostControl,
-    browser: browser ?? undefined,
     backend,
   };
 

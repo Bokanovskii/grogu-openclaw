@@ -1,14 +1,9 @@
-import { loadActivatedBundledPluginPublicSurfaceModuleSync } from "../../../plugin-sdk/facade-runtime.js";
 import type { RuntimeEnv } from "../../../runtime.js";
 import type { WizardPrompter } from "../../../wizard/prompts.js";
 import { throwIfOAuthLoginAborted, withOAuthLoginAbort } from "./abort.js";
 import type { OAuthCredentials, OAuthLoginCallbacks, OAuthProviderInterface } from "./types.js";
 
 const OPENAI_CODEX_PROVIDER_ID = "openai";
-
-type OpenAICodexOAuthFacade = {
-  refreshOpenAICodexToken: (refreshToken: string) => Promise<OAuthCredentials>;
-};
 
 type OpenAICodexLoginCallbacks = Omit<OAuthLoginCallbacks, "onAuth"> & {
   onAuth: (info: Parameters<OAuthLoginCallbacks["onAuth"]>[0]) => Promise<void> | void;
@@ -66,12 +61,7 @@ async function refreshViaProviderRuntime(refreshToken: string): Promise<OAuthCre
     },
   });
   if (!refreshed) {
-    // Fallback keeps refresh working when the plugin runtime is unavailable but the facade is active.
-    const facade = loadActivatedBundledPluginPublicSurfaceModuleSync<OpenAICodexOAuthFacade>({
-      dirName: "openai",
-      artifactBasename: "api.js",
-    });
-    return await facade.refreshOpenAICodexToken(refreshToken);
+    throw new Error("OpenAI OAuth token refresh is unavailable without an active provider.");
   }
   const credentials: Record<string, unknown> = { ...refreshed };
   delete credentials.type;

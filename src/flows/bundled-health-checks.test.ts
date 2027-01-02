@@ -35,9 +35,7 @@ const mocks = vi.hoisted(() => ({
     plugins: [],
     diagnostics: [],
   })),
-  registerCuaDriverDoctorChecks: vi.fn(),
   registerMemoryCoreDoctorChecks: vi.fn(),
-  registerPolicyDoctorChecks: vi.fn(),
   registerWorkerProviderDoctorChecks: vi.fn(),
   loadBundledPluginPublicArtifactModuleFromCandidatesSync: vi.fn(
     ({ dirName }: { dirName: string }) =>
@@ -51,11 +49,7 @@ const mocks = vi.hoisted(() => ({
           pluginStateIsolatedDoctorCheckIds: [STATE_DEFERRED_CHECK_ID],
           registerMemoryCoreDoctorChecks: mocks.registerMemoryCoreDoctorChecks,
         }
-      : dirName === "cua-computer"
-        ? { registerCuaDriverDoctorChecks: mocks.registerCuaDriverDoctorChecks }
-        : dirName === "codex"
-          ? mocks.registerCodexManagedAppServerDoctorChecks()
-          : { registerPolicyDoctorChecks: mocks.registerPolicyDoctorChecks },
+      : mocks.registerCodexManagedAppServerDoctorChecks(),
   ),
   resolveProviderPolicySurface: vi.fn((): ProviderPolicySurface | null => ({
     inspectEmbeddingProviderSetup: mocks.inspectEmbeddingProviderSetup,
@@ -200,8 +194,6 @@ describe("registerBundledHealthChecks", () => {
       agentId: "main",
       provider: "local",
     });
-    expect(mocks.registerPolicyDoctorChecks).not.toHaveBeenCalled();
-    expect(mocks.registerCuaDriverDoctorChecks).not.toHaveBeenCalled();
     expect(mocks.loadBundledPluginPublicArtifactModuleFromCandidatesSync).not.toHaveBeenCalled();
   });
 
@@ -305,36 +297,6 @@ describe("registerBundledHealthChecks", () => {
     });
   });
 
-  it("loads bundled policy health checks when policy extension is enabled", () => {
-    registerBundledHealthChecks({
-      cfg: { plugins: { entries: { policy: { enabled: true } } } },
-      cwd: workspaceDir,
-    });
-
-    expect(mocks.loadBundledPluginPublicArtifactModuleSync).toHaveBeenCalledWith({
-      dirName: "policy",
-      artifactBasename: "api.js",
-    });
-    expect(mocks.registerPolicyDoctorChecks).toHaveBeenCalledWith({
-      registerHealthCheck: expect.any(Function),
-    });
-  });
-
-  it("loads CUA Driver artifact health when the plugin is enabled", () => {
-    registerBundledHealthChecks({
-      cfg: { plugins: { entries: { "cua-computer": { enabled: true } } } },
-      cwd: workspaceDir,
-    });
-
-    expect(mocks.loadBundledPluginPublicArtifactModuleSync).toHaveBeenCalledWith({
-      dirName: "cua-computer",
-      artifactBasename: "api.js",
-    });
-    expect(mocks.registerCuaDriverDoctorChecks).toHaveBeenCalledWith({
-      registerHealthCheck: expect.any(Function),
-    });
-  });
-
   it("loads configured worker-provider health through its bundled manifest owner", () => {
     mocks.loadBundledPluginManifestRegistry.mockReturnValueOnce({
       plugins: [
@@ -392,7 +354,7 @@ describe("registerBundledHealthChecks", () => {
 
   const implicitCodexConfig: OpenClawConfig = {
     agents: { defaults: { model: { primary: "openai/gpt-5.6-luna" } } },
-    plugins: { entries: { codex: { enabled: true }, policy: { enabled: true } } },
+    plugins: { entries: { codex: { enabled: true } } },
   };
 
   it("continues Doctor when an implicit Codex preference has no installed owner", () => {
@@ -402,7 +364,6 @@ describe("registerBundledHealthChecks", () => {
     registerBundledHealthChecks({ cfg: implicitCodexConfig, cwd: workspaceDir });
 
     expect(mocks.registerMemoryCoreDoctorChecks).toHaveBeenCalledOnce();
-    expect(mocks.registerPolicyDoctorChecks).toHaveBeenCalledOnce();
     expect(getHealthCheck("codex/managed-app-server")).toBeUndefined();
   });
 
@@ -410,9 +371,6 @@ describe("registerBundledHealthChecks", () => {
     registerBundledHealthChecks({
       cfg: {
         ...codexConfig,
-        plugins: {
-          entries: { policy: { enabled: true }, "cua-computer": { enabled: true } },
-        },
         cloudWorkers: { profiles: { aws: { provider: "crabbox" } } },
       },
       cwd: workspaceDir,
@@ -421,8 +379,6 @@ describe("registerBundledHealthChecks", () => {
 
     expect(mocks.registerMemoryCoreDoctorChecks).toHaveBeenCalledOnce();
     expect(mocks.loadPluginManifestRegistryForPluginRegistry).not.toHaveBeenCalled();
-    expect(mocks.registerPolicyDoctorChecks).not.toHaveBeenCalled();
-    expect(mocks.registerCuaDriverDoctorChecks).not.toHaveBeenCalled();
     expect(mocks.loadBundledPluginManifestRegistry).not.toHaveBeenCalled();
   });
 
@@ -522,12 +478,11 @@ describe("registerBundledHealthChecks", () => {
     });
 
     registerBundledHealthChecks({
-      cfg: { ...codexConfig, plugins: { entries: { policy: { enabled: true } } } },
+      cfg: codexConfig,
       cwd: workspaceDir,
     });
 
     expect(mocks.registerMemoryCoreDoctorChecks).toHaveBeenCalledOnce();
-    expect(mocks.registerPolicyDoctorChecks).toHaveBeenCalledOnce();
     expect(getHealthCheck("codex/managed-app-server")).toBeUndefined();
     expect(mocks.registerCodexManagedAppServerDoctorChecks).not.toHaveBeenCalled();
   });
@@ -670,36 +625,5 @@ describe("registerBundledHealthChecks", () => {
     });
     expect(mocks.loadPluginManifestRegistryForPluginRegistry).not.toHaveBeenCalled();
     expect(mocks.registerCodexManagedAppServerDoctorChecks).not.toHaveBeenCalled();
-  });
-
-  it("does not use policy.jsonc existence as extension activation", () => {
-    writeFileSync(join(workspaceDir, "policy.jsonc"), "{}\n", "utf-8");
-
-    registerBundledHealthChecks({ cfg: {}, cwd: workspaceDir });
-
-    expect(mocks.registerPolicyDoctorChecks).not.toHaveBeenCalled();
-  });
-
-  it("honors explicit policy disablement", () => {
-    registerBundledHealthChecks({
-      cfg: { plugins: { entries: { policy: { enabled: true, config: { enabled: false } } } } },
-      cwd: workspaceDir,
-    });
-
-    expect(mocks.registerPolicyDoctorChecks).not.toHaveBeenCalled();
-  });
-
-  it("honors plugin control-plane disablement for policy checks", () => {
-    for (const plugins of [
-      { enabled: false, entries: { policy: { enabled: true } } },
-      { deny: ["policy"], entries: { policy: { enabled: true } } },
-      { allow: ["telegram"], entries: { policy: { enabled: true } } },
-    ]) {
-      vi.clearAllMocks();
-
-      registerBundledHealthChecks({ cfg: { plugins }, cwd: workspaceDir });
-
-      expect(mocks.registerPolicyDoctorChecks).not.toHaveBeenCalled();
-    }
   });
 });

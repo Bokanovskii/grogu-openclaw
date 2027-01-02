@@ -312,6 +312,7 @@ describe("noteClaudeCliHealth", () => {
             OPENCLAW_HOME: homeDir,
             OPENCLAW_STATE_DIR: path.join(homeDir, ".openclaw"),
             OPENCLAW_CONFIG_PATH: configPath,
+            PATH: path.dirname(probeCommand),
           },
           async () => {
             const { runDoctorLintCli } = await import("./doctor-lint.js");

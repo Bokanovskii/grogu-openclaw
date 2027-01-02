@@ -118,7 +118,6 @@ export async function retireSandboxDependencyTemplate(
       runtime: { kind: "container", entry, assertCurrent },
       engine,
       id,
-      bridges: [],
       assertCurrent: rollbackGuard,
     });
   }

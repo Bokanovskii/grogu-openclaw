@@ -17,34 +17,12 @@ const syncSkillsToWorkspaceMock = vi.hoisted(() =>
     async () => [],
   ),
 );
-const ensureSandboxBrowserMock = vi.hoisted(() =>
-  vi.fn<typeof import("./sandbox/browser.js").ensureSandboxBrowser>(async () => null),
-);
 const resolveNodeExecEligibilityMock = vi.hoisted(() => vi.fn(() => ({ canExec: false })));
-const browserControlAuthMock = vi.hoisted(() => ({
-  ensureBrowserControlAuth: vi.fn(async () => ({ auth: { token: "test-browser-token" } })),
-  resolveBrowserControlAuth: vi.fn(() => ({ token: "test-browser-token" })),
-}));
-const browserProfilesMock = vi.hoisted(() => ({
-  DEFAULT_BROWSER_EVALUATE_ENABLED: true,
-  resolveBrowserConfig: vi.fn(() => ({
-    evaluateEnabled: true,
-    ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
-  })),
-}));
 // mock-isolation: Keep persistent registry state outside context provisioning tests.
 vi.mock("./sandbox/registry.js", () => ({
   readRegisteredSandboxRuntimeIds: readRegisteredSandboxRuntimeIdsMock,
   updateRegistry: vi.fn(),
 }));
-
-vi.mock("./sandbox/browser.js", () => ({
-  ensureSandboxBrowser: ensureSandboxBrowserMock,
-}));
-
-vi.mock("../plugin-sdk/browser-control-auth.js", () => browserControlAuthMock);
-
-vi.mock("../plugin-sdk/browser-profiles.js", () => browserProfilesMock);
 
 vi.mock("./exec-defaults.js", () => ({
   resolveNodeExecEligibility: resolveNodeExecEligibilityMock,
@@ -308,8 +286,7 @@ describe("resolveSandboxContext", () => {
     }
   }, 15_000);
 
-  it("passes one workspace-qualified scope key through backend and browser setup", async () => {
-    ensureSandboxBrowserMock.mockClear();
+  it("passes distinct workspace-qualified scope keys to the backend", async () => {
     const scopeKeys: string[] = [];
     const restore = registerSandboxBackend("workspace-scope-backend", async (params) => {
       scopeKeys.push(params.scopeKey);
@@ -318,13 +295,11 @@ describe("resolveSandboxContext", () => {
         runtimeId: `runtime-${params.scopeKey}`,
         runtimeLabel: "Workspace Scope Runtime",
         workdir: "/workspace",
-        capabilities: { browser: true },
       });
     });
     try {
       const cfg = sandboxConfig("workspace-scope-backend", {
         scope: "agent",
-        browser: { enabled: true },
       });
       const firstWorkspace = await createSandboxFixtureDir("workspace-scope-a");
       const secondWorkspace = await createSandboxFixtureDir("workspace-scope-b");
@@ -344,12 +319,6 @@ describe("resolveSandboxContext", () => {
       expect(scopeKeys[0]).toMatch(/^agent:poly:workspace:[a-f0-9]{32}$/);
       expect(scopeKeys[1]).toMatch(/^agent:poly:workspace:[a-f0-9]{32}$/);
       expect(scopeKeys[0]).not.toBe(scopeKeys[1]);
-      expect(ensureSandboxBrowserMock.mock.calls.map(([params]) => params.scopeKey)).toEqual(
-        scopeKeys,
-      );
-      expect(ensureSandboxBrowserMock.mock.calls[0]?.[0].ssrfPolicy).toEqual({
-        dangerouslyAllowPrivateNetwork: true,
-      });
     } finally {
       restore();
     }

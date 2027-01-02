@@ -4,19 +4,12 @@ import type { RuntimeEnv } from "../runtime.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
 
 const providerRuntimeMocks = vi.hoisted(() => ({
-  loadActivatedBundledPluginPublicSurfaceModuleSync: vi.fn(),
   resolveProviderRuntimePlugin: vi.fn(),
   runOAuth: vi.fn(),
-  runFacadeOAuth: vi.fn(),
 }));
 
 vi.mock("./provider-hook-runtime.js", () => ({
   resolveProviderRuntimePlugin: providerRuntimeMocks.resolveProviderRuntimePlugin,
-}));
-
-vi.mock("../plugin-sdk/facade-runtime.js", () => ({
-  loadActivatedBundledPluginPublicSurfaceModuleSync:
-    providerRuntimeMocks.loadActivatedBundledPluginPublicSurfaceModuleSync,
 }));
 
 import { loginOpenAICodexOAuth } from "./provider-openai-chatgpt-oauth.js";
@@ -69,9 +62,6 @@ describe("loginOpenAICodexOAuth", () => {
         },
       ],
     });
-    providerRuntimeMocks.loadActivatedBundledPluginPublicSurfaceModuleSync.mockReturnValue({
-      loginOpenAICodexOAuth: providerRuntimeMocks.runFacadeOAuth,
-    });
   });
 
   it("delegates OAuth login to the OpenAI provider auth hook", async () => {
@@ -97,9 +87,6 @@ describe("loginOpenAICodexOAuth", () => {
 
     expect(result).toEqual(credential);
     expect(providerRuntimeMocks.runOAuth).toHaveBeenCalledOnce();
-    expect(
-      providerRuntimeMocks.loadActivatedBundledPluginPublicSurfaceModuleSync,
-    ).not.toHaveBeenCalled();
     expect(providerRuntimeMocks.runOAuth).toHaveBeenCalledWith({
       config: {},
       prompter,
@@ -127,60 +114,8 @@ describe("loginOpenAICodexOAuth", () => {
     ).resolves.toBeNull();
   });
 
-  it("falls back to the OpenAI plugin facade when the provider hook is unavailable", async () => {
-    const credential = {
-      access: "facade-access-token",
-      refresh: "facade-refresh-token",
-      expires: Date.now() + 60_000,
-      accountId: "acct_facade",
-    };
-    const prompter = createPrompter();
-    const runtime = createRuntime();
-    const openUrl = vi.fn(async () => {});
-    const controller = new AbortController();
-    const onManualCodeInput = vi.fn(async () => "manual-code");
+  it("refuses login without an active provider", async () => {
     providerRuntimeMocks.resolveProviderRuntimePlugin.mockReturnValueOnce(undefined);
-    providerRuntimeMocks.runFacadeOAuth.mockResolvedValueOnce(credential);
-
-    const result = await loginOpenAICodexOAuth({
-      prompter,
-      runtime,
-      isRemote: false,
-      openUrl,
-      signal: controller.signal,
-      onManualCodeInput,
-      localBrowserMessage: "Complete sign-in in browser...",
-    });
-
-    expect(result).toEqual(credential);
-    expect(providerRuntimeMocks.runOAuth).not.toHaveBeenCalled();
-    expect(
-      providerRuntimeMocks.loadActivatedBundledPluginPublicSurfaceModuleSync,
-    ).toHaveBeenCalledWith({
-      dirName: "openai",
-      artifactBasename: "api.js",
-    });
-    expect(providerRuntimeMocks.runFacadeOAuth).toHaveBeenCalledWith({
-      prompter,
-      runtime,
-      isRemote: false,
-      openUrl,
-      signal: controller.signal,
-      onManualCodeInput,
-      localBrowserMessage: "Complete sign-in in browser...",
-      oauth: {
-        createVpsAwareHandlers: expect.any(Function),
-      },
-    });
-  });
-
-  it("preserves activated-facade failures when the OpenAI plugin is disabled", async () => {
-    providerRuntimeMocks.resolveProviderRuntimePlugin.mockReturnValueOnce(undefined);
-    providerRuntimeMocks.loadActivatedBundledPluginPublicSurfaceModuleSync.mockImplementationOnce(
-      () => {
-        throw new Error("plugin runtime is not activated");
-      },
-    );
 
     await expect(
       loginOpenAICodexOAuth({
@@ -189,7 +124,7 @@ describe("loginOpenAICodexOAuth", () => {
         isRemote: false,
         openUrl: async () => {},
       }),
-    ).rejects.toThrow("plugin runtime is not activated");
-    expect(providerRuntimeMocks.runFacadeOAuth).not.toHaveBeenCalled();
+    ).rejects.toThrow("OpenAI OAuth login is unavailable without an active provider.");
+    expect(providerRuntimeMocks.runOAuth).not.toHaveBeenCalled();
   });
 });

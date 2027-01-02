@@ -68,6 +68,15 @@ select those suites because its jobs share the smaller Alcove host build.
 
 An absent import does not prove that a file is unused. Look at build entries,
 worker names, manifests, fixtures, and test selectors before deleting the file.
+For each deletion, search retained code for references to the deleted path.
+Include runtime reads such as `readFile`, paths built with `new URL`, and paths
+under `docs/` or `templates/`. Include files copied into release packages and
+guest images.
+The import graph missed the team preset because the setup code opens it by path.
+Run `node scripts/check-alcove-repo-paths.mjs` after removing a bundled plugin.
+The guard verifies literal plugin loads against tracked manifests and source files.
+If a later retirement owns a missing load, name that retirement in the guard.
+Remove the exception with the load.
 Equal build output does not prove that a test can go. Resolve qualified test
 names to their final source owner and read what the test covers. Keep the test
 if it covers behavior that Alcove still uses.

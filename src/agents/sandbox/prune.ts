@@ -8,7 +8,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { getSandboxBackendManager, usesSandboxRuntimeReservations } from "./backend.js";
-import { stopCachedBrowserBridgesForContainer } from "./browser-bridges.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { dockerSandboxBackendManager } from "./docker-backend.js";
 import {
@@ -124,8 +123,6 @@ async function pruneSandboxBrowsers(config: OpenClawConfig, assertCurrent?: () =
         } catch {
           return;
         }
-        assertCurrent?.();
-        await stopCachedBrowserBridgesForContainer(current.containerName, assertCurrent);
         assertCurrent?.();
         await dockerSandboxBackendManager.removeRuntime({
           entry: {

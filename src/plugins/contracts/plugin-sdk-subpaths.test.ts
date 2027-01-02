@@ -97,85 +97,6 @@ const PUBLIC_SDK_TEST_HELPER_SUBPATHS_WITH_TOP_LEVEL_MOCKS = ["provider-http-tes
 
 const importResolvedPluginSdkSubpath = async (specifier: string) => import(specifier);
 
-type BrowserFacadeSourceContract = {
-  subpath: string;
-  artifactBasename: string;
-  mentions: readonly string[];
-  omits: readonly string[];
-};
-
-type BrowserHelperExportParityContract = {
-  corePath: string;
-  extensionPath: string;
-  expectedExports: readonly string[];
-};
-
-const BROWSER_FACADE_SOURCE_CONTRACTS: readonly BrowserFacadeSourceContract[] = [
-  {
-    subpath: "browser-control-auth",
-    artifactBasename: "browser-control-auth.js",
-    mentions: [
-      "loadBundledPluginPublicSurfaceModuleSyncCore",
-      "resolveBrowserControlAuth",
-      "shouldAutoGenerateBrowserAuth",
-      "ensureBrowserControlAuth",
-    ],
-    omits: [
-      "resolveGatewayAuth",
-      "writeConfigFile",
-      "generateBrowserControlToken",
-      "ensureGatewayStartupAuth",
-    ],
-  },
-  {
-    subpath: "browser-profiles",
-    artifactBasename: "browser-profiles.js",
-    mentions: [
-      "loadBundledPluginPublicSurfaceModuleSyncCore",
-      "resolveBrowserConfig",
-      "resolveProfile",
-    ],
-    omits: [
-      "resolveBrowserSsrFPolicy",
-      "ensureDefaultProfile",
-      "ensureDefaultUserBrowserProfile",
-      "normalizeHexColor",
-    ],
-  },
-];
-
-const BROWSER_HELPER_EXPORT_PARITY_CONTRACTS: readonly BrowserHelperExportParityContract[] = [
-  {
-    corePath: "src/plugin-sdk/browser-control-auth.ts",
-    extensionPath: "extensions/browser/browser-control-auth.ts",
-    expectedExports: [
-      "BrowserControlAuth",
-      "ensureBrowserControlAuth",
-      "resolveBrowserControlAuth",
-      "shouldAutoGenerateBrowserAuth",
-    ],
-  },
-  {
-    corePath: "src/plugin-sdk/browser-profiles.ts",
-    extensionPath: "extensions/browser/browser-profiles.ts",
-    expectedExports: [
-      "DEFAULT_AI_SNAPSHOT_MAX_CHARS",
-      "DEFAULT_BROWSER_ACTION_TIMEOUT_MS",
-      "DEFAULT_BROWSER_DEFAULT_PROFILE_NAME",
-      "DEFAULT_BROWSER_EVALUATE_ENABLED",
-      "DEFAULT_OPENCLAW_BROWSER_COLOR",
-      "DEFAULT_OPENCLAW_BROWSER_ENABLED",
-      "DEFAULT_OPENCLAW_BROWSER_PROFILE_NAME",
-      "DEFAULT_UPLOAD_DIR",
-      "ResolvedBrowserConfig",
-      "ResolvedBrowserProfile",
-      "ResolvedBrowserTabCleanupConfig",
-      "resolveBrowserConfig",
-      "resolveProfile",
-    ],
-  },
-];
-
 function readCachedSource(absolutePath: string): string {
   const cached = sourceCache.get(absolutePath);
   if (cached !== undefined) {
@@ -192,53 +113,6 @@ function readPluginSdkSource(subpath: string): string {
 
 function readRepoSource(relativePath: string): string {
   return readCachedSource(resolve(REPO_ROOT, relativePath));
-}
-
-function collectNamedExportsFromClause(clause: string): string[] {
-  return clause
-    .split(",")
-    .map((segment) => segment.trim())
-    .filter((segment) => segment.length > 0)
-    .map((segment) => segment.replace(/^type\s+/u, ""))
-    .map((segment) => {
-      const aliasMatch = segment.match(/\s+as\s+([A-Za-z_$][\w$]*)$/u);
-      if (aliasMatch?.[1]) {
-        return aliasMatch[1];
-      }
-      return segment;
-    });
-}
-
-function collectNamedExportsFromSource(source: string): string[] {
-  const names = new Set<string>();
-
-  const exportClausePattern =
-    /export\s+(?:type\s+)?\{([^}]*)\}\s*(?:from\s+["'][^"']+["'])?\s*;?/gms;
-  for (const match of source.matchAll(exportClausePattern)) {
-    for (const name of collectNamedExportsFromClause(match[1] ?? "")) {
-      names.add(name);
-    }
-  }
-
-  for (const pattern of [
-    /\bexport\s+(?:declare\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/gu,
-    /\bexport\s+(?:declare\s+)?const\s+([A-Za-z_$][\w$]*)/gu,
-    /\bexport\s+type\s+([A-Za-z_$][\w$]*)\s*=/gu,
-    /\bexport\s+interface\s+([A-Za-z_$][\w$]*)/gu,
-    /\bexport\s+class\s+([A-Za-z_$][\w$]*)/gu,
-  ]) {
-    for (const match of source.matchAll(pattern)) {
-      if (match[1]) {
-        names.add(match[1]);
-      }
-    }
-  }
-
-  return [...names].toSorted();
-}
-
-function collectNamedExportsFromRepoFile(relativePath: string): string[] {
-  return collectNamedExportsFromSource(readRepoSource(relativePath));
 }
 
 function createSourceFile(absolutePath: string): ts.SourceFile {
@@ -308,15 +182,6 @@ function topLevelVitestModuleMockLines(filePath: string): number[] {
     lines.push(sourceFile.getLineAndCharacterOfPosition(statement.getStart(sourceFile)).line + 1);
   }
   return lines;
-}
-
-function expectNamedExportParity(params: BrowserHelperExportParityContract) {
-  const coreExports = collectNamedExportsFromRepoFile(params.corePath);
-  const extensionExports = collectNamedExportsFromRepoFile(params.extensionPath);
-  expect(coreExports, `${params.corePath} exports changed`).toEqual([...params.expectedExports]);
-  expect(extensionExports, `${params.extensionPath} exports changed`).toEqual([
-    ...params.expectedExports,
-  ]);
 }
 
 function listTrackedRepoTsFiles(dir: string): string[] | null {
@@ -433,10 +298,6 @@ function expectSourceContract(
   expect(present, `${subpath} leaked exports`).toStrictEqual([]);
 }
 
-function expectSourceContains(subpath: string, snippet: string) {
-  expect(readPluginSdkSource(subpath)).toContain(snippet);
-}
-
 function expectSourceOmitsSnippet(subpath: string, snippet: string) {
   expect(readPluginSdkSource(subpath)).not.toContain(snippet);
 }
@@ -450,12 +311,6 @@ function expectSourceOmitsImportPattern(subpath: string, specifier: string) {
   const source = readPluginSdkSource(subpath);
   expect(source).not.toMatch(new RegExp(`\\bfrom\\s+["']${escapedSpecifier}["']`, "u"));
   expect(source).not.toMatch(new RegExp(`\\bimport\\(\\s*["']${escapedSpecifier}["']\\s*\\)`, "u"));
-}
-
-function expectBrowserFacadeSourceContract(contract: BrowserFacadeSourceContract) {
-  expectSourceMentions(contract.subpath, contract.mentions);
-  expectSourceContains(contract.subpath, `artifactBasename: "${contract.artifactBasename}"`);
-  expectSourceOmits(contract.subpath, contract.omits);
 }
 
 function isGeneratedBundledFacadeSubpath(subpath: string): boolean {
@@ -558,18 +413,6 @@ describe("plugin-sdk subpath exports", () => {
       ),
     );
     expect(banned).toStrictEqual([]);
-  });
-
-  it("keeps browser compatibility helper subpaths as thin facades", () => {
-    for (const contract of BROWSER_FACADE_SOURCE_CONTRACTS) {
-      expectBrowserFacadeSourceContract(contract);
-    }
-  });
-
-  it("keeps browser helper facade exports aligned with extension public wrappers", () => {
-    for (const contract of BROWSER_HELPER_EXPORT_PARITY_CONTRACTS) {
-      expectNamedExportParity(contract);
-    }
   });
 
   it("keeps helper subpaths aligned", () => {

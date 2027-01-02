@@ -129,8 +129,6 @@ export function createWorktreeCapacityOwner({
     if (records.length === 0) {
       return ranked;
     }
-    const { readKnownWorktreeMergedHeads } = await import("../../gateway/worktree-merged-heads.js");
-    const config = getConfig();
     for (let offset = 0; offset < records.length; offset += 8) {
       const batch = records.slice(offset, offset + 8);
       const candidates = [];
@@ -142,7 +140,6 @@ export function createWorktreeCapacityOwner({
           branch: record.branch,
           head: repository?.heads[path.resolve(record.path)],
           defaultHead: repository?.defaultHead,
-          mergedHeads: await readKnownWorktreeMergedHeads(record, config),
         });
       }
       const results = await runGitWorkerOperation(

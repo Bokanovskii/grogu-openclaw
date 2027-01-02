@@ -1,9 +1,6 @@
 import { listAgentIds, tryResolveSoleAgentId } from "../agents/agent-scope.js";
 import { isExperimentalClawsEnabled } from "../claws/experimental.js";
-import {
-  maybeRepairOwnedChromeExtensionNativeHosts,
-  noteChromeMcpBrowserReadiness,
-} from "../commands/doctor-browser.js";
+import { BUNDLED_BROWSER_UNAVAILABLE } from "../commands/doctor-browser.js";
 import { hasConfiguredCommandOwners } from "../commands/doctor-command-owner.js";
 import {
   checkShellCompletionStatus,
@@ -616,9 +613,9 @@ const nodeRuntimeCheck: CoreHealthCheck = {
 const browserCheck: CoreHealthCheck = {
   id: "core/doctor/browser",
   description: "Browser readiness is captured as structured findings.",
-  async detect(ctx) {
+  async detect() {
     const collector = createNoteCollector("core/doctor/browser");
-    await noteChromeMcpBrowserReadiness(ctx.cfg, { noteFn: collector.noteFn });
+    collector.noteFn(`- Browser health check is unavailable: ${BUNDLED_BROWSER_UNAVAILABLE}`);
     return collector.findings;
   },
   async repair(ctx) {
@@ -629,15 +626,12 @@ const browserCheck: CoreHealthCheck = {
         changes: [],
       };
     }
-    const result = await maybeRepairOwnedChromeExtensionNativeHosts();
+    const reason = `Browser extension native-host repair is unavailable: ${BUNDLED_BROWSER_UNAVAILABLE}`;
     return {
-      ...(result.status
-        ? { status: result.status, reason: result.reason }
-        : result.changes.length === 0 && result.warnings.length > 0
-          ? { status: "failed" as const, reason: result.warnings.join("; ") }
-          : {}),
-      changes: result.changes,
-      warnings: result.warnings,
+      status: "failed",
+      reason,
+      changes: [],
+      warnings: [reason],
     };
   },
 };

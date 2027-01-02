@@ -6,8 +6,6 @@ type LoginOpenAICodexOAuth =
 
 const mocks = vi.hoisted(() => ({
   loginOpenAICodexOAuth: vi.fn<LoginOpenAICodexOAuth>(),
-  loadActivatedBundledPluginPublicSurfaceModuleSync: vi.fn(),
-  refreshOpenAICodexToken: vi.fn(),
   refreshProviderOAuthCredentialWithPlugin: vi.fn(),
 }));
 
@@ -17,11 +15,6 @@ vi.mock("../../../plugins/provider-openai-chatgpt-oauth.js", () => ({
 
 vi.mock("../../../plugins/provider-runtime.runtime.js", () => ({
   refreshProviderOAuthCredentialWithPlugin: mocks.refreshProviderOAuthCredentialWithPlugin,
-}));
-
-vi.mock("../../../plugin-sdk/facade-runtime.js", () => ({
-  loadActivatedBundledPluginPublicSurfaceModuleSync:
-    mocks.loadActivatedBundledPluginPublicSurfaceModuleSync,
 }));
 
 import { openaiCodexOAuthProvider } from "./openai-chatgpt.js";
@@ -63,9 +56,6 @@ function createCredential() {
 describe("OpenAI Codex OAuth compatibility provider", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.loadActivatedBundledPluginPublicSurfaceModuleSync.mockReturnValue({
-      refreshOpenAICodexToken: mocks.refreshOpenAICodexToken,
-    });
   });
 
   it("routes legacy login callbacks through the OpenAI provider auth hook", async () => {
@@ -209,37 +199,13 @@ describe("OpenAI Codex OAuth compatibility provider", () => {
         expires: 0,
       },
     });
-    expect(mocks.loadActivatedBundledPluginPublicSurfaceModuleSync).not.toHaveBeenCalled();
   });
 
-  it("falls back to the OpenAI plugin facade when provider runtime refresh is unavailable", async () => {
-    const credential = {
-      access: "facade-access-token",
-      refresh: "facade-refresh-token",
-      expires: 1_700_000_000_000,
-      accountId: "acct_facade",
-    };
+  it("refuses token refresh without an active provider", async () => {
     mocks.refreshProviderOAuthCredentialWithPlugin.mockResolvedValueOnce(null);
-    mocks.refreshOpenAICodexToken.mockResolvedValueOnce(credential);
-
-    await expect(refreshThroughOpenAIProvider("old-refresh-token")).resolves.toEqual(credential);
-
-    expect(mocks.loadActivatedBundledPluginPublicSurfaceModuleSync).toHaveBeenCalledWith({
-      dirName: "openai",
-      artifactBasename: "api.js",
-    });
-    expect(mocks.refreshOpenAICodexToken).toHaveBeenCalledWith("old-refresh-token");
-  });
-
-  it("preserves activated-facade failures when refresh fallback is disabled", async () => {
-    mocks.refreshProviderOAuthCredentialWithPlugin.mockResolvedValueOnce(null);
-    mocks.loadActivatedBundledPluginPublicSurfaceModuleSync.mockImplementationOnce(() => {
-      throw new Error("plugin runtime is not activated");
-    });
 
     await expect(refreshThroughOpenAIProvider("old-refresh-token")).rejects.toThrow(
-      "plugin runtime is not activated",
+      "OpenAI OAuth token refresh is unavailable without an active provider.",
     );
-    expect(mocks.refreshOpenAICodexToken).not.toHaveBeenCalled();
   });
 });

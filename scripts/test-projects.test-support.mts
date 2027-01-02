@@ -3087,10 +3087,7 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     /^scripts\/docker\/sandbox\/Dockerfile$/u,
     [dockerCache, dockerDigests, "src/dockerfile.test.ts"],
   ],
-  [
-    /^scripts\/docker\/sandbox\/Dockerfile\.browser$/u,
-    [dockerCache, dockerDigests, "src/agents/sandbox/browser.create.test.ts"],
-  ],
+  [/^scripts\/docker\/sandbox\/Dockerfile\.browser$/u, [dockerCache, dockerDigests]],
   [/^scripts\/docker\/sandbox\/Dockerfile\.common$/u, [dockerCache]],
   [
     new RegExp(

@@ -14,17 +14,13 @@ import {
   createAssistantMessageEventStream,
   type AssistantMessageEventStream,
 } from "openclaw/plugin-sdk/llm";
-import type { OpenClawPluginDefinition } from "openclaw/plugin-sdk/plugin-entry";
-import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bindStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
 import { streamSimple } from "../../llm/stream.js";
 import type { Model } from "../../llm/types.js";
-import { resolveProviderStreamFn } from "../../plugins/provider-runtime.js";
 import { mintSecretSentinel } from "../../secrets/sentinel.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { wrapStreamFnWithProviderPromptState } from "./provider-prompt-state.js";
 import { streamWithIdleTimeout } from "./run/llm-idle-timeout.js";
 import { resolveEmbeddedAgentStream as resolveEmbeddedAgentStreamImpl } from "./stream-resolution.js";
@@ -32,11 +28,6 @@ import { resolveEmbeddedAgentStream as resolveEmbeddedAgentStreamImpl } from "./
 const streamMocks = vi.hoisted(() => ({
   delegate: undefined as StreamFn | undefined,
   streamSimple: vi.fn(),
-  anthropicVertex: vi.fn(),
-}));
-
-vi.mock("../anthropic-vertex-stream.js", () => ({
-  createAnthropicVertexStreamFnForModel: streamMocks.anthropicVertex,
 }));
 
 vi.mock("../../llm/stream.js", async (importOriginal) => {
@@ -95,7 +86,6 @@ async function expectStreamResultRecord(
 afterEach(() => {
   vi.useRealTimers();
   streamMocks.streamSimple.mockReset();
-  streamMocks.anthropicVertex.mockReset();
   if (streamMocks.delegate) {
     streamMocks.streamSimple.mockImplementation(streamMocks.delegate);
   }
@@ -125,80 +115,6 @@ describe("resolveEmbeddedAgentStream", () => {
     expect(boundaryStreamFn).toHaveBeenCalledTimes(1);
     expect(currentStreamFn).not.toHaveBeenCalled();
   });
-
-  it.each(["amazon-bedrock", "amazon-bedrock-mantle"])(
-    "preserves the stable system cache boundary through the registered %s transport",
-    async (providerId) => {
-      const { default: plugin } = await loadBundledPluginFacade<{
-        default: OpenClawPluginDefinition;
-      }>({
-        pluginId: providerId,
-        artifactBasename: "index.ts",
-      });
-      const register = plugin.register;
-      if (!register) {
-        throw new Error("expected provider plugin registration");
-      }
-      const provider = await registerSingleProviderPlugin({ ...plugin, register });
-      const model: Model = {
-        provider: providerId,
-        api: providerId === "amazon-bedrock" ? "bedrock-converse-stream" : "anthropic-messages",
-        id: "anthropic.claude-haiku-4-5-20251001-v1:0",
-        name: "Claude Haiku 4.5",
-        baseUrl:
-          providerId === "amazon-bedrock"
-            ? "https://bedrock-runtime.us-east-1.amazonaws.com"
-            : "https://bedrock-mantle.us-east-1.api.aws/v1",
-        reasoning: false,
-        input: ["text"],
-        contextWindow: 200000,
-        maxTokens: 1024,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      };
-      const providerStreamFn = resolveProviderStreamFn({
-        provider: providerId,
-        runtimeHandle: { provider: providerId, plugin: provider },
-        context: { provider: providerId, modelId: model.id, model },
-      });
-      const { streamFn } = resolveEmbeddedAgentStream({
-        model,
-        providerStreamFn,
-        currentStreamFn: undefined,
-        sessionId: "registered-cache-test",
-      });
-      let payload: unknown;
-      const events = await streamFn(
-        model,
-        {
-          systemPrompt: `Stable workspace${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic suffix`,
-          messages: [{ role: "user", content: "Hello", timestamp: 0 }],
-        },
-        {
-          apiKey: "synthetic-test-key",
-          cacheRetention: "short",
-          onPayload: (request) => {
-            payload = request;
-            throw new Error("payload captured before network");
-          },
-        },
-      );
-      await events.result();
-      const request = requireRecord(payload, "registered provider payload");
-      expect(request.system).toEqual(
-        providerId === "amazon-bedrock"
-          ? [
-              { text: "Stable workspace" },
-              { cachePoint: { type: "default" } },
-              { text: "Dynamic suffix" },
-            ]
-          : [
-              { type: "text", text: "Stable workspace", cache_control: { type: "ephemeral" } },
-              { type: "text", text: "Dynamic suffix" },
-            ],
-      );
-      expect(JSON.stringify(request)).not.toContain("OPENCLAW_CACHE_BOUNDARY");
-    },
-  );
 
   it("preserves sentinels for registered provider streams", async () => {
     const secret = "plugin-stream-secret";
@@ -455,47 +371,6 @@ describe("resolveEmbeddedAgentStream", () => {
     );
     expect(result.sessionId).toBe("run-session");
     expect(result.promptCacheKey).toBe("cron-cache-key");
-  });
-
-  it("preserves anthropic-vertex stream identity without cache or run cancellation", () => {
-    const currentStreamFn = vi.fn(async (_model, _context, options) => options);
-    streamMocks.anthropicVertex.mockReturnValueOnce(currentStreamFn);
-    const { streamFn } = resolveEmbeddedAgentStream({
-      currentStreamFn: currentStreamFn as never,
-      sessionId: "session-1",
-      model: {
-        api: "anthropic-messages",
-        provider: "anthropic-vertex",
-        id: "custom-model",
-      } as never,
-    });
-    expect(streamFn).toBe(currentStreamFn);
-  });
-
-  it("cancels anthropic-vertex streams when their run owner aborts", async () => {
-    const currentStreamFn = vi.fn(async (_model, _context, options) => options);
-    streamMocks.anthropicVertex.mockReturnValueOnce(currentStreamFn);
-    const runController = new AbortController();
-    const callerController = new AbortController();
-    const model = {
-      api: "anthropic-messages",
-      provider: "anthropic-vertex",
-      id: "custom-model",
-    } as never;
-    const { streamFn } = resolveEmbeddedAgentStream({
-      currentStreamFn: currentStreamFn as never,
-      sessionId: "session-1",
-      signal: runController.signal,
-      model,
-    });
-    const result = await expectStreamResultRecord(
-      streamFn(model, {} as never, { signal: callerController.signal }),
-      "anthropic-vertex composed signal",
-    );
-    expect(result.signal).toMatchObject({ aborted: false });
-    const abortReason = new Error("run canceled");
-    runController.abort(abortReason);
-    expect(result.signal).toMatchObject({ aborted: true, reason: abortReason });
   });
 
   it("cancels the authenticated OpenClaw native fallback when the run signal aborts", async () => {

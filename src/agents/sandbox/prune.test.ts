@@ -12,7 +12,6 @@ import type { SandboxRegistryEntry } from "./registry.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
 
 let maybePruneSandboxes: typeof import("./prune.js").maybePruneSandboxes;
-let BROWSER_BRIDGES: typeof import("./browser-bridges.js").BROWSER_BRIDGES;
 const roots = useAutoCleanupTempDirTracker(afterEach);
 
 const configMocks = vi.hoisted(() => ({
@@ -34,10 +33,6 @@ const registryMocks = vi.hoisted(() => ({
 
 const runtimeMocks = vi.hoisted(() => ({
   error: vi.fn(),
-}));
-
-const bridgeMocks = vi.hoisted(() => ({
-  stopBrowserBridgeServer: vi.fn(),
 }));
 
 vi.mock("../../config/config.js", () => ({
@@ -85,10 +80,6 @@ vi.mock("./registry.js", () => ({
   ) => operation(),
 }));
 
-vi.mock("../../plugin-sdk/browser-bridge.js", () => ({
-  stopBrowserBridgeServer: bridgeMocks.stopBrowserBridgeServer,
-}));
-
 function buildPruneConfig(): OpenClawConfig {
   return {
     agents: {
@@ -114,7 +105,6 @@ describe("maybePruneSandboxes", () => {
     registryMocks.removeBrowserRegistryEntry.mockReset();
     registryMocks.removeRegistryEntry.mockReset();
     runtimeMocks.error.mockReset();
-    bridgeMocks.stopBrowserBridgeServer.mockReset().mockResolvedValue(undefined);
 
     configMocks.getRuntimeConfig.mockReturnValue({});
     registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [] });
@@ -131,8 +121,6 @@ describe("maybePruneSandboxes", () => {
       ],
     });
     backendMocks.removeRuntime.mockResolvedValue(undefined);
-    ({ BROWSER_BRIDGES } = await import("./browser-bridges.js"));
-    BROWSER_BRIDGES.clear();
     ({ maybePruneSandboxes } = await import("./prune.js"));
   });
 
@@ -317,7 +305,7 @@ describe("maybePruneSandboxes", () => {
     expect(registryMocks.removeRegistryEntry).toHaveBeenCalledWith("sandbox-out-of-range");
   });
 
-  it("keeps browser runtime and registry state until bridge cleanup can retry", async () => {
+  it("keeps the browser registry entry until runtime removal can retry", async () => {
     const now = Date.now();
     const nowSpy = vi.spyOn(Date, "now").mockReturnValue(now);
     registryMocks.readRegistry.mockResolvedValue({ entries: [] });
@@ -333,23 +321,16 @@ describe("maybePruneSandboxes", () => {
         },
       ],
     });
-    const cached = { containerName: "browser-1", bridge: { server: {} } as never };
-    BROWSER_BRIDGES.set("agent:coder:main", cached);
-    bridgeMocks.stopBrowserBridgeServer.mockRejectedValueOnce(new Error("bridge cleanup failed"));
+    backendMocks.removeRuntime.mockRejectedValueOnce(new Error("runtime removal failed"));
 
     await maybePruneSandboxes(buildPruneConfig());
 
-    expect(BROWSER_BRIDGES.get("agent:coder:main")).toBe(cached);
-    expect(backendMocks.removeRuntime).not.toHaveBeenCalled();
     expect(registryMocks.removeBrowserRegistryEntry).not.toHaveBeenCalled();
     expect(runtimeMocks.error).toHaveBeenCalledWith(
-      "Sandbox prune failed to remove browser-1: bridge cleanup failed",
+      "Sandbox prune failed to remove browser-1: runtime removal failed",
     );
 
     const order: string[] = [];
-    bridgeMocks.stopBrowserBridgeServer.mockImplementationOnce(async () => {
-      order.push("bridge");
-    });
     backendMocks.removeRuntime.mockImplementationOnce(async () => {
       order.push("runtime");
     });
@@ -360,8 +341,7 @@ describe("maybePruneSandboxes", () => {
 
     await maybePruneSandboxes(buildPruneConfig());
 
-    expect(order).toEqual(["bridge", "runtime", "registry"]);
-    expect(BROWSER_BRIDGES.has("agent:coder:main")).toBe(false);
+    expect(order).toEqual(["runtime", "registry"]);
     nowSpy.mockRestore();
   });
 });

@@ -117,9 +117,9 @@ export async function runGitHubProjectHealth(ctx: DoctorHealthFlowContext): Prom
   }
 }
 
-export async function runBrowserHealth(ctx: DoctorHealthFlowContext): Promise<void> {
-  const { noteChromeMcpBrowserReadiness } = await import("../commands/doctor-browser.js");
-  await noteChromeMcpBrowserReadiness(ctx.cfg);
+export async function runBrowserHealth(): Promise<void> {
+  const { BUNDLED_BROWSER_UNAVAILABLE } = await import("../commands/doctor-browser.js");
+  note(`- Browser health check is unavailable: ${BUNDLED_BROWSER_UNAVAILABLE}`, "Browser");
 }
 
 export async function runOpenAIOAuthTlsHealth(ctx: DoctorHealthFlowContext): Promise<void> {

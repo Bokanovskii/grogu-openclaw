@@ -1,12 +1,6 @@
 import { getRuntimeConfig } from "../../config/config.js";
 import { getSandboxBackendManager, usesSandboxRuntimeReservations } from "./backend.js";
 import type { SandboxBackendManager, SandboxBackendRuntimeInfo } from "./backend.types.js";
-import {
-  BROWSER_BRIDGES,
-  stopCachedBrowserBridgesForContainer,
-  stopCachedBrowserBridge,
-  type CachedBrowserBridge,
-} from "./browser-bridges.js";
 import { removeSandboxContainerRuntime } from "./container-lifecycle.js";
 import { dockerSandboxBackendManager } from "./docker-backend.js";
 import {
@@ -113,27 +107,11 @@ export async function removeSandboxRuntimeGeneration(params: {
   );
   engine: SandboxContainerEngine;
   id: string | null;
-  bridges: ReadonlyArray<readonly [string, CachedBrowserBridge]>;
   assertCurrent: () => void;
 }): Promise<void> {
   const { runtime, engine, id } = params;
-  const assertOwnerCurrent = () => {
-    params.assertCurrent();
-    if (
-      runtime.kind === "browser" &&
-      [...BROWSER_BRIDGES].some(
-        ([key, bridge]) =>
-          bridge.containerName === runtime.entry.containerName &&
-          !params.bridges.some(
-            ([capturedKey, captured]) => capturedKey === key && captured === bridge,
-          ),
-      )
-    ) {
-      throw new Error("Sandbox browser bridge generation changed during retirement");
-    }
-  };
   const assertCurrent = () => {
-    assertOwnerCurrent();
+    params.assertCurrent();
     runtime.assertCurrent();
   };
   if (id !== null && !/^[a-f0-9]{64}$/u.test(id)) {
@@ -146,31 +124,19 @@ export async function removeSandboxRuntimeGeneration(params: {
   );
   assertCurrent();
   await removeSandboxContainerRuntime(engine, runtime.entry.containerName, { id, assertCurrent });
-  // A name can be rebound without a registry update. Never forget its replacement's
-  // metadata or bridge merely because the old physical ID was already absent.
-  const assertAbsent = async () => {
-    const named = await execContainer(
-      engine,
-      ["inspect", "-f", "{{.Id}}", runtime.entry.containerName],
-      { allowFailure: true },
+  // A name can be rebound without a registry update.
+  const named = await execContainer(
+    engine,
+    ["inspect", "-f", "{{.Id}}", runtime.entry.containerName],
+    { allowFailure: true },
+  );
+  assertCurrent();
+  if (named.code === 0 || !/no such (?:container|object)|does not exist/iu.test(named.stderr)) {
+    throw new Error(
+      "Sandbox runtime generation changed or removal is unconfirmed; custody retained",
     );
-    assertCurrent();
-    if (named.code === 0 || !/no such (?:container|object)|does not exist/iu.test(named.stderr)) {
-      throw new Error(
-        "Sandbox runtime generation changed or removal is unconfirmed; custody retained",
-      );
-    }
-  };
-  await assertAbsent();
-  for (const [sessionKey, bridge] of params.bridges) {
-    assertCurrent();
-    await stopCachedBrowserBridge(sessionKey, bridge);
-    assertCurrent();
   }
-  if (params.bridges.length) {
-    await assertAbsent();
-  }
-  await removeSandboxRegistryGeneration(runtime.kind, runtime.entry, assertOwnerCurrent);
+  await removeSandboxRegistryGeneration(runtime.kind, runtime.entry, params.assertCurrent);
 }
 
 export async function removeSandboxContainer(containerName: string): Promise<void> {
@@ -204,7 +170,6 @@ export async function removeSandboxBrowserContainer(containerName: string): Prom
   const config = getRuntimeConfig();
   const registry = await readBrowserRegistry();
   const entry = registry.entries.find((item) => item.containerName === containerName);
-  await stopCachedBrowserBridgesForContainer(containerName);
   if (entry) {
     await dockerSandboxBackendManager.removeRuntime({
       entry: toBrowserDockerRuntimeEntry(entry),

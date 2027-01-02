@@ -7,7 +7,6 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
 import {
   clearConfigCache,
   clearRuntimeConfigSnapshot,
@@ -47,6 +46,7 @@ import {
 } from "../../tools/gateway-caller-context.js";
 import { createSessionsSpawnTool } from "../../tools/sessions-spawn-tool.js";
 import { killSubagentRunAdmin } from "../registry/subagent-control.js";
+import * as registryHelpers from "../registry/subagent-registry-helpers.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "../registry/subagent-registry-publication.js";
 import { registerSubagentRun } from "../registry/subagent-registry.js";
@@ -59,8 +59,6 @@ import { resolveSubagentSessionStatus } from "../registry/subagent-session-metri
 import { enqueueSwarmRun, releaseSwarmRun } from "../swarm/swarm-scheduler.js";
 import { spawnSubagentDirect } from "./subagent-spawn.js";
 import { testing as spawnTesting } from "./subagent-spawn.test-support.js";
-
-vi.mock("../../../browser-lifecycle-cleanup.js", { spy: true });
 
 const fixture = installSpawnAuthorityFixture();
 const { parentSessionKey, parentRunId, groupId, createBoundParent } = fixture;
@@ -117,15 +115,16 @@ describe("pending spawn invocation authority", () => {
       const completedGeneration = registeredB.generation;
       const cleanupEntered = createDeferred();
       const releaseCleanup = createDeferred();
-      const cleanupBrowser = vi.mocked(cleanupBrowserSessionsForLifecycleEnd);
-      const originalCleanup = cleanupBrowser.getMockImplementation()!;
-      cleanupBrowser.mockImplementation(async (params) => {
-        if (params.sessionKeys.includes(key("b"))) {
-          cleanupEntered.resolve();
-          await releaseCleanup.promise;
-        }
-        await originalCleanup(params);
-      });
+      const originalTiming = registryHelpers.persistSubagentSessionTiming;
+      const sessionTiming = vi
+        .spyOn(registryHelpers, "persistSubagentSessionTiming")
+        .mockImplementation(async (entry, options) => {
+          if (entry.childSessionKey === key("b")) {
+            cleanupEntered.resolve();
+            await releaseCleanup.promise;
+          }
+          await originalTiming(entry, options);
+        });
       let cleanup: Promise<void> | undefined;
       try {
         emitAgentEvent({
@@ -147,7 +146,7 @@ describe("pending spawn invocation authority", () => {
       } finally {
         releaseCleanup.resolve();
         await cleanup;
-        cleanupBrowser.mockImplementation(originalCleanup);
+        sessionTiming.mockRestore();
       }
       clearAgentRunContext("b");
       await fixture.settle();

@@ -16,10 +16,6 @@ const bundledLoadSource =
   /\b(?:artifactBasename|artifactCandidates|trackedPluginId|(?:tryLoad|load)(?:Activated)?BundledPlugin\w*)\b/u;
 const deferredBundledLoads = new Map([
   ["src/gateway/github-public-api.ts: extensions/github/api.js", "Gateway server"],
-  [
-    "src/plugin-sdk/browser-maintenance.ts: extensions/browser/browser-maintenance.js",
-    "Browser lifecycle cleanup",
-  ],
   ["src/worker/browser-runtime.ts: extensions/browser/runtime-api.js", "Gateway server"],
 ]);
 

@@ -8,7 +8,6 @@ import { resolveAgentWorkspaceDir, resolveSessionAgentId } from "../../agents/ag
 import { clearBootstrapSnapshotOnSessionBoundary } from "../../agents/bootstrap-cache.js";
 import { clearAllCliSessions } from "../../agents/cli-session.js";
 import { resetRegisteredAgentHarnessSessions } from "../../agents/harness/registry.js";
-import { cleanupBrowserSessionsForLifecycleEnd } from "../../browser-lifecycle-cleanup.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import { resolveSessionParentSessionKey } from "../../channels/plugins/session-conversation.js";
@@ -67,12 +66,10 @@ import { getSessionBindingService } from "../../infra/outbound/session-binding-s
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isPluginOwnedSessionBindingRecord } from "../../plugins/conversation-binding-metadata.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
-import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
 import {
   buildAgentMainSessionKey,
   isAcpSessionKey,
   normalizeMainKey,
-  toAgentStoreSessionKey,
 } from "../../routing/session-key.js";
 import { resolveAgentHarnessSessionContextError } from "../../sessions/agent-harness-session-key.js";
 import { isInterSessionInputProvenance } from "../../sessions/input-provenance.js";
@@ -109,7 +106,6 @@ import { shouldBypassAcpDispatchForCommand } from "./dispatch-acp-command-bypass
 import { normalizeInboundTextNewlines } from "./inbound-text.js";
 import { replyRunRegistry } from "./reply-run-registry.js";
 import { acknowledgeReplySessionTransition } from "./reply-run-registry.state.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 import {
   resolveSessionDefaultAccountId,
   resolveSessionConversationBinding,
@@ -967,27 +963,6 @@ async function initSessionStateAttemptLocked(
           error: String(error),
         });
       },
-    });
-    // Direct-message browser tabs use a peer-scoped runtime identity even when
-    // their transcript aliases main; cleanup must carry both exact keys.
-    const runtimePolicySessionKey =
-      resolveRuntimePolicySessionKey({
-        agentId,
-        cfg,
-        ctx: sessionCtxForState,
-        sessionKey,
-      }) ?? sessionKey;
-    void runWithGatewayIndependentRootWorkContinuation(async () => {
-      await cleanupBrowserSessionsForLifecycleEnd({
-        cfg,
-        sessionKeys: [previousSessionEntry.sessionId, sessionKey, runtimePolicySessionKey].map(
-          (requestKey) => toAgentStoreSessionKey({ agentId, requestKey }),
-        ),
-        onWarn: (message) => log.warn(message),
-        onError: (error) => log.warn(`browser tab cleanup failed: ${String(error)}`),
-      });
-    }, "session:browser-cleanup").catch((error: unknown) => {
-      log.warn(`browser tab cleanup admission failed: ${String(error)}`);
     });
   }
 

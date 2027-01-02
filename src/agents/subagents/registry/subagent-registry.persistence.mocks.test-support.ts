@@ -1,11 +1,5 @@
 import { vi } from "vitest";
 
-vi.mock("../../../browser-lifecycle-cleanup.js", () => ({
-  cleanupBrowserSessionsForLifecycleEnd: vi.fn<
-    typeof import("../../../browser-lifecycle-cleanup.js").cleanupBrowserSessionsForLifecycleEnd
-  >(async () => {}),
-}));
-
 vi.mock("../../runtime-plugins.js", async () => {
   const { createEmptyPluginRegistry } = await import("../../../plugins/registry-empty.js");
   return {

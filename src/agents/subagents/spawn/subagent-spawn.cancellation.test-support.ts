@@ -28,7 +28,7 @@ import { createSubagentsTool } from "../../tools/subagents-tool.js";
 import * as nativeControl from "../registry/subagent-control.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "../registry/subagent-registry-publication.js";
-import { observeRootWork } from "../registry/subagent-registry.browser-cleanup.test-support.js";
+import { observeRootWork } from "../registry/subagent-registry-root-work.test-support.js";
 import { registerSubagentRun } from "../registry/subagent-registry.test-helpers.js";
 import { resolveSubagentSessionStatus } from "../registry/subagent-session-metrics.js";
 

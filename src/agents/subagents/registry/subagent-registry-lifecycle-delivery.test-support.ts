@@ -13,7 +13,7 @@ import type {
   SubagentLifecycleOptions,
 } from "./subagent-registry-lifecycle.js";
 import { publishSubagentRunChanges } from "./subagent-registry-publication.js";
-import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
+import { observeRootWork } from "./subagent-registry-root-work.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { copySubagentRunRuntimeOwner } from "./subagent-run-generation.js";
 

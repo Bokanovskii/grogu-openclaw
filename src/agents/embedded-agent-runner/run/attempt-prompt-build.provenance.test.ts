@@ -269,7 +269,6 @@ it("injects complete lifecycle results into requester prompts and acknowledges o
       callGateway: vi.fn(async () => {
         throw new Error("unexpected Gateway call");
       }),
-      cleanupBrowserSessionsForLifecycleEnd: vi.fn(async () => {}),
       ownersByEntry: new Map(),
     },
   );

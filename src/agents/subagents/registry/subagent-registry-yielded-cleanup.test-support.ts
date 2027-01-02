@@ -7,7 +7,7 @@ import {
   type SubagentRegistryHarness,
 } from "../../subagent-test-fixtures.test-helpers.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
-import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
+import { observeRootWork } from "./subagent-registry-root-work.test-support.js";
 import type { createSubagentRegistryMockState } from "./subagent-registry.mock-state.test-support.js";
 
 export function registerYieldedParentCleanupCase({

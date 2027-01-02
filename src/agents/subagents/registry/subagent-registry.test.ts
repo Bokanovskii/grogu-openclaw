@@ -6,7 +6,6 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
 import {
   runWithOwnedSessionTranscriptWrite,
   withOwnedSessionTranscriptWrites,
@@ -20,7 +19,6 @@ import {
   getActiveGatewayRootWorkCount,
   resetGatewayWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
-vi.mocked(cleanupBrowserSessionsForLifecycleEnd).mockReset();
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agent-run-terminal-outcome.js";
 import type { SubagentRegistryHarness } from "../../subagent-test-fixtures.test-helpers.js";
 import {
@@ -46,13 +44,10 @@ import {
   registerSubagentResultRefreshCases,
   updateSubagentRunFixture as updateFixtureRun,
 } from "./subagent-registry-result-refresh.test-support.js";
+import { observeRootWork } from "./subagent-registry-root-work.test-support.js";
 import { saveSubagentRegistryChangesToSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import { registerYieldFollowupAdoptionTests } from "./subagent-registry-yield-followup-adoption.test-support.js";
 import { registerYieldedParentCleanupCase } from "./subagent-registry-yielded-cleanup.test-support.js";
-import {
-  observeRootWork,
-  registerBrowserCleanupBoundaryTests,
-} from "./subagent-registry.browser-cleanup.test-support.js";
 import {
   registerForcedCollectorCompletionSettlementTests,
   registerQueuedCollectorLaunchSettlementTest,
@@ -83,12 +78,6 @@ const mocks = await vi.hoisted(async () => {
     await import("./subagent-registry.mock-state.test-support.js");
   return createSubagentRegistryMockState();
 });
-
-const loadBrowserMaintenanceSurface = vi.hoisted(() => vi.fn());
-
-vi.mock("../../../plugin-sdk/facade-runtime.js", () => ({
-  tryLoadActivatedBundledPluginPublicSurfaceModule: loadBrowserMaintenanceSurface,
-}));
 
 vi.mock("../../../gateway/call.js", () => ({
   callGateway: mocks.callGateway,
@@ -168,7 +157,6 @@ vi.mock("../announce/subagent-announce.js", () => ({
   runSubagentAnnounceFlow: mocks.runSubagentAnnounceFlow,
 }));
 
-vi.mock("../../../browser-lifecycle-cleanup.js", { spy: true });
 // Manual mocks can bypass concurrent lazy imports in Vitest; warm the autospy once.
 vi.mock("../announce/subagent-announce.requester-settle-wake.js", { spy: true });
 const wakeRequester = vi.mocked(maybeWakeRequesterAfterAllChildrenSettled);
@@ -272,11 +260,6 @@ describe("subagent registry seam flow", () => {
     vi.clearAllMocks();
     mocks.callGateway.mockReset();
     mocks.captureSubagentCompletionReply.mockReset().mockResolvedValue("final completion reply");
-    mocks.cleanupBrowserSessionsForLifecycleEnd.mockReset().mockResolvedValue(undefined);
-    loadBrowserMaintenanceSurface.mockReset().mockResolvedValue(null);
-    vi.mocked(cleanupBrowserSessionsForLifecycleEnd).mockImplementation(
-      mocks.cleanupBrowserSessionsForLifecycleEnd,
-    );
     mocks.persistRegistryRows.mockReset();
     await configureMockSubagentRegistryPersistence(mocks);
     mocks.restoreSubagentRunsFromDisk.mockReset().mockResolvedValue(0);
@@ -343,7 +326,6 @@ describe("subagent registry seam flow", () => {
 
   afterEach(async () => {
     resetGatewayWorkAdmission();
-    vi.mocked(cleanupBrowserSessionsForLifecycleEnd).mockReset();
     await mod.resetSubagentRegistryForTests({ persist: false });
     swarmSchedulerTesting.reset();
     vi.unstubAllEnvs();
@@ -2151,14 +2133,6 @@ describe("subagent registry seam flow", () => {
   registerSubagentRegistrationPersistenceTests({
     getRegistry: () => mod,
     mocks,
-    mockPendingAgentWait,
-    findRequesterRun,
-  });
-
-  registerBrowserCleanupBoundaryTests({
-    getRegistry: () => mod,
-    mocks,
-    loadBrowserMaintenanceSurface,
     mockPendingAgentWait,
     findRequesterRun,
   });

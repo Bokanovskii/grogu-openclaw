@@ -42,11 +42,6 @@ type Initialized = Awaited<
   ReturnType<ReturnType<typeof getAcpSessionManager>["initializeSession"]>
 >;
 
-// This fixture opens no browser; browser ownership has its own lifecycle tests.
-vi.mock("../../browser-lifecycle-cleanup.js", () => ({
-  cleanupBrowserSessionsForLifecycleEnd: async () => {},
-}));
-
 beforeAll(async () => {
   // Prepare the real lazy cleanup graph outside request deadlines. Vitest source
   // transformation is not part of the running Gateway's ten-second RPC budget.

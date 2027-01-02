@@ -188,10 +188,7 @@ export function createLifecycleControllerFixture(
     realWorker,
     ...overrides
   }: LifecycleControllerFixtureOptions,
-  dependencies: Pick<
-    SubagentLifecycleOptions,
-    "callGateway" | "cleanupBrowserSessionsForLifecycleEnd"
-  > & {
+  dependencies: Pick<SubagentLifecycleOptions, "callGateway"> & {
     ownersByEntry: Map<object, Pick<SubagentLifecycleOptions, "runs">>;
   },
 ) {
@@ -232,7 +229,6 @@ export function createLifecycleControllerFixture(
     resumeSubagentRun: vi.fn(),
     callGateway: dependencies.callGateway,
     captureSubagentCompletionReply: vi.fn(async () => "final completion reply"),
-    cleanupBrowserSessionsForLifecycleEnd: dependencies.cleanupBrowserSessionsForLifecycleEnd,
     runSubagentAnnounceFlow: vi.fn(async () => "delivered" as const),
     maybeWakeRequesterAfterAllChildrenSettled: vi.fn(
       async (wakeParams: {

@@ -53,7 +53,7 @@ let bindGatewayContextResolver: typeof import("../../../plugins/runtime/gateway-
 let getGatewayContextResolver: typeof import("../../../plugins/runtime/gateway-request-scope.js").getGatewayContextResolver;
 let getGatewayToolCallerIdentity: typeof import("../../tools/gateway-caller-context.js").getGatewayToolCallerIdentity;
 let withGatewayToolCallerIdentity: typeof import("../../tools/gateway-caller-context.js").withGatewayToolCallerIdentity;
-let observeRootWork: typeof import("./subagent-registry.browser-cleanup.test-support.js").observeRootWork;
+let observeRootWork: typeof import("./subagent-registry-root-work.test-support.js").observeRootWork;
 let settleOwnedWork: ReturnType<typeof observeRootWork> | undefined;
 
 const readPersistedRun = (runId: string) => loadSubagentRegistryFromSqlite().get(runId);
@@ -73,7 +73,7 @@ describe("subagent registry persistence resume", () => {
     registryConfigModule = await import("../../../config/config.js");
     registryAgentDbTestModule = await import("../../../state/openclaw-agent-db.test-support.js");
     registrySessionCleanupModule = await import("../../../test-utils/session-state-cleanup.js");
-    ({ observeRootWork } = await import("./subagent-registry.browser-cleanup.test-support.js"));
+    ({ observeRootWork } = await import("./subagent-registry-root-work.test-support.js"));
   });
 
   beforeEach(async () => {

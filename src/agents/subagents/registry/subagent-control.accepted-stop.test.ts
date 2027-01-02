@@ -32,6 +32,7 @@ import { createEmbeddedRunHandle } from "../../embedded-agent-runner/runs.test-s
 import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
 import { killAllControlledSubagentRuns, killSubagentRunAdmin } from "./subagent-control.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
+import * as registryHelpers from "./subagent-registry-helpers.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { markSubagentRunTerminated, registerSubagentRun } from "./subagent-registry.js";
 import { writeSubagentSessionEntry } from "./subagent-registry.persistence.test-support.js";
@@ -584,7 +585,7 @@ it.each([
         tailSelected.resolve();
       }
     });
-    fixture.cleanup.mockImplementationOnce(async () => {
+    vi.spyOn(registryHelpers, "persistSubagentSessionTiming").mockImplementationOnce(async () => {
       cleanupEntered.resolve();
       await releaseCleanup.promise;
     });

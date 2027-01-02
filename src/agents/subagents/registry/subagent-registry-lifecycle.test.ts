@@ -107,10 +107,10 @@ import {
   createRequesterInitialTransferFixture,
   markRequesterTurnYieldedWithAuthority,
 } from "./subagent-registry-requester-yield.test-support.js";
+import { observeRootWork } from "./subagent-registry-root-work.test-support.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
 import { registerTerminalStateSignalAuthorityTests } from "./subagent-registry-terminal-state.test-support.js";
 import { bindRequestOwnedSubagentRun } from "./subagent-registry-transient-content.js";
-import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 type LifecycleControllerParams = SubagentLifecycleOptions;
@@ -172,12 +172,6 @@ const lifecycleEventMocks = vi.hoisted(() => ({
   emitSessionLifecycleEvent: vi.fn(),
 }));
 
-const browserLifecycleCleanupMocks = vi.hoisted(() => ({
-  cleanupBrowserSessionsForLifecycleEnd: vi.fn<
-    typeof import("../../../browser-lifecycle-cleanup.js").cleanupBrowserSessionsForLifecycleEnd
-  >(async () => {}),
-}));
-
 const bundleMcpRuntimeMocks = vi.hoisted(() => ({
   retireSessionMcpRuntimeForSessionKey: vi.fn(async () => true),
 }));
@@ -205,11 +199,6 @@ vi.mock("../completion/subagent-completion-admission.store.js", async (importOri
 vi.mock("../../../sessions/session-lifecycle-events.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../sessions/session-lifecycle-events.js")>()),
   emitSessionLifecycleEvent: lifecycleEventMocks.emitSessionLifecycleEvent,
-}));
-
-vi.mock("../../../browser-lifecycle-cleanup.js", () => ({
-  cleanupBrowserSessionsForLifecycleEnd:
-    browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
 }));
 
 vi.mock("../../agent-bundle-mcp-tools.js", () => ({
@@ -383,8 +372,6 @@ function createLifecycleController(params: Parameters<typeof createLifecycleCont
   return createLifecycleControllerFixture(params, {
     callGateway: async <T = Record<string, unknown>>(opts: CallGatewayOptions): Promise<T> =>
       (await gatewayMocks.callGateway(opts)) as T,
-    cleanupBrowserSessionsForLifecycleEnd:
-      browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
     ownersByEntry: completionDeliveryMocks.ownersByEntry,
   });
 }
@@ -519,7 +506,6 @@ describe("subagent registry lifecycle hardening", () => {
     mockBlockedCompletionDeliveryOwner(completionDeliveryMocks);
     gatewayMocks.callGateway.mockReset();
     gatewayMocks.callGateway.mockResolvedValue({});
-    browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd.mockClear();
     bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey.mockClear();
     bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey.mockResolvedValue(true);
     internalSessionEffectsMocks.removeInternalSessionEffectsSession.mockClear();
@@ -981,9 +967,6 @@ describe("subagent registry lifecycle hardening", () => {
     );
     await waitForLifecycleState(() => expect(runs.has(entry.runId)).toBe(false));
 
-    expect(
-      browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
-    ).not.toHaveBeenCalled();
     expect(bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey).not.toHaveBeenCalled();
     expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
     expect(lifecycleEventMocks.emitSessionLifecycleEvent).not.toHaveBeenCalled();
@@ -1001,9 +984,6 @@ describe("subagent registry lifecycle hardening", () => {
       }),
     ).toBe(false);
     expect(runs.has(entry.runId)).toBe(false);
-    expect(
-      browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
-    ).not.toHaveBeenCalled();
     expect(bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey).not.toHaveBeenCalled();
     expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
     expect(lifecycleEventMocks.emitSessionLifecycleEvent).not.toHaveBeenCalled();
@@ -1086,10 +1066,10 @@ describe("subagent registry lifecycle hardening", () => {
 
   it("keeps task finalization, resource retirement, and announce cleanup root-admitted", async () => {
     const entry = createRunEntry({ expectsCompletionMessage: true });
-    const browserCleanup = createDeferredCore();
+    const resourceRetired = createDeferredCore<boolean>();
     const announce = createDeferredCore<AnnounceFlowOutcome>();
-    browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd.mockImplementationOnce(
-      () => browserCleanup.promise,
+    bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey.mockImplementationOnce(
+      () => resourceRetired.promise,
     );
     const runSubagentAnnounceFlow = vi.fn(() => announce.promise);
     const controller = createLifecycleController({ entry, runSubagentAnnounceFlow });
@@ -1100,13 +1080,11 @@ describe("subagent registry lifecycle hardening", () => {
     });
 
     await waitForLifecycleState(() =>
-      expect(
-        browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
-      ).toHaveBeenCalledOnce(),
+      expect(bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey).toHaveBeenCalledOnce(),
     );
     expect(getActiveGatewayRootWorkCount()).toBe(1);
 
-    browserCleanup.resolve();
+    resourceRetired.resolve(true);
     await waitForLifecycleState(() => expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce());
     await completion;
     expect(getActiveGatewayRootWorkCount()).toBe(1);
@@ -1164,22 +1142,21 @@ describe("subagent registry lifecycle hardening", () => {
 
   it("settles admitted cleanup and resource retirement during restart drain", async () => {
     const entry = createRunEntry({ expectsCompletionMessage: true });
-    const browserStarted = createDeferredCore();
-    const releaseBrowserCleanup = createDeferredCore();
-    browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd.mockImplementationOnce(
-      async () => {
-        browserStarted.resolve();
-        await releaseBrowserCleanup.promise;
-      },
-    );
+    const retirementStarted = createDeferredCore();
+    const releaseRetirement = createDeferredCore();
+    bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey.mockImplementationOnce(async () => {
+      retirementStarted.resolve();
+      await releaseRetirement.promise;
+      return true;
+    });
     const runSubagentAnnounceFlow = vi.fn(async () => "delivered" as const);
     const controller = createLifecycleController({ entry, runSubagentAnnounceFlow });
     const completion = completeAndJoinCleanup(controller, entry, { triggerCleanup: true });
     try {
-      await browserStarted.promise;
+      await retirementStarted.promise;
       markGatewayRestartDraining();
       expect(tryBeginGatewayRootWorkAdmission()).toBeNull();
-      releaseBrowserCleanup.resolve();
+      releaseRetirement.resolve();
       await completion;
       expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
       expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
@@ -1188,7 +1165,7 @@ describe("subagent registry lifecycle hardening", () => {
       expect(getActiveGatewayRootWorkCount()).toBe(0);
       expect(tryBeginGatewayRootWorkAdmission()).toBeNull();
     } finally {
-      releaseBrowserCleanup.resolve();
+      releaseRetirement.resolve();
       await completion;
       resetGatewayWorkAdmission();
     }
@@ -2004,9 +1981,7 @@ describe("subagent registry lifecycle hardening", () => {
         expect(readLifecycleRun(entry)).toEqual(yielded);
         expect(beforeWrite).not.toHaveBeenCalled();
         expect(helperMocks.persistSubagentSessionTiming).not.toHaveBeenCalled();
-        expect(
-          browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
-        ).not.toHaveBeenCalled();
+        expect(bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey).not.toHaveBeenCalled();
       } finally {
         release();
         held.mockRestore();
@@ -2609,9 +2584,7 @@ describe("subagent registry lifecycle hardening", () => {
     finishSessionTiming?.();
     await killed;
 
-    expect(
-      browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
-    ).toHaveBeenCalledTimes(1);
+    expect(bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey).toHaveBeenCalledTimes(1);
     expect(readLifecycleRun(entry).killReconciliation).toEqual({
       killedAt: 4_000,
       taskCancellationAccepted: true,
@@ -2688,9 +2661,7 @@ describe("subagent registry lifecycle hardening", () => {
     expect(lifecycleEventMocks.emitSessionLifecycleEvent).not.toHaveBeenCalled();
     expect(emitSubagentEndedHookForRun).not.toHaveBeenCalled();
     expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
-    expect(
-      browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
-    ).not.toHaveBeenCalled();
+    expect(bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey).not.toHaveBeenCalled();
     expect(gatewayMocks.callGateway).not.toHaveBeenCalledWith(
       expect.objectContaining({ method: "sessions.delete" }),
     );
@@ -2800,7 +2771,7 @@ describe("subagent registry lifecycle hardening", () => {
   });
 
   it.each(["replacement row", "newer child generation"])(
-    "does not dispatch browser cleanup after a %s takes ownership",
+    "does not retire MCP resources after a %s takes ownership",
     async (scenario) => {
       const entry = createRunEntry({
         generation: 1,
@@ -2808,22 +2779,16 @@ describe("subagent registry lifecycle hardening", () => {
         execution: { status: "running", startedAt: 2_000 },
       });
       const runs = new Map([[entry.runId, entry]]);
-      const browserLoaderEntered = createDeferredCore();
-      const browserLoaderRelease = createDeferredCore();
-      const loadCleanupBrowserSessionsForLifecycleEnd = vi.fn(async () => {
-        browserLoaderEntered.resolve();
-        await browserLoaderRelease.promise;
-        return browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd;
+      const timingStarted = createDeferredCore();
+      const releaseTiming = createDeferredCore();
+      helperMocks.persistSubagentSessionTiming.mockImplementationOnce(async () => {
+        timingStarted.resolve();
+        await releaseTiming.promise;
       });
-      const controller = createLifecycleController({
-        entry,
-        runs,
-        cleanupBrowserSessionsForLifecycleEnd: undefined,
-        loadCleanupBrowserSessionsForLifecycleEnd,
-      });
+      const controller = createLifecycleController({ entry, runs });
 
       const completion = completeRun(controller, entry, { triggerCleanup: true });
-      await browserLoaderEntered.promise;
+      await timingStarted.promise;
       const successor = createRunEntry({
         runId: scenario === "replacement row" ? entry.runId : "run-2",
         childSessionKey: entry.childSessionKey,
@@ -2832,13 +2797,10 @@ describe("subagent registry lifecycle hardening", () => {
         execution: { status: "running", startedAt: 5_000 },
       });
       runs.set(successor.runId, successor);
-      browserLoaderRelease.resolve();
+      releaseTiming.resolve();
       await completion;
 
-      expect(
-        browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
-      ).not.toHaveBeenCalled();
-      expect(readLifecycleRun(entry).browserCleanupDispatchedAt).toBeUndefined();
+      expect(bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey).not.toHaveBeenCalled();
       expect(successor.execution).toEqual({ status: "running", startedAt: 5_000 });
     },
   );
@@ -2848,12 +2810,11 @@ describe("subagent registry lifecycle hardening", () => {
       generation: 1,
       execution: { status: "running", startedAt: 2_000 },
     });
-    const browserLoaderEntered = createDeferredCore();
-    const browserLoaderRelease = createDeferredCore();
-    const loadCleanupBrowserSessionsForLifecycleEnd = vi.fn(async () => {
-      browserLoaderEntered.resolve();
-      await browserLoaderRelease.promise;
-      return browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd;
+    const timingStarted = createDeferredCore();
+    const releaseTiming = createDeferredCore();
+    helperMocks.persistSubagentSessionTiming.mockImplementationOnce(async () => {
+      timingStarted.resolve();
+      await releaseTiming.promise;
     });
     const beforeWrite = vi.fn<
       NonNullable<Parameters<typeof createLifecycleControllerFixture>[0]["beforeWrite"]>
@@ -2862,15 +2823,10 @@ describe("subagent registry lifecycle hardening", () => {
         throw new Error("suppression persistence failed");
       }
     });
-    const controller = createLifecycleController({
-      entry,
-      beforeWrite,
-      cleanupBrowserSessionsForLifecycleEnd: undefined,
-      loadCleanupBrowserSessionsForLifecycleEnd,
-    });
+    const controller = createLifecycleController({ entry, beforeWrite });
 
     const completion = completeRun(controller, entry, { triggerCleanup: true });
-    await browserLoaderEntered.promise;
+    await timingStarted.promise;
     const recoveryReceipt = {
       sessionId: "session-id",
       sessionMarker: "session-id:1",
@@ -2881,15 +2837,12 @@ describe("subagent registry lifecycle hardening", () => {
     await mutateLifecycleRun(entry, (draft) => {
       draft.execution.restartRecovery = recoveryReceipt;
     });
-    browserLoaderRelease.resolve();
+    releaseTiming.resolve();
 
     await expect(completion).rejects.toThrow("suppression persistence failed");
     expect(readLifecycleRun(entry).execution.restartRecovery).toEqual(recoveryReceipt);
     expect(readLifecycleRun(entry).execution.suppressSessionEffects).toBeUndefined();
-    expect(readLifecycleRun(entry).browserCleanupDispatchedAt).toBeUndefined();
-    expect(
-      browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
-    ).not.toHaveBeenCalled();
+    expect(bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey).not.toHaveBeenCalled();
   });
 
   registerLifecycleDeliveryReceiptCases({
@@ -2917,12 +2870,6 @@ describe("subagent registry lifecycle hardening", () => {
 
     await expect(completeRun(controller, entry, { triggerCleanup: true })).resolves.toBeUndefined();
 
-    expect(browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionKeys: [entry.childSessionKey],
-        onWarn: expect.any(Function),
-      }),
-    );
     expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
     expect(readLifecycleRun(entry).delivery?.status === "delivered").toBe(false);
     await waitForLifecycleState(() =>
@@ -4145,7 +4092,7 @@ describe("subagent registry lifecycle hardening", () => {
     }
   });
 
-  it("skips browser cleanup when steer restart suppresses cleanup flow", async () => {
+  it("skips MCP retirement when steer restart suppresses cleanup flow", async () => {
     const entry = createRunEntry({
       expectsCompletionMessage: false,
     });
@@ -4159,9 +4106,7 @@ describe("subagent registry lifecycle hardening", () => {
 
     await expect(completeRun(controller, entry, { triggerCleanup: true })).resolves.toBeUndefined();
 
-    expect(
-      browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
-    ).not.toHaveBeenCalled();
+    expect(bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey).not.toHaveBeenCalled();
     expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
   });
 
@@ -4179,12 +4124,11 @@ describe("subagent registry lifecycle hardening", () => {
     const controller = createLifecycleController({ entry, runs });
     const firstCleanupEntered = createDeferredCore();
     const firstCleanupRelease = createDeferredCore();
-    browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd.mockImplementationOnce(
-      async () => {
-        firstCleanupEntered.resolve();
-        await firstCleanupRelease.promise;
-      },
-    );
+    bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey.mockImplementationOnce(async () => {
+      firstCleanupEntered.resolve();
+      await firstCleanupRelease.promise;
+      return true;
+    });
 
     const firstCompletion = completeRun(controller, entry, {
       triggerCleanup: true,
@@ -4216,49 +4160,9 @@ describe("subagent registry lifecycle hardening", () => {
     expect(successor.terminalOwner).toBeUndefined();
   });
 
-  it("dedupes browser cleanup when two callers complete the same run in parallel", async () => {
-    // registerSubagentRun fires both an in-process listener (phase='end') and a
-    // gateway waitForSubagentCompletion RPC; in embedded mode both resolve to
-    // the same runId and call completeSubagentRun. Without a per-entry dispatch
-    // guard, cleanupBrowserSessionsForLifecycleEnd fires once per caller,
-    // duplicating browser driver tab-close IPC.
-    const entry = createRunEntry({
-      expectsCompletionMessage: false,
-    });
-    const runSubagentAnnounceFlow = vi.fn(async () => "delivered" as const);
-
-    const controller = createLifecycleController({
-      entry,
-      runSubagentAnnounceFlow,
-    });
-
-    const completeParams = {
-      runId: entry.runId,
-      endedAt: 4_000,
-      outcome: { status: "ok" as const },
-      reason: SUBAGENT_ENDED_REASON_COMPLETE,
-      triggerCleanup: true,
-    };
-
-    await Promise.all([
-      controller.completeSubagentRun(completeParams),
-      controller.completeSubagentRun(completeParams),
-    ]);
-
-    expect(
-      browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
-    ).toHaveBeenCalledTimes(1);
-    expect(readLifecycleRun(entry).browserCleanupDispatchedAt).toBeTypeOf("number");
-  });
-
-  it("drains the retire + announce tail for a duplicate completion held behind a slow first browser cleanup", async ({
+  it("announces duplicate completion while the first caller is still retiring resources", async ({
     signal,
   }) => {
-    // The dispatch flag dedupes only the browser tab-close IPC. A duplicate
-    // completion caller must still reach retireRunModeBundleMcpRuntime and
-    // startSubagentAnnounceCleanupFlow while the first caller's cleanup
-    // promise is still pending, so a slow browser driver cannot strand
-    // completion delivery behind it.
     const entry = createRunEntry({
       expectsCompletionMessage: true,
     });
@@ -4269,20 +4173,12 @@ describe("subagent registry lifecycle hardening", () => {
     });
     const controller = createLifecycleController({ entry, runSubagentAnnounceFlow });
 
-    const releaseFirstCleanup = createDeferredCore();
-    let firstCleanupParams:
-      | Parameters<
-          typeof import("../../../browser-lifecycle-cleanup.js").cleanupBrowserSessionsForLifecycleEnd
-        >[0]
-      | undefined;
+    const releaseFirstCleanup = createDeferredCore<boolean>();
     const firstCleanupEntered = createDeferredCore();
-    browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd.mockImplementationOnce(
-      (params) => {
-        firstCleanupParams = params;
-        firstCleanupEntered.resolve();
-        return releaseFirstCleanup.promise;
-      },
-    );
+    bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey.mockImplementationOnce(() => {
+      firstCleanupEntered.resolve();
+      return releaseFirstCleanup.promise;
+    });
 
     const completeParams = {
       runId: entry.runId,
@@ -4293,28 +4189,19 @@ describe("subagent registry lifecycle hardening", () => {
       terminalReply: { disposition: "visible" as const, text: "final completion reply" },
     };
 
-    // First caller takes the dispatch flag and parks inside the cleanup wrapper.
     const joinCleanup = observeRootWork();
     const firstCompletion = controller.completeSubagentRun(completeParams);
     try {
       await withinTest(firstCleanupEntered.promise, signal);
 
-      // Second caller observes the flag set, skips the cleanup wrapper, and must
-      // still drain the retire + announce tail without waiting on the first
-      // caller's still-pending cleanup.
       await controller.completeSubagentRun({ ...completeParams, endedAt: 3_999 });
       await withinTest(announceEntered.promise, signal);
 
-      expect(
-        browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
-      ).toHaveBeenCalledTimes(1);
       expect(readLifecycleRun(entry).execution.endedAt).toBe(4_000);
       expect(bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey).toHaveBeenCalled();
       expect(runSubagentAnnounceFlow).toHaveBeenCalled();
-      expect(firstCleanupParams?.isCurrent?.()).toBe(true);
-      expect(await firstCleanupParams?.prepareCurrent?.()).toBe(true);
     } finally {
-      releaseFirstCleanup.resolve();
+      releaseFirstCleanup.resolve(true);
       await expect(firstCompletion).resolves.toBeUndefined();
       await joinCleanup();
     }

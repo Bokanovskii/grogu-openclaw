@@ -9,9 +9,6 @@ import { importRuntimeModule } from "../../../shared/runtime-import.js";
 const subagentAnnounceLoader = createLazyImportLoader(
   () => import("../announce/subagent-announce.js"),
 );
-const browserCleanupLoader = createLazyImportLoader(
-  () => import("../../../browser-lifecycle-cleanup.js"),
-);
 const subagentRegistryRuntimeLoader = createLazyPromiseLoader(() =>
   importRuntimeModule<typeof import("./subagent-registry.runtime.js")>(import.meta.url, [
     "./subagent-registry.runtime",
@@ -29,7 +26,6 @@ const preparedPluginLifetimeLoader = createLazyPromiseLoader(
 );
 
 export const loadSubagentAnnounceModule = subagentAnnounceLoader.load;
-export const loadSubagentBrowserCleanupModule = browserCleanupLoader.load;
 export const callSubagentRegistryGateway: typeof callGateway = (request) =>
   bindGatewayLifecycleRequest()(request);
 
@@ -84,5 +80,4 @@ export function resetSubagentRegistryRuntimeLoadersForTests() {
   preparedModelRuntimeLoader.clear();
   preparedPluginLifetimeLoader.clear();
   subagentAnnounceLoader.clear();
-  browserCleanupLoader.clear();
 }

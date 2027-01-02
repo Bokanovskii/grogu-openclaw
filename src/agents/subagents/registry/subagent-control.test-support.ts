@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
-import { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
 import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../../config/config.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
@@ -25,11 +24,10 @@ import {
 } from "../announce/subagent-announce.js";
 import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
 import { testing as schedulerTesting } from "../swarm/swarm-scheduler.test-support.js";
-import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
+import { observeRootWork } from "./subagent-registry-root-work.test-support.js";
 import { settleSubagentRegistryPersistenceWork } from "./subagent-registry.persistence.test-support.js";
 import { resetSubagentRegistryForTests } from "./subagent-registry.test-helpers.js";
 
-vi.mock("../../../browser-lifecycle-cleanup.js", { spy: true });
 vi.mock("../../../context-engine/registry.js", { spy: true });
 vi.mock("../../../gateway/call.js", { spy: true });
 vi.mock("../../runtime-plugins.js", async () => {
@@ -60,7 +58,6 @@ export function useSubagentControlFixture() {
   const announce = vi.mocked(runSubagentAnnounceFlow);
   const capture = vi.mocked(captureSubagentCompletionReply);
   const wake = vi.mocked(maybeWakeRequesterAfterAllChildrenSettled);
-  const cleanup = vi.mocked(cleanupBrowserSessionsForLifecycleEnd);
   const pluginRuntime = vi.mocked(loadAgentRuntimePluginRegistryHandle);
   const contextEngine = vi.mocked(resolveContextEngine);
   beforeEach(async () => {
@@ -85,7 +82,6 @@ export function useSubagentControlFixture() {
     announce.mockReset();
     capture.mockReset();
     wake.mockReset();
-    cleanup.mockReset().mockResolvedValue(undefined);
     pluginRuntime.mockReset();
     contextEngine.mockReset().mockImplementation(async () => new LegacyContextEngine());
     worker.mockReset().mockImplementation(runSubagentStateWorkerOperation);
@@ -112,7 +108,6 @@ export function useSubagentControlFixture() {
           announce,
           capture,
           wake,
-          cleanup,
           pluginRuntime,
           contextEngine,
         ]) {
@@ -146,7 +141,6 @@ export function useSubagentControlFixture() {
     announce,
     capture,
     wake,
-    cleanup,
   };
 }
 

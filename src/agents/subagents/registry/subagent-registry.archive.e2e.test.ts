@@ -24,8 +24,8 @@ import {
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
+import { observeRootWork } from "./subagent-registry-root-work.test-support.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
-import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import type { SubagentRegistryWrite } from "./subagent-registry.store.kernel.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
@@ -85,12 +85,6 @@ vi.mock("../../../infra/agent-run-registry.js", () => ({
 vi.mock("../../../config/config.js", { spy: true });
 vi.mock("../../../context-engine/init.js", { spy: true });
 vi.mock("../../../context-engine/registry.js", { spy: true });
-
-vi.mock("../../../browser-lifecycle-cleanup.js", () => ({
-  cleanupBrowserSessionsForLifecycleEnd: vi.fn<
-    typeof import("../../../browser-lifecycle-cleanup.js").cleanupBrowserSessionsForLifecycleEnd
-  >(async () => {}),
-}));
 
 vi.mock("../../runtime-plugins.js", async () => {
   const { createEmptyPluginRegistry } = await import("../../../plugins/registry-empty.js");

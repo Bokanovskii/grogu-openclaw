@@ -72,10 +72,6 @@ vi.mock(
   },
 );
 
-// Handler fixtures own no browser sessions or standalone plugin runtime.
-vi.mock("../../browser-lifecycle-cleanup.js", () => ({
-  cleanupBrowserSessionsForLifecycleEnd: async () => {},
-}));
 vi.mock("../../agents/runtime-plugins.js", async () => {
   const { createEmptyPluginRegistry } = await import("../../plugins/registry-empty.js");
   return { loadAgentRuntimePluginRegistryHandle: createEmptyPluginRegistry };

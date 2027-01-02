@@ -1,14 +1,10 @@
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { finalizeInboundContext } from "./inbound-context.js";
 import { initSessionState } from "./session.js";
-
-vi.mock("../../plugin-sdk/browser-maintenance.js", () => ({
-  closeTrackedBrowserTabsForSessions: vi.fn(async () => 0),
-}));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let stateDir: string;

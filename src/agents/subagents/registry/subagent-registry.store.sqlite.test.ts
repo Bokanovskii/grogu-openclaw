@@ -194,6 +194,22 @@ describe("subagent registry sqlite store", () => {
     }
   });
 
+  it("loads a run with the retired browser claim without writing the claim again", () => {
+    const run = createRun();
+    const row = {
+      ...bindSubagentRunRecord(run),
+      payload_json: JSON.stringify({ ...run, browserCleanupDispatchedAt: 123 }),
+    };
+    runOpenClawStateWriteTransaction((db) => writeSubagentRunValuesInDatabase(db, [row], []));
+
+    const loaded = loadSubagentRegistryFromSqlite().get(run.runId);
+    if (!loaded) {
+      throw new Error("Expected the historical subagent run to load.");
+    }
+    expect(loaded).toMatchObject({ runId: run.runId, execution: run.execution });
+    expect(bindSubagentRunRecord(loaded).payload_json).not.toContain("browserCleanupDispatchedAt");
+  });
+
   it.each([
     { count: 1, upserts: 1 },
     { count: 32, upserts: 1 },

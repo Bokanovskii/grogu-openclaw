@@ -13,7 +13,7 @@ import { listOpenClawAgentDatabasesForTest } from "../../../state/openclaw-agent
 import { closeOpenClawStateDatabaseForTest } from "../../../state/openclaw-state-db.js";
 import { captureEnv, setTestEnvValue } from "../../../test-utils/env.js";
 import { cleanupSessionStateForTest } from "../../../test-utils/session-state-cleanup.js";
-import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
+import { observeRootWork } from "./subagent-registry-root-work.test-support.js";
 import { settleSubagentRegistryPersistenceWork } from "./subagent-registry.persistence.test-support.js";
 import { resetSubagentRegistryForTests } from "./subagent-registry.test-helpers.js";
 

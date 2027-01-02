@@ -5,7 +5,6 @@ import path from "node:path";
 import { afterEach, beforeEach, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import "./subagent-registry.persistence.mocks.test-support.js";
-import { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/config.js";
 import type { GatewayRecoveryRuntime } from "../../../gateway/server-instance-runtime.types.js";
 import { onAgentEvent } from "../../../infra/agent-events.js";
@@ -23,7 +22,7 @@ import {
   type SubagentRunRecordOverrides,
 } from "../../subagent-test-fixtures.test-helpers.js";
 import { runSubagentAnnounceFlow } from "../announce/subagent-announce.js";
-import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
+import { observeRootWork } from "./subagent-registry-root-work.test-support.js";
 import {
   createCanonicalSubagentRunFixture,
   settleSubagentRegistryPersistenceWork,
@@ -100,7 +99,6 @@ export function useSubagentRestartRecoveryFixture() {
     process.env.OPENCLAW_STATE_DIR = tempStateDir;
     setRuntimeConfigSnapshot({ session: { store: undefined } } as never);
     vi.mocked(runSubagentAnnounceFlow).mockReset();
-    vi.mocked(cleanupBrowserSessionsForLifecycleEnd).mockReset();
     vi.mocked(onAgentEvent).mockImplementation(() => () => undefined);
     settleRootWork = observeRootWork();
     await activateGatewayRuntime();

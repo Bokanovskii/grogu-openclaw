@@ -25,7 +25,7 @@ import {
   getLatestLiveSubagentRunByChildSessionKey,
   getLatestSubagentRunByChildSessionKey,
 } from "./subagents/registry/subagent-registry-read.js";
-import { observeRootWork } from "./subagents/registry/subagent-registry.browser-cleanup.test-support.js";
+import { observeRootWork } from "./subagents/registry/subagent-registry-root-work.test-support.js";
 import { resetSubagentRegistryForTests } from "./subagents/registry/subagent-registry.test-helpers.js";
 
 const fastModeEnv = vi.hoisted(() => {

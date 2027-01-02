@@ -32,11 +32,6 @@ import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dis
 import { roleClient, rolePolicyConfig } from "./session-sharing.test-utils.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
-// These fixtures create no browser resources; keep unrelated browser loading out of archive proof.
-vi.mock("../browser-lifecycle-cleanup.js", () => ({
-  cleanupBrowserSessionsForLifecycleEnd: async () => {},
-}));
-
 const TARGET = "agent:main:dashboard:assigned-archive";
 const TARGET_ID = "assigned-archive-id";
 let fixtureRun: Promise<void> | undefined;

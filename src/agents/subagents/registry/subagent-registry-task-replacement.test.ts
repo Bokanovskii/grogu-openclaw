@@ -37,6 +37,7 @@ import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import type { AgentWaitResult } from "../../run-wait.js";
 import { createSubagentRegistryContextCleanup } from "./subagent-registry-context-cleanup.js";
+import * as registryHelpers from "./subagent-registry-helpers.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import * as persistence from "./subagent-registry-persistence.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
@@ -627,56 +628,58 @@ it("rearms native execution for an interrupted run's successor", async () => {
   ).toBe(true);
 });
 
-it("admits a child follow-up while its predecessor's browser cleanup is still pending", async () => {
+it("admits a child follow-up while its predecessor's terminal effects are still pending", async () => {
   const predecessorWait = createDeferred<AgentWaitResult>();
   const cleanupEntered = createDeferred();
   const releaseCleanup = createDeferred();
   fixture.gateway.mockImplementationOnce(async () => predecessorWait.promise);
-  fixture.cleanup.mockImplementationOnce(async () => {
-    cleanupEntered.resolve();
-    await releaseCleanup.promise;
-  });
+  const sessionTiming = vi
+    .spyOn(registryHelpers, "persistSubagentSessionTiming")
+    .mockImplementationOnce(async () => {
+      cleanupEntered.resolve();
+      await releaseCleanup.promise;
+    });
   fixture.announce.mockResolvedValue("delivered");
-  const childSessionKey = "agent:main:subagent:held-browser-cleanup";
+  const childSessionKey = "agent:main:subagent:held-terminal-effects";
   await writeSubagentSessionEntry({
     stateDir: fixture.stateDir,
     agentId: "main",
     sessionKey: childSessionKey,
-    defaultSessionId: "held-browser-cleanup-session",
+    defaultSessionId: "held-terminal-effects-session",
   });
   try {
     await registerSubagentRun({
-      runId: "browser-cleanup-predecessor",
+      runId: "terminal-effects-predecessor",
       childSessionKey,
       requesterSessionKey: "agent:main:main",
       requesterDisplayKey: "main",
-      task: "Finish browser work",
+      task: "Finish the first task",
       cleanup: "keep",
       expectsCompletionMessage: false,
     });
     predecessorWait.resolve({
       status: "ok",
       endedAt: Date.now(),
-      terminalReply: { disposition: "visible", text: "Browser work completed" },
+      terminalReply: { disposition: "visible", text: "First task completed" },
     });
     await cleanupEntered.promise;
     await expect(
       reactivateCompletedSubagentSession({
         sessionKey: childSessionKey,
-        runId: "browser-cleanup-successor",
+        runId: "terminal-effects-successor",
         task: "Continue with the next task",
       }),
     ).resolves.toBe(true);
     const stored = loadSubagentRegistryFromSqlite();
-    expect(stored.get("browser-cleanup-predecessor")).toMatchObject({
-      task: "Finish browser work",
+    expect(stored.get("terminal-effects-predecessor")).toMatchObject({
+      task: "Finish the first task",
       execution: {
         status: "terminal",
         outcome: { status: "ok" },
         suppressSessionEffects: true,
       },
     });
-    expect(stored.get("browser-cleanup-successor")).toMatchObject({
+    expect(stored.get("terminal-effects-successor")).toMatchObject({
       task: "Continue with the next task",
       execution: { status: "running" },
     });
@@ -684,9 +687,9 @@ it("admits a child follow-up while its predecessor's browser cleanup is still pe
     releaseCleanup.resolve();
     await fixture.settle();
   }
-  expect(fixture.cleanup).toHaveBeenCalledOnce();
-  expect(subagentRuns.get("browser-cleanup-successor")?.execution.status).toBe("running");
-  expect(loadSubagentRegistryFromSqlite().get("browser-cleanup-successor")?.execution.status).toBe(
+  expect(sessionTiming).toHaveBeenCalledOnce();
+  expect(subagentRuns.get("terminal-effects-successor")?.execution.status).toBe("running");
+  expect(loadSubagentRegistryFromSqlite().get("terminal-effects-successor")?.execution.status).toBe(
     "running",
   );
 });

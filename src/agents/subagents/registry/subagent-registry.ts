@@ -25,7 +25,6 @@ import { createSubagentRegistryContextCleanup } from "./subagent-registry-contex
 import {
   callSubagentRegistryGateway,
   loadSubagentAnnounceModule,
-  loadSubagentBrowserCleanupModule,
   resetSubagentRegistryRuntimeLoadersForTests,
 } from "./subagent-registry-deps.js";
 import { bindSubagentRunGatewayOwners } from "./subagent-registry-gateway-owner.js";
@@ -152,8 +151,6 @@ const subagentLifecycleController = new SubagentLifecycleController({
   callGateway: callSubagentRegistryGateway,
   captureSubagentCompletionReply: async (sessionKey, options) =>
     (await loadSubagentAnnounceModule()).captureSubagentCompletionReply(sessionKey, options),
-  cleanupBrowserSessionsForLifecycleEnd: async (args) =>
-    (await loadSubagentBrowserCleanupModule()).cleanupBrowserSessionsForLifecycleEnd(args),
   runSubagentAnnounceFlow: async (params) =>
     (await loadSubagentAnnounceModule()).runSubagentAnnounceFlow(params),
   maybeWakeRequesterAfterAllChildrenSettled: async (args) =>

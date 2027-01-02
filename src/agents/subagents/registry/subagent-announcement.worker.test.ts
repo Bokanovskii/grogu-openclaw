@@ -44,8 +44,8 @@ import {
   getSubagentRegistryPublicationRevision,
   subscribeSubagentRunChanges,
 } from "./subagent-registry-publication.js";
+import { observeRootWork } from "./subagent-registry-root-work.test-support.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
-import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import {
   registerSubagentRun,
   resumeSubagentRun,
@@ -146,15 +146,17 @@ it.each(["keep", "delete"] as const)(
     });
     const registryWrites: string[] = [];
     let statements: ReturnType<typeof observeHostDataSql> | undefined;
-    // Terminal admission precedes browser cleanup. Measure ordinary cleanup through
+    // Terminal admission precedes session timing. Measure ordinary cleanup through
     // its awaited registry bookkeeping; requester batch transport stays mocked.
-    fixture.cleanup.mockImplementation(async () => {
-      statements = observeHostDataSql((sql) => {
-        if (/(?:insert into|update|delete from)\s+"?subagent_runs\b/i.test(sql)) {
-          registryWrites.push(sql);
-        }
+    const sessionTiming = vi
+      .spyOn(registryHelpers, "persistSubagentSessionTiming")
+      .mockImplementationOnce(async () => {
+        statements = observeHostDataSql((sql) => {
+          if (/(?:insert into|update|delete from)\s+"?subagent_runs\b/i.test(sql)) {
+            registryWrites.push(sql);
+          }
+        });
       });
-    });
     try {
       completeRegistered(run);
       await fixture.settle();
@@ -163,7 +165,7 @@ it.each(["keep", "delete"] as const)(
         execution: { status: "terminal", outcome: { status: "ok" } },
         delivery: { status: "not_required" },
       });
-      expect(fixture.cleanup).toHaveBeenCalledOnce();
+      expect(sessionTiming).toHaveBeenCalledOnce();
       expect(statements).toBeDefined();
       expect(fixture.announce).not.toHaveBeenCalled();
       expect(deleted).toHaveLength(cleanup === "delete" ? 1 : 0);

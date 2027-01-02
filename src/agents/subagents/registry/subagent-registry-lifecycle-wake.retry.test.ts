@@ -156,14 +156,12 @@ describe("requester settle retry lifetime", () => {
           resumeSubagentRun: vi.fn(),
           callGateway: unexpected,
           captureSubagentCompletionReply: unexpected,
-          cleanupBrowserSessionsForLifecycleEnd: unexpected,
           runSubagentAnnounceFlow: unexpected,
           maybeWakeRequesterAfterAllChildrenSettled: wake,
           warn,
         },
         {
           callGateway: unexpected,
-          cleanupBrowserSessionsForLifecycleEnd: unexpected,
           ownersByEntry: completionDeliveryMocks.ownersByEntry,
         },
       );

@@ -36,8 +36,8 @@ import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { PROVISIONAL_KILL_RECONCILIATION_MS } from "./subagent-registry-helpers.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
+import { observeRootWork } from "./subagent-registry-root-work.test-support.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
-import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import {
   activateSubagentRegistry,
   initSubagentRegistry,
@@ -558,7 +558,7 @@ it("does not create a missing child database while binding cancellation", async 
 });
 
 describe("restored historical cancellation ownership", () => {
-  const { wake, announce, capture, cleanup } = fixture;
+  const { wake, announce, capture } = fixture;
   let settleRootWork: ReturnType<typeof observeRootWork>;
 
   beforeEach(() => {
@@ -574,7 +574,6 @@ describe("restored historical cancellation ownership", () => {
     });
     announce.mockReset().mockResolvedValue("delivered");
     capture.mockReset().mockResolvedValue(undefined);
-    cleanup.mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(async () => {

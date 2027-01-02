@@ -45,7 +45,7 @@ import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-contex
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "../registry/subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "../registry/subagent-registry-publication.js";
-import { observeRootWork } from "../registry/subagent-registry.browser-cleanup.test-support.js";
+import { observeRootWork } from "../registry/subagent-registry-root-work.test-support.js";
 import { markSubagentRunTerminated } from "../registry/subagent-registry.js";
 import { resetSubagentRegistryForTests } from "../registry/subagent-registry.test-helpers.js";
 import { testing as swarmSchedulerTesting } from "../swarm/swarm-scheduler.test-support.js";

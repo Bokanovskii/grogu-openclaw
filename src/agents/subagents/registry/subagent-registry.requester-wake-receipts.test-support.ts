@@ -15,8 +15,8 @@ import {
   mutateSubagentRuns,
   SubagentRegistryVersionConflictError,
 } from "./subagent-registry-persistence.js";
+import { observeRootWork } from "./subagent-registry-root-work.test-support.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
-import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import type { GatewayRequest } from "./subagent-registry.lifecycle-fixture.test-support.js";
 import type { createLifecycleWaits } from "./subagent-registry.lifecycle-waits.test-support.js";
 import * as registry from "./subagent-registry.test-helpers.js";

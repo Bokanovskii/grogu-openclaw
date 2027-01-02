@@ -12,7 +12,8 @@ const mocks = vi.hoisted(() => ({
     }>
   >(),
 }));
-vi.mock("./subagent-registry.browser-cleanup.test-support.js", () => ({
+vi.mock("./subagent-registry-root-work.test-support.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./subagent-registry-root-work.test-support.js")>()),
   observeRootWork: () => mocks.settleRootWork,
 }));
 vi.mock("./subagent-registry.test-helpers.js", () => ({

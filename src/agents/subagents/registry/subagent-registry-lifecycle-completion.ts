@@ -6,7 +6,6 @@ import {
   isAgentEventLifecycleGenerationCurrent,
 } from "../../../infra/agent-events.js";
 import { prepareSubagentTerminalState } from "../../../sessions/subagent-terminal-state.js";
-import { createLazyImportLoader } from "../../../shared/lazy-promise.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { mergeAgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.js";
 import { peekSwarmStructuredOutput } from "../../tools/structured-output-tool.js";
@@ -45,10 +44,6 @@ import {
 } from "./subagent-run-timeout.js";
 
 const MISSING_REQUIRED_FINAL_REPLY_ERROR = "subagent run ended before producing a final reply";
-
-const browserCleanupLoader = createLazyImportLoader(
-  () => import("../../../browser-lifecycle-cleanup.js"),
-);
 
 function shouldPreservePublishedExplicitRunTimeout(entry: SubagentRunRecord): boolean {
   if (
@@ -344,9 +339,6 @@ export async function completeSubagentRunAttempt(
       terminalGeneration,
       stateContext,
       assertCurrent,
-      loadCleanupBrowserSessionsForLifecycleEnd:
-        params.loadCleanupBrowserSessionsForLifecycleEnd ??
-        (async () => (await browserCleanupLoader.load()).cleanupBrowserSessionsForLifecycleEnd),
     });
   } finally {
     releaseCompletionLock?.();

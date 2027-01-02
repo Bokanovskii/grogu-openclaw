@@ -31,13 +31,14 @@ test("checks named plugin loads against tracked sources and requires current exc
     `${load("kept", "api.js")}\nloadBundledPluginFacade({ pluginId: "kept-id" });`,
   );
   write("src/gateway/github-public-api.ts", load("github", "api.js"));
-  write("src/plugin-sdk/browser-maintenance.ts", load("browser", "browser-maintenance.js"));
   write("src/worker/browser-runtime.ts", load("browser", "runtime-api.js").repeat(2));
   git("add", ".");
   const valid = run();
   assert.ifError(valid.error);
   assert.equal(valid.status, 0, valid.stderr);
 
+  write("src/plugin-sdk/browser-maintenance.ts", load("browser", "browser-maintenance.js"));
+  git("add", "src/plugin-sdk/browser-maintenance.ts");
   write("extensions/retired/openclaw.plugin.json", '{"id":"retired"}');
   write("extensions/retired/api.ts", "");
   write(
@@ -51,5 +52,9 @@ test("checks named plugin loads against tracked sources and requires current exc
   assert.match(invalid.stderr, /src\/use\.ts: extensions\/retired\/api\.js/u);
   assert.match(invalid.stderr, /src\/use\.ts: extensions\/kept\/missing\.js/u);
   assert.match(invalid.stderr, /src\/use\.ts: bundled plugin ID retired/u);
+  assert.match(
+    invalid.stderr,
+    /src\/plugin-sdk\/browser-maintenance\.ts: extensions\/browser\/browser-maintenance\.js/u,
+  );
   assert.match(invalid.stderr, /github\/api\.js \(remove stale Gateway server exception\)/u);
 });

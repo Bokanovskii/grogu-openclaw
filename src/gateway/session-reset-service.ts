@@ -36,7 +36,6 @@ import {
   SessionResetCleanupError,
   stopSessionResetSubagents,
 } from "../auto-reply/reply/session-reset-cleanup.js";
-import { cleanupBrowserSessionsForLifecycleEnd } from "../browser-lifecycle-cleanup.js";
 import { getRuntimeConfig } from "../config/io.js";
 import {
   isRestartRecoveryTombstone,
@@ -70,11 +69,7 @@ import { getSessionBindingService } from "../infra/outbound/session-binding-serv
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { runPluginHostCleanup } from "../plugins/host-hook-cleanup.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
-import {
-  isIncognitoSessionKey,
-  isSubagentSessionKey,
-  toAgentStoreSessionKey,
-} from "../routing/session-key.js";
+import { isIncognitoSessionKey, isSubagentSessionKey } from "../routing/session-key.js";
 import { resolveMissingAgentHarnessSessionError } from "../sessions/agent-harness-session-key.js";
 import {
   isModelSelectionLocked,
@@ -233,18 +228,6 @@ async function ensureSessionRuntimeCleanup(params: {
     params.target.canonicalKey,
     params.sessionId,
   ].filter((key) => key !== undefined);
-  const closeTrackedBrowserTabs = async () => {
-    assertCurrent();
-    await cleanupBrowserSessionsForLifecycleEnd({
-      cfg: params.cfg,
-      sessionKeys: [...queueKeys, params.key].map((requestKey) =>
-        toAgentStoreSessionKey({ agentId: params.target.agentId, requestKey }),
-      ),
-      onWarn: (message) => logVerbose(message),
-    });
-    assertCurrent();
-  };
-
   try {
     assertCurrent();
     await stopSessionResetSubagents({
@@ -275,7 +258,7 @@ async function ensureSessionRuntimeCleanup(params: {
   if (!params.sessionId) {
     assertCurrent();
     clearBootstrapSnapshot(params.target.canonicalKey);
-    await closeTrackedBrowserTabs();
+    assertCurrent();
     return undefined;
   }
   const sessionId = params.sessionId;
@@ -360,7 +343,7 @@ async function ensureSessionRuntimeCleanup(params: {
     await mcpRetirementWatcher;
     assertCurrent();
     cleanupProviderResources();
-    await closeTrackedBrowserTabs();
+    assertCurrent();
     return undefined;
   }
   return errorShape(

@@ -4,7 +4,6 @@ import os from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { cleanupBrowserSessionsForLifecycleEnd } from "../../browser-lifecycle-cleanup.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { ensureContextEnginesInitialized } from "../../context-engine/init.js";
@@ -24,7 +23,7 @@ import {
 } from "../subagents/announce/subagent-announce.js";
 import { maybeWakeRequesterAfterAllChildrenSettled } from "../subagents/announce/subagent-announce.requester-settle-wake.js";
 import { restoreSubagentRunsFromDisk } from "../subagents/registry/subagent-registry-persistence.js";
-import { observeRootWork } from "../subagents/registry/subagent-registry.browser-cleanup.test-support.js";
+import { observeRootWork } from "../subagents/registry/subagent-registry-root-work.test-support.js";
 import { resetSubagentRegistryForTests } from "../subagents/registry/subagent-registry.test-helpers.js";
 import { supportedSpawnModelChoice } from "../subagents/spawn/subagent-spawn.test-helpers.js";
 import { testing as spawnTesting } from "../subagents/spawn/subagent-spawn.test-support.js";
@@ -37,7 +36,6 @@ import {
   peekSwarmStructuredOutput,
 } from "./structured-output-tool.js";
 
-vi.mock("../../browser-lifecycle-cleanup.js", { spy: true });
 vi.mock("../../config/config.js", { spy: true });
 vi.mock("../../context-engine/init.js", { spy: true });
 vi.mock("../../context-engine/registry.js", { spy: true });
@@ -184,7 +182,6 @@ describe("swarm tools integration", () => {
     vi.mocked(captureSubagentCompletionReply).mockImplementation(async (sessionKey) => {
       return resultTextBySession.get(sessionKey) ?? "";
     });
-    vi.mocked(cleanupBrowserSessionsForLifecycleEnd).mockResolvedValue(undefined);
     vi.mocked(getRuntimeConfig).mockReturnValue(config);
     vi.mocked(maybeWakeRequesterAfterAllChildrenSettled).mockResolvedValue(false);
     await configureMockSubagentRegistryPersistence({ persistRegistryRows: () => {} });

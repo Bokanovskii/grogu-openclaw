@@ -6,7 +6,6 @@ import { runSubagentStateWorkerOperation, useSubagentControlFixture, useSubagent
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { stopSubagentsForRequester } from "../../../auto-reply/reply/abort-operation.js";
-import { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
 import {
   loadSessionEntry,
   replaceSessionEntrySync,
@@ -101,7 +100,6 @@ function controllerFor(controllerSessionKey = "agent:main:main") {
 }
 
 function resetRegistryLeafMocks() {
-  vi.mocked(cleanupBrowserSessionsForLifecycleEnd).mockReset();
   vi.mocked(ensureContextEnginesInitialized).mockReset();
   vi.mocked(loadAgentRuntimePluginRegistryHandle).mockReset();
   fixture.worker.mockReset().mockImplementation(runSubagentStateWorkerOperation);
@@ -111,7 +109,6 @@ function resetRegistryLeafMocks() {
 beforeEach(() => {
   setSubagentControlDepsForTest();
   resetRegistryLeafMocks();
-  vi.mocked(cleanupBrowserSessionsForLifecycleEnd).mockResolvedValue(undefined);
   vi.mocked(ensureContextEnginesInitialized).mockResolvedValue(undefined);
   vi.mocked(resolveContextEngine).mockImplementation(async () => ({
     info: { id: "test", name: "Test" },

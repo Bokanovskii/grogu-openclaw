@@ -272,12 +272,12 @@ describe("agent steering queue", () => {
       first.runId,
       copySubagentRunRuntimeOwner(first, {
         ...first,
-        browserCleanupDispatchedAt: 7_000,
+        endedHookEmittedAt: 7_000,
         execution: { ...first.execution, outcome: { status: "ok" } },
       }),
     );
     const replanned = prepared.plan(runs);
-    expect(replanned?.postimages?.get(first.runId)?.browserCleanupDispatchedAt).toBe(7_000);
+    expect(replanned?.postimages?.get(first.runId)?.endedHookEmittedAt).toBe(7_000);
     expect(replanned?.value.prompt).toBe(initial?.value.prompt);
     expect(read).toHaveBeenCalledTimes(records.length);
     expect([...runs.values()].every((entry) => entry.delivery?.status === "pending")).toBe(true);

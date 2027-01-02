@@ -171,9 +171,6 @@ const acpManagerMocks = vi.hoisted(() => ({
   forceDiscardSessionRuntime: vi.fn(async () => {}),
 }));
 registerAcpSessionResetControls(acpManagerMocks, acpManagerMocks);
-const browserSessionTabMocks = vi.hoisted(() => ({
-  closeTrackedBrowserTabsForSessions: vi.fn(async () => 0),
-}));
 const bundleMcpRuntimeMocks = vi.hoisted(() => ({
   disposeSessionMcpRuntime: vi.fn(async (_sessionId: string) => {}),
   disposeAllSessionMcpRuntimes: vi.fn(async () => {}),
@@ -281,8 +278,8 @@ vi.mock("../../acp/control-plane/manager.js", () => ({
   getAcpSessionManager: () => acpManagerMocks,
 }));
 
-vi.mock("../../plugin-sdk/browser-maintenance.js", () => ({
-  closeTrackedBrowserTabsForSessions: browserSessionTabMocks.closeTrackedBrowserTabsForSessions,
+vi.mock("../../plugin-sdk/browser-maintenance.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugin-sdk/browser-maintenance.js")>()),
   movePathToTrash: vi.fn(async () => {}),
 }));
 
@@ -342,8 +339,6 @@ function createGatewaySessionsTestHarness(startServer: boolean, setup?: GatewayS
       acpRuntimeMocks.getAcpRuntimeBackend(backendId),
     );
     Object.values(acpManagerMocks).forEach((mock) => mock.mockClear());
-    browserSessionTabMocks.closeTrackedBrowserTabsForSessions.mockClear();
-    browserSessionTabMocks.closeTrackedBrowserTabsForSessions.mockResolvedValue(0);
     bundleMcpRuntimeMocks.disposeSessionMcpRuntime.mockClear();
     bundleMcpRuntimeMocks.disposeSessionMcpRuntime.mockResolvedValue(undefined);
     bundleMcpRuntimeMocks.retireSessionMcpRuntime.mockReset();
@@ -692,6 +687,5 @@ export {
   threadBindingMocks,
   acpRuntimeMocks,
   acpManagerMocks,
-  browserSessionTabMocks,
   bundleMcpRuntimeMocks,
 };

@@ -92,9 +92,6 @@ const sessionForkMocks = vi.hoisted(() => ({
 const channelSummaryMocks = vi.hoisted(() => ({
   buildChannelSummary: vi.fn(async () => [] as string[]),
 }));
-const browserMaintenanceMocks = vi.hoisted(() => ({
-  closeTrackedBrowserTabsForSessions: vi.fn(async () => 0),
-}));
 
 type ForkSessionParamsForTest = {
   parentEntry: SessionEntry;
@@ -105,10 +102,6 @@ vi.mock("./session-fork.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-fork.js")>()),
   forkSessionFromParent: (...args: [ForkSessionParamsForTest]) =>
     sessionForkMocks.forkSessionFromParent(...args),
-}));
-
-vi.mock("../../plugin-sdk/browser-maintenance.js", () => ({
-  closeTrackedBrowserTabsForSessions: browserMaintenanceMocks.closeTrackedBrowserTabsForSessions,
 }));
 
 vi.mock("../../plugins/hook-runner-global.js", () => ({
@@ -287,7 +280,6 @@ function registerCurrentConversationBindingAdapterForTest(params: {
 
 beforeEach(() => {
   channelSummaryMocks.buildChannelSummary.mockReset().mockResolvedValue([]);
-  browserMaintenanceMocks.closeTrackedBrowserTabsForSessions.mockReset().mockResolvedValue(0);
   sessionBindingTesting.resetSessionBindingAdaptersForTests();
   sessionForkMocks.nextSessionId = 0;
   sessionForkMocks.forkSessionFromParent
@@ -2035,44 +2027,6 @@ describe("initSessionState reset policy", () => {
       boundaryAppended: true,
       sessionKey,
     });
-  });
-});
-
-describe("initSessionState browser tab cleanup", () => {
-  it("includes the peer-scoped runtime key for direct-message cleanup", async () => {
-    const storePath = await makeStorePath("openclaw-tab-cleanup-peer-key-");
-    const canonicalKey = "agent:main:main";
-    const existingSessionId = "tab-peer-key-session-id";
-    await writeSessionStoreFast(storePath, {
-      [canonicalKey]: {
-        sessionId: existingSessionId,
-        updatedAt: Date.now(),
-      },
-    });
-
-    const cfg = { session: { store: storePath } } as OpenClawConfig;
-    const result = await initSessionState({
-      ctx: {
-        Body: "/new",
-        RawBody: "/new",
-        CommandBody: "/new",
-        From: "12345",
-        Provider: "telegram",
-        ChatType: "direct",
-      },
-      cfg,
-    });
-
-    expect(result.isNewSession).toBe(true);
-    const cleanupParams = requireMockCallArg(
-      browserMaintenanceMocks.closeTrackedBrowserTabsForSessions,
-      "closeTrackedBrowserTabsForSessions",
-    );
-    expect(cleanupParams.sessionKeys).toEqual([
-      `agent:main:${existingSessionId}`,
-      canonicalKey,
-      "agent:main:telegram:default:direct:12345",
-    ]);
   });
 });
 

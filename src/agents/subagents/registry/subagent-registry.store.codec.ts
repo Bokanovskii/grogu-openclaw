@@ -86,6 +86,9 @@ export function bindSubagentRunRecord(entry: SubagentRunRecord): SubagentRunSqli
   if (!isCanonicalSubagentRunRecord(normalized)) {
     throw new Error("subagent run is missing canonical nested state");
   }
+  if ("browserCleanupDispatchedAt" in normalized) {
+    delete normalized.browserCleanupDispatchedAt;
+  }
   return {
     run_id: normalized.runId,
     child_session_key: normalized.childSessionKey,

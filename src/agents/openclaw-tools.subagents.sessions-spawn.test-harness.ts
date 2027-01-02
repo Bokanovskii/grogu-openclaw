@@ -364,9 +364,6 @@ vi.mock("../gateway/call.js", () => ({
 
 vi.mock("./subagents/registry/subagent-registry-state.js", { spy: true });
 vi.mock("./subagents/registry/subagent-registry-persistence.js", { spy: true });
-vi.mock("../browser-lifecycle-cleanup.js", () => ({
-  cleanupBrowserSessionsForLifecycleEnd: vi.fn(async () => {}),
-}));
 vi.mock("../context-engine/init.js", () => ({ ensureContextEnginesInitialized: vi.fn() }));
 vi.mock("../context-engine/registry.js", () => ({
   resolveContextEngine: vi.fn(async () => ({

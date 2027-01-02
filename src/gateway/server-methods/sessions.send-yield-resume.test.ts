@@ -17,8 +17,8 @@ import { setSubagentAnnounceDeliveryDepsForTest } from "../../agents/subagents/a
 import { dispatchGatewayMethodInProcess } from "../../agents/subagents/announce/subagent-announce.runtime.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../../agents/subagents/registry/subagent-registry-persistence.js";
+import { observeRootWork } from "../../agents/subagents/registry/subagent-registry-root-work.test-support.js";
 import { markSubagentRunPausedAfterYield } from "../../agents/subagents/registry/subagent-registry-run-pause.js";
-import { observeRootWork } from "../../agents/subagents/registry/subagent-registry.browser-cleanup.test-support.js";
 import {
   registerSubagentRun,
   settleRequesterAfterSessionSpawns,

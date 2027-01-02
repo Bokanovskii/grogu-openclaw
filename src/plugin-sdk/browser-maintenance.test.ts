@@ -1,14 +1,8 @@
-/**
- * Tests browser maintenance facade loading and cleanup behavior.
- */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
 
-const closeTrackedBrowserTabsForSessionsImpl = vi.hoisted(() => vi.fn());
-const tryLoadActivatedBundledPluginPublicSurfaceModule = vi.hoisted(() => vi.fn());
 const runExec = vi.hoisted(() => vi.fn());
 const realMkdirSync = fs.mkdirSync.bind(fs);
 const realMkdtempSync = fs.mkdtempSync.bind(fs);
@@ -17,15 +11,11 @@ const realWriteFileSync = fs.writeFileSync.bind(fs);
 const realRealpathSyncNative = fs.realpathSync.native.bind(fs.realpathSync);
 const realCpSync = fs.cpSync.bind(fs);
 
-vi.mock("./facade-runtime.js", () => ({
-  tryLoadActivatedBundledPluginPublicSurfaceModule,
-}));
-
 vi.mock("../process/exec.js", () => ({
   runExec,
 }));
 
-describe("browser maintenance", () => {
+describe("browser maintenance trash export", () => {
   let testRoot = "";
   let homeDir = "";
   let tmpDir = "";
@@ -40,18 +30,12 @@ describe("browser maintenance", () => {
     tmpDir = path.join(testRoot, "tmp");
     realMkdirSync(path.join(homeDir, ".Trash"), { recursive: true, mode: 0o700 });
     realMkdirSync(tmpDir, { recursive: true, mode: 0o700 });
-    closeTrackedBrowserTabsForSessionsImpl.mockReset();
-    tryLoadActivatedBundledPluginPublicSurfaceModule.mockReset();
     runExec.mockReset();
     vi.spyOn(os, "homedir").mockReturnValue(homeDir);
     vi.spyOn(os, "tmpdir").mockReturnValue(tmpDir);
     vi.spyOn(fs.realpathSync, "native").mockImplementation((candidate) =>
       realRealpathSyncNative(candidate),
     );
-    tryLoadActivatedBundledPluginPublicSurfaceModule.mockResolvedValue({
-      supportsSessionEntryCurrent: true,
-      closeTrackedBrowserTabsForSessions: closeTrackedBrowserTabsForSessionsImpl,
-    });
   });
 
   afterEach(() => {
@@ -89,156 +73,6 @@ describe("browser maintenance", () => {
     expect(fs.readFileSync(destination, "utf8")).toBe("demo");
     expect(fs.lstatSync(target, { throwIfNoEntry: false })).toBeUndefined();
   }
-
-  it("skips browser cleanup when no session keys are provided", async () => {
-    const { closeTrackedBrowserTabsForSessions } = await import("./browser-maintenance.js");
-
-    await expect(closeTrackedBrowserTabsForSessions({ sessionKeys: [] })).resolves.toBe(0);
-    expect(tryLoadActivatedBundledPluginPublicSurfaceModule).not.toHaveBeenCalled();
-  });
-
-  it("reports unavailable browser cleanup when async activation fails", async () => {
-    tryLoadActivatedBundledPluginPublicSurfaceModule.mockRejectedValue(
-      new Error("activation unavailable"),
-    );
-    const onWarn = vi.fn();
-    const { closeTrackedBrowserTabsForSessions } = await import("./browser-maintenance.js");
-
-    await expect(
-      closeTrackedBrowserTabsForSessions({ sessionKeys: ["agent:main:test"], onWarn }),
-    ).resolves.toBe(0);
-    expect(onWarn).toHaveBeenCalledWith(
-      "browser cleanup unavailable: Error: activation unavailable",
-    );
-    expect(closeTrackedBrowserTabsForSessionsImpl).not.toHaveBeenCalled();
-  });
-
-  it.each([undefined, () => true])(
-    "delegates with owner guard %s and rechecks plugin activation before reuse",
-    async (isCurrent) => {
-      closeTrackedBrowserTabsForSessionsImpl.mockResolvedValue(2);
-      const { closeTrackedBrowserTabsForSessions } = await import("./browser-maintenance.js");
-      const params = { sessionKeys: ["agent:main:test"], isCurrent };
-      await expect(closeTrackedBrowserTabsForSessions(params)).resolves.toBe(2);
-      expect(tryLoadActivatedBundledPluginPublicSurfaceModule).toHaveBeenCalledWith({
-        dirName: "browser",
-        artifactBasename: "browser-maintenance.js",
-      });
-      expect(closeTrackedBrowserTabsForSessionsImpl).toHaveBeenCalledWith(params);
-      tryLoadActivatedBundledPluginPublicSurfaceModule.mockResolvedValue(null);
-      await expect(closeTrackedBrowserTabsForSessions(params)).resolves.toBe(0);
-      expect(closeTrackedBrowserTabsForSessionsImpl).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it.each(["activation", "preparation"] as const)(
-    "does not dispatch after its owner changes during %s",
-    async (phase) => {
-      const entered = createDeferred();
-      const release = createDeferred();
-      const wait = async () => {
-        entered.resolve();
-        await release.promise;
-        return true;
-      };
-      const prepareCurrent = vi.fn(wait);
-      if (phase === "activation") {
-        tryLoadActivatedBundledPluginPublicSurfaceModule.mockImplementationOnce(async () => {
-          await wait();
-          return { closeTrackedBrowserTabsForSessions: closeTrackedBrowserTabsForSessionsImpl };
-        });
-      }
-      const { closeTrackedBrowserTabsForSessions } = await import("./browser-maintenance.js");
-      let current = true;
-      const cleanup = closeTrackedBrowserTabsForSessions({
-        sessionKeys: ["agent:main:test"],
-        isCurrent: () => current,
-        ...(phase === "preparation" ? { prepareCurrent } : {}),
-      });
-      try {
-        await Promise.race([entered.promise, cleanup]);
-        expect(tryLoadActivatedBundledPluginPublicSurfaceModule).toHaveBeenCalledOnce();
-        expect(prepareCurrent).toHaveBeenCalledTimes(phase === "preparation" ? 1 : 0);
-        expect(closeTrackedBrowserTabsForSessionsImpl).not.toHaveBeenCalled();
-        current = false;
-        release.resolve();
-        await expect(cleanup).resolves.toBe(0);
-        expect(closeTrackedBrowserTabsForSessionsImpl).not.toHaveBeenCalled();
-      } finally {
-        release.resolve();
-        await cleanup;
-      }
-    },
-  );
-
-  it.each(["prepared", "native"] as const)(
-    "keeps legacy cleanup usable but refuses an unsupported %s session check",
-    async (kind) => {
-      closeTrackedBrowserTabsForSessionsImpl.mockResolvedValue(2);
-      tryLoadActivatedBundledPluginPublicSurfaceModule.mockResolvedValue({
-        closeTrackedBrowserTabsForSessions: closeTrackedBrowserTabsForSessionsImpl,
-      });
-      const { closeTrackedBrowserTabsForSessions } = await import("./browser-maintenance.js");
-      const sessionKeys = ["agent:main:test"];
-      await expect(closeTrackedBrowserTabsForSessions({ sessionKeys })).resolves.toBe(2);
-      const prepareCurrent = vi.fn(async () => true);
-      const assertCurrent = vi.fn();
-      const onWarn = vi.fn();
-      await expect(
-        closeTrackedBrowserTabsForSessions({
-          sessionKeys,
-          ...(kind === "prepared"
-            ? { prepareCurrent }
-            : {
-                prepareCurrent,
-                sessionEntryCurrent: {
-                  source: {
-                    agentId: "main",
-                    path: "/synthetic/agent.sqlite",
-                    sessionKey: sessionKeys[0]!,
-                    databaseIdentity: "synthetic-source",
-                  },
-                  assertCurrent,
-                },
-              }),
-          onWarn,
-        }),
-      ).resolves.toBe(0);
-      expect(closeTrackedBrowserTabsForSessionsImpl).toHaveBeenCalledOnce();
-      expect(prepareCurrent).not.toHaveBeenCalled();
-      expect(assertCurrent).not.toHaveBeenCalled();
-      expect(onWarn).toHaveBeenCalledExactlyOnceWith(
-        "browser cleanup unavailable: update the Browser plugin to support session-current cleanup",
-      );
-    },
-  );
-
-  it("refuses an unpaired native session check from an untyped caller", async () => {
-    const { closeTrackedBrowserTabsForSessions } = await import("./browser-maintenance.js");
-    const onWarn = vi.fn();
-    await expect(
-      Reflect.apply(closeTrackedBrowserTabsForSessions, undefined, [
-        {
-          sessionKeys: ["agent:main:test"],
-          sessionEntryCurrent: {
-            source: {
-              agentId: "main",
-              path: "/synthetic/agent.sqlite",
-              sessionKey: "agent:main:test",
-              databaseIdentity: "synthetic-source",
-            },
-            assertCurrent: vi.fn(),
-          },
-          onWarn,
-        },
-      ]),
-    ).resolves.toBe(0);
-    expect(tryLoadActivatedBundledPluginPublicSurfaceModule).not.toHaveBeenCalled();
-    expect(closeTrackedBrowserTabsForSessionsImpl).not.toHaveBeenCalled();
-    expect(onWarn).toHaveBeenCalledExactlyOnceWith(
-      "browser cleanup unavailable: sessionEntryCurrent requires prepareCurrent",
-    );
-  });
 
   it.each(["direct", "symlinked"] as const)(
     "reserves a private trash destination under a %s home without PATH commands",

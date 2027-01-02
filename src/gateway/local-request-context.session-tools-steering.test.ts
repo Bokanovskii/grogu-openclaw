@@ -35,11 +35,6 @@ import { handleGatewayRequest } from "./server-methods.js";
 import type { GatewayRequestOptions } from "./server-methods/types.js";
 import { roleClient } from "./session-sharing.test-utils.js";
 
-// These synthetic sessions own no browser tabs or browser cleanup resources.
-vi.mock("../browser-lifecycle-cleanup.js", () => ({
-  cleanupBrowserSessionsForLifecycleEnd: async () => {},
-}));
-
 describe("sessions_send steering custody", () => {
   beforeAll(async () => {
     await Promise.all([

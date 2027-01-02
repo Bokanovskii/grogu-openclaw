@@ -16,7 +16,7 @@ import { createRequesterYieldCallback } from "../../agents/openclaw-tools.reques
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import * as registryPersistence from "../../agents/subagents/registry/subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "../../agents/subagents/registry/subagent-registry-publication.js";
-import { observeRootWork } from "../../agents/subagents/registry/subagent-registry.browser-cleanup.test-support.js";
+import { observeRootWork } from "../../agents/subagents/registry/subagent-registry-root-work.test-support.js";
 import {
   activateSubagentRegistry,
   initSubagentRegistry,

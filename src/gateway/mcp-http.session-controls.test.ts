@@ -30,10 +30,6 @@ import { readOperatorToolGatewayAuthority } from "./operator-tool-gateway-author
 import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dispatch.js";
 import { roleClient, rolePolicyConfig } from "./session-sharing.test-utils.js";
 
-vi.mock("../browser-lifecycle-cleanup.js", () => ({
-  cleanupBrowserSessionsForLifecycleEnd: async () => {},
-}));
-
 const requesterKey = "agent:main:dashboard:mcp-archive-requester";
 const targetKey = "agent:main:dashboard:mcp-archive-target";
 const targetId = "mcp-archive-target-id";

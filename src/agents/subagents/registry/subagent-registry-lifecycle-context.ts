@@ -1,4 +1,3 @@
-import type { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { callGateway as defaultCallGateway } from "../../../gateway/call.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -14,7 +13,6 @@ type RunSubagentAnnounceFlow =
   (typeof import("../announce/subagent-announce.js"))["runSubagentAnnounceFlow"];
 type MaybeWakeRequesterAfterAllChildrenSettled =
   (typeof import("../announce/subagent-announce.requester-settle-wake.js"))["maybeWakeRequesterAfterAllChildrenSettled"];
-type BrowserCleanup = typeof cleanupBrowserSessionsForLifecycleEnd;
 type ContextCleanup = ReturnType<typeof createSubagentRegistryContextCleanup>;
 
 export type SubagentLifecycleOptions = {
@@ -42,8 +40,6 @@ export type SubagentLifecycleOptions = {
   resumeSubagentRun(runId: string): void;
   callGateway: typeof defaultCallGateway;
   captureSubagentCompletionReply: CaptureSubagentCompletionReply;
-  cleanupBrowserSessionsForLifecycleEnd?: BrowserCleanup;
-  loadCleanupBrowserSessionsForLifecycleEnd?: () => Promise<BrowserCleanup>;
   runSubagentAnnounceFlow: RunSubagentAnnounceFlow;
   maybeWakeRequesterAfterAllChildrenSettled: MaybeWakeRequesterAfterAllChildrenSettled;
   warn(message: string, meta?: Record<string, unknown>): void;

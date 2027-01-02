@@ -6,7 +6,6 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 // oxfmt-ignore
 import { makeRestartRecoveryRun as makeRunRecord, useSubagentRestartRecoveryFixture } from "./subagent-restart-recovery.test-support.js";
 import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
-import { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions.js";
 import {
@@ -645,7 +644,6 @@ describe("subagent orphan recovery — faithful restart path", () => {
         await activateGatewayRuntime();
       }
       const announce = vi.mocked(runSubagentAnnounceFlow);
-      const cleanupBrowser = vi.mocked(cleanupBrowserSessionsForLifecycleEnd);
       let admission: Awaited<ReturnType<typeof beginSessionWorkAdmission>> | undefined;
       try {
         if (owner === "run") {
@@ -677,7 +675,6 @@ describe("subagent orphan recovery — faithful restart path", () => {
             }),
           ),
         );
-        expect(cleanupBrowser).toHaveBeenCalledTimes(owner === "original" ? 1 : 0);
         if (owner !== "original") {
           expect(loadExactSessionEntry({ storePath, sessionKey: childSessionKey })?.entry).toEqual(
             before,

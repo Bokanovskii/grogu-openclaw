@@ -111,7 +111,7 @@ import {
 import { announceTesting } from "./subagents/announce/subagent-announce-overrides.test-support.js";
 import { mutateSubagentRuns } from "./subagents/registry/subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagents/registry/subagent-registry-publication.js";
-import { observeRootWork } from "./subagents/registry/subagent-registry.browser-cleanup.test-support.js";
+import { observeRootWork } from "./subagents/registry/subagent-registry-root-work.test-support.js";
 import {
   addSubagentRunForTests,
   getSubagentRunByRunId,

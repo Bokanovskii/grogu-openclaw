@@ -40,9 +40,6 @@ vi.mock("./server-recovery-runtime-context.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./server-recovery-runtime-context.js")>()),
   bindGatewayLifecycleRequest: () => async () => await new Promise<never>(() => {}),
 }));
-vi.mock("../browser-lifecycle-cleanup.js", () => ({
-  cleanupBrowserSessionsForLifecycleEnd: async () => {},
-}));
 vi.mock("../agents/runtime-plugins.js", async () => {
   const { createEmptyPluginRegistry } = await import("../plugins/registry-empty.js");
   return { loadAgentRuntimePluginRegistryHandle: createEmptyPluginRegistry };

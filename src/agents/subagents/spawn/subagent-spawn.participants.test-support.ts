@@ -20,7 +20,7 @@ import {
 } from "../../admitted-run-context.js";
 import type { EmbeddedAgentRunResult } from "../../embedded-agent.js";
 import { createSessionsSpawnTool } from "../../tools/sessions-spawn-tool.js";
-import { observeRootWork } from "../registry/subagent-registry.browser-cleanup.test-support.js";
+import { observeRootWork } from "../registry/subagent-registry-root-work.test-support.js";
 import { closeSwarmScheduler, enqueueSwarmRun, releaseSwarmRun } from "../swarm/swarm-scheduler.js";
 import {
   createBoundSpawnInvocation,

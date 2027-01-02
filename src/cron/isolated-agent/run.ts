@@ -6,7 +6,6 @@ import {
   resolveAgentRunErrorLifecycleFields,
 } from "../../agents/run-termination.js";
 import { createAgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
-import { cleanupBrowserSessionsForLifecycleEnd } from "../../browser-lifecycle-cleanup.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   getAgentEventLifecycleGeneration,
@@ -459,34 +458,23 @@ async function runCronIsolatedAgentTurnInTrace(
               } finally {
                 // Release admission before exact-run alias deletion starts its own lifecycle mutation.
                 try {
-                  try {
-                    await disposeCronRunContext({
-                      runId,
-                      sessionId: initialSessionId,
-                      cronSession: prepared.context.cronSession,
-                      ownsSessionRuntime,
-                      runContextOwnerToken,
-                    });
-                  } finally {
-                    prepared.context.sessionWorkAdmission.release();
-                  }
-                  if (prepared.context.runContinuationSession) {
-                    try {
-                      await removeCronRunContinuationSessionIfIdle(prepared.context.runSessionKey);
-                    } catch (error) {
-                      logWarn(
-                        `[cron:${params.job.id}] Failed to remove unused run continuation: ${String(error)}`,
-                      );
-                    }
-                  }
+                  await disposeCronRunContext({
+                    runId,
+                    sessionId: initialSessionId,
+                    cronSession: prepared.context.cronSession,
+                    ownsSessionRuntime,
+                    runContextOwnerToken,
+                  });
                 } finally {
-                  // Only run-scoped browser identities end here; persistent targets keep tracked tabs.
-                  if (prepared.context.runSessionKey !== prepared.context.agentSessionKey) {
-                    await cleanupBrowserSessionsForLifecycleEnd({
-                      cfg: prepared.context.cfgWithAgentDefaults,
-                      sessionKeys: [prepared.context.runSessionKey],
-                      onWarn: (message) => logWarn(`[cron:${params.job.id}] ${message}`),
-                    });
+                  prepared.context.sessionWorkAdmission.release();
+                }
+                if (prepared.context.runContinuationSession) {
+                  try {
+                    await removeCronRunContinuationSessionIfIdle(prepared.context.runSessionKey);
+                  } catch (error) {
+                    logWarn(
+                      `[cron:${params.job.id}] Failed to remove unused run continuation: ${String(error)}`,
+                    );
                   }
                 }
               }

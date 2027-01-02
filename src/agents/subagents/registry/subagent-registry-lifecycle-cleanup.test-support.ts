@@ -31,8 +31,8 @@ import type {
   SubagentLifecycleController,
   SubagentLifecycleOptions,
 } from "./subagent-registry-lifecycle.js";
+import { observeRootWork } from "./subagent-registry-root-work.test-support.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
-import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
 
 export function registerDetachedCleanupAuthorityTest({
@@ -170,12 +170,12 @@ export function registerDirectSessionCleanupAuthorityTests({
   helperMocks: { persistSubagentSessionTiming: Mock<() => Promise<void>> };
   sessionEntryReadMocks: { loadSessionEntryByKey: Mock };
 }) {
-  it("commits cancellation of a yielded run before browser cleanup", async () => {
+  it("commits cancellation of a yielded run before writing session timing", async () => {
     const entry = createRunEntry({ expectsCompletionMessage: false });
     expect(markSubagentRunPausedAfterYield({ entry, endedAt: 3_000 })).toBe(true);
     let persisted: SubagentRunRecord | undefined;
     let committedBeforeCleanup = false;
-    const cleanupBrowser = vi.fn(async () => {
+    helperMocks.persistSubagentSessionTiming.mockImplementationOnce(async () => {
       committedBeforeCleanup = persisted?.endedReason === SUBAGENT_ENDED_REASON_KILLED;
     });
     const controller = createLifecycleController({
@@ -186,7 +186,6 @@ export function registerDirectSessionCleanupAuthorityTests({
           persisted = structuredClone(postimage);
         }
       },
-      cleanupBrowserSessionsForLifecycleEnd: cleanupBrowser,
     });
 
     await controller.completeSubagentRun({
@@ -207,7 +206,7 @@ export function registerDirectSessionCleanupAuthorityTests({
       killReconciliation: { killedAt: 4_000 },
     });
     expect(persisted?.pauseReason).toBeUndefined();
-    expect(cleanupBrowser).toHaveBeenCalledOnce();
+    expect(helperMocks.persistSubagentSessionTiming).toHaveBeenCalledOnce();
     expect(committedBeforeCleanup).toBe(true);
   });
 

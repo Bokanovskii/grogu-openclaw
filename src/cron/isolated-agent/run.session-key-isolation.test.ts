@@ -8,7 +8,6 @@ import { mockCall } from "../../test-utils/mock-call-assertions.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
 import {
-  cleanupBrowserSessionsForLifecycleEndMock,
   isCliProviderMock,
   getCliSessionBindingMock,
   removeCronRunContinuationSessionIfIdleMock,
@@ -88,12 +87,6 @@ describe("runCronIsolatedAgentTurn isolated session identity", () => {
     expect(b.promptCacheKey).toBe(a.promptCacheKey);
     expect(a.promptCacheKey).not.toContain("run-a");
     expect(a.promptCacheKey).not.toContain("daily-monitor");
-    expect(cleanupBrowserSessionsForLifecycleEndMock).toHaveBeenCalledTimes(2);
-    expect(cleanupBrowserSessionsForLifecycleEndMock).toHaveBeenCalledWith({
-      cfg: expect.any(Object),
-      sessionKeys: [first.sessionKey],
-      onWarn: expect.any(Function),
-    });
     expect(removeCronRunContinuationSessionIfIdleMock).toHaveBeenCalledTimes(2);
     const executionOrder = runEmbeddedAgentMock.mock.invocationCallOrder[0];
     if (executionOrder === undefined) {
@@ -188,7 +181,6 @@ describe("runCronIsolatedAgentTurn isolated session identity", () => {
       sessionKey,
       sessionId: "legacy-session",
     });
-    expect(cleanupBrowserSessionsForLifecycleEndMock).not.toHaveBeenCalled();
   });
 
   it("uses a run-scoped key for CLI isolated cron execution", async () => {

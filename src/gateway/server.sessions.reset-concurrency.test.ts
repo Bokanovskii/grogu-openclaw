@@ -25,7 +25,7 @@ import {
   directSessionReq,
   getGatewayConfigModule,
   expectNoSessionQueueCleanup,
-  browserSessionTabMocks,
+  bootstrapCacheMocks,
   sessionHookMocks,
   sessionLifecycleHookMocks,
   sessionStoreEntry,
@@ -146,9 +146,8 @@ test("sessions.reset never creates a missing session after caller closure during
   const { storePath } = await createSessionStoreDir();
   const sessionKey = "agent:main:dashboard:missing-reset";
   let current = true;
-  browserSessionTabMocks.closeTrackedBrowserTabsForSessions.mockImplementationOnce(async () => {
+  bootstrapCacheMocks.clearBootstrapSnapshot.mockImplementationOnce(() => {
     current = false;
-    return 0;
   });
   await expect(resetFromCaller(sessionKey, () => current)).rejects.toThrow(/authority/i);
   expect(current).toBe(false);

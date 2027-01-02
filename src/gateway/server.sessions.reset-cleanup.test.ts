@@ -1,5 +1,5 @@
 // Session reset cleanup tests protect ACP metadata resets, active run shutdown,
-// hook emission, thread bindings, and browser/MCP cleanup side effects.
+// hook emission, thread bindings, and MCP cleanup side effects.
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import {
@@ -39,7 +39,6 @@ import {
   threadBindingMocks,
   acpRuntimeMocks,
   acpManagerMocks,
-  browserSessionTabMocks,
   bundleMcpRuntimeMocks,
   writeSingleLineSession,
   sessionStoreEntry,
@@ -270,12 +269,6 @@ test("sessions.reset aborts active runs and clears queues", async () => {
   });
   expect(bundleMcpRuntimeMocks.disposeSessionMcpRuntime).toHaveBeenCalledWith("sess-main");
   expect(waitCallCountAtSnapshotClear).toEqual([1]);
-  expect(browserSessionTabMocks.closeTrackedBrowserTabsForSessions).toHaveBeenCalledTimes(1);
-  const closeTabsCall = browserSessionTabMocks.closeTrackedBrowserTabsForSessions.mock
-    .calls[0] as unknown as [{ sessionKeys?: string[]; onWarn?: unknown }] | undefined;
-  const closeTabsParams = closeTabsCall?.[0];
-  expect(closeTabsParams?.sessionKeys).toEqual(["agent:main:main", "agent:main:sess-main"]);
-  expect(typeof closeTabsParams?.onWarn).toBe("function");
   expect(subagentLifecycleHookMocks.runSubagentEnded).toHaveBeenCalledTimes(1);
   expect(subagentLifecycleHookMocks.runSubagentEnded).toHaveBeenCalledWith(
     {
@@ -318,7 +311,6 @@ test("sessions.reset watches reply-backed MCP retirement after an active-run tim
   });
   expect(bundleMcpRuntimeMocks.retireSessionMcpRuntime).toHaveBeenCalledTimes(2);
   expect(waitCallCountsAtRetirement).toEqual([0, 1]);
-  expect(browserSessionTabMocks.closeTrackedBrowserTabsForSessions).not.toHaveBeenCalled();
   expect(embeddedRunMock.endWaitCalls).toEqual(["sess-main"]);
 
   const retry = await resetMainSession();

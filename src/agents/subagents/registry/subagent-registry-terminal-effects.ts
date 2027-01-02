@@ -1,6 +1,4 @@
-import type { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
-import { scopeLegacySessionKeyToAgent } from "../../../routing/session-key.js";
 import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { retireSessionMcpRuntimeForSessionKey } from "../../agent-bundle-mcp-tools.js";
@@ -17,7 +15,6 @@ import {
 } from "./subagent-registry-lifecycle-log.js";
 import { commitSubagentLifecycleMutation } from "./subagent-registry-lifecycle-persistence.js";
 import { getCurrentSubagentRunOwner } from "./subagent-registry-memory.js";
-import { SubagentRegistryWriteError } from "./subagent-registry-persistence.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
 import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
 
@@ -33,9 +30,6 @@ export async function completeTerminalEffects(
     terminalGeneration: number;
     stateContext: OpenClawStateWorkerContext;
     assertCurrent: () => void;
-    loadCleanupBrowserSessionsForLifecycleEnd(): Promise<
-      typeof cleanupBrowserSessionsForLifecycleEnd
-    >;
   },
 ): Promise<void> {
   const params = context.options;
@@ -234,114 +228,6 @@ export async function completeTerminalEffects(
     return;
   }
 
-  // registerSubagentRun fires both an in-process listener and a gateway
-  // waitForSubagentCompletion RPC; both can reach this point for the same
-  // runId in embedded mode. Dedupe only the browser driver tab-close IPC
-  // with an admitted claim. The retire + announce tail below must still
-  // run for every caller, so a slow or held first browser cleanup cannot
-  // strand a duplicate caller's completion behind it.
-  if (!suppressSessionEffects && entry.browserCleanupDispatchedAt === undefined) {
-    let dispatchedBrowserCleanup = false;
-    let cleanupBrowserSessions: typeof cleanupBrowserSessionsForLifecycleEnd | undefined =
-      params.cleanupBrowserSessionsForLifecycleEnd;
-    try {
-      cleanupBrowserSessions ??= await args.loadCleanupBrowserSessionsForLifecycleEnd();
-    } catch (error) {
-      params.warn("failed to load browser cleanup for completed subagent", warnMeta(error));
-    }
-    if (cleanupBrowserSessions) {
-      if (!isCurrentTerminalCallback()) {
-        return;
-      }
-      if (context.newerGenerationOwnsSession(entry)) {
-        await retireSupersededSession(entry);
-        return;
-      }
-      // Claim only when this caller is about to dispatch. A concurrent caller
-      // may have claimed while the lazy browser module was loading.
-      if (
-        !(await refreshCleanupSuppression()) &&
-        isSessionEffectsOwnerCurrent() &&
-        entry.browserCleanupDispatchedAt === undefined
-      ) {
-        const retiredOwner = new Error("Subagent browser cleanup lost its original owner");
-        try {
-          entry = await commitSubagentLifecycleMutation(context, {
-            entry,
-            stateContext: args.stateContext,
-            assertCurrent: () => {
-              if (!isSessionEffectsOwnerCurrent()) {
-                throw retiredOwner;
-              }
-            },
-            mutate: (draft) => {
-              if (draft.browserCleanupDispatchedAt !== undefined) {
-                return false;
-              }
-              draft.browserCleanupDispatchedAt = Date.now();
-              return undefined;
-            },
-            onPublished: () => {
-              dispatchedBrowserCleanup = true;
-            },
-          });
-        } catch (error) {
-          // A newer terminal publication can retire this callback while its
-          // cleanup claim waits for persistence. Only that pre-commit refusal
-          // is harmless; persistence and unknown-outcome failures must propagate.
-          if (
-            error === retiredOwner ||
-            (error instanceof SubagentRegistryWriteError &&
-              error.outcome === "not-committed" &&
-              error.cause === retiredOwner)
-          ) {
-            if (isCurrentTerminalCallback() && context.newerGenerationOwnsSession(entry)) {
-              await retireSupersededSession(entry);
-            }
-            return;
-          }
-          throw error;
-        }
-        if (dispatchedBrowserCleanup) {
-          if (!isCurrentSessionEffectsOwner()) {
-            return;
-          }
-          try {
-            await cleanupBrowserSessions({
-              sessionKeys: [
-                scopeLegacySessionKeyToAgent({
-                  agentId: entry.childAgentId,
-                  sessionKey: entry.childSessionKey,
-                }) ?? "",
-              ],
-              isCurrent: isCurrentSessionEffectsOwner,
-              prepareCurrent: async () =>
-                !(await context.shouldSuppressSessionEffects(entry)) &&
-                isSessionEffectsOwnerCurrent(),
-              sessionEntryCurrent: context.getSessionEffects(entry)?.nativeCheck,
-              onWarn: (msg) => params.warn(msg, { runId: entry.runId }),
-            });
-          } catch (error) {
-            params.warn(
-              "failed to cleanup browser sessions for completed subagent",
-              warnMeta(error),
-            );
-          }
-        }
-      }
-    }
-    if (dispatchedBrowserCleanup) {
-      if (!isCurrentTerminalCallback()) {
-        return;
-      }
-      await refreshCleanupSuppression();
-      if (context.newerGenerationOwnsSession(entry)) {
-        await retireSupersededSession(entry);
-        return;
-      }
-    }
-  }
-
   if (!suppressSessionEffects) {
     if (!isCurrentTerminalCallback()) {
       return;
@@ -381,7 +267,7 @@ export async function completeTerminalEffects(
   }
 
   if (isProvisionalKill) {
-    // Browser and MCP resources can close immediately, but completion delivery
+    // MCP resources can close immediately, but completion delivery
     // waits for the provider result or the killed tombstone reconciliation.
     return;
   }

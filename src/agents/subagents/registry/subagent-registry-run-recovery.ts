@@ -379,7 +379,6 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             endedReason: undefined,
             pauseReason: undefined,
             endedHookEmittedAt: undefined,
-            browserCleanupDispatchedAt: undefined,
             deleteCleanupDispatchedAt: undefined,
             wakeOnDescendantSettle: undefined,
             requesterSettleWake: sourceRequesterSettleWake

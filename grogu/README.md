@@ -81,6 +81,10 @@ Equal build output does not prove that a test can go. Resolve qualified test
 names to their final source owner and read what the test covers. Keep the test
 if it covers behavior that Alcove still uses.
 
+Alcove opens member browser sessions in the guest runtime. The host does not
+close legacy Browser plugin tabs when a session ends. Host cleanup still
+checks the current session owner and retires the session's MCP resources.
+
 If a portable test needs a fixture that a public Linux runner cannot supply,
 add `grogu-daily-requires: <reason>` as a source comment. The portable job lists
 each such file and its reason. Do not use this marker for a failing

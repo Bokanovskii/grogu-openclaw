@@ -50,7 +50,6 @@ const hookRunnerMocks = vi.hoisted(() => ({
   runBeforeReset: vi.fn<HookRunner["runBeforeReset"]>(),
 }));
 const sessionCleanupMocks = vi.hoisted(() => ({
-  closeTrackedBrowserTabsForSessions: vi.fn(async () => 0),
   resetRegisteredAgentHarnessSessions: vi.fn(async () => undefined),
   retireSessionMcpRuntime: vi.fn(async () => false),
 }));
@@ -71,10 +70,6 @@ vi.mock("../../agents/harness/registry.js", () => ({
 
 vi.mock("../../agents/agent-bundle-mcp-tools.js", () => ({
   retireSessionMcpRuntime: sessionCleanupMocks.retireSessionMcpRuntime,
-}));
-
-vi.mock("../../plugin-sdk/browser-maintenance.js", () => ({
-  closeTrackedBrowserTabsForSessions: sessionCleanupMocks.closeTrackedBrowserTabsForSessions,
 }));
 
 const suiteTempDirs = createSuiteTempRootTracker({ prefix: "openclaw-session-hooks-" });
@@ -202,8 +197,6 @@ describe("session hook context wiring", () => {
     hookRunnerMocks.runSessionStart.mockReset();
     hookRunnerMocks.runSessionEnd.mockReset();
     hookRunnerMocks.runBeforeReset.mockReset();
-    sessionCleanupMocks.closeTrackedBrowserTabsForSessions.mockClear();
-    sessionCleanupMocks.closeTrackedBrowserTabsForSessions.mockResolvedValue(0);
     sessionCleanupMocks.resetRegisteredAgentHarnessSessions.mockClear();
     sessionCleanupMocks.retireSessionMcpRuntime.mockClear();
     hookRunnerMocks.runSessionStart.mockResolvedValue(undefined);
@@ -600,12 +593,6 @@ describe("session hook context wiring", () => {
     };
     hookRunnerMocks.runSessionEnd.mockImplementationOnce(held("end"));
     hookRunnerMocks.runSessionStart.mockImplementationOnce(held("start"));
-    sessionCleanupMocks.closeTrackedBrowserTabsForSessions.mockImplementationOnce(
-      () =>
-        new Promise<number>((resolve) => {
-          releases.push(() => resolve(0));
-        }),
-    );
     const sessionKey = "agent:main:telegram:direct:held-rollover";
     const { storePath } = await createStoredSession({
       prefix: "openclaw-session-hook-held-rollover",
@@ -640,10 +627,10 @@ describe("session hook context wiring", () => {
           }),
         ),
       );
-      expect(releases).toHaveLength(3);
+      expect(releases).toHaveLength(2);
       admission.release();
       await withinTest(parent.drain(), signal);
-      expect(getActiveGatewayRootWorkCount()).toBe(3);
+      expect(getActiveGatewayRootWorkCount()).toBe(2);
       expect(completedHooks).toEqual([]);
       for (const release of releases) {
         release();
@@ -672,12 +659,6 @@ describe("session hook context wiring", () => {
       });
     hookRunnerMocks.runSessionEnd.mockImplementationOnce(held);
     hookRunnerMocks.runSessionStart.mockImplementationOnce(held);
-    sessionCleanupMocks.closeTrackedBrowserTabsForSessions.mockImplementationOnce(
-      () =>
-        new Promise<number>((resolve) => {
-          releases.push(() => resolve(0));
-        }),
-    );
     const sessionKey = "agent:main:telegram:direct:restart-handoff";
     const { storePath } = await createStoredSession({
       prefix: "openclaw-session-hook-restart-handoff",
@@ -694,12 +675,12 @@ describe("session hook context wiring", () => {
         cfg: { session: { store: storePath } } as OpenClawConfig,
         commandAuthorized: true,
       });
-      await vi.waitFor(() => expect(releases).toHaveLength(3));
-      expect(getActiveGatewayRootWorkCount()).toBe(4);
+      await vi.waitFor(() => expect(releases).toHaveLength(2));
+      expect(getActiveGatewayRootWorkCount()).toBe(3);
     });
 
     admission?.release();
-    expect(getActiveGatewayRootWorkCount()).toBe(3);
+    expect(getActiveGatewayRootWorkCount()).toBe(2);
     for (const release of releases) {
       release();
     }

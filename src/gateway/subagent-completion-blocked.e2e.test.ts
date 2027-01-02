@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { SUBAGENT_ENDED_REASON_COMPLETE } from "../agents/subagents/registry/subagent-lifecycle-events.js";
-import { observeRootWork } from "../agents/subagents/registry/subagent-registry.browser-cleanup.test-support.js";
+import { observeRootWork } from "../agents/subagents/registry/subagent-registry-root-work.test-support.js";
 import {
   addSubagentRunForTests,
   getSubagentRunByRunId,

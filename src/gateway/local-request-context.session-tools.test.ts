@@ -72,12 +72,6 @@ import {
 import { dispatchGatewayMethodInProcess } from "./server-plugins.js";
 import { roleClient, sharingPolicyClient } from "./session-sharing.test-utils.js";
 
-// This authority fixture creates no browser tabs; lifecycle cleanup and tab
-// ownership have dedicated coverage without cold-loading Browser's source graph here.
-vi.mock("../browser-lifecycle-cleanup.js", () => ({
-  cleanupBrowserSessionsForLifecycleEnd: async () => {},
-}));
-
 describe("built-in session tool role authority", () => {
   let runtimeSetup: Promise<unknown>[] = [];
   beforeAll(() => {

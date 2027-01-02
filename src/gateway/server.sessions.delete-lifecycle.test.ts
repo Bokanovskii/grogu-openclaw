@@ -1,5 +1,5 @@
 // Session delete lifecycle tests protect transcript deletion, ACP metadata,
-// active-run cleanup, hooks, thread bindings, and browser/MCP cleanup.
+// active-run cleanup, hooks, thread bindings, and MCP cleanup.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
@@ -31,7 +31,6 @@ import {
   subagentLifecycleHookMocks,
   threadBindingMocks,
   acpManagerMocks,
-  browserSessionTabMocks,
   bundleMcpRuntimeMocks,
   sessionLifecycleHookMocks,
   writeSingleLineSession,
@@ -95,7 +94,6 @@ test("sessions.delete protects the sole explicit agent's global session before c
   expect(loadSessionEntry(target)).toEqual(before);
   expect(embeddedRunMock.abortCalls).not.toContain("sole-global");
   expect(bundleMcpRuntimeMocks.disposeSessionMcpRuntime).not.toHaveBeenCalled();
-  expect(browserSessionTabMocks.closeTrackedBrowserTabsForSessions).not.toHaveBeenCalled();
 });
 
 test("sessions.delete rejects main and aborts active runs", async () => {
@@ -122,17 +120,6 @@ test("sessions.delete rejects main and aborts active runs", async () => {
   expect(embeddedRunMock.abortCalls).toContain("sess-active");
   expect(embeddedRunMock.activeIds.has("sess-active")).toBe(false);
   expect(bundleMcpRuntimeMocks.disposeSessionMcpRuntime).toHaveBeenCalledWith("sess-active");
-  expect(browserSessionTabMocks.closeTrackedBrowserTabsForSessions).toHaveBeenCalledTimes(1);
-  const closeTabsCall = (
-    browserSessionTabMocks.closeTrackedBrowserTabsForSessions.mock.calls as unknown as Array<
-      [{ sessionKeys?: string[]; onWarn?: unknown }]
-    >
-  )[0]?.[0];
-  expect(closeTabsCall?.sessionKeys).toEqual([
-    "agent:main:discord:group:dev",
-    "agent:main:sess-active",
-  ]);
-  expect(typeof closeTabsCall?.onWarn).toBe("function");
   expect(subagentLifecycleHookMocks.runSubagentEnded).toHaveBeenCalledTimes(1);
   expect(subagentLifecycleHookMocks.runSubagentEnded).toHaveBeenCalledWith(
     {
@@ -648,7 +635,6 @@ test("sessions.delete returns unavailable when active run does not stop", async 
   expect(embeddedRunMock.abortCalls).toContain("sess-active");
   expect(embeddedRunMock.waitCalls).toContain("sess-active");
   expect(bundleMcpRuntimeMocks.retireSessionMcpRuntime).not.toHaveBeenCalled();
-  expect(browserSessionTabMocks.closeTrackedBrowserTabsForSessions).not.toHaveBeenCalled();
 
   const storedEntry = loadSessionEntry({
     sessionKey: "agent:main:discord:group:dev",
@@ -686,7 +672,8 @@ test("sessions.delete retains full actor ownership and refreshes metadata change
   } satisfies SessionEntry;
   try {
     await actor.sessions.create(authority, { sessionKey, entry });
-    browserSessionTabMocks.closeTrackedBrowserTabsForSessions.mockImplementationOnce(async () => {
+    let replaced = false;
+    bundleMcpRuntimeMocks.retireSessionMcpRuntime.mockImplementationOnce(async () => {
       await replaceSessionEntry(
         { agentId: actor.agentId, storePath: actor.path, sessionKey },
         {
@@ -695,14 +682,15 @@ test("sessions.delete retains full actor ownership and refreshes metadata change
           label: "Cleanup metadata",
         },
       );
-      return 0;
+      replaced = true;
+      return true;
     });
     const result = await withIncognitoSessionActor(actor, () =>
       directSessionReq<{ deleted: boolean }>("sessions.delete", { key: sessionKey }),
     );
     expect(result.error).toBeUndefined();
     expect(result).toMatchObject({ ok: true, payload: { deleted: true } });
-    expect(browserSessionTabMocks.closeTrackedBrowserTabsForSessions).toHaveBeenCalledOnce();
+    expect(replaced).toBe(true);
     expect((await actor.sessions.read(authority, { sessionKey })).entry).toBeUndefined();
   } finally {
     await actor.close();

@@ -130,7 +130,6 @@ export function createSubagentRegistryMockState() {
         new Map(runs),
     ),
     captureSubagentCompletionReply: vi.fn(async () => "final completion reply"),
-    cleanupBrowserSessionsForLifecycleEnd: vi.fn(async () => {}),
     runSubagentAnnounceFlow: vi.fn(async (): Promise<"delivered" | "retryable"> => "delivered"),
     getGlobalHookRunner: vi.fn(() => null),
     ensureContextEnginesInitialized: vi.fn(),

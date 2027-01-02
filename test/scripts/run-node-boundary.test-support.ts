@@ -2,7 +2,6 @@ import * as childProcess from "node:child_process";
 import fs from "node:fs";
 import process from "node:process";
 import { afterEach, vi } from "vitest";
-import * as qaAuth from "../../scripts/lib/qa-codex-auth-env.mts";
 import type * as postbuild from "../../scripts/runtime-postbuild.mts";
 import { importFreshModule } from "../../src/plugin-sdk/test-helpers/import-fresh.js";
 
@@ -24,7 +23,6 @@ type RunNodeFixture = {
   signalProcess?: (pid: number, signal?: NodeJS.Signals | number) => boolean | void;
   execPath?: string;
   platform?: NodeJS.Platform;
-  readCodexApiKey?: qaAuth.ReadQaCodexApiKey;
   runRuntimePostBuild?: (
     params?: Parameters<typeof postbuild.runRuntimePostBuild>[0],
   ) => void | Promise<void>;
@@ -35,7 +33,6 @@ afterEach(() => {
   vi.doUnmock("node:child_process");
   vi.doUnmock("node:fs");
   vi.doUnmock("node:process");
-  vi.doUnmock("../../scripts/lib/qa-codex-auth-env.mts");
 });
 
 export async function runNodeMain(params: RunNodeFixture = {}) {
@@ -66,13 +63,6 @@ export async function runNodeMain(params: RunNodeFixture = {}) {
     spawnSync: params.spawnSync ?? childProcess.spawnSync,
   }));
   vi.doMock("node:fs", () => ({ ...fs, default: params.fs ?? fs }));
-  vi.doMock("../../scripts/lib/qa-codex-auth-env.mts", () => ({
-    ...qaAuth,
-    resolveQaCodexApiKeyEnvPatch: (
-      options: Parameters<typeof qaAuth.resolveQaCodexApiKeyEnvPatch>[0],
-    ) =>
-      qaAuth.resolveQaCodexApiKeyEnvPatch({ ...options, readCodexApiKey: params.readCodexApiKey }),
-  }));
   // Refresh only the runner: service-publication and artifact-lock tests retain
   // the real owner module instances they instrumented before calling this boundary.
   const runner = await importFreshModule<typeof import("../../scripts/run-node.mts")>(

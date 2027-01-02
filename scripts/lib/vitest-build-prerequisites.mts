@@ -8,8 +8,7 @@ import { ensureKyselyTypes } from "../generate-kysely-types.mts";
 import { runManagedCommand } from "./managed-child-process.mts";
 import { resolveRepoRoot } from "./repo-root.mjs";
 
-// A private-QA build also satisfies ordinary runtime readers.
-const VITEST_PRETEST_BUILD_MODES = ["private-qa", "runtime"] as const;
+const VITEST_PRETEST_BUILD_MODES = ["runtime"] as const;
 const aiPackageConsumer = {
   file: "packages/ai/src/package.e2e.test.ts",
   configs: ["test/vitest/vitest.e2e.config.ts"],
@@ -77,12 +76,6 @@ const runtimeConsumers = [
     mode: "runtime" as const,
     dir: "",
   })),
-  ...["extensions/google-meet/src/transports/chrome-startup.test.ts"].map((file) => ({
-    file,
-    configs: ["test/vitest/vitest.extensions.config.ts"],
-    mode: "runtime" as const,
-    dir: "extensions",
-  })),
   {
     file: "src/node-host/linux-node-plugin.integration.test.ts",
     configs: ["test/vitest/vitest.unit.config.ts", "test/vitest/vitest.unit-src.config.ts"],
@@ -96,7 +89,6 @@ const runtimeConsumers = [
     dir: "",
   },
   ...[
-    "test/openai-model-discovery-auth-order.test.ts",
     "test/plugin-npm-runtime-build.test.ts",
     "test/scripts/plugin-inventory-module-refs.test.ts",
   ].map((file) => ({
@@ -209,25 +201,6 @@ const runtimeConsumers = [
     mode: "runtime",
     dir: "",
   },
-  {
-    file: "extensions/qa-lab/src/suite-process-lifecycle.test.ts",
-    configs: ["test/vitest/vitest.extension-qa.config.ts"],
-    mode: "private-qa",
-    dir: "extensions",
-  },
-  // Native Codex transcript evidence runs in the packaged history Worker.
-  ...[
-    "extensions/codex/src/app-server/event-projector.verbose-hooks.test.ts",
-    "extensions/codex/src/app-server/session-history.test.ts",
-    "extensions/codex/src/app-server/settled-turn-finalizer.native.test.ts",
-    "extensions/codex/src/app-server/transcript-mirror.admission.test.ts",
-    "extensions/codex/src/app-server/transcript-mirror.test.ts",
-  ].map((file) => ({
-    file,
-    configs: ["test/vitest/vitest.extension-codex-app-server-support.config.ts"],
-    mode: "runtime" as const,
-    dir: "extensions",
-  })),
   ...[
     "src/agents/agent-command-local.test.ts",
     "src/cli/acp-cli-exit.process.test.ts",
@@ -270,18 +243,6 @@ const runtimeConsumers = [
     configs: ["test/vitest/vitest.live.config.ts"],
     mode: "runtime",
     dir: "src/commands",
-  },
-  {
-    file: "test/e2e/qa-lab/runtime/gateway-codex-delivery-cache.test.ts",
-    configs: ["test/vitest/vitest.infra.config.ts"],
-    mode: "private-qa",
-    dir: "",
-  },
-  {
-    file: "test/e2e/qa-lab/runtime/gateway-support-export-runtime.test.ts",
-    configs: ["test/vitest/vitest.tooling.config.ts"],
-    mode: "runtime",
-    dir: "",
   },
   {
     file: "src/config/sessions/session-accessor.sqlite-reclamation-memory.test.ts",
@@ -487,7 +448,7 @@ export async function prepareVitestRuntime(
     bin: process.execPath,
     args: ["scripts/prepare-vitest-runtime.mjs"],
     cwd: path.resolve(import.meta.dirname, "../.."),
-    env: { ...env, ...(mode === "private-qa" ? { OPENCLAW_BUILD_PRIVATE_QA: "1" } : {}) },
+    env,
     signal: options.signal,
   });
 }
@@ -546,7 +507,6 @@ export async function runE2eGlobalSetup(
       args: ["scripts/prepare-vitest-runtime.mjs"],
       env: {
         ...env,
-        OPENCLAW_BUILD_PRIVATE_QA: "1",
         OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "0",
       },
     },

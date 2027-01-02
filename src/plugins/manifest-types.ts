@@ -280,13 +280,6 @@ export type PluginManifestDoctorContract = {
       }>;
 };
 
-export type PluginManifestQaRunner = {
-  /** Subcommand mounted beneath `openclaw qa`, for example `matrix`. */
-  commandName: string;
-  /** Optional user-facing help text for fallback host stubs. */
-  description?: string;
-};
-
 export type PluginManifestDashboardDataBinding = {
   /** Plugin-local id. Widget grants receive the plugin-id prefix. */
   id: string;
@@ -499,8 +492,6 @@ export type PluginManifest = {
   doctorHealthChecks?: boolean;
   /** Static ownership metadata for doctor session-route state repairs. */
   sessionRouteStateOwners?: DoctorSessionRouteStateOwner[];
-  /** Cheap QA runner metadata exposed before plugin runtime loads. */
-  qaRunners?: PluginManifestQaRunner[];
   /** Widget data and action capabilities validated against runtime registrations. */
   dashboard?: PluginManifestDashboard;
   controlUi?: PluginManifestControlUi;

@@ -330,8 +330,6 @@
     "src/utils/transcript-tools.test.ts": "8dba462027982f23719694df3df401a3ac8e2a707227c8136bbe4078c83e2012",
     "src/video-generation/capabilities.test.ts": "7d3c063fb55c19776fef89df95d67655187687566654d97df098cb748e07dd61",
     "src/video-generation/live-test-helpers.test.ts": "cca2a5f82822089fea4212a972743004b60407d3545476f9d2cd371463bb039e",
-    "test/e2e/qa-lab/runtime/gateway-stability-runtime.test.ts": "8154e55414caae4edebe1d4c3f55c03c3c0f28694a56def6c5246d497a98885e",
-    "test/e2e/qa-lab/runtime/quota-reset-diagnostics.test.ts": "6410990e82cecb90763a6b683695744f92a4258fb1b104cdef1ce0ec74334a55",
     "test/helpers/bounded-child-output.test.ts": "82301a8b3a0fbe1001fb29e2fea5ef5fc4a13c053b11b60e943c79ee3dc870b3",
     "test/helpers/live-image-probe.test.ts": "1e6c30018e4b875b8909dffdda08ca10c6f8f63754ee9ccaafa632b8a29d72f3",
     "test/scripts/bounded-output-tail.test.ts": "37bffdbd77f3e58bdcb5945ac961d296fe9cfa027aad9d607eb27bf0e7a4530d",

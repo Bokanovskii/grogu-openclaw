@@ -46,7 +46,6 @@ const BROAD_CONFIG_RUNTIME_COMPAT_FILES = new Set([
 ]);
 
 const SEMANTIC_CONFIG_MUTATION_HELPER_FILES = new Set([
-  "extensions/browser/src/browser/config-mutations.ts",
   "src/auto-reply/reply/config-mutations.ts",
   "src/gateway/server-methods/agents-config-mutations.ts",
   "src/gateway/server-methods/config-write-flow.ts",
@@ -54,7 +53,6 @@ const SEMANTIC_CONFIG_MUTATION_HELPER_FILES = new Set([
 ]);
 
 const SEMANTIC_CONFIG_MUTATION_SCOPE_PREFIXES = [
-  "extensions/browser/src/browser/",
   "src/auto-reply/reply/",
   "src/gateway/server-methods/",
 ];

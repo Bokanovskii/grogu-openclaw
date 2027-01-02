@@ -26,8 +26,6 @@ import {
   BUILD_STAMP,
   RUNTIME_POSTBUILD_STAMP,
   DIST_CHANNEL_CATALOG,
-  QA_LAB_PLUGIN_SDK_ENTRY,
-  QA_RUNTIME_PLUGIN_SDK_ENTRY,
   EXTENSION_SRC,
   EXTENSION_EXTRA_SRC,
   EXTENSION_MANIFEST,
@@ -53,7 +51,6 @@ import {
   trackProjectWithGit,
   runNodeCommand,
   runStatusCommand,
-  runQaCommand,
 } from "../../test/scripts/run-node.test-support.js";
 
 beforeEach(() => {
@@ -64,52 +61,41 @@ beforeEach(() => {
 });
 
 describe("run-node script", () => {
-  it.for([
-    { args: ["--profile", "ci", "qa", "mantis", "run"], mantis: true },
-    { args: ["--profile", "qa", "mantis", "run"], mantis: false },
-    { args: ["status", "qa", "mantis", "run"], mantis: false },
-  ])(
-    "grants Mantis lifecycle IPC only to the parsed command: %j",
-    async ({ args, mantis }, { tmp }) => {
-      await setupStampedProject(tmp, { oldPaths: [ROOT_SRC, ROOT_TSCONFIG, ROOT_PACKAGE] });
-      const fakeProcess = Object.assign(createFakeProcess(), { stdin: { isTTY: true } });
-      const child = Object.assign(new EventEmitter(), { kill: vi.fn(() => true) });
-      const { promise: childSpawned, resolve: markChildSpawned } = createDeferred();
-      const spawn = vi.fn((_cmd: string, childArgs: string[], _options: unknown) => {
-        if (!childArgs.includes("openclaw.mjs")) {
-          return createExitedProcess(0);
-        }
-        markChildSpawned();
-        return child;
-      });
-      const outcome = runNodeCommand(tmp, {
-        args,
-        process: fakeProcess,
-        spawn,
-        runRuntimePostBuild: skipRuntimePostBuild,
-      });
-      // Lifecycle listeners attach in the spawn call stack, after async build/postbuild work.
-      await Promise.race([childSpawned, outcome]);
-      try {
-        expect(child.listenerCount("exit")).toBe(1);
-        vi.useFakeTimers();
-        child.emit("message", { type: "openclaw:shutdown-grace", graceMs: 120_000 });
-        fakeProcess.emit("SIGTERM");
-        await vi.advanceTimersByTimeAsync(5_000);
-        expect(child.kill.mock.calls).toEqual(mantis ? [["SIGTERM"]] : [["SIGTERM"], ["SIGKILL"]]);
-        if (mantis) {
-          await vi.advanceTimersByTimeAsync(115_000);
-          expect(child.kill.mock.calls).toEqual([["SIGTERM"], ["SIGKILL"]]);
-        }
-      } finally {
-        child.emit("exit", 0, null);
-        await outcome;
-        vi.useRealTimers();
+  it("uses the same shutdown deadline regardless of child messages", async ({ tmp }) => {
+    await setupStampedProject(tmp, { oldPaths: [ROOT_SRC, ROOT_TSCONFIG, ROOT_PACKAGE] });
+    const fakeProcess = Object.assign(createFakeProcess(), { stdin: { isTTY: true } });
+    const child = Object.assign(new EventEmitter(), { kill: vi.fn(() => true) });
+    const { promise: childSpawned, resolve: markChildSpawned } = createDeferred();
+    const spawn = vi.fn((_cmd: string, childArgs: string[], _options: unknown) => {
+      if (!childArgs.includes("openclaw.mjs")) {
+        return createExitedProcess(0);
       }
-      expect(await outcome).toBe(143);
-      expect(fakeProcess.listenerCount("SIGTERM")).toBe(0);
-    },
-  );
+      markChildSpawned();
+      return child;
+    });
+    const outcome = runNodeCommand(tmp, {
+      args: ["status"],
+      process: fakeProcess,
+      spawn,
+      runRuntimePostBuild: skipRuntimePostBuild,
+    });
+    // Lifecycle listeners attach in the spawn call stack, after async build/postbuild work.
+    await Promise.race([childSpawned, outcome]);
+    try {
+      expect(child.listenerCount("exit")).toBe(1);
+      vi.useFakeTimers();
+      child.emit("message", { type: "openclaw:shutdown-grace", graceMs: 120_000 });
+      fakeProcess.emit("SIGTERM");
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(child.kill.mock.calls).toEqual([["SIGTERM"], ["SIGKILL"]]);
+    } finally {
+      child.emit("exit", 0, null);
+      await outcome;
+      vi.useRealTimers();
+    }
+    expect(await outcome).toBe(143);
+    expect(fakeProcess.listenerCount("SIGTERM")).toBe(0);
+  });
 
   it.for([undefined, "node", "bun"])(
     "starts the %s CLI only after the Node runtime build completes",
@@ -249,57 +235,6 @@ describe("run-node script", () => {
     },
   );
 
-  it.for([
-    { mode: "build", disable: undefined },
-    { mode: "metadata", disable: "1" },
-  ])(
-    "carries private QA policy through $mode (disable: $disable)",
-    async ({ mode, disable }, { tmp }) => {
-      await setupStampedProject(tmp, {
-        files: {
-          [QA_LAB_PLUGIN_SDK_ENTRY]: "export const qaLab = true;\n",
-          ...(mode === "metadata"
-            ? { [QA_RUNTIME_PLUGIN_SDK_ENTRY]: "export const qaRuntime = true;\n" }
-            : {}),
-        },
-        oldPaths: [ROOT_SRC, ROOT_TSCONFIG, ROOT_PACKAGE],
-      });
-      const runRuntimePostBuild = vi.fn();
-      const spawn = vi.fn((_cmd: string, _args: string[], _options: SpawnOptions) =>
-        createExitedProcess(0),
-      );
-      const { spawnSync } = createCurrentGitSpawnRecorder();
-      const exitCode = await runNodeCommand(tmp, {
-        args: ["qa", "suite"],
-        spawn,
-        spawnSync,
-        runRuntimePostBuild,
-        env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: disable },
-      });
-      expect(exitCode).toBe(0);
-      expect(spawn.mock.calls.map(([, args]) => args)).toEqual([
-        ...(mode === "build" ? [expectedBuildSpawn().slice(1)] : []),
-        ["openclaw.mjs", "qa", "suite"],
-      ]);
-      const expectedEnv = {
-        OPENCLAW_BUILD_PRIVATE_QA: "1",
-        OPENCLAW_ENABLE_PRIVATE_QA_CLI: "1",
-        OPENCLAW_DISABLE_BUNDLED_PLUGINS: disable ?? "0",
-      };
-      for (const call of spawn.mock.calls) {
-        expect(call[2].env).toMatchObject(expectedEnv);
-      }
-      if (mode === "metadata") {
-        expect(runRuntimePostBuild).toHaveBeenCalledExactlyOnceWith({
-          cwd: tmp,
-          env: expect.objectContaining(expectedEnv),
-        });
-      } else {
-        expect(runRuntimePostBuild).not.toHaveBeenCalled();
-      }
-    },
-  );
-
   it("returns the canonical build failure without starting the CLI", async ({ tmp }) => {
     const spawn = vi.fn((cmd: string, args: string[] = []) => {
       if (cmd === process.execPath && isTsxScriptArgs(args, "scripts/build-all.mts")) {
@@ -418,16 +353,13 @@ describe("run-node script", () => {
     tmp,
   }) => {
     await setupStampedProject(tmp, {
-      files: {
-        [QA_LAB_PLUGIN_SDK_ENTRY]: "export {};\n",
-        [QA_RUNTIME_PLUGIN_SDK_ENTRY]: "export {};\n",
-      },
       oldPaths: [ROOT_SRC, ROOT_TSCONFIG, ROOT_PACKAGE],
     });
 
     const { spawnCalls, spawn, spawnSync } = createCurrentGitSpawnRecorder({ gitHead: "def456\n" });
-    const exitCode = await runQaCommand({
+    const exitCode = await runStatusCommand({
       tmp,
+      args: ["status"],
       spawn,
       spawnSync,
       runRuntimePostBuild: skipRuntimePostBuild,
@@ -436,16 +368,7 @@ describe("run-node script", () => {
     expect(exitCode).toBe(0);
     expect(spawnCalls).toEqual([
       expectedBuildSpawn(),
-      [
-        process.execPath,
-        "openclaw.mjs",
-        "qa",
-        "suite",
-        "--transport",
-        "qa-channel",
-        "--provider-mode",
-        "mock-openai",
-      ],
+      [process.execPath, "openclaw.mjs", "status"],
     ]);
   });
 

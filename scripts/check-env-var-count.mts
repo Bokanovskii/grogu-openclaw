@@ -24,7 +24,7 @@ export function isCountedSourcePath(filePath: string) {
     return false;
   }
   if (
-    /^(?:extensions\/(?:qa-lab|test-support)|.*\/(?:__tests__|test|tests|test-utils|test-support))\//u.test(
+    /^(?:extensions\/test-support|.*\/(?:__tests__|test|tests|test-utils|test-support))\//u.test(
       normalized,
     )
   ) {

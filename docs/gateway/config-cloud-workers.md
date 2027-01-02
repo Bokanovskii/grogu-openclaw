@@ -1,9 +1,8 @@
 ---
-summary: "Cloud worker profiles under cloudWorkers, including Crabbox and static SSH development"
+summary: "Cloud worker profiles under cloudWorkers, including Crabbox"
 read_when:
   - Defining a cloud worker environment
   - Configuring the Crabbox profile
-  - Setting up a static SSH development worker
 title: "Configuration — cloud worker environments"
 ---
 
@@ -87,37 +86,17 @@ Crabbox setup uses an environment-owned one-use pairing credential and the confi
   AWS admission requires `providerMetadata.instanceProfileAttached` to be false.
 </Note>
 
-### Static SSH development profile
+### Worker profile fields
 
-```json5
-{
-  cloudWorkers: {
-    profiles: {
-      development: {
-        provider: "static-ssh",
-        settings: {
-          host: "worker.example.test",
-          port: 22,
-          user: "openclaw",
-          hostKey: "ssh-ed25519 <base64-public-host-key>",
-          keyRef: {
-            source: "env",
-            provider: "default",
-            id: "OPENCLAW_WORKER_SSH_KEY",
-          },
-        },
-      },
-    },
-  },
-}
-```
+The retired QA Lab owned `static-ssh`. Before reusing a profile with that
+provider, select a supported provider and supply its settings.
 
 - `profiles`: named worker profiles with non-empty, whitespace-trimmed ids. Each profile selects a provider registered by a plugin.
-- `provider`: non-empty worker provider id. The examples use the bundled `crabbox` provider and the QA Lab `static-ssh` provider.
+- `provider`: non-empty id of an installed worker provider, such as `crabbox`.
 - `install`: SSH-backed `remote-exec` worker installation method. `"bundle"` (default) transfers a content-hashed bundle of the gateway's installed build and supports released, development, and unreleased versions. `"npm"` is an opt-in optimization for an unmodified packaged release; it installs `openclaw@<exact gateway version>` from the public npm registry and never installs `latest`. Node-backed `worker-turn` and `remote-exec` providers install the pinned Gateway bundle through node transport instead.
 - `suspendAfter`: optional profile-level duration such as `45m`, `90m`, or `2h`; minimum `1m`. The Gateway safely reclaims the worker after its session stays idle for this long. The next message provisions a replacement, warm when an image exists. Omit this field to keep workers running until explicitly stopped.
 - Bundled provider plugins are selected automatically when configured, but explicit disables and `plugins.allow` still apply. Include the provider id (for example, `crabbox`) when an allowlist is configured. External provider plugins must also be installed and explicitly enabled.
-- `settings`: provider-owned bounded JSON. The selected plugin defines and validates its keys; use [SecretRef objects](/gateway/secrets) for secret-bearing values. The static SSH provider requires `host`, `user`, `hostKey`, and `keyRef`; `port` defaults to `22`. `hostKey` must be one OpenSSH public host-key line (`algorithm base64`) obtained from the known host or another trusted channel, with no options prefix.
+- `settings`: provider-owned bounded JSON. The selected plugin defines and validates its keys. Use [SecretRef objects](/gateway/secrets) for secret-bearing values.
 
 A supported Node runtime (24.22.1+ or 26.12.1+) with WAL-reset-safe SQLite must already be installed on the worker. The opt-in `"npm"` method also requires `npm` and outbound HTTPS access to the public npm registry. Networked toolchain setup is provider policy; bootstrap reports an actionable error instead of installing toolchains itself.
 
@@ -132,11 +111,5 @@ against the current profile and pool limits, and incompatible or excess workers
 retire after their provider work settles. Suspend-after changes apply to existing
 idle sessions before their next automatic drain. With reload mode `"off"`, restart
 the Gateway to load configuration changes.
-
-<Warning>
-  The `static-ssh` provider is a source-tree QA Lab `remote-exec` harness and is excluded from packaged distributions. A worker running on its shared host can read unrelated host data, so do not use this provider as a production isolation boundary.
-  Its operator must supply the expected `hostKey`; OpenClaw will not learn or accept a key from the first connection.
-  Destroying its lease only releases OpenClaw's logical record; it does not stop or clean the host.
-</Warning>
 
 ---

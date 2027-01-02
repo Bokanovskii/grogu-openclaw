@@ -9,18 +9,12 @@ export const runtimeProcessDeclarationEntries = {
   "extensions/memory-core/manager-cpu-entrypoints":
     "extensions/memory-core/src/memory/manager-cpu-entrypoints.ts",
   "infra/runtime-process-entrypoints": "src/infra/runtime-process-entrypoints.ts",
-  "extensions/document-extract/document-extractor-worker-entrypoint":
-    "extensions/document-extract/document-extractor-worker-entrypoint.ts",
   "extensions/memory-core/manager-search-knn-entrypoint":
     "extensions/memory-core/src/memory/manager-search-knn-entrypoint.ts",
 };
 export const vitestWorkerDeclarationEntries = {
   "worker/native-worker-entrypoints.test-support":
     "src/worker/native-worker-entrypoints.test-support.ts",
-  "extensions/acpx/src/runtime.admission-retention-entrypoint.test-support":
-    "extensions/acpx/src/runtime.admission-retention-entrypoint.test-support.ts",
-  "extensions/diagnostics-prometheus/src/install-runtime-entrypoints.test-support":
-    "extensions/diagnostics-prometheus/src/install-runtime-entrypoints.test-support.mts",
   ...runtimeProcessDeclarationEntries,
   "test-support/bench-session-history-runtime":
     "scripts/bench-session-history-runtime.test-support.ts",
@@ -57,10 +51,6 @@ export const vitestWorkerDeclarationEntries = {
     "src/wizard/clack-prompter-process-runtime.test-support.ts",
   "extensions/memory-core/manager-search-knn-runtime.test-support":
     "extensions/memory-core/src/memory/manager-search-knn-runtime.test-support.ts",
-  "extensions/openai/realtime-audio-worker-entrypoints.test-support":
-    "extensions/openai/realtime-audio-worker-entrypoints.test-support.ts",
-  "extensions/code-mode-quickjs/src/worker-entrypoint.test-support":
-    "extensions/code-mode-quickjs/src/worker-entrypoint.test-support.ts",
   "process/spawn-broker/context-runtime.test-support":
     "src/process/spawn-broker/context-runtime.test-support.ts",
   "commands/sessions-cleanup-runtime.test-support":
@@ -94,9 +84,6 @@ export const vitestWorkerDeclarationEntries = {
     "packages/ai/src/providers/clean-for-gemini-runtime.test-support.ts",
   "packages/terminal-core/table-runtime.test-support":
     "packages/terminal-core/src/table-runtime.test-support.ts",
-  // Codex is package-owned and excluded from the root runtime bundle.
-  "extensions/codex/catalog-page-worker-entrypoint":
-    "extensions/codex/catalog-page-worker-entrypoint.ts",
   "extensions/memory-core/manager-publication-fault-entrypoint.test-support":
     "extensions/memory-core/src/memory/manager-publication-fault-entrypoint.test-support.ts",
   "extensions/memory-core/memory-forget-fault-entrypoint.test-support":
@@ -109,12 +96,6 @@ export const vitestWorkerDeclarationEntries = {
     "src/cli/update-cli/update-command-legacy-finalize-entrypoint.test-support.ts",
   "cli/update-cli/update-command-migrated-fixture-entrypoint.test-support":
     "src/cli/update-cli/update-command-migrated-fixture-entrypoint.test-support.ts",
-  "extensions/logbook/sqlite-backend-entrypoint.test-support":
-    "extensions/logbook/src/sqlite-backend-entrypoint.test-support.ts",
-  "extensions/team-reports/sqlite-backend-entrypoint.test-support":
-    "extensions/team-reports/src/sqlite-backend-entrypoint.test-support.ts",
-  "extensions/workboard/sqlite-backend-entrypoint.test-support":
-    "extensions/workboard/src/sqlite-backend-entrypoint.test-support.ts",
   "infra/update-managed-service-handoff-runtime-assets":
     "src/infra/update-managed-service-handoff-runtime-assets.ts",
   "infra/package-update-activation-runtime-assets":
@@ -149,8 +130,6 @@ export const vitestWorkerDeclarationEntries = {
     "src/agents/bash-tools.process-liveness-runtime.test-support.ts",
   "agents/code-mode-retention-entrypoint.test-support":
     "src/agents/code-mode-retention-entrypoint.test-support.ts",
-  "agents/command/cli-compaction-runtime.test-support":
-    "src/agents/command/cli-compaction-runtime.test-support.ts",
   "agents/worktrees/service-gc-runtime.test-support":
     "src/agents/worktrees/service-gc-runtime.test-support.ts",
   "cron/owner-hardening-runtime.test-support": "src/cron/owner-hardening-runtime.test-support.ts",

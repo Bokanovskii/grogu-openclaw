@@ -17,29 +17,6 @@ import {
 
 const LIVE_TEST_SUFFIX = ".live.test.ts";
 const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
-  // Whole-file opt-in gates: without the flag every case skips, so the file has no pass evidence.
-  ["extensions/anthropic/cli-output.compaction.live.test.ts", ["OPENCLAW_LIVE_CLAUDE_COMPACTION"]],
-  [
-    "extensions/codex/src/app-server/approval-requester.real-binary.live.test.ts",
-    ["OPENCLAW_LIVE_CODEX_APPROVAL_REQUESTER"],
-  ],
-  [
-    "extensions/codex/src/app-server/async-questions.real-binary.live.test.ts",
-    ["OPENCLAW_LIVE_CODEX_ASYNC_QUESTIONS"],
-  ],
-  [
-    "extensions/codex/src/app-server/thread-lifecycle.restricted-mcp.real-binary.live.test.ts",
-    ["OPENCLAW_LIVE_CODEX_RESTRICTED_MCP"],
-  ],
-  ["extensions/ollama/ollama.live.test.ts", ["OPENCLAW_LIVE_OLLAMA"]],
-  [
-    "extensions/codex/src/app-server/native-subagent-monitor.live.test.ts",
-    ["OPENCLAW_LIVE_CODEX_NATIVE_SUBAGENT"],
-  ],
-  [
-    "extensions/codex/src/native-thread-coexistence.live.test.ts",
-    ["OPENCLAW_LIVE_CODEX_THREAD_COEXISTENCE"],
-  ],
   ["src/agents/agent-mcp-style.cache.live.test.ts", ["OPENCLAW_LIVE_CACHE_TEST"]],
   ["src/agents/cli-runner/bundle-mcp.gemini.live.test.ts", ["OPENCLAW_LIVE_CLI_MCP_GEMINI"]],
   [
@@ -80,13 +57,6 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   ["src/agents/tools/sessions-send-peer.live.test.ts", ["OPENCLAW_LIVE_SUBAGENT_STRESS"]],
   ["src/agents/tools/image-tool.ollama.live.test.ts", ["OPENCLAW_LIVE_OLLAMA_IMAGE"]],
   ["src/agents/tools/image-tool.providers.live.test.ts", ["OPENCLAW_LIVE_IMAGE_TOOL_TEST"]],
-  ["extensions/openai/realtime-meeting.live.test.ts", ["OPENCLAW_LIVE_GPT_LIVE"]],
-  [
-    "extensions/openai/realtime-quicksilver-gateway-bridge.live.test.ts",
-    ["OPENCLAW_LIVE_GPT_LIVE"],
-  ],
-  ["extensions/openai/realtime-quicksilver.live.test.ts", ["OPENCLAW_LIVE_GPT_LIVE"]],
-  ["extensions/openai/realtime-talk-defaults.live.test.ts", ["OPENCLAW_LIVE_GPT_LIVE"]],
   ["src/system-agent/rescue-channel.live.test.ts", ["OPENCLAW_LIVE_SYSTEM_AGENT_RESCUE_CHANNEL"]],
   ["src/gateway/android-node.capabilities.live.test.ts", ["OPENCLAW_LIVE_ANDROID_NODE"]],
   ["src/gateway/gateway-acp-bind.live.test.ts", ["OPENCLAW_LIVE_ACP_BIND"]],
@@ -101,8 +71,6 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   ["test/image-generation.infer-cli.live.test.ts", ["OPENCLAW_LIVE_INFER_CLI_TEST"]],
 ]);
 const SKIPPED_ASSERTION_STATUSES = new Set(["disabled", "pending", "skipped", "todo"]);
-const QA_RUNTIME_LIVE_TEST = "extensions/qa-lab/src/matrix-channel-driver.lifecycle.live.test.ts";
-const QA_RUNTIME_ARTIFACT = "dist/extensions/qa-lab/runtime-api.js";
 const SOURCE_PERFORMANCE_ARTIFACT = `dist/${RUNTIME_POSTBUILD_STAMP_FILE}`;
 type LiveShardPreparation = {
   env: NodeJS.ProcessEnv;
@@ -121,24 +89,10 @@ export const RELEASE_LIVE_TEST_SHARDS = Object.freeze([
   "native-live-src-infra",
   "native-live-test",
   "native-live-extensions-a-k",
-  "native-live-extensions-l-n",
-  "native-live-extensions-moonshot",
-  "native-live-extensions-openai",
-  "native-live-extensions-o-z-other",
-  "native-live-extensions-xai",
-  "native-live-extensions-media-audio",
-  "native-live-extensions-media-music-google",
-  "native-live-extensions-media-music-minimax",
-  "native-live-extensions-media-video",
 ]);
 
 /** All live-test shards, including broader local-only shard aliases. */
-export const LIVE_TEST_SHARDS = Object.freeze([
-  ...RELEASE_LIVE_TEST_SHARDS,
-  "native-live-extensions-o-z",
-  "native-live-extensions-media",
-  "native-live-extensions-media-music",
-]);
+export const LIVE_TEST_SHARDS = RELEASE_LIVE_TEST_SHARDS;
 
 function walkFiles(rootDir: string) {
   const files: string[] = [];
@@ -288,42 +242,6 @@ function isGatewayProfilesLiveTest(file: string) {
   );
 }
 
-function isExtensionMediaLiveTest(file: string) {
-  return (
-    file === "extensions/music-generation-providers.live.test.ts" ||
-    file === "extensions/minimax/minimax.live.test.ts" ||
-    file === "extensions/openai/openai-tts.live.test.ts" ||
-    file === "extensions/tts-local-cli/speech-provider.live.test.ts" ||
-    file === "extensions/video-generation-providers.live.test.ts" ||
-    file === "extensions/volcengine/tts.live.test.ts" ||
-    file === "extensions/vydra/vydra.live.test.ts"
-  );
-}
-
-function isExtensionMediaMusicLiveTest(file: string) {
-  return file === "extensions/music-generation-providers.live.test.ts";
-}
-
-function isExtensionMediaVideoLiveTest(file: string) {
-  return file === "extensions/video-generation-providers.live.test.ts";
-}
-
-function isExtensionMediaAudioLiveTest(file: string) {
-  return (
-    isExtensionMediaLiveTest(file) &&
-    !isExtensionMediaMusicLiveTest(file) &&
-    !isExtensionMediaVideoLiveTest(file)
-  );
-}
-
-function isXaiLiveTest(file: string) {
-  return file.startsWith("extensions/xai/");
-}
-
-function isMoonshotLiveTest(file: string) {
-  return file.startsWith("extensions/moonshot/");
-}
-
 // The frozen 2026.9.8 and 2026.9.9 candidates retain three intentionally skipped single-case
 // live files. The trusted tooling checkout owns shard selection, so omit those
 // candidate files here rather than weakening the per-file passing-assertion guard.
@@ -396,47 +314,6 @@ export function selectLiveShardFiles(shard: string, files = collectAllLiveTestFi
       return files.filter((file) => file.startsWith("test/"));
     case "native-live-extensions-a-k":
       return files.filter((file) => isExtensionInRange(file, "a", "k"));
-    case "native-live-extensions-l-n":
-      return files.filter(
-        (file) =>
-          isExtensionInRange(file, "l", "n") &&
-          !file.startsWith("extensions/openai/") &&
-          !isMoonshotLiveTest(file) &&
-          !isExtensionMediaLiveTest(file),
-      );
-    case "native-live-extensions-moonshot":
-      return files.filter(isMoonshotLiveTest);
-    case "native-live-extensions-openai":
-      return files.filter(
-        (file) => file.startsWith("extensions/openai/") && !isExtensionMediaLiveTest(file),
-      );
-    case "native-live-extensions-o-z":
-      return files.filter(
-        (file) =>
-          isExtensionInRange(file, "o", "z") &&
-          !file.startsWith("extensions/openai/") &&
-          !isExtensionMediaLiveTest(file),
-      );
-    case "native-live-extensions-o-z-other":
-      return files.filter(
-        (file) =>
-          isExtensionInRange(file, "o", "z") &&
-          !file.startsWith("extensions/openai/") &&
-          !isExtensionMediaLiveTest(file) &&
-          !isXaiLiveTest(file),
-      );
-    case "native-live-extensions-xai":
-      return files.filter(isXaiLiveTest);
-    case "native-live-extensions-media":
-      return files.filter(isExtensionMediaLiveTest);
-    case "native-live-extensions-media-audio":
-      return files.filter(isExtensionMediaAudioLiveTest);
-    case "native-live-extensions-media-music":
-    case "native-live-extensions-media-music-google":
-    case "native-live-extensions-media-music-minimax":
-      return files.filter(isExtensionMediaMusicLiveTest);
-    case "native-live-extensions-media-video":
-      return files.filter(isExtensionMediaVideoLiveTest);
     default:
       throw new Error(
         `Unknown live test shard '${shard}'. Expected one of: ${LIVE_TEST_SHARDS.join(", ")}`,
@@ -491,10 +368,8 @@ export function resolveLiveShardPreparation(files: string[]): LiveShardPreparati
   // Build before Vitest; direct CLI launches cannot bootstrap a cold checkout.
   if (
     files.some(isSourceGatewayLiveTest) ||
-    files.some((file) => file.startsWith("test/e2e/qa-lab/runtime/")) ||
     files.includes("src/infra/heartbeat-runner.live.test.ts") ||
-    files.includes("src/agents/tools/image-tool.providers.live.test.ts") ||
-    files.includes("extensions/openai/openai.live.test.ts")
+    files.includes("src/agents/tools/image-tool.providers.live.test.ts")
   ) {
     return {
       env: {},
@@ -511,13 +386,6 @@ export function resolveLiveShardPreparation(files: string[]): LiveShardPreparati
             },
           }
         : {}),
-    };
-  }
-  if (files.includes(QA_RUNTIME_LIVE_TEST)) {
-    return {
-      env: { OPENCLAW_BUILD_PRIVATE_QA: "1" },
-      profile: "qaRuntime",
-      requiredArtifact: QA_RUNTIME_ARTIFACT,
     };
   }
   return null;

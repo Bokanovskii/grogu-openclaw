@@ -8,7 +8,6 @@ import { isProxyMachineOutput } from "../proxy-output-mode.js";
 import { isSkillsMachineOutput } from "../skills-output-mode.js";
 import { isSystemMachineOutput } from "../system-output-mode.js";
 import type { NamedCommandDescriptor } from "./command-group-descriptors.js";
-import { isPrivateQaCliEnabled } from "./private-qa-cli.js";
 
 const subCliCommandDescriptors = [
   { name: "acp", description: "Run an ACP bridge backed by the Gateway", hasSubcommands: true },
@@ -169,11 +168,6 @@ const subCliCommandDescriptors = [
     hasSubcommands: false,
   },
   {
-    name: "qa",
-    description: "Run QA scenarios and launch the private QA debugger UI",
-    hasSubcommands: true,
-  },
-  {
     name: "proxy",
     description: "Run the OpenClaw debug proxy and inspect captured traffic",
     hasSubcommands: true,
@@ -252,9 +246,7 @@ const subCliCommandDescriptors = [
 export const SUB_CLI_DESCRIPTORS = getSubCliEntriesCore();
 
 export function getSubCliEntriesCore(): ReadonlyArray<NamedCommandDescriptor> {
-  return isPrivateQaCliEnabled()
-    ? subCliCommandDescriptors
-    : subCliCommandDescriptors.filter((descriptor) => descriptor.name !== "qa");
+  return subCliCommandDescriptors;
 }
 
 export function getSubCliCommandsWithSubcommands(): string[] {

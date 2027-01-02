@@ -14,7 +14,6 @@ import { encodeNodeTestGroups } from "../../scripts/lib/ci-node-test-groups-code
 import {
   createNodeTestShardBundles,
   createSelectedNodeTestShardBundles,
-  isRuntimeTestFileIncluded,
   type CompactNodeTestShard,
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import {
@@ -65,7 +64,6 @@ it("keeps activity unit changes narrow alongside root package metadata", () => {
 });
 
 it.each([
-  ["extensions/browser/chrome-extension/background.js", false],
   ["src/gateway/control-ui.ts", true],
   ["packages/gateway-protocol/src/schema/protocol-schemas.ts", true],
   ["src/gateway/cron-stream-matcher.worker.ts", false],
@@ -85,18 +83,6 @@ it.each([
   "selects real-Gateway tests through their source, fixture, and protocol owners: %s",
   (file, expected) => {
     expect(hasUiE2eAffectingChange([file], { family: "real-gateway" })).toBe(expected);
-  },
-);
-
-it.each([
-  ["ui/src/styles/chat.css", false],
-  ["extensions/browser/chrome-extension/background.js", true],
-  ["extensions/browser/src/browser/extension-install.ts", true],
-  ["test/vitest/vitest.shared.config.ts", false],
-] as const)(
-  "selects the extension bootstrap through its source and shared owners: %s",
-  (file, expected) => {
-    expect(hasUiE2eAffectingChange([file], { family: "browser-extension" })).toBe(expected);
   },
 );
 
@@ -165,35 +151,6 @@ it.each(["archive", "untracked", "symlink"])(
 );
 
 describe("CI changed Node test plan", () => {
-  it("keeps the native warm cleanup proof in its extension release tier", () => {
-    const source = "extensions/codex/src/app-server/thread-lifecycle-warm.ts";
-    const native = "extensions/codex/src/app-server/thread-lifecycle.warm-cleanup.native.test.ts";
-    const options = {
-      includeReleaseOnlyRuntimeTests: false,
-      selectionMode: "aggressive" as const,
-    };
-    // Explicit owner opt-ins remain intact; unselected automatic sweeps defer this tier.
-    expect(isRuntimeTestFileIncluded(native, options)).toBe(false);
-    expect(isRuntimeTestFileIncluded(native, { ...options, changedPaths: [native] })).toBe(true);
-
-    for (const [changedPath, includeReleaseOnlyRuntimeTests] of [
-      [native, false],
-      [source, true],
-    ] as const) {
-      const admitted = createChangedNodeTestShards([changedPath], {
-        ...options,
-        includeReleaseOnlyRuntimeTests,
-      });
-      const owners = fallbackGroups(expectDefined(admitted, "native warm cleanup plan")).filter(
-        (group) => group.includePatterns?.includes(native),
-      );
-      expect(owners, changedPath).toHaveLength(1);
-      expect(owners[0]?.configs).toEqual([
-        "test/vitest/vitest.extension-database-workers.config.ts",
-      ]);
-    }
-  });
-
   it("retains changed-owner proof tiers and direct test opt-in without unrelated areas", () => {
     const cwd = argvTempDirs.make("changed-owner-proof-tiers-");
     const areaSource = "src/infra/owner-entry.ts";
@@ -332,7 +289,7 @@ describe("CI changed Node test plan", () => {
     expect(files.some(isCiProofTestFile)).toBe(false);
     const dedicatedProofs = [
       "test/scripts/doctor-config-preflight-plugin-index.built-cli.e2e.test.ts",
-      "test/e2e/qa-lab/plugins/discord-show-widget-contextual-presenter.e2e.test.ts",
+
       "test/scripts/sqlite-sessions-transcripts-flip-proof.built-cli.e2e.test.ts",
     ];
     for (const changedPaths of [[...dedicatedProofs, ordinary], ["package.json"]]) {
@@ -570,7 +527,7 @@ describe("CI changed Node test plan", () => {
     expect(buildVitestRunPlans([target]).map((plan) => plan.config)).toContain(
       "test/vitest/vitest.e2e.config.ts",
     );
-    expect(row.pretestBuildMode).toBe("private-qa");
+    expect(row.pretestBuildMode).toBe("runtime");
   });
 
   it("retains selected compact coverage when time splitting exceeds the non-dist matrix cap", async () => {
@@ -733,7 +690,7 @@ describe("CI changed Node test plan", () => {
         for (const target of shard.targets!) {
           expect(shard.pretestBuildMode).toBe(
             e2eTargets.includes(target)
-              ? "private-qa"
+              ? "runtime"
               : runtimeTargets.includes(target)
                 ? "runtime"
                 : undefined,

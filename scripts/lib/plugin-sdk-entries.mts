@@ -41,14 +41,6 @@ export const publicPluginSdkEntrypoints = pluginSdkEntrypoints.filter(
  */
 export const publicPluginSdkSubpaths = publicPluginSdkEntrypoints;
 
-/** Facades emitted only for the trusted private QA harness, never package exports. */
-export const privateQaPluginSdkEntrypoints = [
-  "qa-channel",
-  "qa-channel-protocol",
-  "qa-lab",
-  "qa-runtime",
-];
-
 // These local-only entries were already omitted from ordinary packaged builds
 // before bundled runtime facades moved behind the same private-local boundary.
 const nonProductionPluginSdkSubpathSet = new Set([
@@ -64,7 +56,6 @@ const nonProductionPluginSdkSubpathSet = new Set([
   "plugin-test-runtime",
   "provider-http-test-mocks",
   "provider-test-contracts",
-  ...privateQaPluginSdkEntrypoints,
   "reply-payload-testing",
   "sqlite-runtime-testing",
   "test-env",

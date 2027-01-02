@@ -34,36 +34,8 @@ const TYPE_ASSERTION_TEST_PATH_MARKERS = [
 
 // Burn-down ledger for chained assertions — shrink only; see PR #124060/#124073/#124079/#124082.
 export const CHAINED_ASSERTION_EXCLUDED_ROOTS = [
-  "extensions/amazon-bedrock-mantle/mantle-anthropic.runtime.ts", // duplicate SDK installs make the Anthropic client class nominal
-  "extensions/anthropic-vertex/stream-runtime.ts", // Undici and DOM fetch return types use distinct body namespaces
-  "extensions/browser/src/browser/bridge-server.ts", // Express app crosses the browser route registrar SDK seam
-  "extensions/browser/src/browser/pw-session-actions.ts", // Playwright role overloads cannot express runtime-selected roles
-  "extensions/browser/src/browser/pw-session.page-cdp.ts", // Playwright CDP typings require a closed method-name map
-  "extensions/browser/src/browser/pw-tools-core.interactions.navigation.ts", // navigation observation uses a narrowed Playwright page capability
-  "extensions/browser/src/browser/pw-tools-core.state.ts", // Playwright CDP typings require a closed method-name map
-  "extensions/browser/src/browser/server-context.remote-tab-ops.harness.ts", // test support
-  "extensions/browser/src/browser/system-chrome-cookies.ts", // SQLite row results cross the browser cookie schema boundary
-  "extensions/browser/src/cli/browser-cli-actions-input/register.batch.ts", // batch budgeting intentionally sees permissive actions before route validation
-  "extensions/browser/src/server.ts", // Express app crosses the browser route registrar SDK seam
-  "extensions/codex/src/app-server/event-projector-tool-transcript.ts", // Codex transcript synthesis extends the public AgentMessage union
-  "extensions/codex/src/app-server/run-attempt-resources.ts", // staged attempt resources initialize required lifecycle fields later
-  "extensions/codex/src/app-server/run-attempt-runtime.ts", // supervised Codex models bridge the agent-harness model generic
-  "extensions/copilot/harness.ts", // test support
-  "extensions/copilot/src/attempt-execution.ts", // Copilot SDK session implementations expose incompatible private shapes
-  "extensions/copilot/src/attempt-transcript-journal.ts", // OpenClaw transcript metadata extends the public AgentMessage union
-  "extensions/copilot/src/byok-proxy.ts", // DOM and Node readable streams use distinct type namespaces
-  "extensions/copilot/src/isolated-completion.ts", // Copilot SDK isolated sessions expose a narrower private shape
-  "extensions/copilot/src/runtime.ts", // staged Copilot client state initializes after async acquisition
-  "extensions/copilot/src/tool-bridge.ts", // plugin tool metadata crosses duplicate SDK package types
-  "extensions/diagnostics-otel/src/service.ts", // optional diagnostics capabilities are private runtime extensions
-  "extensions/diagnostics-prometheus/src/service.ts", // Discord thread channels narrow a dependency union after runtime checks
-  "extensions/github-copilot/index.ts", // config merge patches are intentionally deeper than Partial<OpenClawConfig>
-  "extensions/google/realtime-voice-provider.ts", // LINE batch overload requires a bounded tuple that slice cannot retain
-  "extensions/llm-task/index.ts", // Teams SDK public and deep-import types disagree across package boundaries
-  "extensions/qa-lab/src/harness-runtime.ts", // test harness runtime implements the public PluginRuntime surface
-  "extensions/qa-lab/src/suite-runtime-agent-session.ts", // Telegraf message input narrows into the ingress message contract
-  "extensions/voice-call/src/webhook.ts", // Baileys WebSocket and emitter cleanup use undeclared runtime capabilities
-  "extensions/workboard/src/store-core.ts", // optional zca-js runtime is loaded through a local lazy module facade
+  // Discord thread channels narrow a dependency union after runtime checks
+  "extensions/github-copilot/index.ts", // optional zca-js runtime is loaded through a local lazy module facade
   "packages/ai/src/providers/anthropic.ts", // Anthropic compaction blocks are absent from the SDK content union
   "packages/ai/src/providers/openai-chatgpt-responses.ts", // raw Codex events and runtime WebSockets outpace SDK and DOM types
   "packages/ai/src/transports/openai-completions-transport.ts", // compatible-provider payloads are a superset of the OpenAI SDK request
@@ -99,7 +71,6 @@ export const CHAINED_ASSERTION_EXCLUDED_ROOTS = [
   "src/meeting-bot/platform-adapter.ts", // Generic parsers add adapter-owned health and transcript fields.
   "src/meeting-bot/plugin-shell.ts", // Type-only plugin namespace factory has no runtime value.
   "src/plugin-sdk/channel-config-helpers.ts", // Public SDK accessor generics are intentionally decoupled.
-  "src/plugin-sdk/qa-runtime.ts", // Public SDK lazy module exposes a narrower runtime surface.
   "src/plugins/hook-isolation.ts", // Optional WebAssembly globals bridge runtime type namespaces.
   "src/plugins/interactive.ts", // Dynamic plugin context keys cross the generic handler seam.
   "src/plugins/loader-runtime-load.ts", // Discovery-only runtime is widened by the registry proxy.

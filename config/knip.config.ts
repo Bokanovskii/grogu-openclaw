@@ -41,7 +41,6 @@ const repositoryScriptEntries = [
   // openclaw-performance.yml invokes the paired benchmark CLI by path.
   "scripts/vitest-pair-benchmark.mts!",
   // Invoked by the documented Gateway and macOS Computer Use live-proof commands.
-  "scripts/diffs-shiki-curated.ts!",
   // The Doctor migration guide invokes this source-checkout replay by path.
   // Reusable Docker workflows invoke this from the downloaded .release-harness tree.
   // Its inline Node bootstrap imports the shared watchdog by a shell-computed path.
@@ -83,7 +82,6 @@ const repositoryScriptEntries = [
   // qa/README.md delegates campaign Git execution to this guarded CLI by path.
   // Docker/release workflows launch the warning relay from copied harness roots.
   "scripts/relay-build-limit-warnings.mts",
-  "scripts/resolve-frozen-codex-live-suite.mjs!",
   // Changed-file checks invoke this targeted UI Stylelint entrypoint by path.
   "scripts/run-stylelint.mts!",
   // lint-swift.sh launches the SwiftLint policy wrapper by absolute path.
@@ -185,7 +183,6 @@ const rootEntries = [
   "src/cli/daemon-cli.ts!",
   // Worker-thread and script entrypoints import contracts that production Knip cannot trace.
   "src/config/sessions/disk-budget.worker.ts!",
-  "scripts/print-cli-backend-live-metadata.ts!",
   // Workflow/package-script entrypoints are not imported from production modules.
   // Spawned by the agent concurrency benchmark; no static import edge exists.
   // docs/reference/test/performance.md invokes this standalone comparison harness.
@@ -312,7 +309,6 @@ const rootBundledPluginRuntimeDependencies = [
 // owning workspace, or invoke their package binaries/loaders without a static module import.
 const rootToolingAndWorkspaceDependencies = [
   "@a2ui/lit",
-  "@copilotkit/aimock",
   "@lit-labs/signals",
   "@lit/context",
   "@lit/task",
@@ -456,8 +452,6 @@ const config = {
     // Focused outbox tests seed and recover rows through these kernels; production
     // reaches them only through the agent database worker's command dispatcher.
     "src/agents/harness/context-engine-turn-outbox.ts": ["exports"],
-    // Focused Crabbox tests inspect retained private diagnostics; production consumes them in-module.
-    "extensions/qa-lab/src/mantis/crabbox-runtime.ts": ["exports"],
     // Runtime reason values are exported now so protocol schemas can derive from one tuple later.
     "src/agents/failover/signal.ts": ["exports"],
     "src/context-engine/registry.ts": ["exports", "types"],
@@ -561,10 +555,7 @@ const config = {
     "packages/gateway-client": workspacePackage("gateway-client"),
     "packages/gateway-protocol": workspacePackage("gateway-protocol"),
     "packages/model-catalog-core": workspacePackage("model-catalog-core"),
-    "packages/normalization-core": workspacePackage("normalization-core", [
-      // extensions/qa-lab/web/vite.config.ts aliases error-runtime to this private browser implementation.
-      "src/browser-error-runtime.ts!",
-    ]),
+    "packages/normalization-core": workspacePackage("normalization-core"),
     "packages/net-policy": workspacePackage("net-policy"),
     "packages/markdown-core": workspacePackage("markdown-core"),
     "packages/media-core": workspacePackage("media-core"),
@@ -582,56 +573,6 @@ const config = {
       entry: ["index.js!", "scripts/postinstall.js!"],
       project: ["index.js!", "scripts/**/*.js!"],
     },
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/amazon-bedrock-mantle`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/amazon-bedrock`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/anthropic`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/anthropic-vertex`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/acpx`]: bundledPluginWorkspace([
-      // Spawned by the real-process elicitation regression through CODEX_PATH.
-      "test/fixtures/codex-app-server.mjs!",
-    ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/browser`]: bundledPluginWorkspace([
-      // Core and plugin-SDK facades resolve these shipped Browser surfaces by basename.
-      "browser-control-auth.ts!",
-      "browser-config.ts!",
-      "browser-doctor.ts!",
-      "browser-maintenance.ts!",
-      "browser-profiles.ts!",
-      // Built by tsdown as the native messaging executable; Chrome launches it by path.
-      "native-host-entry.ts!",
-      "relay-daemon-entry.ts!",
-      // Chrome manifest/package scripts load these without TypeScript imports.
-      "chrome-extension/background.js!",
-      "chrome-extension/options.js!",
-      "chrome-extension/popup.js!",
-      "scripts/copy-chrome-extension.mjs!",
-      // The opt-in browser benchmark is documented and invoked directly by path.
-      "scripts/bench-lightweight.ts!",
-    ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/canvas`]: bundledPluginWorkspace([
-      // Package build/copy scripts are invoked from package.json.
-      "scripts/bundle-a2ui.mjs!",
-      "scripts/copy-a2ui.mjs!",
-      "scripts/pnpm-runner.mjs!",
-      // Rolldown consumes this config and its browser bootstrap entry.
-      "src/host/a2ui-app/rolldown.config.mjs!",
-      "src/host/a2ui-app/bootstrap.js!",
-      "src/host/a2ui-app/bootstrap-v0.9.js!",
-    ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/chutes`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/copilot`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/codex`]: bundledPluginWorkspace([
-      // Provider runtime and harness surfaces are reached through plugin
-      // registration contracts rather than static imports from the entrypoint.
-      "harness.ts!",
-      "media-understanding-provider.ts!",
-    ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/discord`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/diffs`]: bundledPluginWorkspace([
-      // scripts/build-diffs-viewer-runtime.mts bundles this browser entry.
-      "src/viewer-client.ts!",
-    ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/google`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/github-copilot`]: bundledPluginWorkspace([
       // Auth, replay, token, and stream helpers are runtime-owned provider
       // surfaces consumed through plugin hooks and dynamic imports.
@@ -639,93 +580,11 @@ const config = {
       "login.ts!",
       "stream.ts!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/kilocode`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/matrix`]: bundledPluginWorkspace([
-      // The monitor lazy-loads outbound behavior on inbound-only processes.
-      "src/matrix/send.ts!",
-    ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/microsoft`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/memory-core`]: bundledPluginWorkspace([
       // The subprocess boundary tests spawn these fixtures by computed URL.
       "src/memory/fixtures/manager-search-knn-child.fixture.mjs!",
       "src/memory/fixtures/manager-search-knn-parent.test-support.ts!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/memory-lancedb`]: {
-      ...bundledPluginWorkspace(),
-      // LanceDB declares Arrow as a peer; the plugin provides it for runtime table values.
-      ignoreDependencies: [...bundledPluginIgnoredRuntimeDependencies, "apache-arrow"],
-    },
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/openai`]: bundledPluginWorkspace([
-      // OpenAI exposes provider, OAuth, overlay, media, usage, and realtime
-      // contracts to runtime/plugin integration paths that Knip cannot trace.
-      "embedding-batch.ts!",
-      "media-understanding-provider.ts!",
-      "model-route-contract.ts!",
-      "native-web-search.ts!",
-      "openai-chatgpt-oauth-flow.runtime.ts!",
-      "openai-chatgpt-oauth.runtime.ts!",
-      "openai-chatgpt-provider.runtime.ts!",
-      "openai-provider.ts!",
-      "realtime-provider-shared.ts!",
-      "tts.ts!",
-      "usage.ts!",
-    ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/opencode`]: bundledPluginWorkspace([
-      // Session catalog and provider helpers are plugin-owned runtime surfaces.
-      "media-understanding-provider.ts!",
-      "provider-catalog.ts!",
-      "session-catalog-plugin.ts!",
-    ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/opencode-go`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/openrouter`]: bundledPluginWorkspace([
-      // OAuth, model, and media provider helpers are runtime/plugin surfaces.
-      "image-generation-provider.ts!",
-      "media-understanding-provider.ts!",
-      "models.ts!",
-      "oauth.ts!",
-    ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/qwen`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/qa-lab`]: bundledPluginWorkspace([
-      // The private QA Gateway package profile builds this entry by path.
-      "gateway-entry.ts!",
-      // Core loads the CLI facade by basename; QA Lab also owns a nested Vite app.
-      "cli.ts!",
-      "web/index.html!",
-      "web/src/app.ts!",
-      "web/src/main.ts!",
-      "web/vite.config.ts!",
-      // Imported directly from the GitHub Actions smoke-plan script.
-      // Imported directly from the GitHub Actions evidence workflow.
-      "src/profile-evidence-sharding.ts!",
-    ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/slack`]: {
-      ...bundledPluginWorkspace([
-        // The vendor integrity test executes this verifier by path.
-        "scripts/verify-official-skills.mjs!",
-      ]),
-      // @slack/bolt loads Socket Mode, whose Undici 7 peer must be provided by the plugin.
-      ignoreDependencies: [...bundledPluginIgnoredRuntimeDependencies, "undici"],
-    },
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/whatsapp`]: {
-      ...bundledPluginWorkspace(),
-      // Baileys loads its optional audio decoder at runtime for supported media.
-      ignoreDependencies: [...bundledPluginIgnoredRuntimeDependencies, "audio-decode"],
-    },
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/xai`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/llama-cpp`]: {
-      entry: bundledPluginEntries,
-      project: ["**/*.{js,mjs,ts}!"],
-      ignoreDependencies: bundledPluginIgnoredRuntimeDependencies,
-    },
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/reef`]: {
-      // Reef vendors its wire protocol under protocol/, which owns the noble
-      // crypto dependencies. The protocol barrel is the vendored library's
-      // public surface, so its exports are intentional even where the channel
-      // consumes only a subset.
-      entry: [...bundledPluginEntries, "protocol/index.ts!"],
-      project: ["**/*.{js,mjs,ts}!"],
-      ignoreDependencies: bundledPluginIgnoredRuntimeDependencies,
-    },
     [`${BUNDLED_PLUGIN_ROOT_DIR}/*`]: {
       // Bundled plugins often load their public surface via string specifiers in
       // `index.ts` contracts, so Knip needs these convention-based entry files.

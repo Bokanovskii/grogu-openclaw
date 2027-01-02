@@ -47,10 +47,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: ["src/cron/isolated-agent/run.ts"],
   },
   {
-    testFile: "extensions/codex/src/app-server/run-attempt.turn-watches.test.ts",
-    watchGlobs: ["extensions/codex/src/app-server/run-attempt.ts"],
-  },
-  {
     testFile: "src/gateway/session-utils.search.test.ts",
     watchGlobs: ["src/agents/identity-file.worker.ts"],
   },
@@ -95,76 +91,41 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   })),
   {
     testFile: "src/system-agent/setup-inference.groq-external.integration.test.ts",
-    watchGlobs: ["extensions/groq/**"],
+    watchGlobs: [],
   },
   ...[
     "src/agents/embedded-agent-runner/model.test.ts",
     "src/gateway/talk/handlers/client-native-control.test.ts",
   ].map((testFile): PolicyTestWatch => ({
     testFile,
-    watchGlobs: ["extensions/openai/**"],
+    watchGlobs: [],
   })),
-  ...[
-    "extensions/qa-lab/src/cli.runtime.test.ts",
-    "extensions/qa-lab/src/profile-evidence-plan.test.ts",
-    "extensions/qa-lab/src/scenario-retained-final.test.ts",
-  ].map((testFile): PolicyTestWatch => ({
+  ...[].map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: ["qa/scenarios/**"],
   })),
   // Filename-launched workers and native subprocess owners are not static imports.
-  ...[
-    "extensions/browser/chrome-extension/background.creation-lifecycle.test.ts",
-    "extensions/browser/chrome-extension/background.initial-target.test.ts",
-    "extensions/browser/chrome-extension/background.relay-lifecycle.test.ts",
-  ].map((testFile): PolicyTestWatch => ({
+  ...[].map((testFile): PolicyTestWatch => ({
     testFile,
-    watchGlobs: [
-      "extensions/browser/chrome-extension/background.js",
-      "extensions/browser/chrome-extension/modules/native-bootstrap.js",
-      "extensions/browser/chrome-extension/modules/popup-background.js",
-      "extensions/browser/chrome-extension/modules/relay-auth-v2.js",
-      "extensions/browser/chrome-extension/modules/relay-command-handler.js",
-      "extensions/browser/chrome-extension/modules/relay-connection.js",
-      "extensions/browser/chrome-extension/modules/relay-core.js",
-      "extensions/browser/chrome-extension/modules/relay-debugger.js",
-      "extensions/browser/chrome-extension/modules/relay-tab-groups.js",
-      "extensions/browser/chrome-extension/modules/tab-access-command-scope.js",
-      "extensions/browser/chrome-extension/modules/tab-access-events.js",
-      "extensions/browser/chrome-extension/modules/tab-access.js",
-      "extensions/browser/chrome-extension/modules/tab-document-provenance.js",
-      "extensions/browser/chrome-extension/modules/tab-eligibility.js",
-      "extensions/browser/chrome-extension/modules/tab-group-revocations.js",
-    ],
+    watchGlobs: [],
   })),
-  {
-    testFile: "extensions/codex/src/session-catalog-native-performance.test.ts",
-    watchGlobs: ["pnpm-lock.yaml"],
-  },
-  ...[
-    "extensions/copilot/src/attempt-transcript-journal.test.ts",
-    "extensions/memory-core/src/memory/manager-sync-ops.startup-catchup.test.ts",
-  ].map((testFile): PolicyTestWatch => ({
-    testFile,
-    watchGlobs: [
-      "src/config/sessions/session-transcript-reconcile.worker.ts",
-      "src/config/sessions/session-transcript.worker.ts",
-    ],
-  })),
-  ...["extensions/diffs/src/store.test.ts", "extensions/diffs/src/tool.test.ts"].map(
+  ...["extensions/memory-core/src/memory/manager-sync-ops.startup-catchup.test.ts"].map(
     (testFile): PolicyTestWatch => ({
       testFile,
       watchGlobs: [
-        "src/plugin-state/plugin-blob-store.worker.ts",
-        "src/state/openclaw-state-read.worker.ts",
-        "src/state/openclaw-state.worker.ts",
+        "src/config/sessions/session-transcript-reconcile.worker.ts",
+        "src/config/sessions/session-transcript.worker.ts",
       ],
     }),
   ),
-  {
-    testFile: "extensions/logbook/src/service-lifecycle.test.ts",
-    watchGlobs: ["extensions/logbook/src/store.worker.ts"],
-  },
+  ...[].map((testFile): PolicyTestWatch => ({
+    testFile,
+    watchGlobs: [
+      "src/plugin-state/plugin-blob-store.worker.ts",
+      "src/state/openclaw-state-read.worker.ts",
+      "src/state/openclaw-state.worker.ts",
+    ],
+  })),
   ...[
     "extensions/memory-core/src/cli.test.ts",
     "extensions/memory-core/src/memory/manager-captured-session-preparation.test.ts",
@@ -183,23 +144,13 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "extensions/memory-core/src/memory/manager-search.worker.ts",
     ],
   })),
-  ...[
-    "extensions/qa-lab/src/cli.runtime.test.ts",
-    "extensions/qa-lab/src/profile-evidence-plan.test.ts",
-  ].map((testFile): PolicyTestWatch => ({
+  ...[].map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: ["taxonomy.yaml"],
   })),
-  {
-    testFile: "extensions/team-reports/src/store.test.ts",
-    watchGlobs: ["extensions/team-reports/src/store.worker.ts"],
-  },
-  ...[
-    "extensions/workboard/src/dispatcher-ownership.test.ts",
-    "extensions/workboard/src/dispatcher.test.ts",
-  ].map((testFile): PolicyTestWatch => ({
+  ...[].map((testFile): PolicyTestWatch => ({
     testFile,
-    watchGlobs: ["extensions/workboard/src/sqlite-store.worker.ts"],
+    watchGlobs: [],
   })),
   {
     testFile: "packages/memory-host-sdk/src/host/session-memory-sync.test.ts",
@@ -377,12 +328,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     "src/auto-reply/reply/commands-login.test.ts",
   ].map((testFile): PolicyTestWatch => ({
     testFile,
-    watchGlobs: [
-      "extensions/openai/openclaw.plugin.json",
-      "extensions/openai/package.json",
-      "extensions/openrouter/openclaw.plugin.json",
-      "extensions/openrouter/package.json",
-    ],
+    watchGlobs: [],
   })),
   ...["src/boards/board-generated-identity.test.ts", "src/boards/board-store.test.ts"].map(
     (testFile): PolicyTestWatch => ({
@@ -724,8 +670,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   {
     testFile: "src/gateway/server-methods/sessions-read-catalog-scope.test.ts",
     watchGlobs: [
-      "extensions/openai/openclaw.plugin.json",
-      "extensions/openai/provider-policy-api.ts",
       "src/config/sessions/session-transcript.worker.ts",
       "src/state/openclaw-agent-execution.worker.ts",
       "src/state/openclaw-state-read.worker.ts",
@@ -1117,7 +1061,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     "src/system-agent/config-redaction.test.ts",
   ].map((testFile): PolicyTestWatch => ({
     testFile,
-    watchGlobs: ["extensions/codex/openclaw.plugin.json"],
+    watchGlobs: [],
   })),
   {
     testFile: "src/system-agent/setup-inference.groq-external.integration.test.ts",
@@ -1134,39 +1078,12 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   },
   {
-    testFile: "test/e2e/qa-lab/runtime/gateway-support-export-runtime.test.ts",
-    watchGlobs: ["src/cli/gateway-cli/register.ts"],
-  },
-  {
-    testFile: "extensions/browser/chrome-extension/background.fetch-continuation.test.ts",
-    watchGlobs: [
-      "extensions/browser/chrome-extension/background.js",
-      "extensions/browser/chrome-extension/modules/relay-command-handler.js",
-    ],
-  },
-  {
     testFile: "extensions/crabbox/src/crabbox-worker-desktop-windows.test.ts",
     watchGlobs: ["extensions/crabbox/src/crabbox-worker-provider.ts"],
   },
   {
-    testFile: "extensions/logbook/src/store-batch-images.test.ts",
-    watchGlobs: ["extensions/logbook/src/store.worker.ts"],
-  },
-  {
-    testFile: "extensions/qa-lab/src/profile-evidence-sharding.test.ts",
-    watchGlobs: ["qa/scenarios/**", "taxonomy.yaml"],
-  },
-  {
-    testFile: "extensions/qa-lab/src/scenario-flow-runner.test.ts",
-    watchGlobs: ["qa/scenarios/**"],
-  },
-  {
-    testFile: "extensions/qa-lab/src/test-file-scenario-runner.child-bundle.test.ts",
-    watchGlobs: ["extensions/qa-lab/test-api.ts"],
-  },
-  {
     testFile: "src/commands/doctor-config-flow.canvas-migration.test.ts",
-    watchGlobs: ["extensions/canvas/src/config-migration.ts"],
+    watchGlobs: [],
   },
   {
     testFile: "src/gateway/worker-environments/store-runtime-refresh.test.ts",
@@ -1209,7 +1126,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   },
   {
     testFile: "src/gateway/server.models-native-retirement.test.ts",
-    watchGlobs: ["extensions/xai/openclaw.plugin.json"],
+    watchGlobs: [],
   },
   {
     testFile: "src/gateway/gateway-concurrent-streams.test.ts",
@@ -1238,13 +1155,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     testFile: "src/cron/service/owner-hardening.test.ts",
     watchGlobs: ["src/cron/store/run-admission.worker.ts"],
   },
-  {
-    testFile: "test/e2e/qa-lab/runtime/gateway-codex-delivery-cache.test.ts",
-    watchGlobs: [
-      "extensions/codex/src/app-server/turn-params.ts",
-      "extensions/codex/src/app-server/dynamic-tools.ts",
-    ],
-  },
   ...[
     "extensions/memory-core/src/memory/index.test.ts",
     "extensions/memory-core/src/memory/manager-search-provenance.test.ts",
@@ -1272,17 +1182,11 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   },
   {
-    testFile: "extensions/qa-lab/src/suite-process-lifecycle.test.ts",
-    watchGlobs: ["src/index.ts"],
-  },
-  {
     testFile: "src/agents/agent-command-local.test.ts",
     watchGlobs: [
       "openclaw.mjs",
       "src/cli/program/register.agent-turn.ts",
       "src/commands/agent-via-gateway.ts",
-      "extensions/litellm/index.ts",
-      "extensions/litellm/provider-catalog.ts",
     ],
   },
   {
@@ -1411,23 +1315,11 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   })),
   {
     testFile: "src/gateway/server-methods/session-catalog.performance.test.ts",
-    watchGlobs: [
-      "extensions/codex/src/session-catalog.ts",
-      "extensions/codex/src/session-catalog-list-operation.ts",
-      "extensions/codex/src/session-catalog-listing.ts",
-      "extensions/codex/src/session-catalog-index.ts",
-      "extensions/codex/src/session-catalog-index-query.ts",
-    ],
+    watchGlobs: [],
   },
   {
     testFile: "src/gateway/server.chat-cli-auth.test.ts",
-    watchGlobs: [
-      "extensions/anthropic/cli-auth-seam.ts",
-      "extensions/anthropic/cli-backend.ts",
-      "extensions/anthropic/cli.runtime.ts",
-      "extensions/anthropic/cli-transport.ts",
-      "extensions/anthropic/cli-process.ts",
-    ],
+    watchGlobs: [],
   },
   {
     testFile: "src/gateway/server.startup-fixture-lifetime.test.ts",
@@ -1442,7 +1334,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   },
   {
     testFile: "src/gateway/server.xai-fallback.test.ts",
-    watchGlobs: ["extensions/xai/index.ts"],
+    watchGlobs: [],
   },
   {
     testFile: "src/gateway/session-activity-summaries.test.ts",
@@ -1602,7 +1494,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   {
     // Reads the bundled Anthropic manifest to pin the manifest-free alias table.
     testFile: "src/agents/model-ref-shared.test.ts",
-    watchGlobs: ["extensions/anthropic/openclaw.plugin.json"],
+    watchGlobs: [],
   },
   {
     testFile: "src/gateway/gateway-ssh-upload-signal.test.ts",

@@ -7,7 +7,6 @@ import { z } from "zod";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   collectFileViolations,
-  getPropertyNameText,
   resolveSourceRoots,
   runAsScript,
   toLine,
@@ -67,7 +66,6 @@ const sessionStoreRuntimeFileBackedCompatNames = new Set([
   "saveSessionStore",
   "updateSessionStore",
 ]);
-const embeddedAgentSessionFileRuntimeNames = new Set(["resolveSessionFilePath"]);
 const materializingSessionEntryAccessorNames = new Set([
   "listSessionEntriesCore",
   "loadSessionEntry",
@@ -142,14 +140,8 @@ const migratedSessionAccessorFiles = new Set([
 ]);
 
 const migratedBundledPluginSessionAccessorFiles = new Set([
-  "extensions/codex/src/conversation-binding.ts",
   "extensions/memory-core/src/dreaming-phases.ts",
   "extensions/memory-core/src/dreaming-narrative.ts",
-  "extensions/voice-call/src/response-generator.ts",
-]);
-
-const migratedEmbeddedAgentSessionTargetFiles = new Set([
-  "extensions/voice-call/src/response-generator.ts",
 ]);
 
 const migratedSessionAccessorWriteFiles = new Set([
@@ -442,52 +434,6 @@ export const findReadOnlySessionAccessorViolations = namedBoundaryRule(
   "materializing session entry accessor",
 );
 
-export function findEmbeddedAgentSessionTargetViolations(
-  _content: string,
-  _fileName: string,
-  sourceFile: ts.SourceFile,
-) {
-  const violations = findNamedBoundaryViolations(
-    sourceFile,
-    embeddedAgentSessionFileRuntimeNames,
-    "legacy embedded-agent session file resolver",
-  );
-
-  const recordDeprecatedSessionFile = (name: ts.Node) => {
-    violations.push({
-      line: toLine(sourceFile, name),
-      reason:
-        'passes deprecated embedded-agent runtime identity field "sessionFile"; use sessionTarget',
-    });
-  };
-
-  const visitRunOptions = (options: ts.ObjectLiteralExpression) => {
-    for (const property of options.properties) {
-      if (
-        (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) &&
-        getPropertyNameText(property.name) === "sessionFile"
-      ) {
-        recordDeprecatedSessionFile(property.name);
-      }
-    }
-  };
-
-  const visit = (node: ts.Node) => {
-    if (ts.isCallExpression(node) && propertyAccessName(node.expression) === "runEmbeddedAgent") {
-      const firstArgument = node.arguments[0];
-      const options = firstArgument ? unwrapExpression(firstArgument) : undefined;
-      if (options && ts.isObjectLiteralExpression(options)) {
-        visitRunOptions(options);
-      }
-      return;
-    }
-    node.forEachChild(visit);
-  };
-
-  visit(sourceFile);
-  return violations;
-}
-
 export const findSessionAccessorWriteBoundaryViolations = namedBoundaryRule(
   legacyWriterNames,
   "legacy session store writer",
@@ -549,7 +495,6 @@ export const findSessionLifecycleCleanupBoundaryViolations = namedBoundaryRule(
 const readSourceRootPaths = [
   "packages/memory-host-sdk/src/host",
   "extensions/memory-core/src",
-  "extensions/voice-call/src",
   "src/acp",
   "src/agents",
   "src/auto-reply",
@@ -661,11 +606,6 @@ const debtBaselineRegenCommand = "pnpm lint:tmp:session-accessor-boundary:gen";
 
 // Keys sorted alphabetically so the generated baseline JSON stays deterministic.
 const sessionAccessorDebtConcerns = {
-  embeddedAgentSessionTarget: {
-    sourceRootPaths: ["extensions/voice-call/src"],
-    migratedFiles: migratedEmbeddedAgentSessionTargetFiles,
-    findViolations: findEmbeddedAgentSessionTargetViolations,
-  },
   memoryHostSessionCorpus: {
     sourceRootPaths: ["packages/memory-host-sdk/src/host"],
     migratedFiles: migratedMemoryHostSessionCorpusFiles,
@@ -840,7 +780,6 @@ export async function main() {
     sessionAccessorDebtConcerns.sessionCompactManualTrim,
     sessionAccessorDebtConcerns.sessionLifecycleCleanup,
     sessionAccessorDebtConcerns.memoryHostSessionCorpus,
-    sessionAccessorDebtConcerns.embeddedAgentSessionTarget,
     {
       sourceRootPaths: ["src/gateway"],
       migratedFiles: readOnlyGatewaySessionAccessorFiles,

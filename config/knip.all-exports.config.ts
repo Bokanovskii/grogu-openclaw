@@ -6,9 +6,7 @@
  * too, so a helper used by a src/ or plugin test cannot be mistaken for dead
  * code while genuinely unused test and script exports still fail the gate.
  */
-import fs from "node:fs";
 import path from "node:path";
-import YAML from "yaml";
 import { createRuntimeProcessBuildEntries } from "../scripts/lib/runtime-process-core-build-entries.mts";
 import {
   preservedModuleBuildSources,
@@ -25,27 +23,6 @@ const nativeSchtasksAuditEntries = createRuntimeProcessBuildEntries(
 
 const TEST_ENTRY_GLOB = "**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}!";
 
-function listQaScenarioExecutionEntries(dir = "qa/scenarios"): string[] {
-  const entries = fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const entryPath = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      return listQaScenarioExecutionEntries(entryPath);
-    }
-    if (!entry.isFile() || (!entry.name.endsWith(".yaml") && !entry.name.endsWith(".yml"))) {
-      return [];
-    }
-    const document = YAML.parse(fs.readFileSync(entryPath, "utf8")) as {
-      scenario?: { execution?: { kind?: unknown; path?: unknown } };
-    };
-    const execution = document.scenario?.execution;
-    return execution?.kind !== "flow" && typeof execution?.path === "string"
-      ? [`${execution.path}!`]
-      : [];
-  });
-  return [...new Set(entries)].toSorted((left, right) => left.localeCompare(right));
-}
-
-const QA_SCENARIO_EXECUTION_ENTRIES = listQaScenarioExecutionEntries();
 const ROOT_TEST_ENTRY_GLOBS = [
   "*.{test,spec}.{js,mjs,cjs,ts,mts,cts}!",
   "src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}!",
@@ -83,16 +60,11 @@ const ROOT_TEST_ENTRY_GLOBS = [
   // Test drivers and Docker fixtures are executed by path from package scripts
   // and the test-project registry.
   // The published-driver lifecycle runner copies this executable into its Docker image.
-  "test/e2e/qa-lab/runtime/agent-bundle-mcp-tools-docker-client.ts!",
   // The Gateway/node MCP parity tests spawn this transport fixture by path.
   // The hot-reload scenario passes this isolated upstream preload to the Gateway CLI.
   // The identity scenario spawns this process-isolated repeated-turn driver by path.
   // The Slack requester flow seeds its stopped Gateway through this isolated process.
   // Invoked directly by the Docker image-auth scenario.
-  "test/e2e/qa-lab/runtime/openai-image-auth-docker-client.ts!",
-  "test/e2e/qa-lab/runtime/system-agent-first-run-docker-client.ts!",
-  // QA scenario YAML dispatches these scripts/tests by path rather than import.
-  ...QA_SCENARIO_EXECUTION_ENTRIES,
   // Invoked directly by the sandbox bind-conflict E2E verification script.
   // The Voice Call QA scenario loads this fixture through a generated plugin directory.
   // The topology analyzer owns these as an intentionally self-contained graph.
@@ -142,11 +114,6 @@ const workspaces = Object.fromEntries(
                 : []),
               // Vitest's root aliases execute these Discord-owned runtime adapters.
               // Core owner tests load this Telegram fixture through the bundled facade loader.
-              // QA Lab loads these plugin fixtures by path during the Gateway
-              // E2E, so nothing imports their entry files. Matched as a group:
-              // a per-fixture list silently rots into a knip failure the next
-              // time a scenario needs its own fixture plugin.
-              ...(workspace === "extensions/qa-lab" ? ["test-fixtures/*/index.js!"] : []),
             ]),
       ],
       project:

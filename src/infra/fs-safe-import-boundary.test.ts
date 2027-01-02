@@ -96,15 +96,6 @@ const PLUGIN_OWNED_FS_SAFE_IMPORTS: Record<
   "extensions/llama-cpp/src/llama-server-install.ts": {
     "@openclaw/fs-safe/durability": { values: ["sha256File"] },
   },
-  "extensions/qa-lab/src/lab-server-ui.ts": {
-    "@openclaw/fs-safe/walk": { values: ["walkDirectorySync"] },
-  },
-  "extensions/qa-lab/src/mantis/run-cleanup.runtime.ts": {
-    "@openclaw/fs-safe/advanced": { values: ["sameFileIdentity", "withTimeout"] },
-  },
-  "extensions/qa-lab/src/scenario-catalog.ts": {
-    "@openclaw/fs-safe/walk": { values: ["walkDirectorySync"] },
-  },
   "extensions/signal/src/install-signal-cli.ts": {
     "@openclaw/fs-safe/walk": { values: ["walkDirectory"] },
   },

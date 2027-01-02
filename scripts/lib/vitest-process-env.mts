@@ -136,14 +136,6 @@ const VITEST_CONFIG_NO_OUTPUT_TIMEOUT_MS = new Map([
     DEFAULT_EXTRA_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS,
   ],
   ["test/vitest/vitest.infra.config.ts", DEFAULT_EXTRA_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS],
-  // Codex extension shard: 168 serial files run ~6min total with silent
-  // stretches beyond 300s under the default reporter (measured 61s import +
-  // 293s testing while the worker burned ~95% CPU); the 300s CI window kills
-  // healthy runs and flips with incidental flake output (#125825).
-  [
-    "test/vitest/vitest.extension-codex.config.ts",
-    DEFAULT_EXTRA_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS,
-  ],
   [
     "test/vitest/vitest.gateway-core.config.ts",
     DEFAULT_EXTRA_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS,

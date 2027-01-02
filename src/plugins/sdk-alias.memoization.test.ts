@@ -78,30 +78,6 @@ describe("buildPluginLoaderAliasMap memoization", () => {
     }
   });
 
-  it("does not reuse a public alias map after private qa aliases are enabled", () => {
-    const fixture = createPluginSdkAliasFixture({
-      packageExports: {
-        "./plugin-sdk/core": { default: "./dist/plugin-sdk/core.js" },
-      },
-    });
-    const sourceQaRuntimePath = path.join(fixture.root, "src", "plugin-sdk", "qa-runtime.ts");
-    fs.writeFileSync(sourceQaRuntimePath, "export const qaRuntime = true;\n", "utf-8");
-    const entry = writePluginEntry(fixture.root, bundledPluginFile("private-qa", "src/index.ts"));
-
-    const publicAliases = withEnv({ OPENCLAW_ENABLE_PRIVATE_QA_CLI: undefined }, () =>
-      buildPluginLoaderAliasMap(entry),
-    );
-    const privateAliases = withEnv({ OPENCLAW_ENABLE_PRIVATE_QA_CLI: "1" }, () =>
-      buildPluginLoaderAliasMap(entry),
-    );
-
-    expect(publicAliases).not.toBe(privateAliases);
-    expect(publicAliases["openclaw/plugin-sdk/qa-runtime"]).toBeUndefined();
-    expect(fs.realpathSync(privateAliases["openclaw/plugin-sdk/qa-runtime"] ?? "")).toBe(
-      fs.realpathSync(sourceQaRuntimePath),
-    );
-  });
-
   it("keeps an explicit source host on its module graph in production mode", () => {
     const fixture = createPluginSdkAliasFixture({
       packageExports: { "./plugin-sdk/core": "./dist/plugin-sdk/core.js" },

@@ -6,11 +6,6 @@ import { resolveManifestContractPluginIds } from "../plugin-registry.js";
 import { BUNDLED_PLUGIN_CONTRACT_SNAPSHOTS } from "./inventory/bundled-capability-metadata.js";
 import { pluginRegistrationContractRegistry, providerContractLoadError } from "./registry.js";
 
-const ACTIVATION_SCOPED_WEB_SEARCH_PLUGIN_IDS = ["codex", "qa-lab"] as const;
-const ACTIVATION_SCOPED_WEB_SEARCH_PLUGIN_ID_SET = new Set<string>(
-  ACTIVATION_SCOPED_WEB_SEARCH_PLUGIN_IDS,
-);
-
 describe("plugin contract registry", () => {
   function expectUniqueIds(ids: readonly string[]) {
     expect(ids).toEqual([...new Set(ids)]);
@@ -79,46 +74,6 @@ describe("plugin contract registry", () => {
     expectUniqueIds(pluginRegistrationContractRegistry.flatMap((entry) => entry.speechProviderIds));
   });
 
-  it.each([
-    ["volcengine", "speechProviderIds", ["volcengine", "bytedance", "doubao"]],
-    ["xiaomi", "speechProviderIds", ["xiaomi", "mimo"]],
-    ["xai", "realtimeVoiceProviderIds", ["xai", "grok-voice", "xai-realtime-voice"]],
-  ] as const)("declares canonical-first %s %s aliases", (pluginId, contract, providerIds) => {
-    expect(
-      pluginRegistrationContractRegistry.find((entry) => entry.pluginId === pluginId)?.[contract],
-    ).toEqual(providerIds);
-  });
-
-  it("keeps video-only provider auth choices out of text onboarding", () => {
-    const registry = loadPluginManifestRegistryCore({});
-
-    for (const pluginId of ["alibaba", "runway"]) {
-      const plugin = registry.plugins.find(
-        (entry) => entry.origin === "bundled" && entry.id === pluginId,
-      );
-      expect(plugin?.providerAuthChoices).toEqual([
-        {
-          provider: pluginId,
-          method: "api-key",
-          choiceId: pluginId === "alibaba" ? "alibaba-model-studio-api-key" : "runway-api-key",
-          choiceLabel: pluginId === "alibaba" ? "Alibaba Model Studio API key" : "Runway API key",
-          groupId: pluginId,
-          groupLabel: pluginId === "alibaba" ? "Alibaba Model Studio" : "Runway",
-          groupHint: pluginId === "alibaba" ? "DashScope / Model Studio API key" : "API key",
-          onboardingScopes: ["image-generation"],
-          optionKey: pluginId === "alibaba" ? "alibabaModelStudioApiKey" : "runwayApiKey",
-          cliFlag: pluginId === "alibaba" ? "--alibaba-model-studio-api-key" : "--runway-api-key",
-          cliOption:
-            pluginId === "alibaba"
-              ? "--alibaba-model-studio-api-key <key>"
-              : "--runway-api-key <key>",
-          cliDescription:
-            pluginId === "alibaba" ? "Alibaba Model Studio API key" : "Runway API key",
-        },
-      ]);
-    }
-  });
-
   it("exposes the GitHub Copilot non-interactive onboarding token flag from manifest metadata", () => {
     const registry = loadPluginManifestRegistryCore({});
     const plugin = registry.plugins.find(
@@ -178,30 +133,16 @@ describe("plugin contract registry", () => {
   });
 
   it("covers every bundled web search plugin from the shared resolver", () => {
-    const snapshotPluginIds = new Set(
-      BUNDLED_PLUGIN_CONTRACT_SNAPSHOTS.map((entry) => entry.pluginId),
-    );
     const bundledWebSearchPluginIds = resolveManifestContractPluginIds({
       contract: "webSearchProviders",
       origin: "bundled",
-    }).filter(
-      (pluginId) =>
-        snapshotPluginIds.has(pluginId) &&
-        !ACTIVATION_SCOPED_WEB_SEARCH_PLUGIN_ID_SET.has(pluginId),
-    );
-    const expectedPluginIds = sortUniqueStrings([
-      ...bundledWebSearchPluginIds,
-      ...ACTIVATION_SCOPED_WEB_SEARCH_PLUGIN_IDS,
-    ]);
+    });
     const actualPluginIds = sortUniqueStrings(
       pluginRegistrationContractRegistry
         .filter((entry) => entry.webSearchProviderIds.length > 0)
         .map((entry) => entry.pluginId),
     );
 
-    expect(actualPluginIds).toEqual(expectedPluginIds);
-    expect(
-      actualPluginIds.filter((pluginId) => !bundledWebSearchPluginIds.includes(pluginId)),
-    ).toEqual([...ACTIVATION_SCOPED_WEB_SEARCH_PLUGIN_IDS]);
+    expect(actualPluginIds).toEqual(bundledWebSearchPluginIds);
   });
 });

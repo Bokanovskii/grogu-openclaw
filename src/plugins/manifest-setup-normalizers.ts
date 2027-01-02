@@ -32,7 +32,6 @@ import type {
   PluginManifestDashboardActionVerb,
   PluginManifestOnboardingScope,
   PluginManifestProviderAuthChoice,
-  PluginManifestQaRunner,
   PluginManifestSetup,
   PluginManifestSetupProvider,
   PluginManifestSetupProviderAuthEvidence,
@@ -187,19 +186,6 @@ export function normalizeManifestSetup(value: unknown): PluginManifestSetup | un
     configMigrations: normalizeOptionalTrimmedStringList(value.configMigrations),
     nativeSessionCatalog: nativeSessionCatalog?.label ? nativeSessionCatalog : undefined,
     requiresRuntime: typeof value.requiresRuntime === "boolean" ? value.requiresRuntime : undefined,
-  });
-}
-
-export function normalizeManifestQaRunners(value: unknown): PluginManifestQaRunner[] | undefined {
-  return normalizeManifestObjectList(value, (entry) => {
-    const commandName = normalizeOptionalString(entry.commandName) ?? "";
-    if (!commandName) {
-      return undefined;
-    }
-    return omitUndefinedManifestFields({
-      commandName,
-      description: normalizeOptionalString(entry.description),
-    });
   });
 }
 

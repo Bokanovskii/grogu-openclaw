@@ -35,7 +35,6 @@ import {
   databaseWorkerCoreTestFiles,
   isDatabaseWorkerCoreTestFile,
 } from "../test/vitest/vitest.database-worker-core-paths.mjs";
-import { codexExtensionTestRoots } from "../test/vitest/vitest.extension-codex-paths.mjs";
 import {
   databaseWorkerExtensionTestFiles,
   databaseWorkerExtensionTestRoots,
@@ -249,34 +248,10 @@ export const CONTRACTS_PLUGIN_VITEST_CONFIG = "test/vitest/vitest.contracts-plug
 const CRON_VITEST_CONFIG = "test/vitest/vitest.cron.config.ts";
 const DAEMON_VITEST_CONFIG = "test/vitest/vitest.daemon.config.ts";
 export const E2E_VITEST_CONFIG = "test/vitest/vitest.e2e.config.ts";
-const EXTENSION_ACTIVE_MEMORY_VITEST_CONFIG =
-  "test/vitest/vitest.extension-active-memory.config.ts";
-const EXTENSION_ACPX_VITEST_CONFIG = "test/vitest/vitest.extension-acpx.config.ts";
-const EXTENSION_BROWSER_VITEST_CONFIG = "test/vitest/vitest.extension-browser.config.ts";
-const EXTENSION_CODEX_VITEST_CONFIG = "test/vitest/vitest.extension-codex.config.ts";
-const EXTENSION_CODEX_APP_SERVER_ATTEMPT_LIGHT_VITEST_CONFIG =
-  "test/vitest/vitest.extension-codex-app-server-attempt-light.config.ts";
-const EXTENSION_CODEX_APP_SERVER_ATTEMPT_SUPPORT_VITEST_CONFIG =
-  "test/vitest/vitest.extension-codex-app-server-attempt-support.config.ts";
-const EXTENSION_CODEX_APP_SERVER_RUNTIME_VITEST_CONFIG =
-  "test/vitest/vitest.extension-codex-app-server-runtime.config.ts";
-const EXTENSION_CODEX_APP_SERVER_SUPPORT_VITEST_CONFIG =
-  "test/vitest/vitest.extension-codex-app-server-support.config.ts";
-const EXTENSION_CODEX_APP_SERVER_TOOLS_VITEST_CONFIG =
-  "test/vitest/vitest.extension-codex-app-server-tools.config.ts";
-const EXTENSION_CODEX_SURFACE_VITEST_CONFIG =
-  "test/vitest/vitest.extension-codex-surface.config.ts";
-const EXTENSION_DIFFS_VITEST_CONFIG = "test/vitest/vitest.extension-diffs.config.ts";
-const EXTENSION_MEDIA_VITEST_CONFIG = "test/vitest/vitest.extension-media.config.ts";
-const EXTENSION_MEMORY_VITEST_CONFIG = "test/vitest/vitest.extension-memory.config.ts";
 const EXTENSION_MISC_VITEST_CONFIG = "test/vitest/vitest.extension-misc.config.ts";
-const EXTENSION_PROVIDER_OPENAI_VITEST_CONFIG =
-  "test/vitest/vitest.extension-provider-openai.config.ts";
 const EXTENSION_PROVIDERS_VITEST_CONFIG = "test/vitest/vitest.extension-providers.config.ts";
-const EXTENSION_QA_VITEST_CONFIG = "test/vitest/vitest.extension-qa.config.ts";
 const EXTENSION_DATABASE_WORKERS_VITEST_CONFIG =
   "test/vitest/vitest.extension-database-workers.config.ts";
-const EXTENSION_VOICE_CALL_VITEST_CONFIG = "test/vitest/vitest.extension-voice-call.config.ts";
 const EXTENSIONS_VITEST_CONFIG = "test/vitest/vitest.extensions.config.ts";
 const FULL_AGENTIC_VITEST_CONFIG = "test/vitest/vitest.full-agentic.config.ts";
 const FULL_EXTENSIONS_VITEST_CONFIG = "test/vitest/vitest.full-extensions.config.ts";
@@ -302,7 +277,6 @@ const UNIT_SECURITY_VITEST_CONFIG = "test/vitest/vitest.unit-security.config.ts"
 const UNIT_SRC_VITEST_CONFIG = "test/vitest/vitest.unit-src.config.ts";
 const UNIT_SUPPORT_VITEST_CONFIG = "test/vitest/vitest.unit-support.config.ts";
 const EXTENSION_TEST_PROCESS_ROOTS = new Map([
-  [EXTENSION_CODEX_VITEST_CONFIG, codexExtensionTestRoots],
   [
     EXTENSION_DATABASE_WORKERS_VITEST_CONFIG,
     [...databaseWorkerExtensionTestRoots, ...databaseWorkerExtensionTestFiles],
@@ -323,16 +297,7 @@ const FULL_SUITE_CONFIG_WEIGHT = new Map([
   [AGENTS_EMBEDDED_AGENT_RUN_VITEST_CONFIG, 169],
   [AGENTS_SUPPORT_VITEST_CONFIG, 168],
   [AGENTS_TOOLS_VITEST_CONFIG, 167],
-  [EXTENSION_CODEX_VITEST_CONFIG, 168],
-  [EXTENSION_CODEX_APP_SERVER_ATTEMPT_LIGHT_VITEST_CONFIG, 82],
-  [EXTENSION_CODEX_APP_SERVER_ATTEMPT_SUPPORT_VITEST_CONFIG, 80],
-  [EXTENSION_CODEX_APP_SERVER_RUNTIME_VITEST_CONFIG, 88],
-  [EXTENSION_CODEX_APP_SERVER_TOOLS_VITEST_CONFIG, 78],
-  [EXTENSION_CODEX_APP_SERVER_SUPPORT_VITEST_CONFIG, 72],
-  [EXTENSION_CODEX_SURFACE_VITEST_CONFIG, 68],
-  [EXTENSION_VOICE_CALL_VITEST_CONFIG, 169],
   [EXTENSIONS_VITEST_CONFIG, 168],
-  [EXTENSION_PROVIDER_OPENAI_VITEST_CONFIG, 167],
   ["test/vitest/vitest.runtime-config.config.ts", 166],
   [CONTRACTS_CHANNEL_CONFIG_VITEST_CONFIG, 85],
   [CONTRACTS_CHANNEL_SURFACE_VITEST_CONFIG, 60],
@@ -365,10 +330,6 @@ const FULL_SUITE_CONFIG_WEIGHT = new Map([
   ["test/vitest/vitest.tooling-isolated.config.ts", 1],
   [UNIT_SECURITY_VITEST_CONFIG, 30],
   [UNIT_SUPPORT_VITEST_CONFIG, 28],
-  [EXTENSION_ACPX_VITEST_CONFIG, 10],
-  [EXTENSION_DIFFS_VITEST_CONFIG, 8],
-  [EXTENSION_ACTIVE_MEMORY_VITEST_CONFIG, 7],
-  [EXTENSION_MEMORY_VITEST_CONFIG, 6],
 ]);
 
 function resolveSpecSortWeight(
@@ -530,19 +491,9 @@ const VITEST_CONFIG_BY_KIND: Record<string, string> = {
   utils: UTILS_VITEST_CONFIG,
   wizard: WIZARD_VITEST_CONFIG,
   e2e: E2E_VITEST_CONFIG,
-  extensionActiveMemory: EXTENSION_ACTIVE_MEMORY_VITEST_CONFIG,
-  extensionAcpx: EXTENSION_ACPX_VITEST_CONFIG,
-  extensionCodex: EXTENSION_CODEX_VITEST_CONFIG,
-  extensionDiffs: EXTENSION_DIFFS_VITEST_CONFIG,
-  extensionBrowser: EXTENSION_BROWSER_VITEST_CONFIG,
   extensionDatabaseWorkers: EXTENSION_DATABASE_WORKERS_VITEST_CONFIG,
-  extensionVoiceCall: EXTENSION_VOICE_CALL_VITEST_CONFIG,
-  extensionMedia: EXTENSION_MEDIA_VITEST_CONFIG,
-  extensionMemory: EXTENSION_MEMORY_VITEST_CONFIG,
   extensionMisc: EXTENSION_MISC_VITEST_CONFIG,
-  extensionProviderOpenAi: EXTENSION_PROVIDER_OPENAI_VITEST_CONFIG,
   extensionProvider: EXTENSION_PROVIDERS_VITEST_CONFIG,
-  extensionQa: EXTENSION_QA_VITEST_CONFIG,
   extensionFull: FULL_EXTENSIONS_VITEST_CONFIG,
   channel: CHANNEL_VITEST_CONFIG,
   extension: EXTENSIONS_VITEST_CONFIG,
@@ -643,11 +594,6 @@ const TEST_HELPER_NORMALIZE_TEXT_TARGETS = [
   "src/tui/components/chat-log.test.ts",
 ];
 const HAPPY_PATH_PROMPT_SNAPSHOT_HELPER_TEST_TARGETS = ["test/scripts/prompt-snapshots.test.ts"];
-const CODEX_VERSION_CONTRACT_TEST_TARGETS = [
-  "extensions/codex/src/manifest.test.ts",
-  "extensions/openai/openai-provider.test.ts",
-  "test/scripts/codex-client-version-contract.test.ts",
-];
 // The iframe script and native document load as assets outside the import graph.
 const MERMAID_RENDERER_TEST_TARGETS = [
   "ui/src/components/markdown-mermaid.runtime.browser.test.ts",
@@ -666,10 +612,6 @@ const SOURCE_TEST_TARGETS = new Map([
   ],
   ["src/plugin-sdk/memory-host-events.ts", ["src/plugin-sdk/memory-host-events.test.ts"]],
   ["src/plugin-sdk/persistent-dedupe.ts", ["src/plugin-sdk/memory-host-events.test.ts"]],
-  [
-    "extensions/browser/src/browser/chrome-mcp-options.ts",
-    ["extensions/browser/src/browser/chrome-mcp.test.ts"],
-  ],
   ["packages/mermaid-renderer/package.json", MERMAID_RENDERER_TEST_TARGETS],
   ["packages/mermaid-renderer/vite.config.ts", MERMAID_RENDERER_TEST_TARGETS],
   ["packages/mermaid-renderer/native/index.html", MERMAID_RENDERER_TEST_TARGETS],
@@ -683,23 +625,6 @@ const SOURCE_TEST_TARGETS = new Map([
   [
     "packages/normalization-core/package.json",
     ["packages/normalization-core/src/package-exports.test.ts", ...MERMAID_RENDERER_TEST_TARGETS],
-  ],
-  ["extensions/codex/package.json", CODEX_VERSION_CONTRACT_TEST_TARGETS],
-  ["extensions/codex/src/app-server/version.ts", CODEX_VERSION_CONTRACT_TEST_TARGETS],
-  ...["index", "harness"].map<[string, string[]]>((entry) => [
-    `extensions/copilot/${entry}.ts`,
-    [
-      `extensions/copilot/${entry}.test.ts`,
-      "src/agents/prepared-model-runtime.copilot.integration.test.ts",
-    ],
-  ]),
-  [
-    "extensions/copilot/openclaw.plugin.json",
-    [
-      "extensions/copilot/openclaw.plugin.json",
-      DOCS_CONFIG_EXAMPLES_TEST_TARGET,
-      "src/agents/prepared-model-runtime.copilot.integration.test.ts",
-    ],
   ],
   ["src/test-utils/openclaw-test-state.ts", ["src/test-utils/openclaw-test-state.test.ts"]],
   [
@@ -719,10 +644,6 @@ const SOURCE_TEST_TARGETS = new Map([
     "test/helpers/agents/happy-path-prompt-snapshots.ts",
     HAPPY_PATH_PROMPT_SNAPSHOT_HELPER_TEST_TARGETS,
   ],
-  [
-    "test/e2e/qa-lab/runtime/heartbeat-active-hours-runtime.ts",
-    ["test/e2e/qa-lab/runtime/heartbeat-active-hours-runtime.test.ts"],
-  ],
   ["src/plugins/runtime-sidecar-paths-baseline.ts", RUNTIME_SIDECAR_BASELINE_OWNER_TEST_TARGETS],
   ["src/plugins/runtime-sidecar-paths.ts", RUNTIME_SIDECAR_PATH_CONSUMER_TEST_TARGETS],
   ["ui/config/control-ui-chunking.ts", ["ui/src/app/control-ui-chunking.test.ts"]],
@@ -736,50 +657,6 @@ const SOURCE_TEST_TARGETS = new Map([
     ["src/plugins/contracts/plugin-sdk-subpaths.test.ts", ...GROUP_VISIBLE_REPLY_TEST_TARGETS],
   ],
   ["src/plugin-sdk/reply-runtime.ts", ["src/plugins/contracts/plugin-sdk-subpaths.test.ts"]],
-  ["extensions/google-meet/index.ts", ["extensions/google-meet/index.test.ts"]],
-  [
-    "extensions/google-meet/src/cli.ts",
-    [
-      "extensions/google-meet/src/cli-artifacts.test.ts",
-      "extensions/google-meet/src/cli-runtime.test.ts",
-      "extensions/google-meet/src/cli.test.ts",
-    ],
-  ],
-  [
-    "extensions/google-meet/src/cli-artifact-commands.ts",
-    ["extensions/google-meet/src/cli-artifacts.test.ts"],
-  ],
-  [
-    "extensions/google-meet/src/cli-export.ts",
-    ["extensions/google-meet/src/cli-artifacts.test.ts"],
-  ],
-  [
-    "extensions/google-meet/src/cli-space-commands.ts",
-    ["extensions/google-meet/src/cli-artifacts.test.ts"],
-  ],
-  [
-    "extensions/google-meet/src/cli-runtime-commands.ts",
-    ["extensions/google-meet/src/cli-runtime.test.ts"],
-  ],
-  ["extensions/google-meet/src/cli-doctor.ts", ["extensions/google-meet/src/cli.test.ts"]],
-  [
-    "extensions/google-meet/src/cli-command-context.ts",
-    [
-      "extensions/google-meet/src/cli-artifacts.test.ts",
-      "extensions/google-meet/src/cli-runtime.test.ts",
-      "extensions/google-meet/src/cli.test.ts",
-    ],
-  ],
-  [
-    "extensions/google-meet/src/cli-shared.ts",
-    [
-      "extensions/google-meet/src/cli-artifacts.test.ts",
-      "extensions/google-meet/src/cli-runtime.test.ts",
-      "extensions/google-meet/src/cli.test.ts",
-    ],
-  ],
-  ["extensions/google-meet/src/create.ts", ["extensions/google-meet/index.test.ts"]],
-  ["extensions/google-meet/src/oauth.ts", ["extensions/google-meet/src/oauth.test.ts"]],
   ["src/commands/doctor-memory-search.ts", ["src/commands/doctor-memory-search.test.ts"]],
   [
     "src/agents/test-helpers/live-model-turn-probes.ts",
@@ -2977,7 +2854,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     ],
   ],
   [/^scripts\/pr-lib\/worktree\.sh$/u, ["test/vitest/vitest.tooling.config.ts"]],
-  [/^scripts\/dev\/gateway-smoke\.ts$/u, ["test/e2e/qa-lab/runtime/gateway-smoke.e2e.test.ts"]],
   [/^scripts\/e2e\/mock-openai-server\.mjs$/u, ["e2e-mock-config-limits"]],
   [/^apps\/android\/scripts\/build-release-artifacts\.ts$/u, ["android-release-artifacts"]],
   [
@@ -3156,10 +3032,7 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     ),
     [packageAcceptance, "plugin-clawhub-new-workflow"],
   ],
-  [
-    /^scripts\/lib\/generated-text-asset\.mts$/u,
-    ["build-diffs-viewer-runtime", "bundled-plugin-assets"],
-  ],
+  [/^scripts\/lib\/generated-text-asset\.mts$/u, ["bundled-plugin-assets"]],
   [/^scripts\/check-plugin-npm-runtime-builds\.mts$/u, ["plugin-npm-runtime-build-args"]],
   [/^scripts\/install\.sh$/u, ["install-sh", "website-installer-sync-workflow", changedScope]],
   [/^scripts\/sparkle-build\.ts$/u, ["package-mac-app", "package-mac-dist"]],
@@ -3221,30 +3094,12 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   [/^scripts\/docker\/sandbox\/Dockerfile\.common$/u, [dockerCache]],
   [
     new RegExp(
-      [
-        "^(?:scripts\\/e2e|test\\/e2e\\/qa-lab\\/runtime)\\/agent-bundle-mcp-tools-doc",
-        "ker(?:-client)?\\.(?:sh|ts)$",
-      ].join(""),
+      ["^scripts\\/e2e\\/agent-bundle-mcp-tools-doc", "ker(?:-client)?\\.(?:sh|ts)$"].join(""),
       "u",
     ),
     [
       "src/agents/agent-bundle-mcp-runtime.test.ts",
       "src/agents/agent-bundle-mcp-tools.materialize.test.ts",
-    ],
-  ],
-  [
-    /^test\/e2e\/qa-lab\/runtime\/system-agent-first-run-docker-client\.ts$/u,
-    [
-      "src/cli/program/register.onboard.test.ts",
-      "src/cli/run-main.test.ts",
-      "src/cli/run-main.exit.test.ts",
-      "src/commands/system-agent-with-inference.test.ts",
-      "src/system-agent/assistant.configured.test.ts",
-      "src/system-agent/assistant.test.ts",
-      "src/system-agent/system-agent.test.ts",
-      "src/system-agent/operations.test.ts",
-      "src/system-agent/overview.test.ts",
-      "src/system-agent/audit.test.ts",
     ],
   ],
   [
@@ -3254,10 +3109,9 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   [
     new RegExp(
       [
-        "^(?:scripts\\/e2e\\/(?!(?:cron-mcp-cleanup-docker-client\\.ts)$)(?:agent-bu",
+        "^scripts\\/e2e\\/(?!(?:cron-mcp-cleanup-docker-client\\.ts)$)(?:agent-bu",
         "ndle-mcp-tools|mcp-[^/]+-docker|cron-mcp-cleanup-docker|",
-        "bundled-plugin-install-uninstall|plugin-update-unchanged).+|",
-        "test\\/e2e\\/qa-lab\\/runtime\\/mcp-channels-docker-client\\.ts)$",
+        "bundled-plugin-install-uninstall|plugin-update-unchanged).+$",
       ].join(""),
       "u",
     ),
@@ -3276,14 +3130,6 @@ const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   [
     /^scripts\/lib\/plugin-npm-package-manifest\.(?:mjs|mts)$/u,
     ["plugin-npm-package-manifest-args", "test/plugin-npm-package-manifest.test.ts"],
-  ],
-  [
-    /^test\/e2e\/qa-lab\/runtime\/openai-image-auth-docker-client\.ts$/u,
-    [
-      "openai-image-auth-docker-client",
-      "extensions/openai/image-generation-provider.test.ts",
-      "src/image-generation/openai-compatible-image-provider.test.ts",
-    ],
   ],
   [/^scripts\/e2e\/lib\/env-limits\.mjs$/u, ["e2e-helper-env-limits"]],
   [/^scripts\/e2e\/npm-onboard-channel-agent-docker\.sh$/u, [pluginPrerelease]],
@@ -3337,8 +3183,7 @@ function hasToolingSourceOwner(changedPath: string, implementationPath: string):
     changedPath.startsWith(".agents/") ||
     isToolingScriptPath(implementationPath) ||
     (facts.surface === "app" && /\/(?:fastlane|scripts)\//u.test(changedPath)) ||
-    (facts.surface === "extension" && /\/(?:scripts\/|package\.json$)/u.test(changedPath)) ||
-    (facts.surface === "rootTest" && changedPath.startsWith("test/e2e/qa-lab/"))
+    (facts.surface === "extension" && /\/(?:scripts\/|package\.json$)/u.test(changedPath))
   );
 }
 

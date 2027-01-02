@@ -2,7 +2,7 @@
 // registered Commander commands. Keep those user-facing descriptions aligned.
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { Command } from "commander";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cliCommandCatalog } from "../command-catalog.js";
 import { isReservedNonPluginCommandRoot } from "../command-registration-policy.js";
 import { collectShellCompletionCommandTree } from "../completion-command-tree.js";
@@ -275,10 +275,6 @@ function collectRegisteredCommandPaths(...programs: Command[]): Set<string> {
 }
 
 describe("root command descriptions", () => {
-  beforeEach(() => {
-    vi.stubEnv("OPENCLAW_ENABLE_PRIVATE_QA_CLI", "");
-  });
-
   afterEach(() => {
     vi.unstubAllEnvs();
   });
@@ -322,9 +318,6 @@ describe("root command descriptions", () => {
     vi.stubEnv("OPENCLAW_EXPERIMENTAL_CLAWS", "1");
     const program = await registerAllBuiltInCommands();
 
-    // Private QA is a lazy source-checkout command. Its root placeholder proves
-    // registration without importing the private build omitted from normal dist.
-    vi.stubEnv("OPENCLAW_ENABLE_PRIVATE_QA_CLI", "1");
     const lazyProgram = new Command().name("openclaw");
     registerSubCliCommands(lazyProgram, ["node", "openclaw", "--help"]);
 

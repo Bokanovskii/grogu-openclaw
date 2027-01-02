@@ -19,7 +19,6 @@ export const LOCAL_SDK_ROOT = "packages/plugin-sdk/dist";
 export const BOUNDARY_CACHE_ROOT = ".artifacts/extension-package-boundary";
 export const LOCAL_PLUGIN_ROOT = `${BOUNDARY_CACHE_ROOT}/plugins`;
 export const BOUNDARY_PLUGIN_UNITS = [
-  ["qa-channel", "api"],
   ["memory-core", "api"],
   ["matrix", "test-api"],
   ["discord", "api"],

@@ -260,23 +260,6 @@ async function compileVitestWorkerArtifacts(directory: string): Promise<void> {
           },
         },
       },
-      {
-        name: "openclaw:quickjs-package-boundary",
-        resolveId(id, importer) {
-          if (
-            id !== "quickjs-wasi" ||
-            !importer ||
-            path.resolve(importer) !==
-              path.join(root, "extensions/code-mode-quickjs/src/code-mode.worker.ts")
-          ) {
-            return null;
-          }
-          // Native snapshot fixtures patch this same package instance before loading the worker.
-          const dependency = createRequire(importer).resolve(id);
-          recordInput(dependency);
-          return { id: pathToFileURL(dependency).href, external: "absolute" };
-        },
-      },
       ...commonPlugins,
     ],
   };

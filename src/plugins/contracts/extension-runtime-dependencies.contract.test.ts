@@ -21,7 +21,6 @@ const OPTIONAL_UNDECLARED_RUNTIME_IMPORTS = new Map<string, Set<string>>([
     // The A2UI bundle probes this optional markdown renderer and falls back when absent.
     new Set(["@a2ui/markdown-it"]),
   ],
-  ["extensions/qa-lab", new Set(["crabline"])],
 ]);
 const INDIRECT_RUNTIME_DEPENDENCIES = new Map<string, Set<string>>([
   [

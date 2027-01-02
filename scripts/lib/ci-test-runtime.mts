@@ -84,7 +84,6 @@ const bunCompatibleConfigs = new Set([
   "test/vitest/vitest.cli.config.ts",
   "test/vitest/vitest.unit-fast-fake-timers.config.ts",
   "test/vitest/vitest.unit-fast-isolated.config.ts",
-  "test/vitest/vitest.extension-memory.config.ts",
   gatewayClientConfig,
 ]);
 const bunCompatibleWholeOwners = new Map<
@@ -100,23 +99,6 @@ const bunCompatibleWholeOwners = new Map<
 const bunCompatibleGatewayFiles = ["src/gateway/worker-environments/workspace-hash-memo.test.ts"];
 // Whole-file qualification keeps mixed and broad scoped-owner envelopes on Node.
 const bunCompatibleScopedOwners = new Map([
-  [
-    "test/vitest/vitest.extension-database-workers.config.ts",
-    {
-      dir: "extensions",
-      files: [
-        "extensions/codex/src/session-catalog-native-performance.test.ts",
-        "extensions/team-reports/src/render/theme.test.ts",
-      ],
-    },
-  ],
-  [
-    "test/vitest/vitest.extension-provider-openai.config.ts",
-    {
-      dir: "extensions",
-      files: ["extensions/openai/realtime-quicksilver-peer-worker.test.ts"],
-    },
-  ],
   [
     "test/vitest/vitest.plugins.config.ts",
     {
@@ -217,13 +199,6 @@ const bunCompatibleScopedOwners = new Map([
         "src/commands/doctor-lint.native-capture.test.ts",
         "src/commands/doctor-tools-md-migration.test.ts",
       ],
-    },
-  ],
-  [
-    "test/vitest/vitest.extension-qa.config.ts",
-    {
-      dir: "extensions",
-      files: ["extensions/qa-lab/src/multipass.runtime.test.ts"],
     },
   ],
   [

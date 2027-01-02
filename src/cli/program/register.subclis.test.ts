@@ -85,7 +85,6 @@ describe("registerSubCliCommands", () => {
   };
 
   beforeEach(() => {
-    vi.stubEnv("OPENCLAW_ENABLE_PRIVATE_QA_CLI", "1");
     vi.stubEnv("OPENCLAW_DISABLE_LAZY_SUBCOMMANDS", undefined);
     vi.clearAllMocks();
   });
@@ -128,14 +127,11 @@ describe("registerSubCliCommands", () => {
     ]);
   });
 
-  it("omits the qa placeholder when the private qa cli is disabled", () => {
-    delete process.env.OPENCLAW_ENABLE_PRIVATE_QA_CLI;
-
+  it("registers root placeholders without loading their commands", () => {
     const program = createRegisteredProgram(["node", "openclaw"]);
 
     const names = program.commands.map((cmd) => cmd.name());
     expect(names).toEqual(expect.arrayContaining(["acp", "gateway", "clawbot"]));
-    expect(names).not.toContain("qa");
     expect(mocks.registerAcpCli).not.toHaveBeenCalled();
   });
 

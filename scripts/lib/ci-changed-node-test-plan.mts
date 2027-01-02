@@ -91,23 +91,16 @@ type ChangedTargetValidation = {
   selectionMode?: "full" | "aggressive";
   onSelection?: (selection: { rule: string; input: string; targets: string[] }) => void;
 };
-const BROWSER_EXTENSION_E2E_TEST_FILE =
-  "extensions/browser/chrome-extension/bootstrap.chromium.test.ts";
-
 /** Ordinary UI unit entries retain their unit owner; fixtures and their consumers retain E2E. */
 export function hasUiE2eAffectingChange(
   changedPaths: string[],
-  options: CwdOptions & { family?: "control-ui" | "browser-extension" | "real-gateway" } = {},
+  options: CwdOptions & { family?: "control-ui" | "real-gateway" } = {},
 ) {
   const cwd = options.cwd ?? process.cwd();
   if (!Array.isArray(changedPaths) || changedPaths.length === 0) {
     return true;
   }
-  if (
-    options.family !== "browser-extension" &&
-    options.family !== "real-gateway" &&
-    hasSharedUiE2eInput(changedPaths)
-  ) {
+  if (options.family !== "real-gateway" && hasSharedUiE2eInput(changedPaths)) {
     return true;
   }
   const relevantPaths = changedPaths.filter(
@@ -119,23 +112,6 @@ export function hasUiE2eAffectingChange(
   );
   if (relevantPaths.length === 0) {
     return false;
-  }
-  if (options.family === "browser-extension") {
-    const workflowInputs = relevantPaths.filter((file) => file.startsWith(".github/"));
-    return (
-      relevantPaths.some((file) => file.startsWith("extensions/browser/chrome-extension/")) ||
-      (workflowInputs.length > 0 && detectChangedScope(workflowInputs).runUiTests) ||
-      hasImportGraphImpactOnTargets(
-        relevantPaths,
-        [
-          BROWSER_EXTENSION_E2E_TEST_FILE,
-          "test/vitest/vitest.e2e.config.ts",
-          "scripts/ensure-playwright-chromium.mts",
-        ],
-        cwd,
-        { tooling: true, resolveAliases: true },
-      )
-    );
   }
   if (options.family === "real-gateway") {
     return (
@@ -159,14 +135,9 @@ export function hasUiE2eAffectingChange(
       )
     );
   }
-  // The extension bootstrap has a separate Chromium job; its source tree is
-  // not a Control UI owner. Shared imports can still select either family.
-  const controlUiPaths = relevantPaths.filter(
-    (file) => !file.startsWith("extensions/browser/chrome-extension/"),
-  );
-  if (controlUiPaths.length === 0 || !detectChangedScope(controlUiPaths).runUiTests) {
+  if (!detectChangedScope(relevantPaths).runUiTests) {
     return hasImportGraphImpactOnTargets(
-      controlUiPaths,
+      relevantPaths,
       (file) =>
         !isTestOnlyPath(file) &&
         (isControlUiSourcePath(file) ||
@@ -216,37 +187,23 @@ const BOUNDARY_NODE_TEST_CONFIG = "test/vitest/vitest.boundary.config.ts";
 
 // Inputs `build:ci-artifacts` consumes: runtime/plugin/package sources plus
 // the build pipeline itself, including shared declaration publication and cache owners.
-// Built-artifact test inputs below also require this lane even though they do
-// not change the bytes under test.
 const BUILD_INPUT_RE =
   /^(?:src|extensions|packages)\/|^(?:openclaw\.mjs|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$|^tsconfig[^/]*\.json$|^tsdown(?:\.[^/]+)?\.config\.ts$|^scripts\/(?:build-[^/]+|runtime-postbuild\.mts|tsdown-build\.mts|write-(?:plugin-sdk|unified)-entry-dts\.ts)$|^scripts\/lib\/(?:copy-assets\.ts|plugin-sdk-entries\.mts|(?:build-artifact-cache|compiler-input-snapshot|declaration-stage|tsdown-[^/]+)\.mts)$/u;
-const BUILT_ARTIFACT_TEST_INPUTS = new Set([
-  "extensions/browser/chrome-extension/relay-key.test-support.ts",
-  "extensions/browser/src/browser/extension-install.native-host.e2e.test.ts",
-  "extensions/browser/src/browser/extension-install.test-support.ts",
-]);
-
 /**
  * True when a changed path can influence built dist/packaging bytes: a
- * non-test build-input source, build pipeline, or built-artifact test input.
+ * non-test build-input source or build pipeline.
  * Diffs entirely outside that set (ordinary tests, repo scripts, workflows) let the
  * manifest skip the build-artifacts lane.
  */
 export function hasBuildArtifactAffectingChange(changedPaths: string[]) {
   return changedPaths.some(
     (changedPath) =>
-      BUILT_ARTIFACT_TEST_INPUTS.has(changedPath) ||
-      (BUILD_INPUT_RE.test(changedPath) &&
-        !isTestOnlyPath(changedPath) &&
-        !isDocumentationPath(changedPath)),
+      BUILD_INPUT_RE.test(changedPath) &&
+      !isTestOnlyPath(changedPath) &&
+      !isDocumentationPath(changedPath),
   );
 }
 
-// QA-owned surfaces that keep the smoke lane on PRs and main: the qa-lab
-// harness and scenario data, the two channels the smoke profile drives
-// (matrix, telegram), the shared build, and the QA
-// lane's own orchestration (this planner, the CI workflow, composite
-// actions) — changes to the gate must not be able to skip the gated lane.
 // UI artifacts and their own build/performance policy retain explicit ownership;
 // workspace packages use their direct UI import edges instead of a global fallback.
 const CONTROL_UI_PERFORMANCE_SURFACE_RE =
@@ -416,7 +373,6 @@ const PR_SMOKE_TEST_FILES = [
   "src/config/io.compat.test.ts",
   "src/config/utility-model-separation-migration.io.test.ts",
   "src/plugins/loader.runtime-registry.test.ts",
-  "test/qa-channel-message-tool-delivery.test.ts",
 ];
 const AGGRESSIVE_PR_SMOKE_TEST_FILES = [
   "src/config/io.load-async.test.ts",
@@ -596,7 +552,7 @@ function createChangedTargetShards(
   // Target children use source routing, even when selection remaps their canonical owner.
   const buildModeOf = (chunk: typeof targets) =>
     chunk.some(({ sourcePlans }) => sourcePlans.some((plan) => plan.config === E2E_VITEST_CONFIG))
-      ? "private-qa"
+      ? "runtime"
       : resolveVitestPretestBuildMode([{ includePatterns: chunk.map(({ target }) => target) }]);
   const targetChunks: (typeof targets)[] = [];
   if (rowBudget !== undefined) {
@@ -932,10 +888,7 @@ export function createChangedNodeTestShards(
     ) {
       continue;
     }
-    if (
-      (options.dedicatedUiTests && isUiTestTarget(target)) ||
-      (options.dedicatedUiE2e && target === BROWSER_EXTENSION_E2E_TEST_FILE)
-    ) {
+    if (options.dedicatedUiTests && isUiTestTarget(target)) {
       continue;
     }
     const separateContract = plans.some(
@@ -978,14 +931,13 @@ export function createChangedNodeTestShards(
   const canonicalTargets = prTargetPlans
     .filter(({ target }) => !target.startsWith("extensions/"))
     .filter(
-      ({ target, plans }) =>
+      ({ plans }) =>
         plans.every((plan) => plan.includePatterns) &&
         plans.every(
           (plan) =>
             plan.config !== BOUNDARY_NODE_TEST_CONFIG && plan.config !== "ui/vitest.config.ts",
         ) &&
         (prTargetPlans.length > 96 ||
-          resolveVitestPretestBuildMode([{ includePatterns: [target] }]) === "private-qa" ||
           plans.some(({ config }) => nodeTestConfigRequiresCanonicalMetadata(config))) &&
         plans.every((plan) => isCanonicalNodeTestConfig(plan.config)),
     )

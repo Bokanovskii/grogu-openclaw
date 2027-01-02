@@ -190,8 +190,6 @@ const legacyRestartSentinelRuntimeImportSpecifiers = new Set([
 const legacyExecApprovalsMigrationPath = "src/infra/state-migrations.exec-approvals.ts";
 const legacyExecApprovalsConfigPath = "src/infra/exec-approvals-config.ts";
 const legacyExecApprovalsRuntimePath = "src/infra/exec-approvals-store.ts";
-// Stable oc:// URI identity, not a filesystem path; see the owning module.
-const stableExecApprovalsPolicyUriPath = "extensions/policy/src/exec-approvals-uri.ts";
 const legacyExecApprovalsFilenamePattern =
   /(?:^|[/\\])exec-approvals\.json(?:\.doctor-importing)?$/u;
 
@@ -255,8 +253,6 @@ const allowedRuntimeMigrationPaths = [
   "src/commands/doctor-state-migrations.test.ts",
 ];
 
-const allowedFixturePaths = new Set(["extensions/qa-lab/src/providers/shared/auth-store.ts"]);
-
 const sourceFileExtensions = new Set([".cjs", ".cts", ".js", ".mjs", ".mts", ".ts", ".tsx"]);
 
 const sourceTestExtensions = ["js", "mjs", "ts"];
@@ -280,7 +276,6 @@ const sourceTestSuffixes = [
 
 function isAllowedLegacyOwnerPath(relativePath: string) {
   return (
-    allowedFixturePaths.has(relativePath) ||
     allowedRuntimeMigrationPaths.some((allowed) => relativePath.startsWith(allowed)) ||
     /^extensions\/[^/]+\/(?:doctor-contract-api|legacy-state-migrations-api)\.ts$/u.test(
       relativePath,
@@ -507,8 +502,7 @@ function collectLegacyFileBoundaryViolations(sourceFile: ts.SourceFile, relative
   const checkRestartSentinel = relativePath !== legacyRestartSentinelMigrationPath;
   const checkExecApprovals =
     relativePath !== legacyExecApprovalsMigrationPath &&
-    relativePath !== legacyExecApprovalsConfigPath &&
-    relativePath !== stableExecApprovalsPolicyUriPath;
+    relativePath !== legacyExecApprovalsConfigPath;
   const restartViolations: LegacyStoreViolation[] = [];
   const approvalViolations: LegacyStoreViolation[] = [];
   const seenRestartViolations = new Set<string>();

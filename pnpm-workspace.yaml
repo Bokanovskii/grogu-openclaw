@@ -90,7 +90,6 @@ allowBuilds:
   openclaw: true
   "@openclaw/proxyline": true
   clawpdf: true
-  "@openclaw/crabline": true
   rastermill: true
   node-pty: true
 

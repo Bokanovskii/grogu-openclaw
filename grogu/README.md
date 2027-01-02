@@ -66,6 +66,20 @@ provider live tests, and tests that import the retired Gateway boot fixtures.
 Vitest identifies suites that need the full legacy build. This lane does not
 select those suites because its jobs share the smaller Alcove host build.
 
+To compare two runs, extract each `shipped-test-files` artifact into a
+separate shard directory under its run directory. The report names are the
+same in every shard. Make sure that each run directory contains one report
+per shard. Trial 4 has 12 reports. From the repository root, run:
+
+```sh
+node grogu/compare-shipped-test-trials.mjs <baseline-reports> <candidate-reports> <candidate-commit-sha>
+```
+
+Use the full commit SHA from the candidate run. The script reports a file as
+deleted only if Git does not track it at that commit. It lists files that
+fail after passing or skipping. It exits with an error only if a previously
+passing file fails, skips, or remains tracked but has no reported result.
+
 An absent import does not prove that a file is unused. Look at build entries,
 worker names, manifests, fixtures, and test selectors before deleting the file.
 For each deletion, search retained code for references to the deleted path.

@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hasBuildArtifactAffectingChange } from "../../scripts/lib/ci-changed-node-test-plan.mts";
 import { resolvePolicyTestTargets } from "../../scripts/lib/ci-policy-test-watch.mts";
@@ -19,7 +18,6 @@ import {
   createChangedNodeTestShards,
   materializeGatewayCallsitesFixture,
   selectedFiles,
-  fallbackGroups,
   expectProtectedOwnerExpansion,
 } from "./ci-changed-node-test-plan.test-support.js";
 
@@ -99,62 +97,6 @@ function createErasedCoreSourceFixture() {
 }
 
 describe("CI changed Node test plan", () => {
-  it.each([
-    ["extensions/copilot/index.ts", ["extensions/copilot/index.test.ts"]],
-    ["extensions/copilot/harness.ts", ["extensions/copilot/harness.test.ts"]],
-    [
-      "extensions/copilot/openclaw.plugin.json",
-      ["extensions/copilot/index.test.ts", "extensions/copilot/harness.test.ts"],
-    ],
-  ] as const)("keeps host discovery proof when only %s changes", (changedPath, pluginTests) => {
-    const hostTest = "src/agents/prepared-model-runtime.copilot.integration.test.ts";
-    const shards = createChangedNodeTestShards([changedPath]);
-    expect(shards).not.toBeNull();
-    expect(selectedFiles(shards).filter((file) => file === hostTest)).toHaveLength(1);
-    const groups = fallbackGroups(shards ?? []);
-    for (const pluginTest of pluginTests) {
-      const config = expectDefined(
-        buildVitestRunPlans([pluginTest])[0]?.config,
-        `plugin config for ${pluginTest}`,
-      );
-      expect(
-        groups.some(
-          (group) =>
-            group.configs.includes(config) &&
-            (!group.includePatterns || group.includePatterns.includes(pluginTest)),
-        ),
-        pluginTest,
-      ).toBe(true);
-    }
-    expect(buildVitestRunPlans([hostTest])).toEqual([
-      {
-        config: "test/vitest/vitest.agents-core.config.ts",
-        forwardedArgs: [],
-        includePatterns: [hostTest],
-        watchMode: false,
-      },
-    ]);
-    expect(
-      buildVitestRunPlans([
-        "extensions/copilot/index.test.ts",
-        "extensions/copilot/harness.test.ts",
-      ]),
-    ).toEqual([
-      {
-        config: "test/vitest/vitest.extension-database-workers.config.ts",
-        forwardedArgs: [],
-        includePatterns: ["extensions/copilot/harness.test.ts"],
-        watchMode: false,
-      },
-      {
-        config: "test/vitest/vitest.extensions.config.ts",
-        forwardedArgs: [],
-        includePatterns: ["extensions/copilot/index.test.ts"],
-        watchMode: false,
-      },
-    ]);
-  });
-
   it.each([
     {
       source: "scripts/check-test-timeout-race-ratchet.mts",
@@ -243,7 +185,6 @@ describe("CI changed Node test plan", () => {
   it("leaves dedicated UI tests to their owners while retaining changed Node-driven tests", () => {
     const browser = "ui/src/components/markdown-mermaid.runtime.browser.test.ts";
     const node = "ui/src/components/form-controls.browser.test.ts";
-    const bootstrap = "extensions/browser/chrome-extension/bootstrap.chromium.test.ts";
     const uiE2e = [
       "ui/src/e2e/chat-widget-sandbox.real-gateway.e2e.test.ts",
       "ui/src/e2e/settings-layout.e2e.test.ts",
@@ -265,12 +206,6 @@ describe("CI changed Node test plan", () => {
     expect(dedicated?.filter((shard) => !shard.targets)).toEqual(
       shards?.filter((shard) => !shard.targets),
     );
-    for (const dedicatedUiE2e of [undefined, false, true]) {
-      const bootstrapPlan = createChangedNodeTestShards([bootstrap, node], { dedicatedUiE2e });
-      expect(bootstrapPlan).not.toBeNull();
-      expect(selectedFiles(bootstrapPlan).includes(bootstrap)).toBe(dedicatedUiE2e !== true);
-      expect(selectedFiles(bootstrapPlan)).toContain(node);
-    }
     const coreE2e = "src/gateway/gateway.test.ts";
     for (const dedicatedUiE2e of [false, true]) {
       const coreShards = createChangedNodeTestShards([coreE2e], { dedicatedUiE2e });

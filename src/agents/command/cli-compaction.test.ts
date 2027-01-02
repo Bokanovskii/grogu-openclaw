@@ -10,17 +10,14 @@ import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/se
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { registerContextEngineInRegistry } from "../../context-engine/registry.js";
 import type { ContextEngine } from "../../context-engine/types.js";
-import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { PluginRegistryInspectionResources } from "../../plugins/registry-inspection-resources.js";
 import { retireInspectionInstances } from "../../plugins/registry-inspection.test-support.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
-import { withEnv } from "../../test-utils/env.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { SettingsManager } from "../sessions/settings-manager.js";
-import { cliCompactionBackendEntrypoints } from "./cli-compaction-runtime.test-support.js";
 import { runCliTurnCompactionLifecycle } from "./cli-compaction.js";
 import {
   buildContextEngine,
@@ -29,7 +26,6 @@ import {
   prepareCompactionScenario,
   prepareContextSuccessorScenario,
   recordCliCompactionInStoreImpl,
-  resolveCliBackendConfig,
   resolveContextEngineFromRegistry,
   setCliCompactionTestDeps,
   systemCompactionHost,
@@ -1197,49 +1193,36 @@ describe("runCliTurnCompactionLifecycle", () => {
     }
   });
 
-  it.each(cliCompactionBackendEntrypoints.map((entry) => [entry.provider, entry] as const))(
-    "preserves %s native history and resume binding under compaction pressure",
-    async (provider, entry) => {
-      const { pluginId } = entry;
-      const bundled = path.join(tmpDir, "bundled");
-      const pluginRoot = path.join(bundled, pluginId);
-      await fs.mkdir(pluginRoot, { recursive: true });
-      await fs.copyFile(
-        new URL(`../../../extensions/${pluginId}/openclaw.plugin.json`, import.meta.url),
-        path.join(pluginRoot, "openclaw.plugin.json"),
-      );
-      await fs.writeFile(
-        path.join(pluginRoot, "setup-api.mjs"),
-        `export { default } from ${JSON.stringify(resolveRuntimeWorkerUrl(entry).href)};`,
-      );
-      await fs.copyFile(path.join(pluginRoot, "setup-api.mjs"), path.join(pluginRoot, "index.mjs"));
-      const backend = withEnv({ OPENCLAW_BUNDLED_PLUGINS_DIR: bundled }, () =>
-        resolveCliBackendConfig(provider),
-      );
-      expect(backend).not.toBeNull();
-      const compactAgentHarnessSession = vi.fn();
-      const scenario = await prepareCompactionScenario({
-        suffix: `${provider}-owns-compaction`,
-        tmpDir,
-        provider,
-        sessionEntry: {
-          cliSessionBindings: { [provider]: { sessionId: "native-session" } },
-        },
-        deps: {
-          maybeCompactAgentHarnessSession: compactAgentHarnessSession as never,
-          resolveCliBackendConfig: () => backend,
-        },
-      });
-      const { compactCalls, recordCliCompactionInStore, sessionEntry } = scenario;
-      const updatedEntry = await scenario.run();
+  it("preserves the resume binding when a CLI backend owns native compaction", async () => {
+    const provider = "generic-backend";
+    const compactAgentHarnessSession = vi.fn();
+    const scenario = await prepareCompactionScenario({
+      suffix: `${provider}-owns-compaction`,
+      tmpDir,
+      provider,
+      model: "model",
+      sessionEntry: {
+        cliSessionBindings: { [provider]: { sessionId: "native-session" } },
+      },
+      deps: {
+        maybeCompactAgentHarnessSession: compactAgentHarnessSession,
+        resolveCliBackendConfig: () => ({
+          id: provider,
+          config: { command: "generic" },
+          bundleMcp: false,
+          ownsNativeCompaction: true,
+        }),
+      },
+    });
+    const { compactCalls, recordCliCompactionInStore, sessionEntry } = scenario;
+    const updatedEntry = await scenario.run();
 
-      expect(compactAgentHarnessSession).not.toHaveBeenCalled();
-      expect(compactCalls).toHaveLength(0);
-      expect(recordCliCompactionInStore).not.toHaveBeenCalled();
-      expect(updatedEntry).toBe(sessionEntry);
-      expect(updatedEntry?.cliSessionBindings?.[provider]?.sessionId).toBe("native-session");
-    },
-  );
+    expect(compactAgentHarnessSession).not.toHaveBeenCalled();
+    expect(compactCalls).toHaveLength(0);
+    expect(recordCliCompactionInStore).not.toHaveBeenCalled();
+    expect(updatedEntry).toBe(sessionEntry);
+    expect(updatedEntry?.cliSessionBindings?.[provider]?.sessionId).toBe("native-session");
+  });
 
   it("does not skip compaction when backend does not declare ownsNativeCompaction", async () => {
     const scenario = await prepareCompactionScenario({

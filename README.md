@@ -47,7 +47,7 @@ remain in the other folders while the backend still needs them.
 | [`grogu/`](grogu/)           | Alcove service, guest runtime, plugins, deployment, and operating guides                                                             |
 | [`src/`](src/)               | Shared backend code for configuration, models, agents, storage, and plugins. It also holds inherited Gateway, CLI, and channel code. |
 | [`packages/`](packages/)     | Workspace libraries, including the protocol and widget packages that the web app consumes                                            |
-| [`extensions/`](extensions/) | Bundled plugins and inherited tools and providers                                                                                    |
+| [`extensions/`](extensions/) | GitHub Copilot sign-in, member memory, search provider manifests, and Crabbox for repository checks                                  |
 | [`docs/`](docs/)             | Shared technical contracts and retained OpenClaw reference material                                                                  |
 | [`scripts/`](scripts/)       | Build, test, and repository tools                                                                                                    |
 | [`test/`](test/)             | Shared test fixtures, harnesses, and suite configuration                                                                             |

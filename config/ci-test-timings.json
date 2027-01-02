@@ -1251,12 +1251,6 @@
     }
   },
   "repoE2eFileSeconds": {
-    "extensions/browser/src/browser/client-fetch.attach-only.e2e.test.ts": 1,
-    "extensions/browser/src/browser/extension-install.native-host.e2e.test.ts": 2,
-    "extensions/browser/src/browser/extension-relay/relay-coexistence.e2e.test.ts": 4,
-    "extensions/browser/src/browser/pw-ai.e2e.test.ts": 1,
-    "extensions/diagnostics-prometheus/src/install-runtime.e2e.test.ts": 17,
-    "extensions/ollama/src/node-inference.paired-node.e2e.test.ts": 36,
     "extensions/openshell/src/backend.e2e.test.ts": 1,
     "packages/ai/src/package.e2e.test.ts": 13,
     "packages/sdk/src/app-sdk-composed-resources.e2e.test.ts": 7,
@@ -1620,7 +1614,6 @@
           "OPENCLAW_VITEST_MAX_WORKERS": "2"
         },
         "includePatterns": [
-          "test/plugins/codex-model-catalog.gateway.test.ts"
         ],
         "pretestBuildMode": "runtime",
         "seconds": 26
@@ -1891,7 +1884,6 @@
       "test/codex-settled-turn-finalization.integration.test.ts": 1,
       "test/conversation-tools.codex.integration.test.ts": 1,
       "test/copilot-tool-policy-handoff.integration.test.ts": 1,
-      "test/cron-conversation-delivery.codex.integration.test.ts": 9,
       "test/discord-live-policy.integration.test.ts": 9,
       "test/discord-metadata-read-authority.integration.test.ts": 11,
       "test/docker-entrypoint.test.ts": 2,
@@ -1916,7 +1908,6 @@
       "test/e2e/qa-lab/tui/tui-pty-evidence-producer.test.ts": 1,
       "test/feishu-message-mutations.integration.test.ts": 1,
       "test/feishu-message-read-authority.integration.test.ts": 4,
-      "test/gateway-rpc-exporters.test.ts": 11,
       "test/git-hooks-pre-commit-boundaries.test.ts": 29,
       "test/git-hooks-pre-commit.test.ts": 7,
       "test/helpers/auth-wizard.test.ts": 1,
@@ -1948,7 +1939,6 @@
       "test/non-isolated-runner.sqlite.test.ts": 3,
       "test/non-isolated-runner.test.ts": 16,
       "test/official-channel-catalog.test.ts": 1,
-      "test/openai-model-discovery-auth-order.test.ts": 6,
       "test/outbound-sanitize-text-delivery.test.ts": 1,
       "test/package-manager-config.test.ts": 1,
       "test/package-scripts.test.ts": 1,
@@ -1964,7 +1954,6 @@
       "test/progress-card-channel-literals.integration.test.ts": 1,
       "test/provider-auth-method.openai-siwc.integration.test.ts": 1,
       "test/provider-auth-method.radius.integration.test.ts": 1,
-      "test/runtime-agent.codex-initialization.integration.test.ts": 22,
       "test/scripts-update-gateway.test.ts": 1,
       "test/scripts/agent-plugin-gateway-e2e.test.ts": 1,
       "test/scripts/android-access-workflow.test.ts": 1,
@@ -2637,7 +2626,6 @@
       "test/scripts/xcode-test-logs.test.ts": 1,
       "test/setup-home-isolation.test.ts": 1,
       "test/setup-openclaw-runtime.plugin-cache.test.ts": 28,
-      "test/skill-usage.codex.integration.test.ts": 1,
       "test/slack-download-read-authority.integration.test.ts": 3,
       "test/subagent-announce-origin.integration.test.ts": 5,
       "test/talk-browser-defaults.test.ts": 1,

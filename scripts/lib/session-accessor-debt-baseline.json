@@ -1,5 +1,4 @@
 {
-  "embeddedAgentSessionTarget": {},
   "memoryHostSessionCorpus": {},
   "sessionAccessorRead": {
     "src/agents/subagents/announce/subagent-announce.test-support.ts": 2,

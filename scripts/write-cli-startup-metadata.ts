@@ -64,17 +64,15 @@ type PrecomputedSubcommandHelpCommand = (typeof PRECOMPUTED_SUBCOMMAND_HELP_COMM
 type PrecomputedSubcommandHelpText = Record<PrecomputedSubcommandHelpCommand, string>;
 type RootHelpRenderContext = Pick<RootHelpRenderOptions, "config" | "env">;
 type Awaitable<T> = T | Promise<T>;
-type SourceCommandHelpCommand = "browser" | "nodes" | "secrets" | PrecomputedSubcommandHelpCommand;
+type SourceCommandHelpCommand = "nodes" | "secrets" | PrecomputedSubcommandHelpCommand;
 type SourceCommandHelpText = Record<SourceCommandHelpCommand, string>;
 type ExistingCliStartupMetadata = {
   rootHelpBundleSignature?: unknown;
   generatorSignature?: unknown;
-  browserHelpSourceSignature?: unknown;
   secretsHelpSourceSignature?: unknown;
   nodesHelpSourceSignature?: unknown;
   subcommandHelpSourceSignature?: unknown;
   channelCatalogSignature?: unknown;
-  browserHelpText?: unknown;
   secretsHelpText?: unknown;
   nodesHelpText?: unknown;
   subcommandHelpText?: unknown;
@@ -200,25 +198,6 @@ function updateHashFromFiles(
   }
 }
 
-function resolveBrowserHelpSourceSignature(sourceRootDir: string = rootDir): string {
-  const hash = createHash("sha1");
-  const browserCliDir = path.join(sourceRootDir, "extensions/browser/src/cli");
-  const browserCliFiles = readdirSync(browserCliDir)
-    .filter((entry) => entry.endsWith(".ts"))
-    .map((entry) => path.join(browserCliDir, entry));
-  updateHashFromFiles(hash, browserCliFiles, sourceRootDir);
-  updateHashFromFiles(
-    hash,
-    [
-      path.join(sourceRootDir, "src/cli/program/help.ts"),
-      path.join(sourceRootDir, "src/cli/program/context.ts"),
-      path.join(sourceRootDir, "src/cli/banner.ts"),
-    ],
-    sourceRootDir,
-  );
-  return hash.digest("hex");
-}
-
 function resolveSecretsHelpSourceSignature(sourceRootDir: string = rootDir): string {
   const hash = createHash("sha1");
   updateHashFromFiles(
@@ -244,9 +223,6 @@ function resolveNodesHelpSourceSignature(sourceRootDir: string = rootDir): strin
   updateHashFromFiles(
     hash,
     [
-      path.join(sourceRootDir, "extensions/canvas/cli-metadata.ts"),
-      path.join(sourceRootDir, "extensions/canvas/index.ts"),
-      path.join(sourceRootDir, "extensions/canvas/src/cli.ts"),
       path.join(sourceRootDir, "src/cli/program/help.ts"),
       path.join(sourceRootDir, "src/cli/program/context.ts"),
       path.join(sourceRootDir, "src/cli/banner.ts"),
@@ -869,7 +845,6 @@ async function writeCliStartupMetadata(options?: {
   sourceRootDir?: string;
   renderBundledRootHelpText?: typeof renderBundledRootHelpText;
   renderSourceRootHelpText?: SourceHelpRenderer;
-  renderSourceBrowserHelpText?: SourceHelpRenderer;
   renderSourceSecretsHelpText?: SourceHelpRenderer;
   renderSourceNodesHelpText?: SourceHelpRenderer;
   renderSourceSubcommandHelpTextRecord?: SourceHelpRenderer<PrecomputedSubcommandHelpText>;
@@ -880,7 +855,6 @@ async function writeCliStartupMetadata(options?: {
   const resolvedSourceRootDir = options?.sourceRootDir ?? rootDir;
   const channelCatalog = readBundledChannelCatalog(resolvedExtensionsDir);
   const bundleIdentity = resolveCliStartupRootHelpBundleIdentity(resolvedDistDir);
-  const browserHelpSourceSignature = resolveBrowserHelpSourceSignature(resolvedSourceRootDir);
   const secretsHelpSourceSignature = resolveSecretsHelpSourceSignature(resolvedSourceRootDir);
   const nodesHelpSourceSignature = resolveNodesHelpSourceSignature(resolvedSourceRootDir);
   const subcommandHelpSourceSignature = resolveSubcommandHelpSourceSignature(resolvedSourceRootDir);
@@ -907,13 +881,6 @@ async function writeCliStartupMetadata(options?: {
     reusableExisting.rootHelpText.length > 0
       ? reusableExisting.rootHelpText
       : undefined;
-  const reusableBrowserHelpText =
-    reusableExisting &&
-    reusableExisting.browserHelpSourceSignature === browserHelpSourceSignature &&
-    typeof reusableExisting.browserHelpText === "string" &&
-    reusableExisting.browserHelpText.length > 0
-      ? reusableExisting.browserHelpText
-      : undefined;
   const reusableSecretsHelpText =
     reusableExisting &&
     reusableExisting.secretsHelpSourceSignature === secretsHelpSourceSignature &&
@@ -936,7 +903,6 @@ async function writeCliStartupMetadata(options?: {
       : undefined;
   if (
     reusableRootHelpText &&
-    reusableBrowserHelpText &&
     reusableSecretsHelpText &&
     reusableNodesHelpText &&
     reusableSubcommandHelpText
@@ -972,14 +938,10 @@ async function writeCliStartupMetadata(options?: {
   const runSourceRenderer = <T>(render: SourceHelpRenderer<T>) =>
     afterRootHelp(() => supervisor.run((taskContext) => render(renderContext, taskContext)));
   const hasCustomCommandRenderer =
-    options?.renderSourceBrowserHelpText ||
     options?.renderSourceSecretsHelpText ||
     options?.renderSourceNodesHelpText ||
     options?.renderSourceSubcommandHelpTextRecord;
   const sourceCommandsToRender: SourceCommandHelpCommand[] = [];
-  if (!reusableBrowserHelpText) {
-    sourceCommandsToRender.push("browser");
-  }
   if (!reusableSecretsHelpText) {
     sourceCommandsToRender.push("secrets");
   }
@@ -996,7 +958,7 @@ async function writeCliStartupMetadata(options?: {
           renderSourceCommandHelpTextRecord(sourceCommandsToRender, renderContext, supervisor),
         );
   const commandHelp = (
-    command: "browser" | "secrets" | "nodes",
+    command: "secrets" | "nodes",
     reusable: string | undefined,
     render?: SourceHelpRenderer,
   ) =>
@@ -1009,11 +971,6 @@ async function writeCliStartupMetadata(options?: {
               ((context, taskContext) =>
                 renderSourceCommandHelpText(command, context, taskContext)),
           );
-  const browserHelpTextPromise = commandHelp(
-    "browser",
-    reusableBrowserHelpText,
-    options?.renderSourceBrowserHelpText,
-  );
   const secretsHelpTextPromise = commandHelp(
     "secrets",
     reusableSecretsHelpText,
@@ -1039,11 +996,10 @@ async function writeCliStartupMetadata(options?: {
       : options?.renderSourceSubcommandHelpTextRecord
         ? runSourceRenderer(options.renderSourceSubcommandHelpTextRecord)
         : afterRootHelp(() => renderSourceSubcommandHelpTextRecord(renderContext, supervisor));
-  const [rootHelpText, browserHelpText, secretsHelpText, nodesHelpText, subcommandHelpText] =
+  const [rootHelpText, secretsHelpText, nodesHelpText, subcommandHelpText] =
     await settleRootHelpRenderPromises(
       [
         rootHelpTextPromise,
-        browserHelpTextPromise,
         secretsHelpTextPromise,
         nodesHelpTextPromise,
         subcommandHelpTextPromise,
@@ -1062,11 +1018,9 @@ async function writeCliStartupMetadata(options?: {
         channelOptions,
         channelCatalogSignature: channelCatalog.signature,
         rootHelpBundleSignature: bundleIdentity?.signature ?? null,
-        browserHelpSourceSignature,
         secretsHelpSourceSignature,
         nodesHelpSourceSignature,
         subcommandHelpSourceSignature,
-        browserHelpText,
         secretsHelpText,
         nodesHelpText,
         subcommandHelpText,

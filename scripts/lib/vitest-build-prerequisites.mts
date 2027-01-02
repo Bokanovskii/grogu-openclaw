@@ -76,12 +76,6 @@ const runtimeConsumers = [
     mode: "runtime" as const,
     dir: "",
   })),
-  ...["extensions/google-meet/src/transports/chrome-startup.test.ts"].map((file) => ({
-    file,
-    configs: ["test/vitest/vitest.extensions.config.ts"],
-    mode: "runtime" as const,
-    dir: "extensions",
-  })),
   {
     file: "src/node-host/linux-node-plugin.integration.test.ts",
     configs: ["test/vitest/vitest.unit.config.ts", "test/vitest/vitest.unit-src.config.ts"],
@@ -95,7 +89,6 @@ const runtimeConsumers = [
     dir: "",
   },
   ...[
-    "test/openai-model-discovery-auth-order.test.ts",
     "test/plugin-npm-runtime-build.test.ts",
     "test/scripts/plugin-inventory-module-refs.test.ts",
   ].map((file) => ({
@@ -208,19 +201,6 @@ const runtimeConsumers = [
     mode: "runtime",
     dir: "",
   },
-  // Native Codex transcript evidence runs in the packaged history Worker.
-  ...[
-    "extensions/codex/src/app-server/event-projector.verbose-hooks.test.ts",
-    "extensions/codex/src/app-server/session-history.test.ts",
-    "extensions/codex/src/app-server/settled-turn-finalizer.native.test.ts",
-    "extensions/codex/src/app-server/transcript-mirror.admission.test.ts",
-    "extensions/codex/src/app-server/transcript-mirror.test.ts",
-  ].map((file) => ({
-    file,
-    configs: ["test/vitest/vitest.extension-codex-app-server-support.config.ts"],
-    mode: "runtime" as const,
-    dir: "extensions",
-  })),
   ...[
     "src/agents/agent-command-local.test.ts",
     "src/cli/acp-cli-exit.process.test.ts",

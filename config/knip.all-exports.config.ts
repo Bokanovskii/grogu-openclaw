@@ -6,9 +6,7 @@
  * too, so a helper used by a src/ or plugin test cannot be mistaken for dead
  * code while genuinely unused test and script exports still fail the gate.
  */
-import fs from "node:fs";
 import path from "node:path";
-import YAML from "yaml";
 import { createRuntimeProcessBuildEntries } from "../scripts/lib/runtime-process-core-build-entries.mts";
 import {
   preservedModuleBuildSources,
@@ -25,27 +23,6 @@ const nativeSchtasksAuditEntries = createRuntimeProcessBuildEntries(
 
 const TEST_ENTRY_GLOB = "**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}!";
 
-function listQaScenarioExecutionEntries(dir = "qa/scenarios"): string[] {
-  const entries = fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const entryPath = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      return listQaScenarioExecutionEntries(entryPath);
-    }
-    if (!entry.isFile() || (!entry.name.endsWith(".yaml") && !entry.name.endsWith(".yml"))) {
-      return [];
-    }
-    const document = YAML.parse(fs.readFileSync(entryPath, "utf8")) as {
-      scenario?: { execution?: { kind?: unknown; path?: unknown } };
-    };
-    const execution = document.scenario?.execution;
-    return execution?.kind !== "flow" && typeof execution?.path === "string"
-      ? [`${execution.path}!`]
-      : [];
-  });
-  return [...new Set(entries)].toSorted((left, right) => left.localeCompare(right));
-}
-
-const QA_SCENARIO_EXECUTION_ENTRIES = listQaScenarioExecutionEntries();
 const ROOT_TEST_ENTRY_GLOBS = [
   "*.{test,spec}.{js,mjs,cjs,ts,mts,cts}!",
   "src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}!",
@@ -88,8 +65,6 @@ const ROOT_TEST_ENTRY_GLOBS = [
   // The identity scenario spawns this process-isolated repeated-turn driver by path.
   // The Slack requester flow seeds its stopped Gateway through this isolated process.
   // Invoked directly by the Docker image-auth scenario.
-  // QA scenario YAML dispatches these scripts/tests by path rather than import.
-  ...QA_SCENARIO_EXECUTION_ENTRIES,
   // Invoked directly by the sandbox bind-conflict E2E verification script.
   // The Voice Call QA scenario loads this fixture through a generated plugin directory.
   // The topology analyzer owns these as an intentionally self-contained graph.

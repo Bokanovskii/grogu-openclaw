@@ -33,8 +33,6 @@ import {
 
 const argvTempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-const CODEX_TEST_PROCESS_FILE_LIMIT = 24;
-
 const githubActivityHelper = ".agents/skills/openclaw-pr-maintainer/scripts/github-activity.sh";
 
 function planExtensionTargets(files: string[]) {
@@ -52,8 +50,8 @@ function listExecutableExtensionFiles(roots: string[]) {
 }
 
 it.each([
-  ["test/vitest/vitest.extensions.config.ts", "extensions/copilot/index.ts"],
-  ["test/vitest/vitest.extension-providers.config.ts", "extensions/anthropic/index.ts"],
+  ["test/vitest/vitest.extensions.config.ts", "extensions/crabbox/index.ts"],
+  ["test/vitest/vitest.extension-providers.config.ts", "extensions/github-copilot/index.ts"],
 ])("emits each affected-package file once through %s", async (config, changedPath) => {
   const root = changedPath.split("/").slice(0, 2).join("/");
   const shards = planExtensionTargets(listExecutableExtensionFiles([root]));
@@ -98,89 +96,14 @@ it.each([
 });
 
 describe("CI changed Node test plan", () => {
-  it.each([
-    { worker: false, ordinaryFiles: 5 },
-    { worker: false, ordinaryFiles: 24 },
-    { worker: true, ordinaryFiles: 5 },
-    { worker: true, ordinaryFiles: 24 },
-  ])(
-    "groups explicit runtime consumers for worker=$worker with $ordinaryFiles ordinary files",
-    ({ worker, ordinaryFiles }) => {
-      const codexConfig = "test/vitest/vitest.extension-codex.config.ts";
-      const workerConfig = "test/vitest/vitest.extension-database-workers.config.ts";
-      const config = worker ? workerConfig : codexConfig;
-      // These consumers are registered under the app-server-support config.
-      // Explicit-file prerequisite authority must survive a config migration.
-      const runtimeFiles = [
-        "extensions/codex/src/app-server/event-projector.verbose-hooks.test.ts",
-        "extensions/codex/src/app-server/transcript-mirror.test.ts",
-      ];
-      const files = [
-        ...runtimeFiles,
-        ...Array.from(
-          { length: ordinaryFiles },
-          (_, index) => `extensions/codex/src/app-server/middle-${index}.test.ts`,
-        ),
-      ];
-      const ordinarySibling = "extensions/codex/src/ordinary.test.ts";
-      const inventory = worker ? [...files, ordinarySibling] : files;
-      try {
-        vi.spyOn(extensionTestPlan, "listExtensionTestFilesForRoots").mockReturnValue(inventory);
-        vi.spyOn(extensionTestPlan, "resolveExtensionTestConfig").mockImplementation((target) =>
-          target.endsWith(".test.ts") && target !== ordinarySibling ? config : codexConfig,
-        );
-        const jobs = planExtensionTargets(inventory);
-        const groups = fallbackGroups(jobs);
-        expect(groups.flatMap((group) => group.includePatterns ?? []).toSorted()).toEqual(
-          inventory.toSorted(),
-        );
-        const prepared = jobs.filter((job) => job.pretestBuildMode);
-        expect(prepared).toHaveLength(1);
-        expect(prepared[0]).toMatchObject({
-          configs: [config],
-          pretestBuildMode: "runtime",
-          planConcurrency: 1,
-        });
-        expect(prepared[0]?.includePatterns).toEqual(
-          (ordinaryFiles === 5 ? files : runtimeFiles).toSorted(),
-        );
-        const preparedFiles = ordinaryFiles === 5 ? files.length : runtimeFiles.length;
-        expect(prepared[0]?.predictedSeconds).toBe(
-          60 + Math.ceil(preparedFiles * (worker ? 17.31 : 2.49)),
-        );
-        expect(prepared[0]?.predictedTestSeconds).toBe(
-          Math.ceil(preparedFiles * (worker ? 17.31 : 2.49)),
-        );
-        for (const group of groups) {
-          expect(group.includePatterns!.length).toBeLessThanOrEqual(
-            worker ? 12 : CODEX_TEST_PROCESS_FILE_LIMIT,
-          );
-        }
-        for (const job of jobs) {
-          expect(job.predictedTestSeconds).toBe(
-            job.predictedSeconds! - (job.pretestBuildMode ? 60 : 0),
-          );
-          const workerFiles = fallbackGroups([job])
-            .filter((group) => group.configs.includes(workerConfig))
-            .flatMap((group) => group.includePatterns ?? []);
-          expect(workerFiles.length).toBeLessThanOrEqual(20);
-          if (job.predictedSeconds! > 300 || job.pretestBuildMode) {
-            expect(fallbackGroups([job])).toHaveLength(1);
-          }
-        }
-      } finally {
-        vi.restoreAllMocks();
-      }
-    },
-  );
-
-  it("fills native file budgets without subdividing exact measured envelopes", () => {
+  it("packs database-worker jobs within the file budget without dropping targets", () => {
     const config = "test/vitest/vitest.extension-database-workers.config.ts";
     const files = Array.from(
       { length: 36 },
-      (_, index) => `extensions/codex/src/native-fixture-${String(index).padStart(2, "0")}.test.ts`,
+      (_, index) =>
+        `extensions/crabbox/src/native-fixture-${String(index).padStart(2, "0")}.test.ts`,
     );
-    const ordinary = "extensions/codex/src/ordinary-fixture.test.ts";
+    const ordinary = "extensions/crabbox/src/ordinary-fixture.test.ts";
     const inventory = [...files, ordinary];
     try {
       vi.spyOn(extensionTestPlan, "listExtensionTestFilesForRoots").mockReturnValue(inventory);
@@ -189,36 +112,15 @@ describe("CI changed Node test plan", () => {
         files.includes(target) ? config : resolveConfig(target),
       );
       vi.spyOn(buildPrerequisites, "resolveVitestPretestBuildMode").mockReturnValue(undefined);
-      const costs = vi.spyOn(testTimings, "readCompactGroupTimings").mockReturnValue({});
-      const create = () => planExtensionTargets(inventory);
-      const unmeasured = create();
-      expect(unmeasured).toHaveLength(2);
+      vi.spyOn(testTimings, "readCompactGroupTimings").mockReturnValue({});
+      const jobs = planExtensionTargets(inventory);
+      expect(jobs).toHaveLength(2);
       expect(
-        fallbackGroups(unmeasured)
+        fallbackGroups(jobs)
           .flatMap((group) => group.includePatterns ?? [])
           .toSorted(),
       ).toEqual(inventory.toSorted());
-
-      const measuredFiles = files.slice(0, 12);
-      const measuredKey = extensionTestPlan.createExtensionTestTimingKey(config, measuredFiles)!;
-      costs.mockReturnValue({ [measuredKey]: 300 });
-      const measured = create();
-      const measuredJob = expectDefined(
-        measured.find((job) =>
-          fallbackGroups([job]).some((group) => group.includePatterns?.includes(measuredFiles[0]!)),
-        ),
-        "complete measured native envelope",
-      );
-      expect(fallbackGroups([measuredJob])).toHaveLength(1);
-      expect(measuredJob.includePatterns).toEqual(measuredFiles);
-      expect(measuredJob.predictedSeconds).toBe(300);
-      expect(measured).toHaveLength(3);
-      expect(
-        fallbackGroups(measured)
-          .flatMap((group) => group.includePatterns ?? [])
-          .toSorted(),
-      ).toEqual(inventory.toSorted());
-      for (const job of [...unmeasured, ...measured]) {
+      for (const job of jobs) {
         expect(job.planConcurrency).toBe(1);
         expect(job.predictedSeconds).toBeLessThanOrEqual(300);
         expect(
@@ -257,25 +159,6 @@ describe("CI changed Node test plan", () => {
       expectCanonicalGroupedConcurrency(shards);
     },
   );
-
-  it.each([
-    {
-      changedPath: "extensions/codex/src/session-upstream-marker.ts",
-      target: "extensions/codex/src/session-upstream-marker.test.ts",
-      config: "test/vitest/vitest.extension-codex.config.ts",
-    },
-  ])("selects affected extension files for $changedPath", ({ changedPath, target, config }) => {
-    const shards = createChangedNodeTestShards([changedPath]);
-
-    expect(shards).not.toBeNull();
-    const groups = fallbackGroups(shards ?? []).filter((group) => group.configs.includes(config));
-    expect(groups.length).toBeGreaterThan(0);
-    expect(groups.every((group) => (group.includePatterns?.length ?? 0) > 0)).toBe(true);
-    expect(groups.flatMap((group) => group.includePatterns ?? [])).toContain(target);
-    expect(groups.flatMap((group) => group.includePatterns ?? []).length).toBeLessThan(
-      listExecutableExtensionFiles([changedPath.split("/").slice(0, 2).join("/")]).length,
-    );
-  });
 
   it("serializes bounded Memory Core jobs for changed targets", () => {
     const shards = createChangedNodeTestShards([

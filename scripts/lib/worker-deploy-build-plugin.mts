@@ -12,17 +12,6 @@ const PLAYWRIGHT_PACKAGE_INIT = `    packageRoot = import_path9.default.join(__d
     binPath = import_path9.default.join(packageRoot, "bin");`;
 const PLAYWRIGHT_BROWSER_REGISTRY_INIT =
   '    registry = new Registry(require(import_path20.default.join(packageRoot, "browsers.json")));';
-// Keep Browser and Playwright initialization behind the admitted Browser factory.
-const WORKER_BROWSER_RUNTIME_COMPOSITION = `export default {
-  async createAttachedBrowserToolRuntime(params) {
-    const { createAttachedBrowserToolRuntime } = await import("../../extensions/browser/runtime-api.js");
-    return createAttachedBrowserToolRuntime(params);
-  }
-};`;
-const WORKER_PLAYWRIGHT_RUNTIME = `import * as playwrightCore from "playwright-core";
-import { getUserAgent } from "playwright-core/lib/coreBundle";
-export function getPlaywrightCore() { return playwrightCore; }
-export function getPlaywrightUserAgent() { return getUserAgent(); }`;
 const UNDICI_REQUIRE_BOOTSTRAP = [
   'import { createRequire } from "node:module";',
   "const requireUndici = createRequire(import.meta.url);\n",
@@ -81,13 +70,7 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
   const photonRuntimePath = fs.realpathSync(
     path.resolve(rootDir, "node_modules/@silvia-odwyer/photon-node/photon_rs.js"),
   );
-  const browserRuntimeBridgePath = fs.realpathSync(
-    path.resolve("src/worker/worker-deploy-browser-runtime.ts"),
-  );
   const facadeRuntimePath = fs.realpathSync(path.resolve("src/plugin-sdk/facade-runtime.ts"));
-  const playwrightRuntimePath = fs.realpathSync(
-    path.resolve("extensions/browser/src/browser/playwright-core.runtime.ts"),
-  );
   const undiciDispatcherOptionsPath = fs.realpathSync(
     path.resolve("src/infra/net/undici-dispatcher-options.ts"),
   );
@@ -144,9 +127,6 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
       } catch {
         return null;
       }
-      if (resolvedId === browserRuntimeBridgePath) {
-        return WORKER_BROWSER_RUNTIME_COMPOSITION;
-      }
       if (resolvedId === facadeRuntimePath) {
         if (code.split(FACADE_ACTIVATION_LOADER).length !== 2) {
           this.error("facade activation loader changed; update the worker deploy transform");
@@ -162,9 +142,6 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
     return throwFacadeActivationCheckRuntimeUnavailable(error);
   }`,
         );
-      }
-      if (resolvedId === playwrightRuntimePath) {
-        return WORKER_PLAYWRIGHT_RUNTIME;
       }
       if (resolvedId === photonRuntimePath) {
         if (!code.includes(PHOTON_WASM_INIT)) {

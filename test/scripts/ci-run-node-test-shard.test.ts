@@ -90,9 +90,7 @@ const gatewayCoreConfig = "test/vitest/vitest.gateway-core.config.ts";
 const gatewayClientConfig = "test/vitest/vitest.gateway-client.config.ts";
 const gatewayClientTarget = "src/gateway/talk/handlers/client-native-control.test.ts";
 const gatewayWorkspaceHashTarget = "src/gateway/worker-environments/workspace-hash-memo.test.ts";
-const memoryConfig = "test/vitest/vitest.extension-memory.config.ts";
-const memoryTarget = "extensions/memory-lancedb/config.test.ts";
-const memoryIncludes = ["extensions/memory-lancedb", "extensions/memory-wiki"];
+const cliConfig = "test/vitest/vitest.cli.config.ts";
 
 function makeScratchDir(): string {
   const dir = mkdtempSync(path.join(tmpdir(), "openclaw-shard-test-"));
@@ -324,9 +322,9 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
         "mixed",
         "unknown",
         "gateway-client",
-        "memory",
+        "cli",
         bunTarget,
-        memoryTarget,
+        graphemeTarget,
       ],
     },
     {
@@ -336,9 +334,9 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
         "mixed",
         "unknown",
         "bun:gateway-client",
-        "bun:memory",
+        "bun:cli",
         `bun:${bunTarget}`,
-        `bun:${memoryTarget}`,
+        `bun:${graphemeTarget}`,
       ],
     },
     {
@@ -350,12 +348,12 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
         "unknown",
         "gateway-client",
         "bun:gateway-client",
-        "memory",
-        "bun:memory",
+        "cli",
+        "bun:cli",
         bunTarget,
         `bun:${bunTarget}`,
-        memoryTarget,
-        `bun:${memoryTarget}`,
+        graphemeTarget,
+        `bun:${graphemeTarget}`,
       ],
     },
   ])("preserves complete process envelopes under $policy", async ({ policy, expected }) => {
@@ -379,9 +377,9 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
           includePatterns: [gatewayClientTarget],
         },
         {
-          configs: [memoryConfig],
-          shard_name: "memory",
-          includePatterns: memoryIncludes,
+          configs: [cliConfig],
+          shard_name: "cli",
+          includePatterns: ["src/cli"],
           env: { OPENCLAW_VITEST_MAX_WORKERS: "2" },
         },
       ]),
@@ -390,7 +388,7 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       [
         ...groups,
         { kind: "target", name: bunTarget, target: bunTarget },
-        { kind: "target", name: memoryTarget, target: memoryTarget },
+        { kind: "target", name: graphemeTarget, target: graphemeTarget },
       ],
       {
         concurrency: 1,
@@ -419,10 +417,10 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
               gatewayClientTarget,
             ]);
           }
-          if (label.endsWith("memory")) {
-            expect(JSON.parse(readFileSync(env.OPENCLAW_VITEST_INCLUDE_FILE!, "utf8"))).toEqual(
-              memoryIncludes,
-            );
+          if (label.endsWith("cli")) {
+            expect(JSON.parse(readFileSync(env.OPENCLAW_VITEST_INCLUDE_FILE!, "utf8"))).toEqual([
+              "src/cli",
+            ]);
             expect(env.OPENCLAW_VITEST_MAX_WORKERS).toBe("2");
           }
           await Promise.resolve();
@@ -446,10 +444,10 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
             ? ["unknown.config.ts"]
             : label.endsWith("gateway-client")
               ? [gatewayClientConfig]
-              : label.endsWith("memory")
-                ? [memoryConfig]
-                : label.endsWith(memoryTarget)
-                  ? [memoryTarget]
+              : label.endsWith("cli")
+                ? [cliConfig]
+                : label.endsWith(graphemeTarget)
+                  ? [graphemeTarget]
                   : [bunTarget];
       expect(args).toEqual([...targets, "--", "--maxWorkers=1"]);
     }
@@ -1131,23 +1129,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
 
   it.each([
     {
-      config: "test/vitest/vitest.extension-database-workers.config.ts",
-      dir: "extensions",
-      targets: [
-        "extensions/codex/src/session-catalog-native-performance.test.ts",
-        "extensions/team-reports/src/render/theme.test.ts",
-      ],
-      sibling: "extensions/team-reports/src/render/site.test.ts",
-      glob: "**/*.test.ts",
-    },
-    {
-      config: "test/vitest/vitest.extension-provider-openai.config.ts",
-      dir: "extensions",
-      targets: ["extensions/openai/realtime-quicksilver-peer-worker.test.ts"],
-      sibling: "extensions/openai/realtime-quicksilver-socket-worker.test.ts",
-      glob: "openai/realtime-quicksilver-*.test.ts",
-    },
-    {
       config: "test/vitest/vitest.plugins.config.ts",
       dir: "src/plugins",
       targets: [
@@ -1318,29 +1299,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
         expect(resolveCiTestRuntimeSelections(selection, policy)).toEqual([{ runtime: "node" }]);
       }
     }
-  });
-
-  it.each([
-    {
-      glob: "team-reports/src/render/*.test.ts",
-      target: "extensions/team-reports/src/render/theme.test.ts",
-    },
-    {
-      glob: "codex/src/session-catalog-*.test.ts",
-      target: "extensions/codex/src/session-catalog-native-performance.test.ts",
-    },
-  ])("keeps extension database-worker dual coverage inside $glob", ({ glob, target }) => {
-    const selection = {
-      configs: ["test/vitest/vitest.extension-database-workers.config.ts"],
-      includePatterns: [glob],
-    };
-    expect(resolveCiTestRuntimeSelections(selection, "bun-compatible")).toEqual([
-      { runtime: "node" },
-    ]);
-    expect(resolveCiTestRuntimeSelections(selection, "dual")).toEqual([
-      { runtime: "node" },
-      { runtime: "bun", includePatterns: [target] },
-    ]);
   });
 
   it("preserves mixed logging coverage, runtime caches and child failure in dual mode", async () => {
@@ -1521,8 +1479,8 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
 
   it.each([
     { shard: { configs: [bunConfig] }, expected: true },
-    { shard: { configs: [memoryConfig] }, expected: true },
-    { shard: { targets: [memoryTarget] }, expected: true },
+    { shard: { configs: [cliConfig] }, expected: true },
+    { shard: { targets: [graphemeTarget] }, expected: true },
     { shard: { configs: [] }, expected: false },
     { shard: { configs: [bunConfig, "unknown.config.ts"] }, expected: false },
     {
@@ -1557,18 +1515,18 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       const createWorker = vi.spyOn(workerOwner, "createVitestWorkerRun");
       const groups = [
         {
-          configs: ["test/vitest/vitest.extension-database-workers.config.ts"],
-          shard_name: "changed-extensions-config-54",
+          configs: ["test/vitest/vitest.logging.config.ts"],
+          shard_name: "logging",
           includePatterns: [
-            "extensions/codex/src/session-catalog-native-performance.test.ts",
-            "extensions/team-reports/src/render/theme.test.ts",
+            "src/logging/diagnostic-memory.test.ts",
+            "src/logging/diagnostic-heap-profile.test.ts",
           ],
           env: { OPENCLAW_VITEST_MAX_WORKERS: "2", OPENCLAW_TEST_PROJECTS_PARALLEL: "2" },
         },
         {
-          configs: ["test/vitest/vitest.extension-memory.config.ts"],
+          configs: ["test/vitest/vitest.extension-database-workers.config.ts"],
           shard_name: "changed-extensions-config-13",
-          includePatterns: [memoryTarget],
+          includePatterns: ["extensions/memory-core/src/config.test.ts"],
           env: { OPENCLAW_VITEST_MAX_WORKERS: "1" },
         },
       ];

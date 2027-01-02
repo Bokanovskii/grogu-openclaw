@@ -2,23 +2,12 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { isAcpxExtensionRoot } from "../../test/vitest/vitest.extension-acpx-paths.mjs";
-import { isActiveMemoryExtensionRoot } from "../../test/vitest/vitest.extension-active-memory-paths.mjs";
-import { isBrowserExtensionRoot } from "../../test/vitest/vitest.extension-browser-paths.mjs";
-import { isCodexExtensionRoot } from "../../test/vitest/vitest.extension-codex-paths.mjs";
 import {
   databaseWorkerExtensionTestFiles,
   isDatabaseWorkerExtensionRoot,
 } from "../../test/vitest/vitest.extension-database-workers-paths.mjs";
-import { isDiffsExtensionRoot } from "../../test/vitest/vitest.extension-diffs-paths.mjs";
-import { isMediaExtensionRoot } from "../../test/vitest/vitest.extension-media-paths.mjs";
-import { isMemoryExtensionRoot } from "../../test/vitest/vitest.extension-memory-paths.mjs";
 import { isMiscExtensionRoot } from "../../test/vitest/vitest.extension-misc-paths.mjs";
-import {
-  isProviderExtensionRoot,
-  isProviderOpenAiExtensionRoot,
-} from "../../test/vitest/vitest.extension-provider-paths.mjs";
-import { isVoiceCallExtensionRoot } from "../../test/vitest/vitest.extension-voice-call-paths.mjs";
+import { isProviderExtensionRoot } from "../../test/vitest/vitest.extension-provider-paths.mjs";
 import { isSharedVitestExcludedPath } from "../../test/vitest/vitest.pattern-file.ts";
 import { isPluginControlUiPath } from "../../test/vitest/vitest.ui-paths.mjs";
 import { BUNDLED_PLUGIN_PATH_PREFIX, BUNDLED_PLUGIN_ROOT_DIR } from "./bundled-plugin-paths.mjs";
@@ -57,34 +46,11 @@ export type ExtensionBatchPlan = {
 type ExtensionTestShard = ExtensionBatchPlan & { checkName: string };
 
 const EXTENSION_TEST_COST_MULTIPLIERS: Record<string, number> = {
-  // Median wrapper seconds per counting file from PR runs 35490342736,
-  // 35490482496, 35490609684 and 35491344005 (two CPUs, two workers).
-  // oxlint-disable-next-line oxc/approx-constant -- measured seconds per file, not Euler's constant.
-  "test/vitest/vitest.extension-acpx.config.ts": 2.718,
-  "test/vitest/vitest.extension-browser.config.ts": 0.478,
-  // Refreshed after #153539: median wrapper seconds/file in successful PR runs
-  // 35537834254, 35537743091 and 35537672782 (two CPUs, two-worker budget).
-  "test/vitest/vitest.extension-codex.config.ts": 2.49,
-  // Same refreshed cohort: 114 envelopes, including the Codex native fixtures.
   "test/vitest/vitest.extension-database-workers.config.ts": 7.599,
-  "test/vitest/vitest.extension-diffs.config.ts": 0.734,
-  "test/vitest/vitest.extension-media.config.ts": 0.806,
-  "test/vitest/vitest.extension-memory.config.ts": 1.232,
   "test/vitest/vitest.extension-misc.config.ts": 0.73,
-  "test/vitest/vitest.extension-provider-openai.config.ts": 0.912,
   "test/vitest/vitest.extension-providers.config.ts": 1.675,
-  "test/vitest/vitest.extension-voice-call.config.ts": 0.486,
   "test/vitest/vitest.extensions.config.ts": 0.642,
 };
-// Isolated Codex workers retire each mocked graph instead of accumulating it (#125839).
-// Bound cold imports per envelope while sharing startup across parallel files.
-const CODEX_EXTENSION_TEST_PROCESS_FILE_LIMIT = 24;
-// Native app-server files already run in isolated forks. Preserve their measured
-// 12-file envelope boundary independently of the ordinary Codex lane.
-const CODEX_DATABASE_WORKER_TEST_PROCESS_FILE_LIMIT = 12;
-const EXTENSION_TEST_PROCESS_FILE_LIMITS = new Map<string, number>([
-  ["test/vitest/vitest.extension-codex.config.ts", CODEX_EXTENSION_TEST_PROCESS_FILE_LIMIT],
-]);
 const EXTENSION_TEST_JOB_FILE_LIMITS = new Map<string, number>([
   // The 468-file catch-all took 528–829s on two detected CPUs. Six jobs leave
   // room for checkout/setup without changing its non-isolated worker lifecycle.
@@ -94,17 +60,8 @@ const EXTENSION_TEST_JOB_FILE_LIMITS = new Map<string, number>([
   ["test/vitest/vitest.extension-providers.config.ts", 90],
 ]);
 const EXTENSION_TEST_CONFIG_ROUTES: Array<[(root: string) => boolean, string]> = [
-  [isActiveMemoryExtensionRoot, "test/vitest/vitest.extension-active-memory.config.ts"],
-  [isAcpxExtensionRoot, "test/vitest/vitest.extension-acpx.config.ts"],
-  [isBrowserExtensionRoot, "test/vitest/vitest.extension-browser.config.ts"],
-  [isCodexExtensionRoot, "test/vitest/vitest.extension-codex.config.ts"],
-  [isDiffsExtensionRoot, "test/vitest/vitest.extension-diffs.config.ts"],
-  [isMediaExtensionRoot, "test/vitest/vitest.extension-media.config.ts"],
-  [isMemoryExtensionRoot, "test/vitest/vitest.extension-memory.config.ts"],
   [isMiscExtensionRoot, "test/vitest/vitest.extension-misc.config.ts"],
   [isDatabaseWorkerExtensionRoot, "test/vitest/vitest.extension-database-workers.config.ts"],
-  [isVoiceCallExtensionRoot, "test/vitest/vitest.extension-voice-call.config.ts"],
-  [isProviderOpenAiExtensionRoot, "test/vitest/vitest.extension-provider-openai.config.ts"],
   [isProviderExtensionRoot, "test/vitest/vitest.extension-providers.config.ts"],
 ];
 
@@ -255,17 +212,8 @@ function splitWorkerTargetsByOriginalConfig(
     group.push(target);
     groups.set(config, group);
   }
-  return [...groups].flatMap(([config, files]) => {
-    if (config === "test/vitest/vitest.extension-codex.config.ts") {
-      return splitTargetsByFileLimit(files, CODEX_DATABASE_WORKER_TEST_PROCESS_FILE_LIMIT);
-    }
-    return config === DATABASE_WORKER_CONFIG ? [files] : split(config, files);
-  });
-}
-
-function resolveExtensionTestJobFileLimit(config: string) {
-  return (
-    EXTENSION_TEST_JOB_FILE_LIMITS.get(config) ?? EXTENSION_TEST_PROCESS_FILE_LIMITS.get(config)
+  return [...groups].flatMap(([config, files]) =>
+    config === DATABASE_WORKER_CONFIG ? [files] : split(config, files),
   );
 }
 
@@ -277,13 +225,7 @@ export function splitExtensionTestProcessTargets(config: string, targets: string
       splitExtensionTestProcessTargets,
     );
   }
-  const maxFilesPerProcess = EXTENSION_TEST_PROCESS_FILE_LIMITS.get(config);
-  return maxFilesPerProcess
-    ? splitTargetsByFileLimit(
-        targets.filter((file) => !isSharedVitestExcludedPath(file, BUNDLED_PLUGIN_ROOT_DIR)),
-        maxFilesPerProcess,
-      )
-    : [uniqueSortedTargets(targets)];
+  return [uniqueSortedTargets(targets)];
 }
 
 /** Split an extension config's test files into CI envelopes without changing process lifetime. */
@@ -294,7 +236,7 @@ export function splitExtensionTestJobTargets(config: string, targets: string[]) 
       splitExtensionTestJobTargets,
     ).flatMap((files) => splitTargetsByFileLimit(files, DATABASE_WORKER_TEST_JOB_FILE_LIMIT));
   }
-  const maxFilesPerJob = resolveExtensionTestJobFileLimit(config);
+  const maxFilesPerJob = EXTENSION_TEST_JOB_FILE_LIMITS.get(config);
   return maxFilesPerJob
     ? splitTargetsByFileLimit(
         targets.filter((file) => !isSharedVitestExcludedPath(file, BUNDLED_PLUGIN_ROOT_DIR)),
@@ -305,7 +247,7 @@ export function splitExtensionTestJobTargets(config: string, targets: string[]) 
 
 /** Whether a Vitest invocation can safely be split into independent one-shot processes. */
 export function shouldSplitExtensionTestProcesses(config: string, vitestArgs: string[] = []) {
-  if (config !== DATABASE_WORKER_CONFIG && !EXTENSION_TEST_PROCESS_FILE_LIMITS.has(config)) {
+  if (config !== DATABASE_WORKER_CONFIG) {
     return false;
   }
   // Per-test retries and exact file exclusions preserve independent process scopes.
@@ -404,13 +346,6 @@ export function estimateExtensionTestCost(
     return estimateExtensionTestCost(config, testFileCount, files, serialEnv);
   }
   const multiplier = EXTENSION_TEST_COST_MULTIPLIERS[config] ?? 1;
-  // After #153539, the slowest pure app-server envelope in PR runs 35537834254,
-  // 35537743091 and 35537672782 took 190.394s / 11 files on two workers.
-  // Preserve its rounded-up wrapper wall/file floor over the mixed config median.
-  const appServerFiles =
-    config === DATABASE_WORKER_CONFIG
-      ? files.filter((file) => file.startsWith("extensions/codex/src/app-server/")).length
-      : 0;
   const key =
     files.length === testFileCount ? createExtensionTestTimingKey(config, files, env) : undefined;
   const timings = readCompactGroupTimings("blacksmith");
@@ -423,12 +358,7 @@ export function estimateExtensionTestCost(
       const fileKey = createExtensionTestTimingKey(config, [file], env, "singleton-invocation")!;
       const fileSeconds = timings[fileKey];
       observed ||= fileSeconds !== undefined;
-      singletonSeconds += Math.max(
-        fileSeconds ?? 0,
-        config === DATABASE_WORKER_CONFIG && file.startsWith("extensions/codex/src/app-server/")
-          ? 17.31
-          : multiplier,
-      );
+      singletonSeconds += Math.max(fileSeconds ?? 0, multiplier);
     }
     const overheadKey = createExtensionTestTimingKey(config, [], env, "wrapper-overhead");
     singletonSeconds = observed
@@ -439,7 +369,7 @@ export function estimateExtensionTestCost(
     1,
     measured ?? 0,
     Math.ceil(singletonSeconds),
-    Math.ceil(testFileCount * multiplier + appServerFiles * (17.31 - multiplier)),
+    Math.ceil(testFileCount * multiplier),
   );
 }
 

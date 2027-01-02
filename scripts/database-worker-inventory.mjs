@@ -2114,10 +2114,6 @@ const workerModules = new Set([
   "extensions/memory-core/src/memory/manager-embedding-cache.ts", // Cache SQL, including iterator reads, is called only by manager-publication.worker.ts.
   "extensions/memory-core/src/memory/manager-source-index-kernel.ts", // Hash reads and source mutations are called only by manager-publication.worker.ts.
 
-  "extensions/workboard/src/sqlite-store-kernel.ts", // Workboard SQLite worker backend factory only.
-  "extensions/workboard/src/sqlite-store-sessions-board.ts", // Workboard worker kernel sessions-board store only.
-  "extensions/workboard/src/sqlite-store-write.ts", // Workboard worker kernel card writes only.
-
   "packages/memory-host-sdk/src/memory-entry-origins.ts", // Private memory SDK origin queries serve search and origin workers only.
 
   "src/agents/mcp-oauth-store.kernel.ts", // MCP OAuth write dispatcher and shared-state read worker only.

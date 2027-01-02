@@ -95,7 +95,6 @@ const SCOPED_PROJECT_GROUP_ORDER_BY_NAME = new Map(
     "extension-acpx",
     "extension-channels",
     "extension-codex",
-    "extension-diffs",
     "extension-discord",
     "extension-feishu",
     "extension-imessage",

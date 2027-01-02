@@ -26,6 +26,10 @@ GROUP BY test_traffic, kind, reason
 ORDER BY occurrences DESC
 ```
 
+To read failure details, use `json_extract(facts_json, '<path>')`. Use
+`$.field` for a rejected HTTP input and `$.schema_path` for an app schema
+path. Group crashes by the values at `$.file`, `$.line`, and `$.column`.
+
 Follow the matching trace's events in time order. Results return column
 names and whole rows. If `truncated` is true, use a smaller query, aggregate,
 select fewer columns, or use `ORDER BY` and `LIMIT/OFFSET` or a condition

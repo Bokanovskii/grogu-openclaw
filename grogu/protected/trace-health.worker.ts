@@ -177,12 +177,16 @@ function readApiResponses(database: DatabaseSync, from: number, to: number) {
       }),
     clientFailures: database
       .prepare(`
-      SELECT kind, reason, method, route, status, schema_path AS schemaPath,
-        error, build, request_id AS requestId, file, line, column,
+      SELECT kind, reason, method, route, status,
+        json_extract(facts_json, '$.schema_path') AS schemaPath,
+        error, build, request_id AS requestId,
+        json_extract(facts_json, '$.file') AS file,
+        json_extract(facts_json, '$.line') AS line,
+        json_extract(facts_json, '$.column') AS "column",
         SUM(count) AS count, MAX(at_ms) AS lastAt
       FROM failures WHERE kind IN ('crash', 'connection', 'response', 'stream', 'send')
         AND at_ms >= ? AND at_ms < ?
-      GROUP BY kind, reason, method, route, status, schema_path, file, line, column
+      GROUP BY kind, reason, method, route, status, schemaPath, file, line, "column"
       ORDER BY MIN(at_ms)
     `)
       .all(from, to)

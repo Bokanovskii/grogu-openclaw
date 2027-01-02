@@ -312,15 +312,18 @@ void test("entry failures survive runtime downtime and are queryable without req
   );
   assert.deepEqual(
     await read(`
-    SELECT f.field, t.outcome FROM failures f JOIN traces t USING (trace_id)
-    ORDER BY f.field NULLS LAST
+    SELECT json_extract(f.facts_json, '$.field') AS field, t.outcome
+    FROM failures f JOIN traces t USING (trace_id)
+    ORDER BY field NULLS LAST
   `),
     [
       ["text", "refused"],
       [null, "refused"],
     ],
   );
-  const failures = await read("SELECT kind, route, schema_path, error, request_id FROM failures");
+  const failures = await read(`
+    SELECT kind, route, json_extract(facts_json, '$.schema_path'), error, request_id FROM failures
+  `);
   assert.doesNotMatch(JSON.stringify(failures), /private-|secret/u);
   assert.ok(
     failures.some(

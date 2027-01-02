@@ -348,6 +348,11 @@ The route stores a fixed template, such as `/api/protected/v1/chat-activity`
 or `/api/protected/v1/admin/access-invites/:invite`. It never stores an invite
 ID or a query string. `/:unmatched` means that no template matched the route.
 
+Read details with `json_extract(facts_json, '<path>')`. Use `$.field` for a
+rejected HTTP input and `$.schema_path` for an app schema path. Use `$.file`,
+`$.line`, and `$.column` for a crash location. Group by all three location
+values to find repeated crashes at the same place.
+
 For model account reconnects, group by `reason` and `test_traffic`. The
 four reasons are `model_account_expired`, `model_account_not_connected`,
 `model_account_permission_changed`, and `model_account_changed`. Older

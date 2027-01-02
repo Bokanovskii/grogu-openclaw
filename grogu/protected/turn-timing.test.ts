@@ -194,6 +194,18 @@ test("turn facts use one entry clock and identify the attempt that emitted the f
   });
 });
 
+test("a stopped turn records a worker lookup that was still pending", () => {
+  const startedAt = performance.now();
+  const timing = createProtectedTurnTiming(startedAt);
+  timing.at("nativeHotLookupStarted", startedAt + 1);
+  timing.at("nativeHotLookupPending", startedAt + 2);
+
+  assert.partialDeepStrictEqual(timing.turnTiming("stopped", true), {
+    warm_outcome: "miss",
+    warm_miss_reason: "nativeHotMissPending",
+  });
+});
+
 test("turn facts distinguish a late app hint from an earlier hint that is still opening", () => {
   const startedAt = performance.now();
   for (const [offset, expected] of [

@@ -352,6 +352,8 @@ journal. It also records warm worker hit, join, miss, or no lookup.
 Ordinary Sends record false. Older rows and background turns omit the field.
 `warm_miss_reason` distinguishes a worker bound to another chat from no
 matching request in the broker. The latter does not prove the app sent no hint.
+If a turn ends while the lookup is pending, with no claim or explicit miss,
+the reason is `nativeHotMissPending`.
 When the broker records a matching app hint, `warm_hint_timing` compares
 its listener arrival with the Send. An earlier hint does not guarantee a ready worker.
 `warm_capacity_phase` groups known workspace refusals into pressure, custody,

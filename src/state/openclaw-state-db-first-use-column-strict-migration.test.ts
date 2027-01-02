@@ -10,6 +10,7 @@ import {
   openOpenClawStateDatabase,
   repairOpenClawStateDatabaseSchema,
 } from "./openclaw-state-db.js";
+import { PROTECTED_SHARED_STATE_SCHEMA_SQL } from "./openclaw-state-protected-schema.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -89,20 +90,21 @@ describe("first-use additive column definitions", () => {
       dataType: string;
       tableName: string;
     };
-    const tableStart = OPENCLAW_STATE_SCHEMA_SQL.indexOf(
-      `CREATE TABLE IF NOT EXISTS ${tableName} (`,
-    );
-    expect(tableStart).toBeGreaterThanOrEqual(0);
-    const tableBody = OPENCLAW_STATE_SCHEMA_SQL.slice(
-      tableStart,
-      OPENCLAW_STATE_SCHEMA_SQL.indexOf(") STRICT;", tableStart),
-    );
-    const declaration = tableBody
-      .split("\n")
-      .find((line) => new RegExp(`^\\s*${columnName}\\s`, "u").test(line))
-      ?.trim()
-      .replace(/,$/u, "");
-    expect(declaration).toBe(`${columnName} ${dataType}`);
+    const tablePrefix = `CREATE TABLE IF NOT EXISTS ${tableName} (`;
+    const column = new RegExp(`^\\s*${columnName}\\s`, "u");
+    const schema = [OPENCLAW_STATE_SCHEMA_SQL, PROTECTED_SHARED_STATE_SCHEMA_SQL];
+    const declarations = schema.flatMap((sql) => {
+      const start = sql.indexOf(tablePrefix);
+      if (start === -1) {
+        return [];
+      }
+      return sql
+        .slice(start, sql.indexOf(") STRICT;", start))
+        .split("\n")
+        .filter((line) => column.test(line))
+        .map((line) => line.trim().replace(/,$/u, ""));
+    });
+    expect(new Set(declarations)).toEqual(new Set([`${columnName} ${dataType}`]));
   });
 });
 

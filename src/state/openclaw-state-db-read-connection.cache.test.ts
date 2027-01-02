@@ -35,6 +35,7 @@ import {
   CONTENT_VERSION_KEY,
   readStateSchemaContentVersion,
 } from "./openclaw-state-db-schema-version.js";
+import { PROTECTED_SHARED_STATE_SCHEMA_VERSION } from "./openclaw-state-protected-marker.js";
 import type {
   OpenClawStateReadOnlyDatabase,
   OpenClawStateReadReply,
@@ -552,7 +553,7 @@ it.each([false, true])(
         "CREATE TABLE skill_workshop_collection_reviews (review_id TEXT PRIMARY KEY, create_time INTEGER)",
       );
       if (newerHeader) {
-        seed.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+        seed.exec(`PRAGMA user_version = ${PROTECTED_SHARED_STATE_SCHEMA_VERSION + 1}`);
       }
     } finally {
       seed.close();
@@ -619,7 +620,7 @@ it.each(["read", "open"])(
   "reports an unsupported version before an unreadable catalog during %s admission",
   (kind) => {
     const { pathname, read } = fixture();
-    const futureVersion = OPENCLAW_STATE_SCHEMA_VERSION + 1;
+    const futureVersion = PROTECTED_SHARED_STATE_SCHEMA_VERSION + 1;
     const writer = sqlite.openNodeSqliteDatabase(pathname);
     try {
       writer.exec(

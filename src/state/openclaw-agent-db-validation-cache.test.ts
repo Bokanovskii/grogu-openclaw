@@ -13,6 +13,7 @@ import {
 import { recordOpenClawAgentCanonicalValidation } from "./openclaw-agent-canonical-validation-receipt.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
+  PROTECTED_ENCRYPTED_AGENT_SCHEMA_VERSION,
   type OpenClawAgentDatabase,
   type OpenClawAgentDatabaseOptions,
 } from "./openclaw-agent-db-contract.js";
@@ -208,7 +209,7 @@ describe("canonical proof on physical database validation", () => {
           refreshOpenClawAgentDatabaseSchema(database, () => {});
           expect(adoptOpenClawAgentDatabaseSchema(database, true, true)).toBe(true);
 
-          foreign.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION + 1}`);
+          foreign.exec(`PRAGMA user_version = ${PROTECTED_ENCRYPTED_AGENT_SCHEMA_VERSION + 1}`);
           expect(() => hasOpenClawAgentReadOnlySchema(reader.database)).toThrow(/newer schema/);
           expect(() => adoptOpenClawAgentDatabaseSchema(database, true, true)).toThrow(
             "Agent schema admission changed",

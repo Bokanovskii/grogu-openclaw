@@ -7,6 +7,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   AGENT_MEDIA_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
+  PROTECTED_ENCRYPTED_AGENT_SCHEMA_VERSION,
 } from "./openclaw-agent-db-contract.js";
 import * as agentDatabaseIdentity from "./openclaw-agent-db-identity.js";
 import { withOpenClawAgentDatabaseReadOnly } from "./openclaw-agent-db-readonly.js";
@@ -174,7 +175,7 @@ describe("committed agent database reads", () => {
   it.each([
     {
       name: "schema version",
-      sql: `PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION + 1}`,
+      sql: `PRAGMA user_version = ${PROTECTED_ENCRYPTED_AGENT_SCHEMA_VERSION + 1}`,
       error: /newer schema version/,
     },
     {

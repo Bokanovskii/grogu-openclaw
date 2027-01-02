@@ -36,6 +36,7 @@ vi.mock("./program/preaction.js", () => ({ registerPreActionHooks() {} }));
 vi.mock("../config/io.js", () => ({
   readSourceConfigBestEffort: startup.readConfig,
   readBestEffortConfig: startup.readConfig,
+  readBestEffortConfigSnapshot: async () => ({ config: await startup.readConfig() }),
 }));
 
 vi.mock("../infra/net/proxy/proxy-lifecycle.js", () => ({
@@ -111,7 +112,6 @@ import { runCli } from "./run-main.js";
 describe("runCli environment and passive startup", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
   const envSnapshot = captureEnv([
-    "OPENCLAW_UPDATE_IN_PROGRESS",
     "OPENCLAW_PROFILE",
     "OPENCLAW_STATE_DIR",
     "OPENCLAW_CONFIG_PATH",
@@ -120,12 +120,11 @@ describe("runCli environment and passive startup", () => {
     "OPENCLAW_GATEWAY_URL",
     "OPENCLAW_GATEWAY_TOKEN",
     "OPENCLAW_GATEWAY_PASSWORD",
+    "OPENCLAW_UPDATE_IN_PROGRESS",
   ]);
 
   beforeEach(() => {
     vi.clearAllMocks();
-    deleteTestEnvValue("OPENCLAW_UPDATE_IN_PROGRESS");
-    startup.prepareDoctorDatabasePreflight.mockResolvedValue(startup.schemas);
     deleteTestEnvValue("OPENCLAW_PROFILE");
     deleteTestEnvValue("OPENCLAW_STATE_DIR");
     deleteTestEnvValue("OPENCLAW_CONFIG_PATH");
@@ -134,6 +133,8 @@ describe("runCli environment and passive startup", () => {
     deleteTestEnvValue("OPENCLAW_GATEWAY_URL");
     deleteTestEnvValue("OPENCLAW_GATEWAY_TOKEN");
     deleteTestEnvValue("OPENCLAW_GATEWAY_PASSWORD");
+    deleteTestEnvValue("OPENCLAW_UPDATE_IN_PROGRESS");
+    startup.prepareDoctorDatabasePreflight.mockResolvedValue(startup.schemas);
     dotenvState.state.profileAtDotenvLoad = undefined;
     dotenvState.loadDotEnv.mockClear();
     fileState.hasCliDotEnv = false;
@@ -143,7 +144,7 @@ describe("runCli environment and passive startup", () => {
     envSnapshot.restore();
   });
 
-  it("preserves original state before update and Doctor dispatch with debug capture enabled", async () => {
+  it("preserves original state before Doctor dispatch with debug capture enabled", async () => {
     const stateDir = tempDirs.make("cli-deferred-capture-");
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
     vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
@@ -158,12 +159,7 @@ describe("runCli environment and passive startup", () => {
     const originalListeners = process.listeners("uncaughtException");
     try {
       for (const args of [
-        ["update"],
-        ["--update"],
         ["doctor", "--fix", "--non-interactive"],
-        ["update", "status"],
-        ["update", "--dry-run"],
-        ["update", "--help"],
         ["doctor", "--help"],
       ]) {
         if (!args.includes("--help")) {
@@ -234,30 +230,6 @@ describe("runCli environment and passive startup", () => {
       undefined,
       startup.schemas,
     );
-  });
-
-  it.each([
-    ["--channel", "--", "cleanup"],
-    ["cleanup", "--version"],
-  ])("keeps cleanup passive before dispatch: %j", async (...args) => {
-    const argv = ["node", "openclaw", "update", ...args];
-    await runCli(argv);
-
-    expect(startup.route).toHaveBeenCalledWith(argv);
-    expect({
-      configReads: startup.readConfig.mock.calls.length,
-      proxyStarts: startup.startProxy.mock.calls.length,
-      pathEnsures: startup.ensurePath.mock.calls.length,
-      dispatcherEnsures: startup.ensureDispatcher.mock.calls.length,
-    }).toEqual({ configReads: 0, proxyStarts: 0, pathEnsures: 0, dispatcherEnsures: 0 });
-  });
-
-  it.each(["--channel"])("retains update startup when cleanup is the value of %s", async (flag) => {
-    await runCli(["node", "openclaw", "update", flag, "cleanup"]);
-    expect(startup.readConfig).toHaveBeenCalledOnce();
-    expect(startup.startProxy).toHaveBeenCalledWith({ selected: "synthetic" });
-    expect(startup.ensurePath).toHaveBeenCalledOnce();
-    expect(startup.ensureDispatcher).toHaveBeenCalledOnce();
   });
 
   it("applies --profile before dotenv loading", async () => {

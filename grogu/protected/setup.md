@@ -253,5 +253,7 @@ Do not reuse another host's key or restore data under a new key.
 
 Use [local development](../development.md) to make a change. Use
 [release cutover](release-cutover.md) to deploy a reviewed change.
+Use [the software factory workflow](../agent-workflow.md#start-the-software-factory)
+to start a coordinator and recurring checks.
 The stable entry serves the app. It needs no separate Cloudflare Pages site.
 Keep [optional integrations](connections-and-readiness.md) out of basic setup.

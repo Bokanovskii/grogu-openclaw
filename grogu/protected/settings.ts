@@ -1,8 +1,10 @@
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
-import type { SecretRef } from "../../src/config/types.secrets.js";
+import { hasErrnoCode } from "../../src/infra/errno.js";
 import { registerSecretValueForRedaction } from "../../src/logging/secret-redaction-registry.js";
 import {
   sparkyContextWindow,
@@ -25,11 +27,65 @@ export const sparky: ProtectedModel = {
   contextWindow: sparkyContextWindow,
   attachments: { inputs: ["text", "image"], maxImages: 2 },
 };
-export const sparkyRef = {
-  source: "env",
-  provider: "default",
-  id: "SPARKY_API_KEY",
-} satisfies SecretRef;
+export async function readOptionalSparkySettings(filename: string) {
+  const limit = 4096;
+  const file = await open(
+    filename,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  ).catch((error: unknown) => {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return undefined;
+    }
+    throw error;
+  });
+  if (!file) {
+    return undefined;
+  }
+  try {
+    const info = await file.stat();
+    if (
+      !info.isFile() ||
+      info.uid !== process.getuid?.() ||
+      info.nlink !== 1 ||
+      (info.mode & 0o777) !== 0o600 ||
+      info.size === 0 ||
+      info.size > limit
+    ) {
+      throw new Error("Sparky configuration must be a private service-owned file with mode 0600.");
+    }
+    const buffer = Buffer.alloc(limit + 1);
+    const { bytesRead } = await file.read(buffer);
+    let settings: unknown = null;
+    try {
+      settings = bytesRead === info.size ? JSON.parse(buffer.toString("utf8", 0, bytesRead)) : null;
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) {
+        throw error;
+      }
+      // A parser error can include the credential. Report it through schema admission instead.
+    }
+    const baseUrl = isRecord(settings) ? settings.baseUrl : undefined;
+    const apiKey = isRecord(settings) ? settings.apiKey : undefined;
+    const url = typeof baseUrl === "string" ? URL.parse(baseUrl) : null;
+    if (
+      typeof baseUrl !== "string" ||
+      url?.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      baseUrl.trim() !== baseUrl ||
+      typeof apiKey !== "string" ||
+      !/^[\x21-\x7e]+$/u.test(apiKey)
+    ) {
+      throw new Error("Sparky configuration requires an HTTPS base URL and a nonempty API key.");
+    }
+    registerSecretValueForRedaction(apiKey);
+    return { baseUrl: url.href.replace(/\/$/u, ""), apiKey };
+  } finally {
+    await file.close();
+  }
+}
 export const subjectPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 export const testClientIdPattern = /^[a-f0-9]{32}\.access$/u;
 export const protectedMaxFileBytes = null;
@@ -97,7 +153,6 @@ export function parseRuntimeSettings(value: unknown) {
   const {
     stateDir,
     allowedSubjects,
-    sparkySecret,
     ownerCopilotDelegationCredentialFile,
     ownerCopilotDelegationPrivateRepository = defaultDelegationSentinel,
     ownerSubject,
@@ -194,10 +249,6 @@ export function parseRuntimeSettings(value: unknown) {
         !path.isAbsolute(memberWorkerEndpoint) ||
         path.normalize(memberWorkerEndpoint) !== memberWorkerEndpoint ||
         path.basename(memberWorkerEndpoint) !== "control.sock")) ||
-    !isRecord(sparkySecret) ||
-    sparkySecret.source !== sparkyRef.source ||
-    sparkySecret.provider !== sparkyRef.provider ||
-    sparkySecret.id !== sparkyRef.id ||
     !isRecord(limits) ||
     !positive(limits.userBytes) ||
     !positive(limits.globalBytes) ||
@@ -226,7 +277,6 @@ export function parseRuntimeSettings(value: unknown) {
     ...(loopbackOwnerDigest === undefined ? {} : { loopbackOwnerDigest }),
     ...(memberWorkerEndpoint === undefined ? {} : { memberWorkerEndpoint }),
     ...(candidatePort === undefined ? {} : { candidatePort: candidatePort as number }),
-    sparkySecret: sparkyRef,
     ownerCopilotDelegationCredentialFile,
     ownerCopilotDelegationPrivateRepository,
     storageLimits: {
@@ -241,6 +291,7 @@ export function protectedOpenClawConfig(
   stateDir: string,
   serviceRoot: string,
   enableMainConnectors = false,
+  sparkyBaseUrl?: string,
 ): OpenClawConfig {
   const automationsChatPluginPath = fileURLToPath(new URL("./automations-chat", import.meta.url));
   const browserPluginPath = fileURLToPath(new URL("./alcove-browser", import.meta.url));
@@ -301,27 +352,29 @@ export function protectedOpenClawConfig(
     models: {
       mode: "replace",
       providers: {
-        sparky: {
-          baseUrl: "https://agents.ratnakaram.com/v1",
-          api: "openai-completions",
-          // An uncached prompt near the full window needs minutes of prefill before its first
-          // streamed event; the 120-second cloud default would fail it before compaction can run.
-          timeoutSeconds: 300,
-          models: [
-            {
-              id: sparky.id,
-              name: sparky.label,
-              reasoning: true,
-              input: ["text", "image"],
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              contextWindow: sparkyContextWindow,
-              maxTokens: sparkyMaxOutputTokens,
-              // Sparky sends reasoning on a separate field, so the answer after it can stream live;
-              // without this opt-in the transport withholds the whole answer until the model ends.
-              params: { structuredReasoningStreaming: true },
-            },
-          ],
-        },
+        ...(sparkyBaseUrl && {
+          sparky: {
+            baseUrl: sparkyBaseUrl,
+            api: "openai-completions",
+            // An uncached prompt near the full window needs minutes of prefill before its first
+            // streamed event; the 120-second cloud default would fail it before compaction can run.
+            timeoutSeconds: 300,
+            models: [
+              {
+                id: sparky.id,
+                name: sparky.label,
+                reasoning: true,
+                input: ["text", "image"],
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                contextWindow: sparkyContextWindow,
+                maxTokens: sparkyMaxOutputTokens,
+                // Sparky sends reasoning on a separate field, so the answer after it can stream live;
+                // without this opt-in the transport withholds the whole answer until the model ends.
+                params: { structuredReasoningStreaming: true },
+              },
+            ],
+          },
+        }),
       },
     },
   };

@@ -359,7 +359,7 @@ const protectedAutomationCatalogFields = {
   }),
   defaultAgentId: protectedAgentId,
   agents: Type.Array(ProtectedAgentSchema),
-  models: Type.Array(ProtectedModelSchema, { minItems: 1 }),
+  models: Type.Array(ProtectedModelSchema),
   schedule: ProtectedAutomationScheduleCatalogSchema,
   limits: node({
     definitionBytes: Type.Integer({ minimum: 1 }),

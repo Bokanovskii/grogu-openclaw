@@ -23,6 +23,11 @@ The build refuses changes to shipped guest inputs. Host installer edits can ship
 without a paired release only if the installer contract still matches.
 Native activation verifies the guest hashes and build record against the installed receipt.
 
+Before the first release with optional Sparky, create `secrets/sparky.json` if the
+installation uses Sparky. Set `baseUrl` to its current HTTPS base URL and `apiKey`
+to the existing credential from `secrets/sparky-key`. Use service ownership and
+mode `0600`. Do not delete the old file while the installed launcher still reads it.
+
 Build in a managed release stage. The stage retires abandoned scratch for its
 account and refuses to start below the build floor. Keep the producer lease
 until the controller takes custody of the packet. Select the full source commit

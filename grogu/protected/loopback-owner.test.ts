@@ -10,7 +10,7 @@ import {
   withProtectedLoopbackOwner,
 } from "./loopback-owner.js";
 import { createProtectedServer } from "./server.js";
-import { parseRuntimeSettings, sparkyRef } from "./settings.js";
+import { parseRuntimeSettings } from "./settings.js";
 
 const owner = "00000000-0000-4000-8000-000000000001";
 const issuer = "https://example.cloudflareaccess.com";
@@ -96,7 +96,6 @@ void test("candidate lane settings stay out of production and are validated", ()
     stateDir: "/private/isolated/state",
     allowedSubjects: [owner],
     ownerSubject: owner,
-    sparkySecret: sparkyRef,
     ownerCopilotDelegationCredentialFile: "/private/isolated/secrets/copilot-requests-pat",
     storageLimits: { userBytes: 1024, globalBytes: 2048, freeFloorBytes: 1024 },
   };

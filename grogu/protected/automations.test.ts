@@ -198,6 +198,29 @@ void test("retains an explicit provider-qualified fallback and validates both ac
   assert.equal(validateProtectedAutomationDraft(result.draft, legacy).valid, false);
 });
 
+void test("Copilot-only automation catalogs accept an account model and refuse Sparky", () => {
+  const copilot: ProtectedModel = {
+    provider: "github-copilot",
+    id: "synthetic",
+    label: "Personal Copilot",
+    thinking: { levels: ["low"], default: "low" },
+  };
+  const inputs = { agents, models: [copilot] };
+  const base = createProtectedAutomationCatalog(inputs);
+  assert.ok(base?.capabilities.automations.list);
+  assert.deepEqual(base.models, [], "the shared catalog must not bypass account admission");
+  assert.ok(Value.Check(ProtectedAutomationCatalogSchema, base));
+  const catalog = createProtectedAutomationCatalog({ ...inputs, personalModelsAvailable: true });
+  assert.ok(catalog);
+  assert.deepEqual(catalog.models, [copilot]);
+  const selection = { provider: copilot.provider, id: copilot.id };
+  const draft = { ...baseDraft, schedule: { kind: "every", everyMs: 604_800_000 } };
+  assert.ok(validateProtectedAutomationDraft({ ...draft, model: selection }, catalog).valid);
+  const disabled = validateProtectedAutomationDraft(draft, catalog);
+  assert.ok(!disabled.valid);
+  assert.ok(disabled.errors.some(({ code }) => code === "unsupported_model"));
+});
+
 void test("validates only the advertised local calendar schedules", () => {
   const catalog = createProtectedAutomationCatalog({
     agents,

@@ -126,7 +126,7 @@ require_input() {
 }
 check_deploy_inputs() {
   local deploy="$staging_dir/cloudflare-deploy.json" field value
-  for field in cloudflare-deploy.json cloudflared-tunnel-token sparky-api-key; do
+  for field in cloudflare-deploy.json cloudflared-tunnel-token; do
     require_input "$staging_dir/$field" "Set up an Alcove host" || return "$?"
   done
   /usr/bin/plutil -convert xml1 -o /dev/null "$deploy" >/dev/null 2>&1 || {
@@ -238,7 +238,6 @@ as_service() {
 }
 provision_install() {
 tunnel_input="$staging_dir/cloudflared-tunnel-token"
-sparky_input="$staging_dir/sparky-api-key"
 deploy_input="$staging_dir/cloudflare-deploy.json"
 check_deploy_inputs || exit "$?"
 for directory in "$helpers" /Library/LaunchDaemons /private/etc/sudoers.d; do
@@ -314,9 +313,8 @@ as_service /bin/chmod 600 "$service_home/secrets/storage-key"
 cat "$stage/cloudflared" | as_service /usr/bin/tee "$service_home/runtime/bin/cloudflared" >/dev/null
 as_service /bin/chmod 700 "$service_home/runtime/bin/cloudflared"
 cat "$tunnel_input" | as_service /usr/bin/tee "$service_home/secrets/tunnel-token" >/dev/null
-cat "$sparky_input" | as_service /usr/bin/tee "$service_home/secrets/sparky-key" >/dev/null
 cat "$deploy_input" | as_service /usr/bin/tee "$service_home/config/cloudflare-deploy.json" >/dev/null
-as_service /bin/chmod 600 "$service_home/secrets/tunnel-token" "$service_home/secrets/sparky-key"
+as_service /bin/chmod 600 "$service_home/secrets/tunnel-token"
 }
 
 context() {
@@ -333,9 +331,6 @@ export HOME="$SERVICE_HOME" OPENCLAW_STATE_DIR="$SERVICE_HOME/state"
 export OPENCLAW_CONFIG_PATH="$SERVICE_HOME/config/openclaw.json"
 export OPENCLAW_PROTECTED_STORAGE_KEY_FILE="$SERVICE_HOME/secrets/storage-key"
 export PATH="$SERVICE_HOME/runtime/node/bin:$SERVICE_HOME/runtime/pnpm/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-SPARKY_API_KEY="$(cat "$SERVICE_HOME/secrets/sparky-key")"
-[ -n "$SPARKY_API_KEY" ] || { echo "The isolated Sparky credential is empty." >&2; exit 78; }
-export SPARKY_API_KEY
 exec "$SERVICE_HOME/runtime/node/bin/node" --import "$SERVICE_HOME/service/scripts/tsx.mjs" \
   "$SERVICE_HOME/service/grogu/protected/main.ts" "$SERVICE_HOME/config/protected.json"
 SCRIPT
@@ -504,7 +499,7 @@ case "${1-}" in
     failed=0
     id
     if ! stat -f '%N owner=%Su mode=%Lp' "$SERVICE_HOME" \
-      "$SERVICE_HOME/secrets/tunnel-token" "$SERVICE_HOME/secrets/sparky-key" \
+      "$SERVICE_HOME/secrets/tunnel-token" \
       "$SERVICE_HOME/secrets/storage-key" \
       /Library/PrivilegedHelperTools/ai.grogu.protected-runtime \
       /Library/PrivilegedHelperTools/ai.grogu.protected-tunnel \
@@ -556,7 +551,7 @@ adopt_release_check() {
   old_control=77ad55d13d05eaea08fb454ae34a19f22425c54e25789ed32d5c3ca566c2a290
   old_maintain=0b20d9bd2dce52b9714b6a198508ff778efbab300eb563dd5ad413c2c15e5926
   new_control=59ef7e38f8f27cef3d639a5fd0b40d22b84cac878148cedfc675532f49bb78c9
-  new_maintain=e7fb8b2488a24103b534852cca40ae36e9cec70349cc48e6f734bc8bc1491410
+  new_maintain=b695e3c87f3509f009287c7bf1095cf89745283eb9e666f9caab14a9d8febb67
   check_digest() {
     printf '%s  %s\n' "$2" "$1" | /usr/bin/shasum -a 256 -c - >/dev/null
   }
@@ -929,8 +924,7 @@ for target in runtime tunnel; do
 done
 install -o root -g wheel -m 440 "$stage/sudoers" "$sudoers"
 cat "$tunnel_input" | as_service /usr/bin/cmp -s - "$service_home/secrets/tunnel-token"
-cat "$sparky_input" | as_service /usr/bin/cmp -s - "$service_home/secrets/sparky-key"
-/usr/bin/sudo -u "$operator" /bin/rm "$tunnel_input" "$sparky_input"
+/usr/bin/sudo -u "$operator" /bin/rm "$tunnel_input"
 echo "Provisioned $service_user with private state. Neither service is active."
 echo "Install the reviewed runtime, Node, dependencies, and configuration through the service account."
 echo "Start only the prepared runtime and tunnel with $helpers/$label-control."

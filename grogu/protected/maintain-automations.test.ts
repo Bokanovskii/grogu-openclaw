@@ -30,7 +30,7 @@ import { createStorageAdmission } from "./capacity.js";
 import { createProtectedChats } from "./chats.js";
 import { maintainProtectedAutomations } from "./maintain-automations.js";
 import { withThinking } from "./models.js";
-import { parseRuntimeSettings, protectedMaxFileBytes, sparky, sparkyRef } from "./settings.js";
+import { parseRuntimeSettings, protectedMaxFileBytes, sparky } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import {
   provisionProtectedStorageKeyAndMigrate,
@@ -75,7 +75,6 @@ async function createOfflineMaintenanceFixture(t: TestContext) {
     port: 19789,
     stateDir,
     allowedSubjects: [],
-    sparkySecret: sparkyRef,
     ownerCopilotDelegationCredentialFile: delegationFile,
     storageLimits: {
       globalBytes: 32 * 1024 * 1024,
@@ -145,6 +144,32 @@ async function createOfflineMaintenanceFixture(t: TestContext) {
   return { environment, stateDir, settings, member, other, resetWorkers };
 }
 
+void test("offline automation maintenance refuses Sparky when it is not configured", async (t) => {
+  const { settings, resetWorkers } = await createOfflineMaintenanceFixture(t);
+  await resetWorkers();
+  await assert.rejects(
+    maintainProtectedAutomations(
+      settings,
+      {
+        operation: "create",
+        email: "member@example.test",
+        automationId: randomUUID(),
+        definition: {
+          name: "Synthetic digest",
+          instructions: "Summarize synthetic information.",
+          whenToNotify: "When a useful update appears.",
+          agentId: "grogu",
+          model: { provider: "sparky", id: sparky.id },
+          contextAccess: "isolated",
+          schedule: { kind: "every", everyMs: 604_800_000 },
+        },
+      },
+      { personalModels: async () => [] },
+    ),
+    { code: "invalid_definition", message: "model: Choose a model available to your account." },
+  );
+});
+
 void test("offline automation maintenance preserves member ownership, retries, revisions and quotas", async (t) => {
   const { environment, stateDir, settings, member, other, resetWorkers } =
     await createOfflineMaintenanceFixture(t);
@@ -157,7 +182,7 @@ void test("offline automation maintenance preserves member ownership, retries, r
   ) => {
     // Each CLI invocation starts with fresh workers, unlike this shared-process fixture.
     await resetWorkers();
-    return maintainProtectedAutomations(configuration, input, options);
+    return maintainProtectedAutomations(configuration, input, { sparkyEnabled: true, ...options });
   };
   const inspect = (email = "member@example.test", automationId?: string) =>
     command({ operation: "inspect", email, ...(automationId ? { automationId } : {}) });

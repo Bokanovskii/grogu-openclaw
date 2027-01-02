@@ -94,7 +94,7 @@ async function memberCopilotModels(
 export async function maintainProtectedAutomations(
   settings: ReturnType<typeof parseRuntimeSettings>,
   input: unknown,
-  options: { personalModels?: typeof memberCopilotModels } = {},
+  options: { personalModels?: typeof memberCopilotModels; sparkyEnabled?: boolean } = {},
 ) {
   if (
     !Value.Check(inputSchema, input) ||
@@ -117,7 +117,10 @@ export async function maintainProtectedAutomations(
           : await (options.personalModels ?? memberCopilotModels)(stateDir, authority);
       const baseCatalog = createProtectedAutomationCatalog({
         agents: { defaultAgentId: agents.defaultAgentId, agents: agents.list() },
-        models: [withThinking(sparky, { ...sparky, reasoning: true }), ...personalModels],
+        models: [
+          ...(options.sparkyEnabled ? [withThinking(sparky, { ...sparky, reasoning: true })] : []),
+          ...personalModels,
+        ],
         personalModelsAvailable: personalModels.length > 0,
         calendarDraftValidationAvailable: true,
         persistenceAvailable: true,

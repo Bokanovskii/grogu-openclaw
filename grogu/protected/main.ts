@@ -41,6 +41,7 @@ import {
   parseRuntimeSettings,
   protectedMaxFileBytes,
   protectedOpenClawConfig,
+  readOptionalSparkySettings,
   readOwnerCopilotDelegationCredential,
   verifyOwnerCopilotDelegationRepositoryDenial,
   sparky,
@@ -170,8 +171,10 @@ async function startProtectedRuntimeWithEntries({
       "Protected runtime settings do not match the admitted state directory.",
     );
   }
-  const { origin, accessIssuer, accessAudience, allowedSubjects, port, sparkySecret } = settings;
-  const { resolveSecretRefString } = await import("../../src/secrets/resolve.js");
+  const { origin, accessIssuer, accessAudience, allowedSubjects, port } = settings;
+  const sparkySettings = await readOptionalSparkySettings(
+    path.resolve(path.dirname(configPath), "../secrets/sparky.json"),
+  );
   const ownerCopilotDelegation = await readOwnerCopilotDelegationCredential(
     settings.ownerCopilotDelegationCredentialFile,
   )
@@ -295,7 +298,12 @@ async function startProtectedRuntimeWithEntries({
   const admissions = await admissionStore.listProtectedAdmissions(stateDir);
   startupTrace.mark("protected.member-admission");
   const runtimeLifetime = new AbortController();
-  const baseConfig = protectedOpenClawConfig(stateRoot.rootReal, serviceRoot);
+  const baseConfig = protectedOpenClawConfig(
+    stateRoot.rootReal,
+    serviceRoot,
+    false,
+    sparkySettings?.baseUrl,
+  );
   const personalConnection = settings.localPersonalConnections
     ? await (
         await import("./installed-seaglass.js")
@@ -310,7 +318,7 @@ async function startProtectedRuntimeWithEntries({
     : undefined;
   const config =
     personalConnection || (behindReleaseEntry && settings.ownerGmail)
-      ? protectedOpenClawConfig(stateRoot.rootReal, serviceRoot, true)
+      ? protectedOpenClawConfig(stateRoot.rootReal, serviceRoot, true, sparkySettings?.baseUrl)
       : baseConfig;
   const { publishConfiguredModelRuntimeSnapshots } =
     await import("../../src/gateway/server-startup-model-runtime.js");
@@ -364,7 +372,7 @@ async function startProtectedRuntimeWithEntries({
         })
       : accessVerifier;
   const models = await Promise.all(
-    [sparky, copilot].map(async (model) => {
+    (sparkySettings ? [sparky, copilot] : [copilot]).map(async (model) => {
       if (model.provider === "sparky") {
         return withThinking(model, { ...model, reasoning: true });
       }
@@ -526,7 +534,12 @@ async function startProtectedRuntimeWithEntries({
       })()
     : undefined;
   const sparkyBaseUrl = config.models?.providers?.sparky?.baseUrl;
-  const resolveSparkyKey = () => resolveSecretRefString(sparkySecret, { config });
+  const resolveSparkyKey = async () => {
+    if (!sparkySettings) {
+      throw new Error("Sparky is not configured.");
+    }
+    return sparkySettings.apiKey;
+  };
   let firstSendAccepted = false;
   const app = createProtectedHttp({
     origin,

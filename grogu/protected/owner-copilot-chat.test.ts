@@ -61,7 +61,6 @@ import {
   parseRuntimeSettings,
   protectedMaxFileBytes,
   protectedOpenClawConfig,
-  sparkyRef,
 } from "./settings.js";
 import {
   createSharingFixture,
@@ -464,11 +463,15 @@ async function prepareNativeTurns(
   const agentDir = path.join(stateDir, "agents", "protected", "agent");
   await mkdir(workspaceDir, { recursive: true });
   await mkdir(agentDir, { recursive: true });
-  const config = protectedOpenClawConfig(stateDir, process.cwd(), true);
+  const config = protectedOpenClawConfig(
+    stateDir,
+    process.cwd(),
+    true,
+    "https://synthetic.example/v1",
+  );
   const provider = config.models?.providers?.sparky;
   const modelDefinition = provider?.models[0];
   assert.ok(provider && modelDefinition);
-  provider.baseUrl = "https://synthetic.example/v1";
   const model = { provider: "sparky", id: "synthetic", label: "Synthetic" } as const;
   provider.models = [{ ...modelDefinition, id: model.id }];
   await writeFile(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify(config), { mode: 0o600 });
@@ -3158,7 +3161,6 @@ for request in json.load(sys.stdin):
     accessIssuer: "https://synthetic.cloudflareaccess.com",
     accessAudience: "a".repeat(64),
     allowedSubjects: [],
-    sparkySecret: sparkyRef,
     ownerCopilotDelegationCredentialFile: path.join(stateDir, "copilot-requests-pat"),
     storageLimits: {
       globalBytes: 64 * 1024 * 1024,

@@ -57,12 +57,14 @@ for file in "$helpers/$label-release" "$helpers/$label-entry" \
     exit 73
   }
 done
-printf '%s  %s\n' \
-  e7fb8b2488a24103b534852cca40ae36e9cec70349cc48e6f734bc8bc1491410 "$helpers/$label-maintain" |
-  shasum -a 256 -c - >/dev/null
+maintain_digest="$(shasum -a 256 "$helpers/$label-maintain" | cut -d ' ' -f 1)"
+case "$maintain_digest" in
+  e7fb8b2488a24103b534852cca40ae36e9cec70349cc48e6f734bc8bc1491410|b695e3c87f3509f009287c7bf1095cf89745283eb9e666f9caab14a9d8febb67) ;;
+  *) echo "Installed maintenance helper differs from the reviewed definitions." >&2; exit 65 ;;
+esac
 runtime_digest="$(shasum -a 256 "$helpers/$label-runtime" | cut -d ' ' -f 1)"
 case "$runtime_digest" in
-  3fd1221c1f7fc79877e8edb602ad15866fe3bbd997093a13c72b8668d7815c4c|fa1e5afd8747de44be63eb12e516401ecafe1bc69bb71955141b1d5cea1fed68) ;;
+  3fd1221c1f7fc79877e8edb602ad15866fe3bbd997093a13c72b8668d7815c4c|fa1e5afd8747de44be63eb12e516401ecafe1bc69bb71955141b1d5cea1fed68|2bb2ea496ce4b16531bb35ff6629ff41452437394a11cd8c7c93fc7dd2469ee2) ;;
   *) echo "Installed runtime launcher differs from the reviewed predecessors." >&2; exit 65 ;;
 esac
 fi
@@ -497,7 +499,7 @@ ENTRY_UPGRADE
   exit 0
 fi
 # Preserve the installed credential launcher, adding only the private listener selection.
-sed '/^export SPARKY_API_KEY$/a\
+sed '/^export OPENCLAW_CONFIG_PATH=/a\
 export OPENCLAW_PROTECTED_RELEASE_ENTRY=1
 ' "$helpers/$label-runtime" > "$stage/runtime"
 /usr/bin/python3 -I -S - "$helpers/$label-maintain" "$stage/maintain" <<'RETIRED_MAINTAIN'

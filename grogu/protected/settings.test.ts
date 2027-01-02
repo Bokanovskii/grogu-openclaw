@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -14,9 +14,9 @@ import { createProtectedScriptBroker } from "./member-scripts.js";
 import {
   parseRuntimeSettings,
   protectedOpenClawConfig,
+  readOptionalSparkySettings,
   readOwnerCopilotDelegationCredential,
   sparky,
-  sparkyRef,
   verifyOwnerCopilotDelegationRepositoryDenial,
 } from "./settings.js";
 
@@ -86,6 +86,39 @@ void test("protected native web search does not enable the host search tool", ()
   assert.ok(!config.plugins?.allow?.includes("duckduckgo"));
 });
 
+void test("Sparky is absent until a private file supplies both endpoint and credential", async (t) => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-sparky-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const filename = path.join(stateDir, "sparky.json");
+  assert.equal(await readOptionalSparkySettings(filename), undefined);
+  assert.equal(protectedOpenClawConfig(stateDir, serviceRoot).models?.providers?.sparky, undefined);
+
+  const settings = { baseUrl: "https://models.example/v1", apiKey: "synthetic-key" };
+  await writeFile(filename, '{"apiKey":"synthetic-key"', { mode: 0o600 });
+  await assert.rejects(readOptionalSparkySettings(filename), {
+    message: "Sparky configuration requires an HTTPS base URL and a nonempty API key.",
+  });
+  for (const invalid of [
+    { ...settings, baseUrl: "http://models.example/v1" },
+    { ...settings, baseUrl: "https://user@models.example/v1" },
+    { ...settings, apiKey: "" },
+  ]) {
+    await writeFile(filename, JSON.stringify(invalid), { mode: 0o600 });
+    await assert.rejects(readOptionalSparkySettings(filename), /HTTPS base URL/u);
+  }
+  await writeFile(filename, JSON.stringify(settings), { mode: 0o600 });
+  const configured = await readOptionalSparkySettings(filename);
+  assert.deepEqual(configured, settings);
+  const config = protectedOpenClawConfig(stateDir, serviceRoot, false, configured?.baseUrl);
+  assert.equal(config.models?.providers?.sparky?.baseUrl, settings.baseUrl);
+  assert.equal(config.models?.providers?.sparky?.apiKey, undefined);
+  const link = path.join(stateDir, "linked.json");
+  await symlink(filename, link);
+  await assert.rejects(readOptionalSparkySettings(link), { code: "ELOOP" });
+  await chmod(filename, 0o640);
+  await assert.rejects(readOptionalSparkySettings(filename), /mode 0600/u);
+});
+
 void test("member scripts require an explicit boolean startup setting and native readiness", async () => {
   const configuration = {
     origin: "https://chat.bokanovski.com",
@@ -94,7 +127,6 @@ void test("member scripts require an explicit boolean startup setting and native
     accessAudience: "a".repeat(64),
     stateDir: "/private/isolated/state",
     allowedSubjects: [],
-    sparkySecret: sparkyRef,
     ownerCopilotDelegationCredentialFile: "/private/isolated/secrets/copilot-requests-pat",
     storageLimits: { userBytes: 1024, globalBytes: 2048, freeFloorBytes: 1024 },
   };
@@ -185,7 +217,7 @@ test("the Sparky model Alcove resolves streams its answer live after reasoning",
     sparky.provider,
     sparky.id,
     path.join(stateDir, "agents", "protected", "agent"),
-    protectedOpenClawConfig(stateDir, serviceRoot),
+    protectedOpenClawConfig(stateDir, serviceRoot, false, "https://model.example/v1"),
     { skipAgentDiscovery: true },
   );
   assert.ok(resolved.model, resolved.error ?? "the Sparky model did not resolve");

@@ -50,10 +50,9 @@ Create these separate files in `$STAGE`:
 | File                       | Contents                                                                                                                                                                                 |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cloudflared-tunnel-token` | The Cloudflare Tunnel connector token.                                                                                                                                                   |
-| `sparky-api-key`           | The credential for the configured Sparky provider.                                                                                                                                       |
 | `copilot-requests-pat`     | A [fine-grained GitHub credential](model-accounts.md#chat-fallback-and-server-model-accounts) for delegated requests. It must not read the private repository used for the denial check. |
 
-Use mode `0600` with no extended ACLs for all four files. Run `check_setup`
+Use mode `0600` with no extended ACLs for all three files. Run `check_setup`
 before and after entering credentials. Do not put secrets or installation values
 in Git, build archives, or chat. Ask the operator to enter them in the
 private files. Choose a real private GitHub repository that the scoped
@@ -177,6 +176,12 @@ Initialize the encrypted databases before you start the runtime:
 ```sh
 maintain run provision-storage-key
 ```
+
+GitHub Copilot models do not need a Sparky account. To enable Sparky, create
+`secrets/sparky.json` under the service home before you start the runtime.
+Set `baseUrl` to the provider's HTTPS base URL and `apiKey` to its credential.
+The service account must own the file with mode `0600`. Leave the file absent
+if you do not use Sparky. The runtime reads it at startup.
 
 Start the tunnel. In the browser, open `https://<app-hostname>/cdn-cgi/access/get-identity`.
 Sign in to Cloudflare Access as the owner. Read the `user_uuid` field from

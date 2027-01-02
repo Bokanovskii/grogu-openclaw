@@ -11,6 +11,22 @@ import unittest
 
 
 class ProtectedControlTest(unittest.TestCase):
+    @unittest.skipUnless(platform.system() == "Darwin" and platform.machine() == "arm64",
+                         "Requires native bootstrap rendering")
+    def test_stable_entry_admits_new_bootstrap_launchers(self):
+        script = Path(__file__).with_name("protected-bootstrap-macos.sh")
+        entry = script.with_name("protected-release-bootstrap-macos.sh").read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            rendered = Path(directory) / "definitions"
+            subprocess.run(["/bin/bash", str(script), "--operator", "testOperator",
+                            "--render-definitions", str(rendered)], check=True, capture_output=True)
+            maintain = hashlib.sha256((rendered / "maintain").read_bytes()).hexdigest()
+            runtime = hashlib.sha256((rendered / "runtime").read_bytes()).hexdigest()
+            self.assertIn(f"new_maintain={maintain}", script.read_text())
+            self.assertIn(maintain, entry)
+            self.assertIn(runtime, entry)
+            self.assertNotIn("SPARKY_API_KEY", (rendered / "runtime").read_text())
+
     @unittest.skipUnless(platform.system() == "Darwin" and platform.machine() == "arm64"
                          and os.getuid() != 0, "Requires the native operator preflight")
     def test_setup_checks_private_staging_without_writes(self):
@@ -58,7 +74,6 @@ class ProtectedControlTest(unittest.TestCase):
             write(deploy, script.with_name("cloudflare-deploy.example.json").read_bytes())
             tunnel = stage / "cloudflared-tunnel-token"
             write(tunnel)
-            write(stage / "sparky-api-key")
             tunnel.chmod(0o644)
             run_check(77, "Unsafe cloudflared-tunnel-token")
             tunnel.chmod(0o600)
@@ -397,7 +412,7 @@ elif name == "node":
             context = f"#!/bin/sh\nset -eu\numask 077\nSERVICE_USER='groguProtected'\nSERVICE_HOME='{home}'\nLABEL='ai.grogu.protected'\n"
             new_bytes = {}
             for target, pin in (("control", "59ef7e38f8f27cef3d639a5fd0b40d22b84cac878148cedfc675532f49bb78c9"),
-                                ("maintain", "e7fb8b2488a24103b534852cca40ae36e9cec70349cc48e6f734bc8bc1491410")):
+                                ("maintain", "b695e3c87f3509f009287c7bf1095cf89745283eb9e666f9caab14a9d8febb67")):
                 body = source.split('\nSCRIPT\n} > "$stage/' + target + '"', 1)[0].rsplit("cat <<'SCRIPT'\n", 1)[1] + "\n"
                 new_bytes[target] = (context + body).encode()
                 digest = hashlib.sha256(new_bytes[target]).hexdigest()

@@ -22,7 +22,6 @@ import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/u
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { addProtectedSubject, bindProtectedProfile } from "./admission-store.js";
 import { provisionInitialProtectedGmailAuthority } from "./gmail-credential-provision.js";
-import { sparkyRef } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 
@@ -68,7 +67,6 @@ void test("the stopped-listener operator command creates one settled witness and
     stateDir,
     allowedSubjects: [],
     ownerSubject: subject,
-    sparkySecret: sparkyRef,
     ownerCopilotDelegationCredentialFile: "/private/isolated/secrets/copilot-requests-pat",
     storageLimits: { globalBytes: 32, userBytes: 16, freeFloorBytes: 1 },
   });

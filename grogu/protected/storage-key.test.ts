@@ -35,7 +35,6 @@ import {
   setSqliteStorageValueEncryptionStrict,
 } from "../../src/storage/sqlite-encryption.js";
 import { captureEnv } from "../../src/test-utils/env.js";
-import { sparkyRef } from "./settings.js";
 import { requireProtectedStorageEncryption } from "./storage-key.js";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
@@ -53,7 +52,6 @@ async function prepareStorageMaintenance(home: string, env: NodeJS.ProcessEnv) {
       port: 19789,
       stateDir: env.OPENCLAW_STATE_DIR,
       allowedSubjects: [],
-      sparkySecret: sparkyRef,
       ownerCopilotDelegationCredentialFile: delegationFile,
       ownerCopilotDelegationPrivateRepository: repository,
       storageLimits: {

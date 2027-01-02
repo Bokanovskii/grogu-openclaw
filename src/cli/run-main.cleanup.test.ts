@@ -152,15 +152,7 @@ function resourceHarness(id: string) {
   };
 }
 
-const argv = [
-  "node",
-  "openclaw",
-  "onboard",
-  "--non-interactive",
-  "--accept-risk",
-  "--flow",
-  "import",
-];
+const argv = ["node", "openclaw", "plugins", "list"];
 let registryApi: typeof import("../agents/harness/registry.js");
 let runtime: typeof import("../plugins/runtime.js");
 let scopes: typeof import("../plugins/runtime/gateway-request-scope.js");

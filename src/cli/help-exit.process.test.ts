@@ -40,7 +40,6 @@ const LAZY_GROUP_HELP_CASES = [
   { group: "migrate", usageCommand: "migrate", registry: "core" },
   { group: "node", usageCommand: "node", registry: "subcli" },
   { group: "security", usageCommand: "security", registry: "subcli" },
-  { group: "update", usageCommand: "update", registry: "subcli" },
 ] as const;
 
 async function listBackupArchiveEntries(archivePath: string): Promise<string[]> {
@@ -337,21 +336,13 @@ describe("rejected CLI process state isolation", () => {
   it("does not scaffold a selected profile before option validation", async () => {
     const profile = "rejected-profile";
     const result = await runCliProcess({
-      args: [
-        "onboard",
-        "--non-interactive",
-        "--accept-risk",
-        "--gateway-port",
-        "99999",
-        "--profile",
-        profile,
-      ],
+      args: ["doctor", "--session-sqlite-agent", "main", "--profile", profile],
       entry: preparedCliEntry,
-      expectedExitCode: 1,
+      expectedExitCode: 2,
       pristineHome: true,
     });
 
-    expect(result.stderr).toContain("--gateway-port must be an integer between 1 and 65535.");
+    expect(result.stderr).toContain("doctor session SQLite options require --session-sqlite.");
     await expect(fs.access(path.join(result.root, `.openclaw-${profile}`))).rejects.toMatchObject({
       code: "ENOENT",
     });

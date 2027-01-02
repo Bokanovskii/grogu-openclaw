@@ -1,40 +1,36 @@
 # Set up an Alcove host
 
-Use a dedicated Apple silicon Mac and your own accounts. Install on a new
-service Mac only. For a paired release, use a clean checkout and private staging
-on the build Mac. Follow only [Build the guest files](#build-the-guest-files)
-here, then return to [release cutover](release-cutover.md).
+Install on a dedicated Apple silicon Mac. Gather these prerequisites before you start:
 
-Run the commands in Bash. Start in the backend checkout. Set `APP` to the
-absolute path of the Alcove web app checkout. Use both reviewed source revisions.
-Get access to the [private app repository](https://github.com/Bokanovskii/Alcove)
-before you clone it. Use [local development](../development.md) for work that
-does not need an installed service.
+- A named Mac administrator account, network access for pinned downloads, and at least 65 GiB free after staging the build files.
+- A GitHub account with read access to the [private app repository](https://github.com/Bokanovskii/Alcove) and a GitHub Copilot account for the first chat.
+- A Cloudflare Zero Trust account, a domain managed by Cloudflare, an app hostname, and an identity that can sign in to Cloudflare Access.
+- A Cloudflare Tunnel connector token and the values for the app's Access configuration.
+- A [fine-grained GitHub credential](model-accounts.md#chat-fallback-and-server-model-accounts) for delegated requests and a private repository that the credential cannot read.
 
 ## Prepare the Mac
 
-Install the Xcode Command Line Tools, Node 26.12.1, pnpm 12.15.0, and Python
-3.11 or later with pip. Use the app checkout's documented Node version for
-the app build. Keep at least 65 GiB free after staging the build files.
-Use a named administrator account. Keep the service Mac awake while Alcove runs.
+Install the Xcode Command Line Tools, Python 3.11 or later with pip, and `zstd`.
+Install a Git version that supports `git archive --mtime`.
+Install Node 24 for the app and Node 26.12.1 for the backend.
+Make pnpm 12.15.0 available with both versions of Node.
+Keep the Mac awake while Alcove runs.
 
-Create a private staging directory outside both checkouts. Run `check_setup`
-after each section. It reports the next action and does not install anything.
-It returns zero when the local entry and tunnel answer and the worker job is
-loaded. It cannot prove an external sign-in or a model reply.
+Clone both repositories at the reviewed revisions and keep both checkouts clean.
+Start a Bash session in the backend checkout with Node 26.12.1 active.
+Set `APP` to the absolute path of the app checkout.
+Use one private staging directory outside both checkouts.
+Run all commands in the same Bash session.
 
 ```sh
 set -e
 umask 077
 OPERATOR="$(id -un)"
-STAGE="$HOME/.config/grogu-protected/staging"
-mkdir -p "$STAGE"
-chmod 700 "$STAGE"
+STAGE="$(mktemp -d "$HOME/alcove-setup.XXXXXX")"
 check_setup() {
   /bin/bash grogu/deploy/protected-bootstrap-macos.sh \
     --operator "$OPERATOR" --staging-dir "$STAGE" --check-setup
 }
-check_setup || :
 ```
 
 ## Prepare private configuration
@@ -43,9 +39,14 @@ Create a Cloudflare Tunnel and a DNS hostname for the private app. Route the
 tunnel to `http://127.0.0.1:19789`. Create a Cloudflare Access application for
 the app hostname. Allow only the intended owner at first.
 
-Copy the [example configuration](../deploy/cloudflare-deploy.example.json) to
-`$STAGE/cloudflare-deploy.json`. Replace each placeholder with the value from
-Cloudflare. Use an HTTPS origin with no path or trailing slash.
+Copy the [example configuration](../deploy/cloudflare-deploy.example.json):
+
+```sh
+cp grogu/deploy/cloudflare-deploy.example.json "$STAGE/cloudflare-deploy.json"
+```
+
+Replace each placeholder with the value from Cloudflare.
+Use an HTTPS origin with no path or trailing slash.
 The Access audience is 64 hexadecimal digits.
 Create these separate files in `$STAGE`:
 
@@ -54,32 +55,20 @@ Create these separate files in `$STAGE`:
 | `cloudflared-tunnel-token` | The Cloudflare Tunnel connector token.                                                                                                                                                   |
 | `copilot-requests-pat`     | A [fine-grained GitHub credential](model-accounts.md#chat-fallback-and-server-model-accounts) for delegated requests. It must not read the private repository used for the denial check. |
 
-Use mode `0600` with no extended ACLs for all three files. Run `check_setup`
-before and after entering credentials. Do not put secrets or installation values
-in Git, build archives, or chat. Ask the operator to enter them in the
-private files. Choose a real private GitHub repository that the scoped
-credential cannot read. The server tests that denial at startup. A member's
-own Copilot sign-in is separate.
+Use mode `0600` with no extended ACLs for all three files.
+Ask the operator to enter the values directly in the private files.
+Do not put the values in Git, build archives, or chat.
+The server tests repository denial at startup. A member's Copilot sign-in is separate.
 
 ## Build the guest files
 
-Run as the operator, without sudo. Use a Git version that supports
-`git archive --mtime`. If you build for a paired release, start in the clean
-backend checkout at the approved release revision. Use the tools and free space
-listed in [Prepare the Mac](#prepare-the-mac). Create fresh private staging
-outside both checkouts:
+Run as the operator, without sudo. Keep the same `STAGE` from [Prepare the Mac](#prepare-the-mac).
+For a paired release, use the [paired build instructions](#compose-for-a-paired-release).
 
-```sh
-set -e
-umask 077
-STAGE="$(mktemp -d "$HOME/alcove-guest.XXXXXX")"
-```
-
-First build the Linux image in a disposable native Linux guest.
-The guest uses pinned public packages and has no network.
-The source commands below assume that the pinned downloads are available.
-If a download is missing or its hash differs, stop. Do not substitute a new
-package or skip a hash. The two repos do not contain copies of those downloads.
+`prepare-artifacts.py` downloads and checks the pinned inputs on the Mac.
+The `member-worker` commands start temporary Linux guests without network access.
+If a download is missing or its hash differs, stop.
+Do not substitute a package or skip a hash.
 
 ```sh
 BACKEND_SHA="$(git rev-parse HEAD)"
@@ -124,54 +113,37 @@ python3 -B -I -S grogu/deploy/member-worker-media.py "$STAGE/image-proof" proof 
 Compose the six files from the same clean checkout. The composer checks the
 build and proof reports before it writes `guest-build.json`.
 
-For a new installation, run:
-
 ```sh
 python3 -B -I -S grogu/deploy/compose-member-worker-service.py "$STAGE/worker" \
   --fresh-install --owner-copilot --build-stage "$STAGE"
 ```
 
-For a paired release, run the command below instead. Ask the release operator
-for the [captures from the same settled worker](member-worker-installation.md#fixed-member-worker-installation).
-Copy the receipt to `$STAGE/predecessor-receipt.plist` with mode `0600`.
-Copy the active control image to `$STAGE/predecessor-control.iso`.
-
-```sh
-python3 -B -I -S grogu/deploy/compose-member-worker-service.py "$STAGE/worker" \
-  --predecessor-control-stdin --predecessor-receipt "$STAGE/predecessor-receipt.plist" \
-  --owner-copilot --build-stage "$STAGE" < "$STAGE/predecessor-control.iso"
-```
-
-Review `guest-build.json`. It records the revision, build inputs, tool
-versions, proof hash, and all six file hashes. Keep this record in the private
-directory. Do not commit it.
-
-On one Apple silicon Mac, the guest build took about 12 minutes.
-Downloads took 3 minutes. The package plan took 2 minutes.
-The image build and its separate proof took 3 minutes each.
-Composition took about 1 minute. These times do not include a build queue.
+Review `$STAGE/guest-build.json`. It records the revision, inputs, tool versions, and file hashes.
+Keep it in the private directory. Do not commit it.
 
 ## Build the release files
 
-Install the [storage helper](../README.md#install-the-storage-helper-and-sampler)
-before the backend build. Do not load the sampler yet. Use the pinned tools
-from the [build tool setup](../README.md#provision-the-build-cache-tools). Use a clean
-backend checkout at the same reviewed revision as the guest build.
+In the app checkout, select Node 24. Use the commands for your Node version manager.
 
-In the app checkout, select its documented Node version. Run
-`pnpm install --frozen-lockfile` and `pnpm build`. Return to the backend checkout
-and select Node 26.12.1.
+```sh
+cd "$APP"
+pnpm install --frozen-lockfile
+pnpm build
+cd -
+```
+
+Back in the backend checkout, select Node 26.12.1.
 
 ```sh
 pnpm install --frozen-lockfile
 BACKEND_SHA="$(git rev-parse HEAD)"
-bash grogu/deploy/build-protected-backend.sh "$BACKEND_SHA"
+bash grogu/deploy/build-protected-backend.sh "$BACKEND_SHA" --fresh-install "$STAGE"
 bash grogu/deploy/seal-protected-backend.sh "$BACKEND_SHA" "$STAGE/release" "$STAGE" "$APP/dist"
-check_setup || :
+check_setup || test "$?" -eq 75
 ```
 
-Continue only if the check says that the staged inputs passed. Keep the
-checksums from the reviewed build. Do not edit them to admit different files.
+Continue only if the check prints `Staged inputs passed.` The check returns status 75 until setup is complete.
+Keep the checksums from the reviewed build. Do not edit them to admit different files.
 
 ## Install the host and admit the owner
 
@@ -183,6 +155,8 @@ SERVICE_HOME=/Users/groguProtected
 HELPERS=/Library/PrivilegedHelperTools
 sudo /bin/bash grogu/deploy/protected-bootstrap-macos.sh \
   --operator "$OPERATOR" --staging-dir "$STAGE"
+sudo install -o root -g wheel -m 0555 grogu/deploy/host-storage-cleanup.py \
+  "$HELPERS/ai.grogu.host-storage.py"
 maintain() {
   sudo -n -u groguProtected "$HELPERS/ai.grogu.protected-maintain" "$@"
 }
@@ -195,8 +169,9 @@ sudo install -o groguProtected -g groguProtected -m 600 \
   "$STAGE/copilot-requests-pat" "$SERVICE_HOME/secrets/copilot-requests-pat"
 ```
 
-Set `ownerCopilotDelegationPrivateRepository` in `config/protected.json`
-under the service home to the private repository chosen above.
+Set `ownerCopilotDelegationPrivateRepository` in `$SERVICE_HOME/config/protected.json`
+to the private repository chosen above. Use `OWNER/REPOSITORY`, for example
+`"example-org/private-repo"`. Do not use a URL or add `.git`.
 Keep the file owned by the service account with mode `0600`.
 Initialize the encrypted databases before you start the runtime:
 
@@ -204,20 +179,15 @@ Initialize the encrypted databases before you start the runtime:
 maintain run provision-storage-key
 ```
 
-GitHub Copilot models do not need a Sparky account. To enable Sparky, create
-`secrets/sparky.json` under the service home before you start the runtime.
-Set `baseUrl` to the provider's HTTPS base URL and `apiKey` to its credential.
-The service account must own the file with mode `0600`. Leave the file absent
-if you do not use Sparky. The runtime reads it at startup.
-
-Start the tunnel. In the browser, open `https://<app-hostname>/cdn-cgi/access/get-identity`.
-Sign in to Cloudflare Access as the owner. Read the `user_uuid` field from
-Cloudflare's identity response. This is the Access subject, not an email address.
-Do not copy the full response into chat.
+Start the tunnel:
 
 ```sh
 sudo -n "$HELPERS/ai.grogu.protected-control" start tunnel
 ```
+
+In the browser, open `https://<app-hostname>/cdn-cgi/access/get-identity`.
+Sign in to Cloudflare Access as the owner. Read the `user_uuid` field from the response.
+This is the Access subject, not an email address. Do not copy the full response into chat.
 
 Set `OWNER_SUBJECT` to the verified UUID. Admit the owner and start the runtime.
 Wait for `http://127.0.0.1:19789/healthz` to return 200.
@@ -228,11 +198,11 @@ maintain run set-owner "$OWNER_SUBJECT"
 sudo -n "$HELPERS/ai.grogu.protected-control" start runtime
 ```
 
-Set `ENTRY_SHA` to the reviewed `entry.tar` digest from `payload.sha256`.
 Install the stable entry before the worker. The worker changes the group and
 permissions of the service home.
 
 ```sh
+ENTRY_SHA="$(awk '$2 == "entry.tar" {print $1}' "$STAGE/release/payload.sha256")"
 sudo /bin/bash grogu/deploy/protected-release-bootstrap-macos.sh \
   "$OPERATOR" "$STAGE/release/entry.tar" "$ENTRY_SHA"
 ```
@@ -276,14 +246,31 @@ test member cannot read the owner's chat. Remove the test identity after proof.
 Use [access invites](invites-and-accounts.md) only after the matching policy
 helper is installed.
 
+Provision the [pinned cache tools](../README.md#provision-the-build-cache-tools).
 Install the [storage sampler](../README.md#install-the-storage-helper-and-sampler)
 after the services are ready. Remove the private staging copies of secrets and
 settled build files. Keep the service storage key under its installed custody.
 Do not reuse another host's key or restore data under a new key.
 
-Use [local development](../development.md) to make a change. Use
-[release cutover](release-cutover.md) to deploy a reviewed change.
-Use [the software factory workflow](../agent-workflow.md#start-the-software-factory)
-to start a coordinator and recurring checks.
+Set up [local development](../development.md). Start a coordinator and recurring checks with
+[the software factory workflow](../agent-workflow.md#start-the-software-factory).
+Use [release cutover](release-cutover.md) to deploy a reviewed change.
 The stable entry serves the app. It needs no separate Cloudflare Pages site.
 Keep [optional integrations](connections-and-readiness.md) out of basic setup.
+
+## Compose for a paired release
+
+Start at the approved release revision in a clean backend checkout on the build Mac.
+Use the tools and staging commands in [Prepare the Mac](#prepare-the-mac).
+Run the guest build and proof above. Skip the `--fresh-install` composition.
+Ask the release operator for the [captures from the same settled worker](member-worker-installation.md#fixed-member-worker-installation).
+Copy the receipt to `$STAGE/predecessor-receipt.plist` with mode `0600`.
+Copy the active control image to `$STAGE/predecessor-control.iso`.
+
+```sh
+python3 -B -I -S grogu/deploy/compose-member-worker-service.py "$STAGE/worker" \
+  --predecessor-control-stdin --predecessor-receipt "$STAGE/predecessor-receipt.plist" \
+  --owner-copilot --build-stage "$STAGE" < "$STAGE/predecessor-control.iso"
+```
+
+Review `$STAGE/guest-build.json` and return to [release cutover](release-cutover.md).

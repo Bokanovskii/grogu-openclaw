@@ -971,6 +971,9 @@ function nativeFetchFailureCode(code, details, httpStatus, requestedUrl) {
 // Credential, quota and outage wording wins over argument wording ("Invalid API key").
 function mcpToolReportedReason(text) {
   const head = text.slice(0, 512);
+  const code = /^ERROR_([A-Z0-9]+(?:_[A-Z0-9]+)*)(?=[:\s,.]|$)/u
+    .exec(head)?.[1]
+    ?.replaceAll("_", " ");
   const rules = [
     [
       "permission_denied",
@@ -984,7 +987,13 @@ function mcpToolReportedReason(text) {
       /^(?:invalid|unsupported) \w+|^unknown (?:field|parameter|argument|option|value)\b|^(?:start date cannot be after end date|end date cannot be in the past)\.|\b(?:is|are) required\b|\bmust (?:be|use|include)\b|\bnot a valid\b|\b(?:arguments?|parameters?|fields?|values?|ranges?|windows?|filters?)\b[^.!?\n]{0,40}\b(?:(?:is|are) (?:invalid|out of range)\b|(?:at most|no more than) \d)/iu,
     ],
   ];
-  return rules.find(([, pattern]) => pattern.test(head))?.[0] ?? "tool_reported_error";
+  const reason = rules.find(([, pattern]) => pattern.test(head) || (code && pattern.test(code)));
+  if (reason) {
+    return reason[0];
+  }
+  return code && /\b(?:RANGE|INVALID|UNSUPPORTED)\b/u.test(code)
+    ? "invalid_arguments"
+    : "tool_reported_error";
 }
 
 function browserFailureCode(text, stage, name) {

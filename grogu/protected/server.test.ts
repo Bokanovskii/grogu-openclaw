@@ -12,6 +12,7 @@ import {
   encodeProtectedClientFailure,
   protectedApiFailure,
   protectedApiFieldHeader,
+  protectedApiReconnectHeader,
   protectedApiReasonHeader,
   protectedApiRequestIdHeader,
   protectedApiResponseReason,
@@ -85,6 +86,7 @@ void test("entry failures survive runtime downtime and are queryable without req
     async (request) => {
       const requestPath = new URL(request.url).pathname;
       assert.equal(request.headers.has(protectedApiTestHeader), false);
+      assert.equal(request.headers.has(protectedApiReconnectHeader), false);
       assert.equal(request.headers.has(protectedApiRequestIdHeader), false);
       if (request.method === "DELETE") {
         throw new Error("Synthetic private handler error.");
@@ -106,6 +108,17 @@ void test("entry failures survive runtime downtime and are queryable without req
             [protectedApiFieldHeader]: request.headers.get("x-test-field") ?? "",
             [protectedApiTraceHeader]: traceId,
             [protectedApiRequestIdHeader]: traceId,
+          },
+        });
+      }
+      if (requestPath.endsWith("/github-copilot/models")) {
+        const fixture = new URL(request.url).searchParams.get("fixture");
+        return new Response(null, {
+          status: 401,
+          headers: {
+            [protectedApiReasonHeader]: "model_account_reconnect_required",
+            [protectedApiReconnectHeader]: fixture ?? "not_connected",
+            ...(fixture !== null && { [protectedApiTestHeader]: "1" }),
           },
         });
       }
@@ -148,18 +161,24 @@ void test("entry failures survive runtime downtime and are queryable without req
     ["/api/protected/v1/me", "GET", 304],
     ["/request-access/api/status", "GET", 404],
     ["/request-access/api/status?fixture", "GET", 404],
+    ["/api/protected/v1/providers/github-copilot/models", "POST", 401],
+    ["/api/protected/v1/providers/github-copilot/models?fixture=expired", "POST", 401],
+    ["/api/protected/v1/providers/github-copilot/models?fixture=account_changed", "POST", 401],
+    ["/api/protected/v1/providers/github-copilot/models?fixture=private-value", "POST", 401],
   ] as const) {
     const response = await fetch(`${entryUrl}${route}`, {
       method,
       redirect: "manual",
       headers: {
         [protectedApiTestHeader]: "1",
+        [protectedApiReconnectHeader]: "permission_changed",
         [protectedApiRequestIdHeader]: traceId,
       },
     });
     assert.equal(response.status, status);
     assert.equal(response.headers.has(protectedApiReasonHeader), false);
     assert.equal(response.headers.has(protectedApiTestHeader), false);
+    assert.equal(response.headers.has(protectedApiReconnectHeader), false);
     await response.body?.cancel();
   }
   // The runtime names the rejected request field; the entry logs only a well-formed name.
@@ -291,12 +310,26 @@ void test("entry failures survive runtime downtime and are queryable without req
     ["crash", "uncaught_error", 1, 1],
     ["http", "http_status", 1, 1],
     ["http", "invalid_request", 9, 3],
+    ["http", "model_account_reconnect_required", 4, 4],
     ["http", "not_found", 2, 2],
     ["http", "operation_failed", 1, 1],
     ["http", "service_maintenance", 8, 1],
     ["response", "schema_mismatch", 1, 1],
     ["stream", "schema_mismatch", 3, 1],
   ]);
+  assert.deepEqual(
+    await read(`
+      SELECT test_traffic, reconnect_reason, SUM(count) FROM failures
+      WHERE reason = 'model_account_reconnect_required'
+      GROUP BY test_traffic, reconnect_reason ORDER BY test_traffic, reconnect_reason
+    `),
+    [
+      [null, "not_connected", 1],
+      [1, null, 1],
+      [1, "account_changed", 1],
+      [1, "expired", 1],
+    ],
+  );
   assert.deepEqual(
     await read(`
       SELECT test_traffic, request_id FROM failures
@@ -342,7 +375,8 @@ void test("entry failures survive runtime downtime and are queryable without req
   assert.deepEqual(
     await read(`
       SELECT name FROM telemetry_catalog
-      WHERE (name = 'failures' AND instr(fields_json, '"test_traffic"') > 0)
+      WHERE (name = 'failures' AND instr(fields_json, '"test_traffic"') > 0
+        AND instr(fields_json, '"reconnect_reason"') > 0)
          OR (name = 'tool.call' AND instr(fields_json, '"outcome"') > 0)
       ORDER BY name
     `),

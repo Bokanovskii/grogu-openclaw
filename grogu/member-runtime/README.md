@@ -93,6 +93,9 @@ and `load_plugin` can restore it, only when the host offers `admin_telemetry_sql
 chat, including Main and side chats. Unattended runs do not receive the tool.
 That tool reads the host's telemetry database without giving the guest a mount
 or network access to the host. It cannot reach the application database or logs.
+Its `telemetry_catalog` lists bounded HTTP failure details, including
+`failures.reconnect_reason` for model account reconnect replies. Group these
+replies by `reconnect_reason` and `test_traffic`, and sum `count`.
 
 The worker decides when to open another workspace from current guest memory
 pressure and available memory. The image does not need a measured peak label.

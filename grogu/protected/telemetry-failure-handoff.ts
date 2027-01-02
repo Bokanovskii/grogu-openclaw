@@ -93,6 +93,7 @@ export function createFailureHandoff(stateDir: string) {
             row.route,
             row.status,
             row.reason,
+            row.reconnect_reason,
             row.field,
             row.test_traffic,
           ])

@@ -239,6 +239,7 @@ test("migrates crash locations and groups valid places without dropping unlocate
       ALTER TABLE failures DROP COLUMN file;
       ALTER TABLE failures DROP COLUMN line;
       ALTER TABLE failures DROP COLUMN column;
+      ALTER TABLE failures DROP COLUMN reconnect_reason;
       PRAGMA user_version=3;
     `);
     await write([
@@ -261,7 +262,7 @@ test("migrates crash locations and groups valid places without dropping unlocate
         ...place,
       }),
     ]);
-    assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 4);
+    assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 5);
     assert.deepEqual(
       {
         ...db
@@ -1339,6 +1340,7 @@ test("replays writes that could not reach SQLite and does not duplicate them aft
     ALTER TABLE failures DROP COLUMN line;
     ALTER TABLE failures DROP COLUMN column;
     ALTER TABLE failures DROP COLUMN test_traffic;
+    ALTER TABLE failures DROP COLUMN reconnect_reason;
     PRAGMA user_version=2;
   `);
   const tornLine = '{"id":"interrupted';
@@ -1351,7 +1353,7 @@ test("replays writes that could not reach SQLite and does not duplicate them aft
   t.after(() => restarted.close());
   await restarted.write(batch("after-torn"));
   await restarted.close();
-  assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 4);
+  assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 5);
   assert.equal(
     db.prepare("SELECT test_traffic FROM failures WHERE failure_id = ?").get(failure.failure_id)
       ?.test_traffic,

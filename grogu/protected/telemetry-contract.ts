@@ -983,7 +983,7 @@ export const telemetryWorkerWrite = z.strictObject({
 export type TelemetryWorkerWrite = z.infer<typeof telemetryWorkerWrite>;
 
 export const telemetryDatabaseName = "telemetry.sqlite";
-export const telemetrySchemaVersion = 4;
+export const telemetrySchemaVersion = 5;
 export const protectedTelemetryRetentionMs = 90 * 86_400_000;
 const automationPushUpdate = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("accepted"), eventId: id, acceptedAtMs: time }),

@@ -1,4 +1,8 @@
-import { hostFailureReasons, protectedFailure } from "./api-response-outcomes.js";
+import {
+  hostFailureReasons,
+  modelAccountReconnectReason,
+  protectedFailure,
+} from "./api-response-outcomes.js";
 import { preparedTelemetryWrite, telemetryEvent } from "./telemetry-contract.js";
 
 export type WriteDiagnostic =
@@ -51,7 +55,7 @@ export const telemetryCatalog = [
   [
     "table",
     "failures",
-    `HTTP, app, and host failures. Host reasons: ${hostFailureReasons.options.join(", ")}. Sum count, not rows. Group test_traffic = 1 separately; NULL means unclassified. trace_id joins runs; request_id is a client alias. App Send failures use kind = 'send' and have no trace or request ID. For crashes, file, line, and column identify an optional JavaScript location; group by all three.`,
+    `HTTP, app, and host failures. Host reasons: ${hostFailureReasons.options.join(", ")}. For model_account_reconnect_required, group by reconnect_reason (${modelAccountReconnectReason.options.join(", ")}; NULL means unknown) and test_traffic. Sum count, not rows. Group test_traffic = 1 separately; NULL means unclassified. trace_id joins runs; request_id is a client alias. App Send failures use kind = 'send' and have no trace or request ID. For crashes, file, line, and column identify an optional JavaScript location; group by all three.`,
     [...new Set(protectedFailure.options.flatMap(({ shape }) => Object.keys(shape)))],
   ],
   [

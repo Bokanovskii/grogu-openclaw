@@ -16,6 +16,14 @@ export const protectedClientFailureHeader = "x-alcove-private-client-rejection";
 export const protectedApiTraceHeader = "x-alcove-private-api-trace";
 export const protectedApiRequestIdHeader = "x-alcove-private-api-request-id";
 export const protectedApiTestHeader = "x-alcove-private-api-test";
+export const protectedApiReconnectHeader = "x-alcove-private-api-reconnect";
+export const modelAccountReconnectReason = z.enum([
+  "expired",
+  "not_connected",
+  "permission_changed",
+  "account_changed",
+]);
+export type ModelAccountReconnectReason = z.infer<typeof modelAccountReconnectReason>;
 const protectedBase = "/api/protected/v1";
 const accessBase = "/request-access/api";
 export const protectedChatWarmPath = "/chat-warm";
@@ -609,17 +617,24 @@ export const hostFailureReasons = z.enum([
   "worker_storage_journal-abort",
 ]);
 export const protectedFailure = z.discriminatedUnion("kind", [
-  z.strictObject({
-    ...failureIdentity,
-    kind: z.literal("http"),
-    route: allowed(safeRoutes),
-    method: allowed(new Set([...methods, "OTHER"])),
-    status: statusCode.refine(isNonSuccessStatus),
-    reason: z.union([z.literal("http_status"), allowed(reasons)]),
-    field: z.string().regex(requestFieldName).nullable(),
-    latency_ms: z.int().nonnegative(),
-    request_id: z.string().regex(idPattern).optional(),
-  }),
+  z
+    .strictObject({
+      ...failureIdentity,
+      kind: z.literal("http"),
+      route: allowed(safeRoutes),
+      method: allowed(new Set([...methods, "OTHER"])),
+      status: statusCode.refine(isNonSuccessStatus),
+      reason: z.union([z.literal("http_status"), allowed(reasons)]),
+      reconnect_reason: modelAccountReconnectReason.optional(),
+      field: z.string().regex(requestFieldName).nullable(),
+      latency_ms: z.int().nonnegative(),
+      request_id: z.string().regex(idPattern).optional(),
+    })
+    .refine(
+      ({ status, reason, reconnect_reason }) =>
+        reconnect_reason === undefined ||
+        (status === 401 && reason === "model_account_reconnect_required"),
+    ),
   z
     .strictObject({
       ...failureIdentity,
@@ -680,6 +695,7 @@ export function protectedApiFailure(
   traceId?: string,
   requestId?: string,
   testTraffic = false,
+  reconnect?: string,
 ): ProtectedFailure | undefined {
   if (!isNonSuccessStatus(status)) {
     return;
@@ -688,6 +704,10 @@ export function protectedApiFailure(
   if (!route) {
     return;
   }
+  const reconnectReason =
+    status === 401 && reason === "model_account_reconnect_required"
+      ? modelAccountReconnectReason.safeParse(reconnect).data
+      : undefined;
   return {
     failure_id: randomUUID(),
     at_ms: Date.now(),
@@ -702,6 +722,7 @@ export function protectedApiFailure(
     latency_ms: Math.max(0, Math.round(elapsed)),
     ...(requestId && idPattern.test(requestId) && { request_id: requestId }),
     ...(testTraffic && { test_traffic: 1 }),
+    ...(reconnectReason && { reconnect_reason: reconnectReason }),
   };
 }
 

@@ -4,6 +4,7 @@ import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import {
   protectedApiFieldHeader,
+  protectedApiReconnectHeader,
   protectedApiReasonHeader,
   protectedApiRequestIdHeader,
   protectedApiTestHeader,
@@ -103,6 +104,7 @@ export function createProtectedServer(
       traceId?: string,
       requestId?: string,
       testTraffic?: boolean,
+      reconnectReason?: string,
     ) => {
       // The public entry owns forwarded failures, including refusals produced by the entry itself.
       if (handoff && (status < 200 || status >= 300)) {
@@ -120,6 +122,7 @@ export function createProtectedServer(
           traceId,
           requestId,
           testTraffic,
+          reconnectReason,
         );
         if (failure) {
           handoff.enqueue(failure);
@@ -153,6 +156,7 @@ export function createProtectedServer(
         if (
           typeof value === "string" &&
           name !== protectedLoopbackPeerHeader &&
+          name !== protectedApiReconnectHeader &&
           name !== protectedApiRequestIdHeader &&
           name !== protectedApiTestHeader
         ) {
@@ -187,11 +191,13 @@ export function createProtectedServer(
         const traceId = responseHeaders[protectedApiTraceHeader];
         const failureRequestId = responseHeaders[protectedApiRequestIdHeader];
         const testTraffic = responseHeaders[protectedApiTestHeader] === "1";
+        const reconnectReason = responseHeaders[protectedApiReconnectHeader];
         const clientFailure = responseHeaders[protectedClientFailureHeader];
         if (streamProbeHop !== "runtime-proxy") {
           delete responseHeaders[protectedStreamProbeHeader];
           delete responseHeaders[protectedApiReasonHeader];
           delete responseHeaders[protectedApiFieldHeader];
+          delete responseHeaders[protectedApiReconnectHeader];
           delete responseHeaders[protectedApiTraceHeader];
           delete responseHeaders[protectedApiRequestIdHeader];
           delete responseHeaders[protectedApiTestHeader];
@@ -225,7 +231,15 @@ export function createProtectedServer(
           });
         }
         outgoing.writeHead(response.status, responseHeaders);
-        record(response.status, reason, field, traceId, failureRequestId, testTraffic);
+        record(
+          response.status,
+          reason,
+          field,
+          traceId,
+          failureRequestId,
+          testTraffic,
+          reconnectReason,
+        );
         if (!response.body) {
           outgoing.end();
           return;

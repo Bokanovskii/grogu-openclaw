@@ -49,6 +49,14 @@ The migration preserves existing rows. Update the public entry and runtime
 together. After migration, fix forward because schema 3 runtimes cannot
 read or write a schema 4 store.
 
+Schema 5 adds `failures.reconnect_reason` for HTTP `401`
+`model_account_reconnect_required` replies. It records `expired`,
+`not_connected`, `permission_changed`, or `account_changed`, never a token,
+account ID, or message. Older rows keep a null value. Group by
+`reconnect_reason` and `test_traffic` in System telemetry. The public entry
+removes the private response header before sending the reply. Update the entry
+and runtime together. A schema 4 runtime cannot use a schema 5 store.
+
 `chat.run_stream` records one event per admitted live reply join when the reader
 ends. It records a count, catch-up bytes, and the time until the host queues the
 first catch-up bytes. That time is null if there are no catch-up bytes. The event

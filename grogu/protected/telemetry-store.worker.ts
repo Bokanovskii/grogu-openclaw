@@ -80,7 +80,7 @@ function openTelemetryDatabase(directory: string, create = true): DatabaseSync {
       if (version === telemetrySchemaVersion) {
         return;
       }
-      if (version !== 0 && version !== 1 && version !== 2 && version !== 3) {
+      if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4) {
         throw new Error("Unsupported protected telemetry schema version");
       }
       if (version === 0) {
@@ -163,10 +163,15 @@ function openTelemetryDatabase(directory: string, create = true): DatabaseSync {
       if (version < 3) {
         db.exec("ALTER TABLE failures ADD COLUMN test_traffic INTEGER CHECK (test_traffic = 1)");
       }
+      if (version < 4) {
+        db.exec(`
+          ALTER TABLE failures ADD COLUMN file TEXT;
+          ALTER TABLE failures ADD COLUMN line INTEGER;
+          ALTER TABLE failures ADD COLUMN column INTEGER;
+        `);
+      }
       db.exec(`
-        ALTER TABLE failures ADD COLUMN file TEXT;
-        ALTER TABLE failures ADD COLUMN line INTEGER;
-        ALTER TABLE failures ADD COLUMN column INTEGER;
+        ALTER TABLE failures ADD COLUMN reconnect_reason TEXT;
         PRAGMA user_version=${telemetrySchemaVersion};
       `);
     });

@@ -18,6 +18,7 @@ import {
   captureUserProfileModelAccountLinksAuthority,
   captureUserModelAccountGrantAuthority,
 } from "../../src/state/user-profile-events.js";
+import type { ModelAccountReconnectReason } from "./api-response-outcomes.js";
 import { ProtectedError } from "./errors.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
@@ -26,6 +27,15 @@ type StoredCredential = NonNullable<
 >["credential"];
 
 export const githubLoginPattern = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/u;
+
+export class ModelAccountReconnectError extends ProtectedError {
+  constructor(
+    readonly reconnectReason: ModelAccountReconnectReason,
+    message: string,
+  ) {
+    super(401, "model_account_reconnect_required", message);
+  }
+}
 
 function describeCredential(
   credential: StoredCredential,
@@ -385,21 +395,14 @@ export function createProtectedModelAccounts(
       );
       const account = await selected(authority);
       if (account && expired(account.credential)) {
-        throw new ProtectedError(
-          401,
-          "model_account_reconnect_required",
+        throw new ModelAccountReconnectError(
+          "expired",
           "Your GitHub Copilot access expired. Sign in again or replace your token in Model accounts.",
         );
       }
-      if (
-        !account ||
-        account.credential.type !== "token" ||
-        !account.credential.token ||
-        expired(account.credential)
-      ) {
-        throw new ProtectedError(
-          401,
-          "model_account_reconnect_required",
+      if (!account || account.credential.type !== "token" || !account.credential.token) {
+        throw new ModelAccountReconnectError(
+          "not_connected",
           "Connect and permit your server GitHub Copilot account in Model accounts.",
         );
       }
@@ -408,16 +411,14 @@ export function createProtectedModelAccounts(
         authority.assertCurrent();
         assertMemberCurrent(accountProfileId);
         if (expiresAt !== undefined && expiresAt <= Date.now()) {
-          throw new ProtectedError(
-            401,
-            "model_account_reconnect_required",
+          throw new ModelAccountReconnectError(
+            "expired",
             "Your GitHub Copilot access expired. Sign in again or replace your token in Model accounts.",
           );
         }
         if (!linksCurrent()) {
-          throw new ProtectedError(
-            401,
-            "model_account_reconnect_required",
+          throw new ModelAccountReconnectError(
+            "permission_changed",
             "Your server account permission changed. Reconnect or choose another model.",
           );
         }
@@ -432,9 +433,8 @@ export function createProtectedModelAccounts(
           current.credential.token !== token ||
           current.credential.expires !== expiresAt
         ) {
-          throw new ProtectedError(
-            401,
-            "model_account_reconnect_required",
+          throw new ModelAccountReconnectError(
+            "account_changed",
             "Your server account changed. Reconnect or choose another model.",
           );
         }

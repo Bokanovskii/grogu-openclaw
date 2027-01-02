@@ -227,6 +227,7 @@ import { createProtectedAgentCatalog, type ProtectedAgentExtension } from "./age
 import {
   encodeProtectedClientFailure,
   protectedApiFieldHeader,
+  protectedApiReconnectHeader,
   protectedApiReasonHeader,
   protectedApiRequestIdHeader,
   protectedApiTestHeader,
@@ -520,7 +521,7 @@ import {
 } from "./member-worker-contract.js";
 import { startProtectedWorkerHealth } from "./member-worker-health.js";
 import type { createProtectedMemoryReview } from "./memory-review.js";
-import { createProtectedModelAccounts } from "./model-accounts.js";
+import { createProtectedModelAccounts, ModelAccountReconnectError } from "./model-accounts.js";
 import {
   automationModelDefaultPreference,
   chatModelDefaultPreference,
@@ -18970,6 +18971,9 @@ export function createProtectedHttp(options: {
         requestFieldError(issue)?.field,
       );
       const failureTrace = requestFailureTraces.get(request);
+      if (issue instanceof ModelAccountReconnectError) {
+        response.headers.set(protectedApiReconnectHeader, issue.reconnectReason);
+      }
       if (failureTrace) {
         response.headers.set(protectedApiTraceHeader, failureTrace);
       }

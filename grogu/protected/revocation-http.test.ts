@@ -123,6 +123,10 @@ void test("personal connection status is member-scoped and fenced by removal", a
         issuer,
         subject,
         kind: subject === development ? "development" : "human",
+        ...(subject === owner &&
+          request.headers.has("x-test-owner-lane") && {
+            ownerTestLane: true as const,
+          }),
         sessionId: `session-${subject}`,
         expiresAt,
         assertCurrent() {},
@@ -196,11 +200,13 @@ void test("personal connection status is member-scoped and fenced by removal", a
       read = app.fetch,
       method = "GET",
       data,
+      ownerTestLane,
     }: {
       profileId?: string;
       read?: typeof app.fetch;
       method?: "GET" | "POST" | "PUT";
       data?: object;
+      ownerTestLane?: boolean;
     } = {},
   ) =>
     read(
@@ -211,6 +217,7 @@ void test("personal connection status is member-scoped and fenced by removal", a
           "x-test-subject": subject,
           ...(profileId === undefined ? {} : { "x-grogu-profile": profileId }),
           ...(data ? { "content-type": "application/json" } : {}),
+          ...(ownerTestLane && { "x-test-owner-lane": "1" }),
         },
         ...(data ? { body: JSON.stringify(data) } : {}),
       }),
@@ -334,6 +341,25 @@ void test("personal connection status is member-scoped and fenced by removal", a
   );
   assert.equal(denied.status, 401);
   assert.deepEqual(denied.body, { error: { code: "unauthorized", message: "Sign in." } });
+
+  const reconnect = await capture(
+    await call(owner, "/providers/github-copilot/models", {
+      profileId: ownerMe.user.id,
+      method: "POST",
+      ownerTestLane: true,
+      data: { account: "server" },
+    }),
+  );
+  assert.equal(reconnect.status, 401);
+  assert.deepEqual(reconnect.body, {
+    error: {
+      code: "model_account_reconnect_required",
+      message: "Connect and permit your server GitHub Copilot account in Model accounts.",
+    },
+  });
+  assert.equal(reconnect.headers["x-alcove-private-api-reconnect"], "not_connected");
+  assert.equal(reconnect.headers["x-alcove-private-api-test"], "1");
+
   reader = "failed";
   const unavailable = await capture(await call(member, statusPath, memberStatus));
   assert.equal(unavailable.status, 503);

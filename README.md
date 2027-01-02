@@ -39,7 +39,24 @@ flowchart LR
 | [`packages/gateway-protocol/`](packages/gateway-protocol/) | API types and validators shared with the web app |
 | [`packages/widget-host/`](packages/widget-host/)           | Sandbox host for interactive widgets             |
 
-Most other folders come from OpenClaw.
+Start in `grogu/` for Alcove behavior. Shared code and older OpenClaw tools
+remain in the other folders while the backend still needs them.
+
+| Folder                       | What it contains                                                                                                                     |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| [`grogu/`](grogu/)           | Alcove service, guest runtime, plugins, deployment, and operating guides                                                             |
+| [`src/`](src/)               | Shared backend code for configuration, models, agents, storage, and plugins. It also holds inherited Gateway, CLI, and channel code. |
+| [`packages/`](packages/)     | Workspace libraries, including the protocol and widget packages that the web app consumes                                            |
+| [`extensions/`](extensions/) | Bundled plugins and inherited OpenClaw integrations                                                                                  |
+| [`docs/`](docs/)             | Shared technical contracts and retained OpenClaw reference material                                                                  |
+| [`scripts/`](scripts/)       | Build, test, and repository tools                                                                                                    |
+| [`test/`](test/)             | Shared test fixtures, harnesses, and suite configuration                                                                             |
+| [`config/`](config/)         | Repository tool settings, test inventories, and check limits                                                                         |
+| [`patches/`](patches/)       | Patches that pnpm applies to dependencies                                                                                            |
+| [`security/`](security/)     | Rules used by the repository source scanner                                                                                          |
+| [`git-hooks/`](git-hooks/)   | Local Git hooks                                                                                                                      |
+| [`.github/`](.github/)       | Continuous integration, templates, and ownership rules                                                                               |
+| [`.agents/`](.agents/)       | Contributor agent skills, not skills that Alcove gives to members                                                                    |
 
 ## Read more
 

@@ -1547,12 +1547,6 @@
             "tab": "Releases",
             "groups": [
               {
-                "group": "Release notes",
-                "pages": [
-                  "releases/index"
-                ]
-              },
-              {
                 "group": "Release process",
                 "pages": [
                   "reference/RELEASING",

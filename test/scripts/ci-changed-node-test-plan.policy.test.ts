@@ -7,7 +7,6 @@ import {
   hasBuildArtifactAffectingChange,
   hasControlUiPerformanceAffectingChange,
   hasPromptSnapshotAffectingChange,
-  hasQaSmokeAffectingChange,
   hasSqliteSessionLifecycleAffectingChange,
   resolveReleaseFastLaneScope,
 } from "../../scripts/lib/ci-changed-node-test-plan.mts";
@@ -90,24 +89,6 @@ describe("CI changed Node test plan", () => {
     expect(hasBuildArtifactAffectingChange([".github/workflows/ci.yml"])).toBe(false);
     expect(hasBuildArtifactAffectingChange(["qa/scenarios/index.yaml"])).toBe(false);
     expect(hasBuildArtifactAffectingChange(["ui/src/app.ts"])).toBe(false);
-    expect(hasQaSmokeAffectingChange(["extensions/qa-lab/src/ci-smoke-plan.ts"])).toBe(true);
-    expect(hasQaSmokeAffectingChange(["qa/scenarios/index.yaml"])).toBe(true);
-    // Smoke drives matrix + telegram; other channel plugins are invisible to it.
-    expect(hasQaSmokeAffectingChange(["extensions/telegram/src/index.ts"])).toBe(true);
-    expect(hasQaSmokeAffectingChange(["extensions/discord/src/index.ts"])).toBe(false);
-    // Broad runtime changes wait for release validation; only QA owners
-    // select smoke on automatic PR and main runs.
-    expect(hasQaSmokeAffectingChange(["ui/src/app.ts"])).toBe(false);
-    expect(hasQaSmokeAffectingChange(["src/infra/retry.ts"])).toBe(false);
-    expect(hasQaSmokeAffectingChange(["packages/llm-core/src/index.ts"])).toBe(false);
-    expect(hasQaSmokeAffectingChange(["pnpm-lock.yaml"])).toBe(false);
-    expect(hasQaSmokeAffectingChange(["scripts/run-vitest.mjs"])).toBe(false);
-    expect(hasQaSmokeAffectingChange(["test/scripts/ci-node-test-plan.test.ts"])).toBe(false);
-    // The QA lane's own orchestration must not be able to skip the lane.
-    expect(hasQaSmokeAffectingChange([".github/workflows/ci.yml"])).toBe(true);
-    expect(hasQaSmokeAffectingChange([".github/actions/setup-node-env/action.yml"])).toBe(true);
-    expect(hasQaSmokeAffectingChange(["scripts/lib/ci-changed-node-test-plan.mts"])).toBe(true);
-    expect(hasQaSmokeAffectingChange([".github/workflows/labeler.yml"])).toBe(false);
   });
 
   it.each([

@@ -8,8 +8,7 @@ import { VERSION } from "../version.js";
 import { agentsSetIdentityCommand } from "./agents.commands.identity.js";
 import { createThrowingTestRuntime } from "./test-runtime-config-helpers.js";
 
-async function avatarConfig(home: string): Promise<OpenClawConfig> {
-  const image = await fs.readFile(path.resolve("extensions/nextcloud-talk/assets/icon.png"));
+function avatarConfig(home: string): OpenClawConfig {
   return {
     meta: {
       lastTouchedVersion: VERSION,
@@ -24,7 +23,7 @@ async function avatarConfig(home: string): Promise<OpenClawConfig> {
           identity: {
             name: "Avatar",
             emoji: "🦉",
-            avatar: `data:image/png;base64,${image.toString("base64")}`,
+            avatar: `data:image/png;base64,${"a".repeat(8_192)}`,
           },
         },
         other: { workspace: path.join(home, "other"), identity: { name: "Other" } },
@@ -38,7 +37,7 @@ describe("agent identity persistence", () => {
     "%s persists a smaller avatar without changing other fields",
     async (owner) => {
       await withTempHome(async (home) => {
-        const before = await avatarConfig(home);
+        const before = avatarConfig(home);
         const configPath = await writeOpenClawConfig(home, before);
         const avatar = "https://example.test/avatar.png";
         if (owner === "cli") {
@@ -55,7 +54,7 @@ describe("agent identity persistence", () => {
 
   it("rejects a model-only size drop and retains the authored configuration", async () => {
     await withTempHome(async (home) => {
-      const before = await avatarConfig(home);
+      const before = avatarConfig(home);
       before.agents!.entries!.avatar!.identity!.avatar = "https://example.test/avatar.png";
       before.agents!.entries!.avatar!.model = {
         primary: "openai/gpt-5.4-mini",

@@ -287,18 +287,23 @@ describe("CI changed Node test plan", () => {
   });
   it("keeps plugin-owned package metadata on its package and concrete readers", () => {
     const cwd = argvTempDirs.make("changed-plugin-metadata-");
-    const manifest = "extensions/msteams/package.json";
+    const manifest = "extensions/test-plugin/package.json";
     const reader = "src/infra/plugin-package-reader.test.ts";
     const hostReader = "src/plugins/bundled-plugin-metadata.test.ts";
-    const pluginTests = ["extensions/msteams/index.test.ts", "extensions/msteams/setup.test.ts"];
+    const pluginTests = [
+      "extensions/test-plugin/index.test.ts",
+      "extensions/test-plugin/setup.test.ts",
+    ];
     for (const [file, source] of Object.entries({
-      [manifest]: JSON.stringify({ name: "@openclaw/msteams" }),
-      [reader]: 'import "../../extensions/msteams/package.json" with { type: "json" };',
+      [manifest]: JSON.stringify({ name: "@openclaw/test-plugin" }),
+      [reader]: 'import "../../extensions/test-plugin/package.json" with { type: "json" };',
       [hostReader]: "export {};",
       [pluginTests[0]!]: "export {};",
       [pluginTests[1]!]: "export {};",
-      "extensions/discord/package.json": JSON.stringify({ name: "@openclaw/discord" }),
-      "extensions/discord/index.test.ts": "export {};",
+      "extensions/other-test-plugin/package.json": JSON.stringify({
+        name: "@openclaw/other-test-plugin",
+      }),
+      "extensions/other-test-plugin/index.test.ts": "export {};",
     })) {
       mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
       writeFileSync(path.join(cwd, file), source);

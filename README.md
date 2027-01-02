@@ -47,7 +47,7 @@ remain in the other folders while the backend still needs them.
 | [`grogu/`](grogu/)           | Alcove service, guest runtime, plugins, deployment, and operating guides                                                             |
 | [`src/`](src/)               | Shared backend code for configuration, models, agents, storage, and plugins. It also holds inherited Gateway, CLI, and channel code. |
 | [`packages/`](packages/)     | Workspace libraries, including the protocol and widget packages that the web app consumes                                            |
-| [`extensions/`](extensions/) | Bundled plugins and inherited OpenClaw integrations                                                                                  |
+| [`extensions/`](extensions/) | Bundled plugins, inherited tools and providers, and synthetic QA fixtures                                                            |
 | [`docs/`](docs/)             | Shared technical contracts and retained OpenClaw reference material                                                                  |
 | [`scripts/`](scripts/)       | Build, test, and repository tools                                                                                                    |
 | [`test/`](test/)             | Shared test fixtures, harnesses, and suite configuration                                                                             |
@@ -55,8 +55,13 @@ remain in the other folders while the backend still needs them.
 | [`patches/`](patches/)       | Patches that pnpm applies to dependencies                                                                                            |
 | [`security/`](security/)     | Rules used by the repository source scanner                                                                                          |
 | [`git-hooks/`](git-hooks/)   | Local Git hooks                                                                                                                      |
-| [`.github/`](.github/)       | Continuous integration, templates, and ownership rules                                                                               |
+| [`.github/`](.github/)       | Continuous integration and templates                                                                                                 |
 | [`.agents/`](.agents/)       | Contributor agent skills, not skills that Alcove gives to members                                                                    |
+
+The bundled channel catalogs contain only `qa-channel`, the synthetic transport
+for tests. The separate install catalog lists external plugins, not bundled code.
+Crabline QA needs a candidate checkout with its channel plugins.
+Use `--channel-driver qa-channel` in this checkout.
 
 ## Read more
 

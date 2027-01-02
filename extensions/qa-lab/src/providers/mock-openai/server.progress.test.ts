@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { buildMatrixToolProgressMentionSafetyPrompt } from "../../live-transports/matrix/scenarios/scenario-runtime-prompts.js";
 import { runLoadedScenarioFlow } from "../../scenario-flow-runner.test-support.js";
 import {
   createMockServerTestHarness,
@@ -123,39 +122,6 @@ async function requestProgress(
 }
 
 describe("Anthropic command progress wire", () => {
-  it.each([{ exitCode: 0, expected: "BUG-TOOL-DID-NOT-FAIL" }])(
-    "honors the Matrix required failure after exit $exitCode",
-    async ({ exitCode, expected }) => {
-      const prompt = buildMatrixToolProgressMentionSafetyPrompt(
-        "@qa-sut:matrix-qa.test",
-        "PROGRESS_OK",
-      );
-      const plan = await requestProgress("messages", prompt, []);
-      const call = plan.content[0];
-      expect(call.name).toBe("exec");
-      const args = call.input;
-      expect(args.command).toBe(
-        "while [ ! -d 'matrix-progress-@room-@alice:matrix-qa.test-!room:matrix-qa.test.release' ]; do sleep 1; done; rmdir 'matrix-progress-@room-@alice:matrix-qa.test-!room:matrix-qa.test.release'; false",
-      );
-      const results: ProgressResult[] = [
-        {
-          tool: "exec",
-          args,
-          output: exitCode === 1 ? RUNNING_OUTPUT : [{ type: "text", text: RUNNING_OUTPUT }],
-        },
-      ];
-      const pending = await requestProgress("messages", prompt, results);
-      expect(pending.content).toMatchObject([{ name: "process" }]);
-      results.push({
-        tool: "process",
-        args: { action: "poll", sessionId: "lucky-slug" },
-        output: `\n\nProcess exited with code ${exitCode}.`,
-      });
-      expect(await requestProgress("messages", prompt, results)).toMatchObject({
-        content: [{ text: expected }],
-      });
-    },
-  );
   it.each([{ label: "empty", callId: "" }])(
     "rejects $label call IDs even when command failure is allowed",
     async ({ callId }) => {

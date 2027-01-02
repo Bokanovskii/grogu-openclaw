@@ -25,10 +25,6 @@ The root package bundles this patched dependency so npm installations preserve t
 
 Remove the noVNC patch, its registration, and its exact-version guard exception when an upstream version passes the Desktop panel and document browser suites (`test/vitest/vitest.ui-e2e.config.ts`) and the live view-only selection/type stress check. The regression uses the real noVNC parser, covers coalesced and fragmented payload delivery, and requires the next framebuffer update without a reconnect.
 
-`matrix-js-sdk@42.4.0` has an approved temporary patch for saved-sync verification replay. Classic sync propagates its existing cache provenance through ordinary client events, and the crypto listener ignores restored events. This preserves room history, sync cursors, ordinary event listeners, fresh verification events, and to-device processing while preventing cached verification requests from restarting after a clean client shutdown. Version 42.4.0 still routes restored events into crypto, so the patch remains necessary.
-
-Remove the Matrix patch, its registration, and its exact-version guard exception when an upstream release passes `node scripts/run-vitest.mjs extensions/matrix/src/matrix/client/file-sync-store.sdk.test.ts` and the full Matrix QA catalog, including the original DM SAS-to-QR sequence. The regression exercises the real SQLite sync store, SDK cache hydration, and crypto event wiring; it observes crypto input rather than substituting for native verification proof.
-
 `vitest@5.0.1` has one approved exact-version pnpm patch. Vitest 5 bundles the
 runner, and `@vitest/runner@5.0.0` is not published, so no standalone runner
 dependency or patch remains. The published package integrity is
@@ -99,28 +95,9 @@ repairs. The patch owns these temporary invariants and removal gates:
   `test/scripts/vitest-runner-task-updates.test.ts`.
 - **Fake timer heap order (`index.m3L2HgmY.js`):** refresh removes a timer from
   the heap before mutating its ordering key, then reinserts it. Remove this hunk
-  when stock Vitest passes `test/scripts/vitest-fake-timers.test.ts` and
-  `extensions/telegram/src/probe.response-body-timeout.test.ts`.
+  when stock Vitest passes `test/scripts/vitest-fake-timers.test.ts`.
 
 Generate and register dependency patches through pnpm; never edit installed
 dependency files manually. A clean `pnpm install --frozen-lockfile` must apply
 the recorded patch hash to the published integrity and reproduce every patched
 target hash above.
-
-`baileys@7.0.0-rc14` needs a two-line adapter for `audio-decode@3.12.0`:
-read the first decoded channel from `channelData[0]` and require the matching
-3.x peer. Version 3 returns raw channel arrays instead of an AudioBuffer;
-Baileys otherwise catches the missing `getChannelData()` method and silently
-omits voice-note waveforms. The existing Baileys owner retains waveform
-normalization, media preparation, and best-effort decoding errors.
-
-The patch SHA-256 is
-`03ae85550381d1bda7d014c9aa9f544ad421d35d745d1167fd5d33f7f715dafb`.
-The regression in `extensions/whatsapp/src/baileys-audio.test.ts` prepares a
-real Baileys voice-note payload from deterministic PCM and checks its complete
-64-byte waveform. Isolated dependency proof also covered Buffer, file, and
-stream decoding, WAV and Ogg Opus voice payloads, and malformed-audio handling.
-The plugin package owner bundles patched runtime dependencies so installed
-WhatsApp plugins retain the adapter. Remove this patch and its registration
-when an upstream Baileys version accepts the current decoder and passes the
-same voice-note regression.

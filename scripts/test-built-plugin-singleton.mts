@@ -126,14 +126,6 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
 
     const runtimeEntryPath = path.join(runtimePluginDir, "index.js");
     assert.ok(fs.existsSync(runtimeEntryPath), "runtime overlay entry missing");
-    const smsRuntimeEntryPath = path.join(
-      repoRoot,
-      "dist-runtime",
-      "extensions",
-      "sms",
-      "index.js",
-    );
-    assert.ok(fs.existsSync(smsRuntimeEntryPath), "compiled SMS runtime entry missing");
     assert.ok(
       fs.existsSync(
         path.join(repoRoot, "dist-runtime", "extensions", "mxc", "mxc-spawn-launcher.mjs"),
@@ -147,55 +139,6 @@ async function runBuiltPluginSingletonSmoke(signal: AbortSignal) {
     );
 
     clearPluginCommands();
-
-    const smsStatsBefore = getPluginModuleLoaderStats();
-    // Prepared runtimes carry this context into late, plugin-scoped loads. Prove that the load-options
-    // projection retains the built-artifact choice instead of reopening source transformation.
-    const smsRegistry = loadOpenClawPlugins(
-      buildPluginRuntimeLoadOptions(
-        resolvePluginRuntimeLoadContext({
-          config: {
-            plugins: {
-              enabled: true,
-              allow: ["sms"],
-              entries: { sms: { enabled: true } },
-            },
-          },
-          env: {
-            ...process.env,
-            OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(repoRoot, "extensions"),
-          },
-          workspaceDir: tempRoot,
-        }),
-        { cache: false, onlyPluginIds: ["sms"] },
-      ),
-    );
-    const smsRecord = smsRegistry.plugins.find((entry: { id: string }) => entry.id === "sms");
-    assert.ok(smsRecord, "SMS plugin missing from registry");
-    assert.equal(smsRecord.status, "loaded", smsRecord.error ?? "SMS plugin failed to load");
-    const smsStatsAfter = getPluginModuleLoaderStats();
-    assert.ok(
-      smsStatsAfter.nativeHits > smsStatsBefore.nativeHits,
-      "compiled SMS runtime did not use native loading",
-    );
-    for (const counter of [
-      "nativeMisses",
-      "sourceTransformForced",
-      "sourceTransformFallbacks",
-    ] as const) {
-      assert.equal(
-        smsStatsAfter[counter],
-        smsStatsBefore[counter],
-        `compiled SMS runtime changed ${counter}`,
-      );
-    }
-    assert.equal(
-      smsStatsAfter.topSourceTransformTargets.some(({ target }: { target: string }) =>
-        target.replaceAll("\\", "/").includes("/extensions/sms/"),
-      ),
-      false,
-      "compiled SMS runtime reached the source transformer",
-    );
 
     // Exercise the real built load owner with omitted preferences, as provider and
     // tool callers do. Source-owned metadata must not force source execution.

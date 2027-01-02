@@ -5,31 +5,21 @@ import path from "node:path";
 import { isAcpxExtensionRoot } from "../../test/vitest/vitest.extension-acpx-paths.mjs";
 import { isActiveMemoryExtensionRoot } from "../../test/vitest/vitest.extension-active-memory-paths.mjs";
 import { isBrowserExtensionRoot } from "../../test/vitest/vitest.extension-browser-paths.mjs";
-import { resolveSplitChannelExtensionShard } from "../../test/vitest/vitest.extension-channel-split-paths.mjs";
 import { isCodexExtensionRoot } from "../../test/vitest/vitest.extension-codex-paths.mjs";
 import {
   databaseWorkerExtensionTestFiles,
   isDatabaseWorkerExtensionRoot,
 } from "../../test/vitest/vitest.extension-database-workers-paths.mjs";
 import { isDiffsExtensionRoot } from "../../test/vitest/vitest.extension-diffs-paths.mjs";
-import { isFeishuExtensionRoot } from "../../test/vitest/vitest.extension-feishu-paths.mjs";
-import { isIrcExtensionRoot } from "../../test/vitest/vitest.extension-irc-paths.mjs";
-import { isMatrixExtensionRoot } from "../../test/vitest/vitest.extension-matrix-paths.mjs";
-import { isMattermostExtensionRoot } from "../../test/vitest/vitest.extension-mattermost-paths.mjs";
 import { isMediaExtensionRoot } from "../../test/vitest/vitest.extension-media-paths.mjs";
 import { isMemoryExtensionRoot } from "../../test/vitest/vitest.extension-memory-paths.mjs";
-import { isMessagingExtensionRoot } from "../../test/vitest/vitest.extension-messaging-paths.mjs";
 import { isMiscExtensionRoot } from "../../test/vitest/vitest.extension-misc-paths.mjs";
-import { isMsTeamsExtensionRoot } from "../../test/vitest/vitest.extension-msteams-paths.mjs";
 import {
   isProviderExtensionRoot,
   isProviderOpenAiExtensionRoot,
 } from "../../test/vitest/vitest.extension-provider-paths.mjs";
 import { isQaExtensionRoot } from "../../test/vitest/vitest.extension-qa-paths.mjs";
-import { isTelegramExtensionRoot } from "../../test/vitest/vitest.extension-telegram-paths.mjs";
 import { isVoiceCallExtensionRoot } from "../../test/vitest/vitest.extension-voice-call-paths.mjs";
-import { isWhatsAppExtensionRoot } from "../../test/vitest/vitest.extension-whatsapp-paths.mjs";
-import { isZaloExtensionRoot } from "../../test/vitest/vitest.extension-zalo-paths.mjs";
 import { isSharedVitestExcludedPath } from "../../test/vitest/vitest.pattern-file.ts";
 import { isPluginControlUiPath } from "../../test/vitest/vitest.ui-paths.mjs";
 import { BUNDLED_PLUGIN_PATH_PREFIX, BUNDLED_PLUGIN_ROOT_DIR } from "./bundled-plugin-paths.mjs";
@@ -38,7 +28,6 @@ import { isRuntimePlacementIncludePatterns } from "./ci-test-timings-schema.mts"
 import { readCompactGroupTimings } from "./ci-test-timings.mts";
 import { GIT_LS_FILES_MAX_BUFFER_BYTES } from "./list-test-files.mts";
 import { parsePositiveInt } from "./numeric-options.mjs";
-import { resolveVitestPretestBuildMode } from "./vitest-build-prerequisites.mts";
 import { createCompactSplitTimingGeneration } from "./vitest-shard-metadata.mts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
@@ -80,56 +69,23 @@ const EXTENSION_TEST_COST_MULTIPLIERS: Record<string, number> = {
   // Same refreshed cohort: 114 envelopes, including the Codex native fixtures.
   "test/vitest/vitest.extension-database-workers.config.ts": 7.599,
   "test/vitest/vitest.extension-diffs.config.ts": 0.734,
-  "test/vitest/vitest.extension-discord.config.ts": 0.55,
-  "test/vitest/vitest.extension-feishu.config.ts": 0.411,
-  "test/vitest/vitest.extension-imessage.config.ts": 0.874,
-  "test/vitest/vitest.extension-irc.config.ts": 1.117,
-  "test/vitest/vitest.extension-line.config.ts": 0.625,
-  "test/vitest/vitest.extension-matrix.config.ts": 0.788,
-  "test/vitest/vitest.extension-mattermost.config.ts": 0.997,
   "test/vitest/vitest.extension-media.config.ts": 0.806,
   "test/vitest/vitest.extension-memory.config.ts": 1.232,
-  "test/vitest/vitest.extension-messaging.config.ts": 0.379,
   "test/vitest/vitest.extension-misc.config.ts": 0.73,
-  "test/vitest/vitest.extension-msteams.config.ts": 0.373,
   "test/vitest/vitest.extension-provider-openai.config.ts": 0.912,
   "test/vitest/vitest.extension-providers.config.ts": 1.675,
   "test/vitest/vitest.extension-qa.config.ts": 1.125,
-  "test/vitest/vitest.extension-signal.config.ts": 1.307,
   "test/vitest/vitest.extension-voice-call.config.ts": 0.486,
-  "test/vitest/vitest.extension-whatsapp.config.ts": 0.511,
-  "test/vitest/vitest.extension-zalo.config.ts": 0.523,
   "test/vitest/vitest.extensions.config.ts": 0.642,
 };
-// Retain the pre-parallel PR rates as serial references. Future parallel samples
-// belong in EXTENSION_TEST_COST_MULTIPLIERS and must not be discounted again.
-const EXTENSION_TEST_SERIAL_REFERENCE_COST_MULTIPLIERS: Record<string, number> = {
-  "test/vitest/vitest.extension-slack.config.ts": 1.375,
-  "test/vitest/vitest.extension-telegram.config.ts": 5.061,
-};
-// Two-worker Slack measured 171.941 -> 134.990s; matched two-CPU Telegram measured
-// 41.447 -> 31.686s. Use a conservative 1.2x estimate only for multi-file work.
-const CONSERVATIVE_EXTENSION_PARALLEL_SPEEDUP = 1.2;
 // Isolated Codex workers retire each mocked graph instead of accumulating it (#125839).
 // Bound cold imports per envelope while sharing startup across parallel files.
 const CODEX_EXTENSION_TEST_PROCESS_FILE_LIMIT = 24;
 // Native app-server files already run in isolated forks. Preserve their measured
 // 12-file envelope boundary independently of the ordinary Codex lane.
 const CODEX_DATABASE_WORKER_TEST_PROCESS_FILE_LIMIT = 12;
-const MATRIX_EXTENSION_TEST_PROCESS_FILE_LIMIT = 40;
-const TELEGRAM_EXTENSION_TEST_PROCESS_FILE_LIMIT = 10;
-const TELEGRAM_EXTENSION_TEST_JOB_FILE_LIMIT = 10;
 const EXTENSION_TEST_PROCESS_FILE_LIMITS = new Map<string, number>([
   ["test/vitest/vitest.extension-codex.config.ts", CODEX_EXTENSION_TEST_PROCESS_FILE_LIMIT],
-  // The non-isolated Matrix suite intentionally shares module state within a process.
-  // Bound its lifetime so Vite's transformed module graph cannot grow across the whole suite.
-  ["test/vitest/vitest.extension-matrix.config.ts", MATRIX_EXTENSION_TEST_PROCESS_FILE_LIMIT],
-  [
-    "test/vitest/vitest.extension-telegram.config.ts",
-    // Isolated thread workers retire each mocked graph. Keep one existing job
-    // envelope per process so its files can share the configured worker pool.
-    TELEGRAM_EXTENSION_TEST_PROCESS_FILE_LIMIT,
-  ],
 ]);
 const EXTENSION_TEST_JOB_FILE_LIMITS = new Map<string, number>([
   // The 468-file catch-all took 528–829s on two detected CPUs. Six jobs leave
@@ -139,9 +95,6 @@ const EXTENSION_TEST_JOB_FILE_LIMITS = new Map<string, number>([
   // CPUs. Reuse the job-only bound; Vitest keeps each config's file lifecycle.
   ["test/vitest/vitest.extension-qa.config.ts", 90],
   ["test/vitest/vitest.extension-providers.config.ts", 90],
-  // Retain the existing Telegram job inventory while its isolated thread files
-  // share one process. Native database-worker files keep their separate lifecycle.
-  ["test/vitest/vitest.extension-telegram.config.ts", TELEGRAM_EXTENSION_TEST_JOB_FILE_LIMIT],
 ]);
 const EXTENSION_TEST_CONFIG_ROUTES: Array<[(root: string) => boolean, string]> = [
   [isActiveMemoryExtensionRoot, "test/vitest/vitest.extension-active-memory.config.ts"],
@@ -149,21 +102,12 @@ const EXTENSION_TEST_CONFIG_ROUTES: Array<[(root: string) => boolean, string]> =
   [isBrowserExtensionRoot, "test/vitest/vitest.extension-browser.config.ts"],
   [isCodexExtensionRoot, "test/vitest/vitest.extension-codex.config.ts"],
   [isDiffsExtensionRoot, "test/vitest/vitest.extension-diffs.config.ts"],
-  [isFeishuExtensionRoot, "test/vitest/vitest.extension-feishu.config.ts"],
-  [isIrcExtensionRoot, "test/vitest/vitest.extension-irc.config.ts"],
-  [isMattermostExtensionRoot, "test/vitest/vitest.extension-mattermost.config.ts"],
-  [isMatrixExtensionRoot, "test/vitest/vitest.extension-matrix.config.ts"],
   [isMediaExtensionRoot, "test/vitest/vitest.extension-media.config.ts"],
   [isMemoryExtensionRoot, "test/vitest/vitest.extension-memory.config.ts"],
-  [isMessagingExtensionRoot, "test/vitest/vitest.extension-messaging.config.ts"],
   [isMiscExtensionRoot, "test/vitest/vitest.extension-misc.config.ts"],
-  [isMsTeamsExtensionRoot, "test/vitest/vitest.extension-msteams.config.ts"],
   [isQaExtensionRoot, "test/vitest/vitest.extension-qa.config.ts"],
   [isDatabaseWorkerExtensionRoot, "test/vitest/vitest.extension-database-workers.config.ts"],
-  [isTelegramExtensionRoot, "test/vitest/vitest.extension-telegram.config.ts"],
   [isVoiceCallExtensionRoot, "test/vitest/vitest.extension-voice-call.config.ts"],
-  [isWhatsAppExtensionRoot, "test/vitest/vitest.extension-whatsapp.config.ts"],
-  [isZaloExtensionRoot, "test/vitest/vitest.extension-zalo.config.ts"],
   [isProviderOpenAiExtensionRoot, "test/vitest/vitest.extension-provider-openai.config.ts"],
   [isProviderExtensionRoot, "test/vitest/vitest.extension-providers.config.ts"],
 ];
@@ -334,12 +278,7 @@ export function splitExtensionTestProcessTargets(config: string, targets: string
   if (config === DATABASE_WORKER_CONFIG) {
     return splitWorkerTargetsByOriginalConfig(
       targets.filter((file) => !isSharedVitestExcludedPath(file, BUNDLED_PLUGIN_ROOT_DIR)),
-      (originalConfig, files) =>
-        // The Telegram thread proof does not cover its native fork-owned files.
-        // Retain their one-file process lifetime from #123576.
-        originalConfig === "test/vitest/vitest.extension-telegram.config.ts"
-          ? files.map((file) => [file])
-          : splitExtensionTestProcessTargets(originalConfig, files),
+      splitExtensionTestProcessTargets,
     );
   }
   const maxFilesPerProcess = EXTENSION_TEST_PROCESS_FILE_LIMITS.get(config);
@@ -349,24 +288,6 @@ export function splitExtensionTestProcessTargets(config: string, targets: string
         maxFilesPerProcess,
       )
     : [uniqueSortedTargets(targets)];
-}
-
-/** Only the qualified Telegram native-worker cohort may overlap singleton processes. */
-export function canOverlapTelegramSingletonProcesses(
-  config: string,
-  files: readonly string[] | null | undefined,
-): boolean {
-  if (
-    config !== DATABASE_WORKER_CONFIG ||
-    !isRuntimePlacementIncludePatterns(files) ||
-    files.length < 2 ||
-    !files.every((file) => file.startsWith("extensions/telegram/")) ||
-    resolveVitestPretestBuildMode([{ configs: [config], includePatterns: files }]) !== undefined
-  ) {
-    return false;
-  }
-  const processes = splitExtensionTestProcessTargets(config, [...files]);
-  return processes.length === files.length && processes.every((process) => process.length === 1);
 }
 
 /** Split an extension config's test files into CI envelopes without changing process lifetime. */
@@ -486,14 +407,7 @@ export function estimateExtensionTestCost(
     const { OPENCLAW_TEST_PROJECTS_PARALLEL: _parallel, ...serialEnv } = env;
     return estimateExtensionTestCost(config, testFileCount, files, serialEnv);
   }
-  const serialReference = EXTENSION_TEST_SERIAL_REFERENCE_COST_MULTIPLIERS[config];
-  const multiplier =
-    serialReference !== undefined && testFileCount <= 1
-      ? serialReference
-      : (EXTENSION_TEST_COST_MULTIPLIERS[config] ??
-        (serialReference === undefined
-          ? 1
-          : serialReference / CONSERVATIVE_EXTENSION_PARALLEL_SPEEDUP));
+  const multiplier = EXTENSION_TEST_COST_MULTIPLIERS[config] ?? 1;
   // After #153539, the slowest pure app-server envelope in PR runs 35537834254,
   // 35537743091 and 35537672782 took 190.394s / 11 files on two workers.
   // Preserve its rounded-up wrapper wall/file floor over the mixed config median.
@@ -539,10 +453,6 @@ export function resolveExtensionTestConfig(target: string) {
     return "test/vitest/vitest.extension-database-workers.config.ts";
   }
   const root = target.split("/").slice(0, 2).join("/");
-  const splitChannelShard = resolveSplitChannelExtensionShard(root);
-  if (splitChannelShard) {
-    return splitChannelShard.config;
-  }
   return (
     EXTENSION_TEST_CONFIG_ROUTES.find(([matches]) => matches(root))?.[1] ??
     "test/vitest/vitest.extensions.config.ts"

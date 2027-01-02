@@ -233,8 +233,6 @@ const rootEntries = [
   "src/commands/doctor/shared/deprecation-compat.ts!",
   // Compiled as the package-boundary failure canary by the extension checker.
   "src/plugins/contracts/rootdir-boundary-canary.ts!",
-  "extensions/telegram/src/audit.ts!",
-  "extensions/telegram/src/token.ts!",
   "src/hooks/bundled/*/handler.ts!",
   "src/hooks/llm-slug-generator.ts!",
   // Local-only test-state consumers are modeled by the full-tree test scan.
@@ -296,7 +294,6 @@ const bundledPluginIgnoredRuntimeDependencies = [
 const rootBundledPluginRuntimeDependencies = [
   "@anthropic-ai/sdk",
   "@google/genai",
-  "@grammyjs/transformer-throttler",
   "@homebridge/ciao",
   "@mozilla/readability",
   "@silvia-odwyer/photon-node",
@@ -305,7 +302,6 @@ const rootBundledPluginRuntimeDependencies = [
   "chrome-devtools-mcp",
   // Browser and Teams import Express; bundled Browser chunks resolve it from root.
   "express",
-  "grammy",
   "linkedom",
   "minimatch",
   "node-edge-tts",
@@ -478,7 +474,6 @@ const config = {
     "src/system-agent/greeting.ts": ["exports", "types"],
     // Focused tests consume these diagnostic/test seams; production code uses
     // the surrounding runtime helpers rather than importing the exports.
-    "extensions/signal/src/setup-core.ts": ["exports"],
     "src/infra/heartbeat-wake.ts": ["exports"],
   },
   workspaces: {
@@ -700,7 +695,6 @@ const config = {
       "web/src/main.ts!",
       "web/vite.config.ts!",
       // Imported directly from the GitHub Actions smoke-plan script.
-      "src/ci-smoke-plan.ts!",
       // Imported directly from the GitHub Actions evidence workflow.
       "src/profile-evidence-sharding.ts!",
     ]),

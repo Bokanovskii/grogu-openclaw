@@ -2,7 +2,6 @@ import { packNodeTestGroups, type NodeTestShard } from "./ci-node-test-plan.mts"
 import { isCiProofTestFile } from "./ci-proof-test-inventory.mts";
 import { readCompactGroupTimings } from "./ci-test-timings.mts";
 import {
-  canOverlapTelegramSingletonProcesses,
   createExtensionTestTimingKey,
   DATABASE_WORKER_CONFIG,
   DATABASE_WORKER_TEST_JOB_FILE_LIMIT,
@@ -112,13 +111,9 @@ export function createChangedExtensionConfigShards(
       });
     }
     return chunks.map((includePatterns) => {
-      const env = canOverlapTelegramSingletonProcesses(config, includePatterns)
-        ? { OPENCLAW_VITEST_MAX_WORKERS: "2", OPENCLAW_TEST_PROJECTS_PARALLEL: "2" }
-        : undefined;
       return {
         config,
         includePatterns,
-        env,
         pretestBuildMode: mergeVitestPretestBuildModes(
           includePatterns.map((file) => buildModes.get(file)),
         ),
@@ -126,7 +121,6 @@ export function createChangedExtensionConfigShards(
           config,
           includePatterns.length,
           includePatterns,
-          env,
         ),
       };
     });

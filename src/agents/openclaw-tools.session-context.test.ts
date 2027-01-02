@@ -1,12 +1,11 @@
 // Verifies that nested session tools keep execution identity without narrowing discovery policy.
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerAcpRuntimeBackend, unregisterAcpRuntimeBackend } from "../acp/runtime/registry.js";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import { setEmbeddedMode } from "../infra/embedded-mode.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
-import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
-import { createTestRegistry } from "../test-utils/channel-plugins.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
 import * as inProcessGateway from "./tools/in-process-gateway.js";
 
@@ -116,14 +115,10 @@ afterEach(() => {
 });
 
 describe("openclaw session lookup context", () => {
-  let matrixPlugin: ChannelPlugin;
-
-  beforeAll(async () => {
-    ({ matrixPlugin } = await loadBundledPluginFacade<{ matrixPlugin: ChannelPlugin }>({
-      pluginId: "matrix",
-      artifactBasename: "channel-plugin-api.js",
-    }));
-  });
+  const matrixPlugin: ChannelPlugin = {
+    ...createChannelTestPluginBase({ id: "matrix" }),
+    conversationBindings: { defaultTopLevelPlacement: "child" },
+  };
 
   it.each([
     { source: "runtime", runtimeEnabled: true, pinnedEnabled: false, available: true },

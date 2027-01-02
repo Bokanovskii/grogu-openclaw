@@ -9,25 +9,6 @@ import { runChannelTurn } from "./run-channel-turn.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
-const migratedMessageTurnFiles = [
-  "extensions/discord/src/monitor/message-handler.context.ts",
-  "extensions/discord/src/monitor/message-handler.preflight.ts",
-  "extensions/feishu/src/bot.ts",
-  "extensions/imessage/src/monitor/inbound-processing.ts",
-  "extensions/line/src/bot-handlers.ts",
-  "extensions/line/src/bot-message-context.ts",
-  "extensions/mattermost/src/mattermost/monitor-posts.ts",
-  "extensions/msteams/src/monitor-handler/message-handler.ts",
-  "extensions/signal/src/monitor/event-handler.ts",
-  "extensions/slack/src/monitor/message-handler/prepare.ts",
-  "extensions/telegram/src/bot-message-context.body.ts",
-  "extensions/telegram/src/bot-message-context.session.ts",
-  "extensions/telegram/src/bot-message-dispatch-context.ts",
-  "extensions/telegram/src/bot-message-dispatch.ts",
-  "extensions/whatsapp/src/auto-reply/monitor/group-gating.ts",
-  "extensions/zalouser/src/monitor.ts",
-];
-
 const lowLevelHistoryHelpers = [
   "buildInboundHistoryFromMap",
   "buildHistoryContextFromMap",
@@ -36,11 +17,6 @@ const lowLevelHistoryHelpers = [
   "recordPendingHistoryEntryIfEnabled",
   "recordPendingHistoryEntryWithMedia",
 ];
-
-const legacyReplyHistoryCompatibilityFiles = new Set([
-  "extensions/mattermost/runtime-api.ts",
-  "extensions/mattermost/src/mattermost/runtime-api.ts",
-]);
 
 const skippedExtensionScanDirs = new Set([
   ".cache",
@@ -133,23 +109,9 @@ describe("message turn migration guardrails", () => {
     });
   });
 
-  it("keeps migrated message paths off low-level reply-history helpers", () => {
-    for (const file of migratedMessageTurnFiles) {
-      const source = readRepoFile(file);
-      for (const helper of lowLevelHistoryHelpers) {
-        expect(source, `${file} should use the channel history window, not ${helper}`).not.toMatch(
-          new RegExp(`\\b${helper}\\b`),
-        );
-      }
-    }
-  });
-
   it("keeps plugin runtime files off deprecated reply-history map helpers", () => {
     for (const file of listTsFiles("extensions")) {
       if (file.includes(".test.") || file.endsWith(".test.ts")) {
-        continue;
-      }
-      if (legacyReplyHistoryCompatibilityFiles.has(file)) {
         continue;
       }
       const source = readRepoFile(file);

@@ -32,10 +32,8 @@ verifyDepsBeforeRun: false
 blockExoticSubdeps: true
 
 overrides:
-  # Memory LanceDB supplies vectors; WhatsApp prepares thumbnails with Rastermill.
+  # Memory LanceDB supplies vectors.
   "@lancedb/lancedb>@huggingface/transformers": "-"
-  "baileys>sharp": "-"
-  "baileys>audio-decode": 3.12.0
   "chevrotain>lodash-es": 4.18.1
   "@chevrotain/cst-dts-gen>lodash-es": 4.18.1
   "@chevrotain/gast>lodash-es": 4.18.1
@@ -76,7 +74,6 @@ overrides:
   "tsdown>rolldown-plugin-dts": 0.28.6
   # Keep both Lit analyzers on the same classic compiler until they support native TS7.
   "web-component-analyzer@2.0.0>typescript": 5.9.3
-  "zca-js@2.2.0>tough-cookie": 6.0.2
   yauzl: 3.4.0
   protobufjs: 8.8.0
   uuid: 14.0.2
@@ -85,12 +82,7 @@ allowBuilds:
   onnxruntime-node: false
   "@google/genai": true
   "@lydell/node-pty": true
-  "@matrix-org/matrix-sdk-crypto-nodejs": true
-  "@tloncorp/api": true
-  "@tloncorp/tlon-skill": true
-  baileys: true
   authenticate-pam: true
-  "@discordjs/opus": false
   esbuild: true
   koffi: false
   protobufjs: true
@@ -103,18 +95,11 @@ allowBuilds:
   node-pty: true
 
 packageExtensions:
-  # The transient npm lock generator also needs the peer marked optional.
-  baileys:
-    peerDependenciesMeta:
-      sharp:
-        optional: true
   # lit-analyzer imports the classic compiler without declaring it; match its analyzer dependency.
   "lit-analyzer@2.0.3":
     dependencies:
       typescript: 5.9.3
 
 patchedDependencies:
-  "baileys@7.0.0-rc14": patches/baileys@7.0.0-rc14.patch
-  "matrix-js-sdk@42.4.0": patches/matrix-js-sdk@42.4.0.patch
   vitest@5.0.1: patches/vitest@5.0.1.patch
   chrome-devtools-mcp@1.10.1: patches/chrome-devtools-mcp@1.10.1.patch

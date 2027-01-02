@@ -47,16 +47,8 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: ["src/cron/isolated-agent/run.ts"],
   },
   {
-    testFile: "extensions/discord/src/monitor/message-handler.process.ack.test.ts",
-    watchGlobs: ["extensions/discord/src/monitor/message-handler.process.ts"],
-  },
-  {
     testFile: "extensions/codex/src/app-server/run-attempt.turn-watches.test.ts",
     watchGlobs: ["extensions/codex/src/app-server/run-attempt.ts"],
-  },
-  {
-    testFile: "extensions/telegram/src/bot-message-dispatch.preview.telegram-http.test.ts",
-    watchGlobs: ["extensions/telegram/src/bot-message-dispatch.ts"],
   },
   {
     testFile: "src/gateway/session-utils.search.test.ts",
@@ -102,10 +94,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: ["docs/reference/templates/roles/**"],
   })),
   {
-    testFile: "src/gateway/server-methods/send.scheduled-reads.integration.test.ts",
-    watchGlobs: ["extensions/discord/src/**/*.ts"],
-  },
-  {
     testFile: "src/system-agent/setup-inference.groq-external.integration.test.ts",
     watchGlobs: ["extensions/groq/**"],
   },
@@ -117,9 +105,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: ["extensions/openai/**"],
   })),
   ...[
-    "extensions/qa-lab/src/ci-smoke-plan.test.ts",
     "extensions/qa-lab/src/cli.runtime.test.ts",
-    "extensions/qa-lab/src/live-transports/slack/slack-live.runtime.test.ts",
     "extensions/qa-lab/src/profile-evidence-plan.test.ts",
     "extensions/qa-lab/src/scenario-retained-final.test.ts",
   ].map((testFile): PolicyTestWatch => ({
@@ -198,7 +184,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   })),
   ...[
-    "extensions/qa-lab/src/ci-smoke-plan.test.ts",
     "extensions/qa-lab/src/cli.runtime.test.ts",
     "extensions/qa-lab/src/profile-evidence-plan.test.ts",
   ].map((testFile): PolicyTestWatch => ({
@@ -468,10 +453,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     ],
   },
   {
-    testFile: "src/commands/agents.identity.persistence.test.ts",
-    watchGlobs: ["extensions/nextcloud-talk/assets/icon.png"],
-  },
-  {
     testFile: "src/commands/doctor-agent-memory-schema.test.ts",
     watchGlobs: ["src/infra/sqlite-integrity.worker.ts"],
   },
@@ -719,10 +700,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "src/state/openclaw-state-read.worker.ts",
       "src/state/user-profiles.worker.ts",
     ],
-  },
-  {
-    testFile: "src/gateway/server-methods/send.scheduled-reads.integration.test.ts",
-    watchGlobs: ["extensions/discord/api.ts"],
   },
   ...[
     "src/gateway/server-methods/sessions-describe-catalog.test.ts",
@@ -1140,18 +1117,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     "src/system-agent/config-redaction.test.ts",
   ].map((testFile): PolicyTestWatch => ({
     testFile,
-    watchGlobs: [
-      "extensions/buzz/openclaw.plugin.json",
-      "extensions/buzz/src/config-schema.ts",
-      "extensions/buzz/src/target.ts",
-      "extensions/codex/openclaw.plugin.json",
-      "extensions/synology-chat/openclaw.plugin.json",
-      "extensions/synology-chat/src/config-schema.ts",
-      "extensions/telegram/openclaw.plugin.json",
-      "extensions/telegram/src/command-config.ts",
-      "extensions/telegram/src/config-schema.ts",
-      "extensions/telegram/src/config-ui-hints.ts",
-    ],
+    watchGlobs: ["extensions/codex/openclaw.plugin.json"],
   })),
   {
     testFile: "src/system-agent/setup-inference.groq-external.integration.test.ts",
@@ -1181,10 +1147,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   {
     testFile: "extensions/crabbox/src/crabbox-worker-desktop-windows.test.ts",
     watchGlobs: ["extensions/crabbox/src/crabbox-worker-provider.ts"],
-  },
-  {
-    testFile: "extensions/imessage/src/send.sqlite.test.ts",
-    watchGlobs: ["extensions/imessage/src/chat-db.worker.ts"],
   },
   {
     testFile: "extensions/logbook/src/store-batch-images.test.ts",
@@ -1281,14 +1243,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: [
       "extensions/codex/src/app-server/turn-params.ts",
       "extensions/codex/src/app-server/dynamic-tools.ts",
-    ],
-  },
-  {
-    testFile: "extensions/matrix/doctor-contract-api.account-state.test.ts",
-    watchGlobs: [
-      "extensions/matrix/doctor-contract-api.ts",
-      "extensions/matrix/src/matrix/account-state-schema-doctor.ts",
-      "extensions/matrix/src/matrix/state-layout-walk.ts",
     ],
   },
   ...[
@@ -1594,10 +1548,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "test/setup.env.ts",
       "test/setup.shared.ts",
     ],
-  },
-  {
-    testFile: "test/telegram-outbound-permanent-rejection-loopback.test.ts",
-    watchGlobs: ["src/infra/delivery-queue.worker.ts"],
   },
   ...[
     "test/scripts/write-unified-entry-dts.test.ts",

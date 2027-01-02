@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeRuntimeParitySummary } from "./agentic-parity-report-test-helpers.js";
 import { readQaScenarioById, type QaScenarioPack } from "./scenario-catalog.js";
 import * as taxonomyModule from "./scorecard-taxonomy.js";
+import { makeQaSuiteTestScenario } from "./suite-test-helpers.js";
 import { createTempDirHarness } from "./temp-dir.test-helper.js";
 
 const {
@@ -67,6 +68,11 @@ vi.mock("./manual-lane.runtime.js", () => ({
   runQaManualLane,
 }));
 
+vi.mock("./bundled-plugin-staging.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./bundled-plugin-staging.js")>()),
+  assertQaCrablinePluginsAvailable: vi.fn(),
+}));
+
 vi.mock("./suite-launch.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./suite-launch.runtime.js")>()),
   runQaFlowSuiteFromRuntime,
@@ -84,10 +90,6 @@ vi.mock("./multipass.runtime.js", () => ({
 vi.mock("./live-transports/cli.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./live-transports/cli.js")>()),
   listLiveTransportQaAdapterFactories,
-}));
-
-vi.mock("./live-transports/telegram/adapter.runtime.js", () => ({
-  createTelegramQaTransportAdapter: vi.fn(),
 }));
 
 vi.mock("./lab-server.js", () => ({
@@ -132,7 +134,6 @@ import {
 } from "./cli.runtime.js";
 import { QaSuiteInfraError } from "./errors.js";
 import type { QaEvidenceSummaryJson } from "./evidence-summary.js";
-import { runQaTelegramCommand } from "./live-transports/telegram/cli.runtime.js";
 import { defaultQaModelForMode as defaultQaProviderModelForMode } from "./model-selection.js";
 import { resolveQaLiveFrontierAlternateModel } from "./providers/live-frontier/model-selection.runtime.js";
 import type { QaTransportAdapterFactory } from "./qa-transport-registry.js";
@@ -298,7 +299,6 @@ describe("qa cli", () => {
   let suiteEvidencePath: string;
   let suiteReportPath: string;
   let suiteSummaryPath: string;
-  let telegramArtifactsDir: string;
   let priorExitCode: typeof process.exitCode;
 
   async function writeSuiteSummary(summary: unknown, summaryPath = suiteSummaryPath) {
@@ -338,38 +338,6 @@ describe("qa cli", () => {
     };
   }
 
-  async function prepareTelegramLauncher() {
-    const candidateRoot = path.join(telegramArtifactsDir, "candidate");
-    const boundaryDir = path.join(telegramArtifactsDir, "boundary");
-    const launcherPath = path.join(telegramArtifactsDir, "openclaw-telegram-sut-launcher");
-    const runtimeRoot = path.join(telegramArtifactsDir, "runtime");
-    const runtimeTempParent = path.join(runtimeRoot, "tmp");
-    const preloadPath = path.join(runtimeRoot, "openclaw-telegram-preentry.mjs");
-    const runtimeEntryPath = path.join(candidateRoot, "dist", "index.js");
-    await fs.mkdir(path.dirname(runtimeEntryPath), { recursive: true });
-    await fs.mkdir(boundaryDir);
-    await fs.mkdir(runtimeTempParent, { recursive: true });
-    await fs.writeFile(launcherPath, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-    await fs.writeFile(preloadPath, "export {};\n", { mode: 0o600 });
-    await fs.writeFile(runtimeEntryPath, "export {};\n", { mode: 0o600 });
-    vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_FORWARDED_ENV_KEYS", "HOME,PATH");
-    vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_CLEANUP_TIMEOUT_MS", "60000");
-    vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_GID", "1002");
-    vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_OPENCLAW_COMMAND", launcherPath);
-    vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_PRELOAD_PATH", preloadPath);
-    vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_PROCESS_BOUNDARY_DIR", boundaryDir);
-    vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_RUNTIME_EXECUTABLE", process.execPath);
-    vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_UID", "1001");
-    return {
-      candidateRoot,
-      boundaryDir,
-      launcherPath,
-      runtimeTempParent,
-      preloadPath,
-      runtimeEntryPath,
-    };
-  }
-
   beforeEach(async () => {
     listQaRunnerCliContributions.mockReturnValue([
       {
@@ -392,7 +360,6 @@ describe("qa cli", () => {
     suiteEvidencePath = path.join(suiteArtifactsDir, "qa-evidence.json");
     suiteReportPath = path.join(suiteArtifactsDir, "qa-suite-report.md");
     suiteSummaryPath = path.join(suiteArtifactsDir, "qa-suite-summary.json");
-    telegramArtifactsDir = await tempDirs.makeTempDir("qa-telegram-runtime-");
     await fs.writeFile(suiteReportPath, "# QA Suite Report\n", "utf8");
     await writeJson(
       suiteEvidencePath,
@@ -949,25 +916,42 @@ describe("qa cli", () => {
     },
   );
 
-  it("forwards resolved catalog scenarios for automatic mixed-channel host runs", async () => {
+  it("defers automatic scenario selection to the runner for the remaining channel", async () => {
     await runQaSuiteCommand({
       providerMode: "mock-openai",
       channelDriver: "crabline",
     });
 
     const suiteArgs = mockFirstObjectArg(runQaSuite);
-    expect(suiteArgs.channelId).toBeUndefined();
-    expect(suiteArgs.scenarioIds).toEqual(
-      expect.arrayContaining(["telegram-help-command", "matrix-restart-resume"]),
+    expect(suiteArgs.channelId).toBe("telegram");
+    expect(suiteArgs.scenarioIds).toEqual([]);
+  });
+
+  it("rejects Crabline before starting a suite when an expanded channel is missing", async () => {
+    const staging = await import("./bundled-plugin-staging.js");
+    const realStaging = await vi.importActual<typeof staging>("./bundled-plugin-staging.js");
+    vi.mocked(staging.assertQaCrablinePluginsAvailable).mockImplementationOnce(
+      realStaging.assertQaCrablinePluginsAvailable,
     );
-    const scenarioById = new Map(
-      readQaScenarioPack().scenarios.map((scenario) => [scenario.id, scenario]),
-    );
-    expect(
-      (suiteArgs.scenarioIds as string[]).every(
-        (scenarioId) => scenarioById.get(scenarioId)?.execution.kind === "flow",
-      ),
-    ).toBe(true);
+    const repoRoot = await tempDirs.makeTempDir("qa-with-partial-channels-");
+    const pluginDir = path.join(repoRoot, "extensions", "telegram");
+    await fs.mkdir(pluginDir, { recursive: true });
+    await fs.writeFile(path.join(pluginDir, "openclaw.plugin.json"), '{"id":"telegram"}');
+    await expect(
+      runQaSuiteCommand({
+        repoRoot,
+        providerMode: "mock-openai",
+        channelDriver: "crabline",
+        expandScenarioChannels: true,
+        scenarioIds: ["telegram-fixture", "matrix-fixture"],
+        scenarioDefinitions: [
+          makeQaSuiteTestScenario("telegram-fixture", { channel: "telegram" }),
+          makeQaSuiteTestScenario("matrix-fixture", { channel: "matrix" }),
+        ],
+      }),
+    ).rejects.toThrow("Crabline QA requires bundled plugins for matrix");
+    expect(runQaSuite).not.toHaveBeenCalled();
+    expect(runQaMultipass).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -990,13 +974,13 @@ describe("qa cli", () => {
       {
         channelDriver: "crabline",
         runner: "multipass",
-        scenarioIds: ["telegram-help-command", "matrix-restart-resume"],
+        scenarioIds: ["telegram-fixture", "matrix-fixture"],
+        scenarioDefinitions: [
+          makeQaSuiteTestScenario("telegram-fixture", { channel: "telegram" }),
+          makeQaSuiteTestScenario("matrix-fixture", { channel: "matrix" }),
+        ],
       },
       "Selected QA scenarios require multiple channels (telegram, matrix)",
-    ],
-    [
-      { runtimePair: "openclaw,codex", scenarioIds: ["hosted-image-generation-providers-live"] },
-      "--runtime-pair requires execution.kind: flow scenarios; unsupported scenario(s): hosted-image-generation-providers-live (script)",
     ],
   ] satisfies Array<[Parameters<typeof runQaSuiteCommand>[0], string | RegExp]>)(
     "rejects invalid suite options %j before starting a harness",
@@ -1012,34 +996,6 @@ describe("qa cli", () => {
       expect(runQaMultipass).not.toHaveBeenCalled();
     },
   );
-
-  it("resolves telegram qa repo-root-relative paths before dispatching", async () => {
-    await runQaTelegramCommand({
-      repoRoot: "/tmp/openclaw-repo",
-      outputDir: ".artifacts/qa/telegram",
-      providerMode: "live-frontier",
-      primaryModel: "openai/gpt-5.6-luna",
-      alternateModel: "openai/gpt-5.6-luna",
-      fastMode: true,
-      scenarioIds: ["telegram-help-command"],
-      sutAccountId: "sut-live",
-    });
-
-    expect(runQaFlowSuiteFromRuntime).toHaveBeenCalledWith(
-      expect.objectContaining({
-        repoRoot: path.resolve("/tmp/openclaw-repo"),
-        outputDir: path.resolve("/tmp/openclaw-repo", ".artifacts/qa/telegram"),
-        providerMode: "live-frontier",
-        primaryModel: "openai/gpt-5.6-luna",
-        alternateModel: "openai/gpt-5.6-luna",
-        fastMode: true,
-        channelDriver: "live",
-        channelId: "telegram",
-        adapterOptions: expect.objectContaining({ sutAccountId: "sut-live" }),
-        scenarioIds: ["telegram-help-command"],
-      }),
-    );
-  });
 
   it("rejects output dirs that escape the repo root", () => {
     expect(() => resolveRepoRelativeOutputDir("/tmp/openclaw-repo", "../outside")).toThrow(
@@ -1061,96 +1017,6 @@ describe("qa cli", () => {
           "telegram-other-bot-command-gating",
         ]),
       }),
-    );
-  });
-
-  it("uses the trusted Telegram launcher for the shared suite gateway", async () => {
-    const {
-      candidateRoot,
-      boundaryDir,
-      launcherPath,
-      runtimeTempParent,
-      preloadPath,
-      runtimeEntryPath,
-    } = await prepareTelegramLauncher();
-    await runQaTelegramCommand({
-      repoRoot: candidateRoot,
-      scenarioIds: ["telegram-help-command", "telegram-commands-command"],
-    });
-
-    const sutOpenClawCommand = {
-      executablePath: launcherPath,
-      tempParentDir: runtimeTempParent,
-      usePackagedPlugins: true,
-      processBoundary: {
-        kind: "linux-proc-v1",
-        evidenceDir: boundaryDir,
-        expectedUid: 1001,
-        expectedGid: 1002,
-        forwardedEnvKeys: ["HOME", "PATH"],
-        runtimeExecutablePath: process.execPath,
-        runtimeArgsPrefix: ["--import", preloadPath, runtimeEntryPath],
-        terminationRetryTimeoutMs: 60_000,
-      },
-    };
-    expect(runQaFlowSuiteFromRuntime).toHaveBeenCalledWith(
-      expect.objectContaining({ sutOpenClawCommand }),
-    );
-  });
-
-  it.each(["relative", "non-decimal-uid", "non-executable"] as const)(
-    "rejects a %s Telegram launcher before starting a gateway",
-    async (kind) => {
-      let repoRoot: string | undefined;
-      let expected: string;
-      if (kind === "non-decimal-uid") {
-        ({ candidateRoot: repoRoot } = await prepareTelegramLauncher());
-        vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_UID", "0x3e9");
-        expected = "OPENCLAW_QA_TELEGRAM_SUT_UID must be a positive integer.";
-      } else {
-        const launcherPath =
-          kind === "relative"
-            ? "relative-launcher"
-            : path.join(telegramArtifactsDir, "non-executable-launcher");
-        if (kind === "non-executable") {
-          await fs.writeFile(launcherPath, "#!/bin/sh\nexit 0\n", { mode: 0o600 });
-        }
-        vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_OPENCLAW_COMMAND", launcherPath);
-        expected =
-          kind === "relative"
-            ? "OPENCLAW_QA_TELEGRAM_SUT_OPENCLAW_COMMAND must be an absolute file path."
-            : `OPENCLAW_QA_TELEGRAM_SUT_OPENCLAW_COMMAND must point to an executable regular file: ${launcherPath}`;
-      }
-      await expect(
-        runQaTelegramCommand({ repoRoot, scenarioIds: ["telegram-help-command"] }),
-      ).rejects.toThrow(expected);
-      expect(runQaFlowSuiteFromRuntime).not.toHaveBeenCalled();
-    },
-  );
-
-  it("rejects unknown mixed Telegram selections before resolving the SUT launcher", async () => {
-    vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_OPENCLAW_COMMAND", "relative-launcher");
-    await expect(
-      runQaTelegramCommand({
-        scenarioIds: ["telegram-help-command", "missing-telegram-scenario"],
-      }),
-    ).rejects.toThrow("unknown QA scenario id(s): missing-telegram-scenario");
-
-    expect(runQaFlowSuiteFromRuntime).not.toHaveBeenCalled();
-  });
-
-  it("prints telegram scenario catalog without resolving the SUT launcher", async () => {
-    vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_OPENCLAW_COMMAND", "relative-launcher");
-    await runQaTelegramCommand({
-      repoRoot: "/tmp/openclaw-repo",
-      providerMode: "mock-openai",
-      listScenarios: true,
-    });
-
-    expect(runQaFlowSuiteFromRuntime).not.toHaveBeenCalled();
-    expectWriteContains(
-      stdoutWrite,
-      "telegram-status-command\tdefault\tTelegram status command reply\tVerify Telegram status returns model, session, and activation details. refs=openclaw/openclaw#74698",
     );
   });
 

@@ -51,11 +51,6 @@
       "class": "default-runtime-initially",
       "risk": ["provider-sdk", "network", "realtime"]
     },
-    "@grammyjs/transformer-throttler": {
-      "owner": "plugin:telegram",
-      "class": "plugin-runtime",
-      "risk": ["telegram-bot-api", "rate-limiting"]
-    },
     "@homebridge/ciao": {
       "owner": "plugin:bonjour",
       "class": "plugin-runtime",
@@ -158,11 +153,6 @@
       "owner": "core:media-admission",
       "class": "core-runtime",
       "risk": ["file-sniffing", "untrusted-files"]
-    },
-    "grammy": {
-      "owner": "plugin:telegram",
-      "class": "plugin-runtime",
-      "risk": ["telegram-bot-api", "network"]
     },
     "highlight.js": {
       "owner": "core:syntax-highlighting",

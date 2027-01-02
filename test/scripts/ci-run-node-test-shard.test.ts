@@ -1141,26 +1141,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       glob: "**/*.test.ts",
     },
     {
-      config: "test/vitest/vitest.extension-whatsapp.config.ts",
-      dir: "extensions",
-      targets: ["extensions/whatsapp/src/session.media-upload.test.ts"],
-      sibling: "extensions/whatsapp/src/session.test.ts",
-      glob: "whatsapp/src/*.test.ts",
-    },
-    {
-      config: "test/vitest/vitest.extension-slack.config.ts",
-      dir: "extensions",
-      targets: [
-        "extensions/slack/src/monitor/ingress.auth-retry.test.ts",
-        "extensions/slack/src/monitor/ingress.deferred-stop.test.ts",
-        "extensions/slack/src/monitor/ingress.relay.test.ts",
-        "extensions/slack/src/monitor/message-handler.debounce-policy.test.ts",
-        "extensions/slack/src/monitor/provider.transport-credentials.test.ts",
-      ],
-      sibling: "extensions/slack/src/monitor/relay-source.test.ts",
-      glob: "slack/src/monitor/*.test.ts",
-    },
-    {
       config: "test/vitest/vitest.extension-provider-openai.config.ts",
       dir: "extensions",
       targets: ["extensions/openai/realtime-quicksilver-peer-worker.test.ts"],
@@ -1573,93 +1553,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     },
   );
 
-  it.each([
-    { name: "qualified bun-compatible Node", expected: "2" },
-    { name: "explicit Node policy", policy: "node", expected: "2" },
-    { name: "one CPU", cpus: 1, expected: "1" },
-    { name: "physical memory", gib: 7.49, expected: "1" },
-    { name: "cgroup memory", gib: 32, constrainedGiB: 7.49, expected: "1" },
-    { name: "unlimited cgroup", constrainedGiB: 0, expected: "2" },
-    { name: "nonfinite cgroup", constrainedGiB: Number.POSITIVE_INFINITY, expected: "2" },
-    { name: "outer overlap", cpus: 8, gib: 24, outer: 2, expected: "1" },
-    { name: "hosted runner", hosted: true, expected: "1" },
-    { name: "frozen target", frozen: true, expected: "1" },
-    { name: "unknown target", unknownTarget: true, expected: "1" },
-    { name: "portable host", portable: true, expected: "1" },
-    { name: "mixed config", mixed: true, expected: "1" },
-    { name: "one file", singleton: true, expected: "1" },
-    { name: "different config", otherConfig: true, expected: "1" },
-    { name: "runtime build", runtime: true, expected: "1" },
-    { name: "runtime consumer", runtimeConsumer: true, expected: "1" },
-    { name: "dist build", dist: true, expected: "1" },
-    { name: "one worker", workers: "1", expected: "1" },
-    { name: "caller cache", callerLeaf: true, expected: "1" },
-  ])("admits inner singleton overlap from actual $name facts", async (scenario) => {
-    vi.spyOn(process, "platform", "get").mockReturnValue(scenario.portable ? "darwin" : "linux");
-    vi.spyOn(groupOwner, "shouldUseDetachedVitestProcessGroup").mockReturnValue(true);
-    vi.spyOn(os, "availableParallelism").mockReturnValue(scenario.cpus ?? 2);
-    vi.spyOn(os, "totalmem").mockReturnValue((scenario.gib ?? 7.65) * 1024 ** 3);
-    vi.spyOn(process, "constrainedMemory").mockReturnValue(
-      (scenario.constrainedGiB ?? 7.65) * 1024 ** 3,
-    );
-    const scratchDir = makeScratchDir();
-    const files = [
-      "extensions/telegram/src/telegram-ingress-spool.test.ts",
-      "extensions/telegram/src/webhook.test.ts",
-    ];
-    const includes = scenario.singleton
-      ? files.slice(0, 1)
-      : scenario.mixed
-        ? [files[0]!, memoryTarget]
-        : scenario.runtimeConsumer
-          ? ["extensions/telegram/src/bot.create-telegram-bot.native-pipeline.test.ts", files[1]!]
-          : files;
-    const groups = Array.from({ length: scenario.outer ?? 1 }, (_, index) => ({
-      configs: [
-        scenario.otherConfig
-          ? "test/vitest/vitest.extension-telegram.config.ts"
-          : "test/vitest/vitest.extension-database-workers.config.ts",
-      ],
-      shard_name: `changed-extensions-config-${index + 1}`,
-      includePatterns: includes,
-      requiresDist: scenario.dist ?? false,
-      ...(scenario.runtime ? { pretestBuildMode: "runtime" } : {}),
-      env: {
-        OPENCLAW_VITEST_MAX_WORKERS: scenario.workers ?? "2",
-        OPENCLAW_TEST_PROJECTS_PARALLEL: "2",
-      },
-    }));
-    const runtimes: Array<string | undefined> = [];
-    const runChild = vi.fn(async (_args, env) => {
-      runtimes.push(env.OPENCLAW_VITEST_RUNTIME);
-      expect(env.OPENCLAW_TEST_PROJECTS_PARALLEL).toBe(scenario.expected);
-      expect(env.OPENCLAW_VITEST_MAX_WORKERS).toBe(scenario.workers ?? "2");
-      expect(JSON.parse(readFileSync(env.OPENCLAW_VITEST_INCLUDE_FILE, "utf8"))).toEqual(includes);
-      return 0;
-    });
-    await expect(
-      runShardPlans(resolveShardPlans({ OPENCLAW_NODE_TEST_GROUPS_JSON: JSON.stringify(groups) }), {
-        concurrency: scenario.outer ?? 1,
-        env: {
-          CI: "1",
-          RUNNER_ENVIRONMENT: scenario.hosted ? "github-hosted" : "self-hosted",
-          FROZEN_TARGET: scenario.unknownTarget ? undefined : scenario.frozen ? "true" : "false",
-          OPENCLAW_CI_TEST_RUNTIME_POLICY: scenario.policy ?? "bun-compatible",
-          ...(scenario.callerLeaf
-            ? {
-                OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT: scratchDir,
-                OPENCLAW_VITEST_FS_MODULE_CACHE_PATH: path.join(scratchDir, "caller"),
-              }
-            : {}),
-        },
-        scratchDir,
-        runChild,
-      }),
-    ).resolves.toBe(0);
-    expect(runChild).toHaveBeenCalledTimes(groups.length);
-    expect(runtimes).toEqual(groups.map(() => "node"));
-  });
-
   it.each([false, true])(
     "shares one compiler across admitted mixed scheduling groups (serial first=%s)",
     async (serialFirst) => {
@@ -1674,15 +1567,15 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
           configs: ["test/vitest/vitest.extension-database-workers.config.ts"],
           shard_name: "changed-extensions-config-54",
           includePatterns: [
-            "extensions/telegram/src/telegram-ingress-spool.test.ts",
-            "extensions/telegram/src/webhook.test.ts",
+            "extensions/codex/src/session-catalog-native-performance.test.ts",
+            "extensions/team-reports/src/render/theme.test.ts",
           ],
           env: { OPENCLAW_VITEST_MAX_WORKERS: "2", OPENCLAW_TEST_PROJECTS_PARALLEL: "2" },
         },
         {
-          configs: ["test/vitest/vitest.extension-imessage.config.ts"],
+          configs: ["test/vitest/vitest.extension-memory.config.ts"],
           shard_name: "changed-extensions-config-13",
-          includePatterns: ["extensions/imessage/src/conversation-route.test.ts"],
+          includePatterns: [memoryTarget],
           env: { OPENCLAW_VITEST_MAX_WORKERS: "1" },
         },
       ];
@@ -1711,7 +1604,7 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
               CI: "1",
               RUNNER_ENVIRONMENT: "self-hosted",
               FROZEN_TARGET: "false",
-              OPENCLAW_CI_TEST_RUNTIME_POLICY: "bun-compatible",
+              OPENCLAW_CI_TEST_RUNTIME_POLICY: "node",
               OPENCLAW_VITEST_MAX_WORKERS: "2",
             },
             scratchDir: makeScratchDir(),
@@ -1728,7 +1621,7 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
         FROZEN_TARGET: "false",
         LANG: "C.UTF-8",
         LC_ALL: "C.UTF-8",
-        OPENCLAW_CI_TEST_RUNTIME_POLICY: "bun-compatible",
+        OPENCLAW_CI_TEST_RUNTIME_POLICY: "node",
         RAYON_NUM_THREADS: "1",
         TOKIO_WORKER_THREADS: "1",
       });

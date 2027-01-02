@@ -143,12 +143,7 @@ export const PLUGIN_COMPAT_RECORDS = [
       "NextcloudTalkAccountConfig.webhookHost",
     ],
     diagnostics: ["TypeScript @deprecated annotations and plugin-owned Doctor migration"],
-    tests: [
-      "extensions/telegram/src/doctor.test.ts",
-      "extensions/feishu/src/doctor-contract.test.ts",
-      "extensions/msteams/config-doctor-api.test.ts",
-      "extensions/nextcloud-talk/src/doctor-contract.test.ts",
-    ],
+    tests: ["src/plugins/compat/registry.test.ts"],
   },
   {
     code: "conversation-binding-sync-mutations",

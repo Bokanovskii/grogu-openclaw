@@ -121,12 +121,6 @@ const runtimeConsumers = [
     dir: "",
   })),
   {
-    file: "src/channels/plugins/contracts/plugin-shape.contract.test.ts",
-    configs: ["test/vitest/vitest.contracts-channel-registry.config.ts"],
-    mode: "private-qa",
-    dir: "",
-  },
-  {
     file: "src/plugin-sdk/channel-entry-contract.lifecycle.test.ts",
     configs: ["test/vitest/vitest.plugin-sdk.config.ts"],
     mode: "runtime",
@@ -234,23 +228,6 @@ const runtimeConsumers = [
     mode: "runtime" as const,
     dir: "extensions",
   })),
-  // These Telegram tests consume real built runtime sidecars. Sticker selection
-  // loads provider registrations; polling launches the production ingress Worker.
-  ...[
-    "extensions/telegram/src/polling-session.test.ts",
-    "extensions/telegram/src/sticker-cache.selection.test.ts",
-  ].map((file) => ({
-    file,
-    configs: ["test/vitest/vitest.extension-telegram.config.ts"],
-    mode: "runtime" as const,
-    dir: "extensions",
-  })),
-  {
-    file: "extensions/telegram/src/bot.create-telegram-bot.native-pipeline.test.ts",
-    configs: ["test/vitest/vitest.extension-database-workers.config.ts"],
-    mode: "runtime",
-    dir: "extensions",
-  },
   ...[
     "src/agents/agent-command-local.test.ts",
     "src/cli/acp-cli-exit.process.test.ts",

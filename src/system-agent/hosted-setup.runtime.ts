@@ -26,7 +26,7 @@ export function requireLocalGateway(config: OpenClawConfig): void {
     return;
   }
   throw new Error(
-    "Hosted Gateway setup manages only a local Gateway. Use `openclaw onboard` for fresh setup or `openclaw configure` for the mode question, then retry after selecting local mode.",
+    "Hosted Gateway setup manages only a local Gateway. If you select local mode in `openclaw configure`, retry here.",
   );
 }
 
@@ -333,7 +333,7 @@ export async function renderMemoryImport(
   if (outcome.status === "workspace-missing") {
     return [
       `Memory import is unavailable because the default agent workspace does not exist at ${outcome.workspace}.`,
-      "Finish onboarding first with `openclaw onboard`, then retry.",
+      "Create the workspace with `openclaw configure`, then retry.",
     ].join("\n");
   }
   if (outcome.status === "nothing-to-import") {

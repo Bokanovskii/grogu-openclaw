@@ -100,37 +100,6 @@ describe("gateway control-plane write rate limit", () => {
     ];
   }
 
-  it("allows the OpenClaw inference ladder to probe more than 3 candidates", async () => {
-    const handlerCalls = vi.fn();
-    const handler: GatewayRequestHandler = (opts) => {
-      handlerCalls(opts);
-      opts.respond(true, { ok: false, status: "auth", error: "candidate failed" }, undefined);
-    };
-    const context = buildContext();
-    const client = buildClient();
-
-    const responses = [];
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      responses.push(
-        await runRequest({
-          method: "openclaw.setup.activate",
-          context,
-          client,
-          handler,
-        }),
-      );
-    }
-
-    expect(handlerCalls).toHaveBeenCalledTimes(4);
-    for (const response of responses) {
-      expect(response).toHaveBeenCalledWith(
-        true,
-        { ok: false, status: "auth", error: "candidate failed" },
-        undefined,
-      );
-    }
-  });
-
   it("resets the control-plane write budget after 60 seconds", async () => {
     const handlerCalls = vi.fn();
     const handler: GatewayRequestHandler = (opts) => {

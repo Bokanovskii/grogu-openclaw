@@ -16,9 +16,9 @@ publish the OpenClaw installers. For Alcove, use the [Alcove release entry](http
 
 | Script                             | Platform                      | What it does                                                                                                                   |
 | ---------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| [`install.sh`](#installsh)         | macOS / Linux / WSL           | Installs Node if needed, installs OpenClaw via npm (default) or git, can run onboarding.                                       |
+| [`install.sh`](#installsh)         | macOS / Linux / WSL           | Installs Node if needed and installs OpenClaw via npm or Git.                                                                  |
 | [`install-cli.sh`](#install-clish) | macOS / Linux / WSL / FreeBSD | Installs Node + OpenClaw into a local prefix (`~/.openclaw`) via npm (FreeBSD) or npm/git (macOS/Linux/WSL). No root required. |
-| [`install.ps1`](#installps1)       | Windows (PowerShell)          | Installs Node if needed, installs OpenClaw via npm (default) or git, can run onboarding.                                       |
+| [`install.ps1`](#installps1)       | Windows (PowerShell)          | Installs Node if needed and installs OpenClaw via npm or Git.                                                                  |
 
 All three support Node **24.22.1+ or 26.12.1+** with a WAL-reset-safe linked SQLite library. When Node is missing and nvm is not detected, `install.sh` provisions Node 26 through Homebrew on macOS and the supported Node 24 LTS line through NodeSource on Linux. When a supported RPM-owned Node links unsafe SQLite, `install.sh` preserves the distro package and provisions a user-space Node runtime through `install-cli.sh`. The rootless `install-cli.sh` downloads Node 24.22.1 on macOS and glibc Linux. FreeBSD uses an installed system runtime. Linux ARMv7 is unsupported. On Windows, winget/Chocolatey/Scoop install the supported Node LTS line, and the portable fallback downloads Node 26.
 
@@ -145,7 +145,7 @@ checks also default to five minutes.
   <Step title="Post-install tasks">
     - Resolves the just-installed `openclaw` binary for follow-up commands
     - npm-prefix and daemon-status checks use a default five-second timeout; completed checks return without waiting for that deadline.
-    - For an unconfigured install, starts onboarding before doctor or gateway checks. With `--no-onboard` or no TTY, it prints the command to finish setup later.
+    - For an unconfigured install, prints `openclaw configure` without starting it.
     - For a configured install, refreshes and restarts a loaded gateway service best-effort and runs repair Doctor. Upgrade repair failures are fatal; plugin update failures remain warnings.
     - When `--verify` runs, it checks the installed version and checks gateway health only after configuration exists.
 
@@ -207,7 +207,7 @@ object is unavailable or cannot resolve to a commit.
     curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash
     ```
   </Tab>
-  <Tab title="Skip onboarding">
+  <Tab title="Disable upgrade prompts">
     ```bash
     curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash -s -- --no-onboard
     ```
@@ -247,8 +247,7 @@ object is unavailable or cannot resolve to a commit.
 | `--git-dir \| --dir <path>`             | Checkout directory (default: `~/openclaw`)                              |
 | `--no-git-update`                       | Skip `git pull` for existing checkout                                   |
 | `--no-prompt`                           | Disable prompts                                                         |
-| `--no-onboard`                          | Skip onboarding                                                         |
-| `--onboard`                             | Enable onboarding                                                       |
+| `--no-onboard`                          | Run upgrade checks without prompts                                      |
 | `--verify`                              | Run a post-install smoke verify (`--version`, gateway health if loaded) |
 | `--dry-run`                             | Print actions without applying changes                                  |
 | `--verbose`                             | Enable debug output (`set -x`, npm notice-level logs)                   |
@@ -258,20 +257,20 @@ object is unavailable or cannot resolve to a commit.
 
   <Accordion title="Environment variables reference">
 
-| Variable                                          | Description                                                        |
-| ------------------------------------------------- | ------------------------------------------------------------------ |
-| `OPENCLAW_INSTALL_METHOD=git\|npm`                | Install method                                                     |
-| `OPENCLAW_VERSION=latest\|next\|<semver>\|<spec>` | npm version, dist-tag, or package spec                             |
-| `OPENCLAW_BETA=0\|1`                              | Use beta if available                                              |
-| `OPENCLAW_HOME=<path>`                            | Base directory for OpenClaw state and default git/onboarding paths |
-| `OPENCLAW_GIT_DIR=<path>`                         | Checkout directory                                                 |
-| `OPENCLAW_GIT_UPDATE=0\|1`                        | Toggle git updates                                                 |
-| `OPENCLAW_NO_PROMPT=1`                            | Disable prompts                                                    |
-| `OPENCLAW_VERIFY_INSTALL=1`                       | Run the post-install smoke verify                                  |
-| `OPENCLAW_NO_ONBOARD=1`                           | Skip onboarding                                                    |
-| `OPENCLAW_DRY_RUN=1`                              | Dry run mode                                                       |
-| `OPENCLAW_VERBOSE=1`                              | Debug mode                                                         |
-| `OPENCLAW_NPM_LOGLEVEL=error\|warn\|notice`       | npm log level (default: `error`, hides npm deprecation noise)      |
+| Variable                                          | Description                                                    |
+| ------------------------------------------------- | -------------------------------------------------------------- |
+| `OPENCLAW_INSTALL_METHOD=git\|npm`                | Install method                                                 |
+| `OPENCLAW_VERSION=latest\|next\|<semver>\|<spec>` | npm version, dist-tag, or package spec                         |
+| `OPENCLAW_BETA=0\|1`                              | Use beta if available                                          |
+| `OPENCLAW_HOME=<path>`                            | Base directory for OpenClaw state and the default Git checkout |
+| `OPENCLAW_GIT_DIR=<path>`                         | Checkout directory                                             |
+| `OPENCLAW_GIT_UPDATE=0\|1`                        | Toggle git updates                                             |
+| `OPENCLAW_NO_PROMPT=1`                            | Disable prompts                                                |
+| `OPENCLAW_VERIFY_INSTALL=1`                       | Run the post-install smoke verify                              |
+| `OPENCLAW_NO_ONBOARD=1`                           | Run upgrade checks without prompts                             |
+| `OPENCLAW_DRY_RUN=1`                              | Dry run mode                                                   |
+| `OPENCLAW_VERBOSE=1`                              | Debug mode                                                     |
+| `OPENCLAW_NPM_LOGLEVEL=error\|warn\|notice`       | npm log level (default: `error`, hides npm deprecation noise)  |
 
   </Accordion>
 </AccordionGroup>
@@ -336,10 +335,10 @@ Explicitly select `agentRuntime.id: "openclaw"` for the models you use.
 API-key access uses OpenAI Platform billing, separate from a ChatGPT/Codex subscription.
 See [OpenAI setup](https://github.com/openclaw/openclaw/blob/main/docs/providers/openai/setup.md) and [runtime selection](/providers/openai/runtimes#implicit-agent-runtime).
 
-With `--node-only`, `install-cli.sh` stops after provisioning Node into `<prefix>/tools/node-v<version>` and updating the `<prefix>/tools/node` alias. It skips Git, OpenClaw installation, onboarding, and Gateway service work. This mode refuses musl Linux and FreeBSD. Update their system Node packages manually.
+With `--node-only`, `install-cli.sh` stops after provisioning Node into `<prefix>/tools/node-v<version>` and updating the `<prefix>/tools/node` alias. It skips Git, OpenClaw installation, and Gateway service work. This mode refuses musl Linux and FreeBSD. Update their system Node packages manually.
 
 With `--runtime-only`, the script installs Node and the CLI but skips Gateway
-service discovery, refresh, and onboarding, even if `--onboard` is also supplied.
+service discovery and refresh.
 The npm path also skips system Git provisioning. Desktop browser setup uses
 this with `--npm`, an exact app version, and a separate app-owned prefix; it does
 not replace an independently managed Gateway runtime. Normal installation keeps
@@ -373,11 +372,6 @@ its existing service-refresh behavior.
     curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install-cli.sh | bash -s -- --json --prefix /opt/openclaw
     ```
   </Tab>
-  <Tab title="Run onboarding">
-    ```bash
-    curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install-cli.sh | bash -s -- --onboard
-    ```
-  </Tab>
 </Tabs>
 
 <AccordionGroup>
@@ -395,10 +389,9 @@ its existing service-refresh behavior.
 | `--compatible-with <ver>`               | Refuse a CLI that cannot modify config written by `<ver>`                         |
 | `--node-version <ver>`                  | Node version (default: `24.22.1`)                                                 |
 | `--node-only`                           | Install only the private Node runtime under `--prefix`; no system package changes |
-| `--runtime-only`                        | Install Node and CLI without Gateway checks, service refresh, or onboarding       |
+| `--runtime-only`                        | Install Node and CLI without Gateway checks or service refresh                    |
 | `--json`                                | Emit NDJSON events                                                                |
-| `--onboard`                             | Run `openclaw onboard` after install                                              |
-| `--no-onboard`                          | Skip onboarding (default)                                                         |
+| `--no-onboard`                          | Omit the configuration hint                                                       |
 | `--set-npm-prefix`                      | On Linux, force npm prefix to `~/.npm-global` if current prefix is not writable   |
 | `--help \| -h`                          | Show usage                                                                        |
 
@@ -406,17 +399,17 @@ its existing service-refresh behavior.
 
   <Accordion title="Environment variables reference">
 
-| Variable                                    | Description                                                        |
-| ------------------------------------------- | ------------------------------------------------------------------ |
-| `OPENCLAW_PREFIX=<path>`                    | Install prefix                                                     |
-| `OPENCLAW_INSTALL_METHOD=git\|npm`          | Install method                                                     |
-| `OPENCLAW_VERSION=<ver>`                    | OpenClaw version or dist-tag                                       |
-| `OPENCLAW_NODE_VERSION=<ver>`               | Node version                                                       |
-| `OPENCLAW_HOME=<path>`                      | Base directory for OpenClaw state and default git/onboarding paths |
-| `OPENCLAW_GIT_DIR=<path>`                   | Git checkout directory for git installs                            |
-| `OPENCLAW_GIT_UPDATE=0\|1`                  | Toggle git updates for existing checkouts                          |
-| `OPENCLAW_NO_ONBOARD=1`                     | Skip onboarding                                                    |
-| `OPENCLAW_NPM_LOGLEVEL=error\|warn\|notice` | npm log level (default: `error`)                                   |
+| Variable                                    | Description                                                    |
+| ------------------------------------------- | -------------------------------------------------------------- |
+| `OPENCLAW_PREFIX=<path>`                    | Install prefix                                                 |
+| `OPENCLAW_INSTALL_METHOD=git\|npm`          | Install method                                                 |
+| `OPENCLAW_VERSION=<ver>`                    | OpenClaw version or dist-tag                                   |
+| `OPENCLAW_NODE_VERSION=<ver>`               | Node version                                                   |
+| `OPENCLAW_HOME=<path>`                      | Base directory for OpenClaw state and the default Git checkout |
+| `OPENCLAW_GIT_DIR=<path>`                   | Git checkout directory for git installs                        |
+| `OPENCLAW_GIT_UPDATE=0\|1`                  | Toggle git updates for existing checkouts                      |
+| `OPENCLAW_NO_ONBOARD=1`                     | Omit the configuration hint                                    |
+| `OPENCLAW_NPM_LOGLEVEL=error\|warn\|notice` | npm log level (default: `error`)                               |
 
   </Accordion>
 </AccordionGroup>
@@ -456,7 +449,7 @@ its existing service-refresh behavior.
   </Step>
 </Steps>
 
-With `-NodeOnly`, `install.ps1` downloads the official Node archive, verifies its SHA-256 checksum and runtime compatibility, then installs Node with its matching npm/npx into `-NodePrefix`. The prefix must be an absolute private directory, not a filesystem root. This mode skips package managers, OpenClaw installation, onboarding, and Gateway service work, and leaves process, user, and machine PATH unchanged. `-NodePrefix` requires `-NodeOnly`; `-DryRun` previews the destination without installing.
+With `-NodeOnly`, `install.ps1` downloads and verifies the official Node archive. It installs Node and its matching npm and npx into `-NodePrefix`. The prefix must be an absolute private directory, not a filesystem root. This mode skips package managers, OpenClaw installation, and Gateway service work. It leaves process, user, and machine PATH unchanged. `-NodePrefix` requires `-NodeOnly`. `-DryRun` previews the destination without installing.
 
 <Note>
 The complete native Windows launcher → PowerShell → downloaded Node handoff remains unproven on native Windows. PowerShell installer fixtures cover checksum failures and installation isolation, but do not establish that complete recovery flow.
@@ -505,7 +498,7 @@ The complete native Windows launcher → PowerShell → downloaded Node handoff 
 | `-InstallMethod npm\|git`   | Install method (default: `npm`)                            |
 | `-Tag <tag\|version\|spec>` | npm dist-tag, version, or package spec (default: `latest`) |
 | `-GitDir <path>`            | Checkout directory (default: `%USERPROFILE%\openclaw`)     |
-| `-NoOnboard`                | Skip onboarding                                            |
+| `-NoOnboard`                | Omit the configuration hint                                |
 | `-NoGitUpdate`              | Skip `git pull`                                            |
 | `-DryRun`                   | Print actions only                                         |
 | `-NodeOnly`                 | Install only a private Node runtime; leave PATH unchanged  |
@@ -516,13 +509,13 @@ The complete native Windows launcher → PowerShell → downloaded Node handoff 
 
   <Accordion title="Environment variables reference">
 
-| Variable                           | Description        |
-| ---------------------------------- | ------------------ |
-| `OPENCLAW_INSTALL_METHOD=git\|npm` | Install method     |
-| `OPENCLAW_GIT_DIR=<path>`          | Checkout directory |
-| `OPENCLAW_NO_ONBOARD=1`            | Skip onboarding    |
-| `OPENCLAW_GIT_UPDATE=0`            | Disable git pull   |
-| `OPENCLAW_DRY_RUN=1`               | Dry run mode       |
+| Variable                           | Description                 |
+| ---------------------------------- | --------------------------- |
+| `OPENCLAW_INSTALL_METHOD=git\|npm` | Install method              |
+| `OPENCLAW_GIT_DIR=<path>`          | Checkout directory          |
+| `OPENCLAW_NO_ONBOARD=1`            | Omit the configuration hint |
+| `OPENCLAW_GIT_UPDATE=0`            | Disable git pull            |
+| `OPENCLAW_DRY_RUN=1`               | Dry run mode                |
 
   </Accordion>
 </AccordionGroup>
@@ -558,7 +551,7 @@ Use non-interactive flags/env vars for predictable runs.
     curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install-cli.sh | bash -s -- --json --prefix /opt/openclaw
     ```
   </Tab>
-  <Tab title="install.ps1 (skip onboarding)">
+  <Tab title="install.ps1 (omit the configuration hint)">
     ```powershell
     & ([scriptblock]::Create((iwr -useb https://openclaw.ai/install.ps1))) -NoOnboard
     ```

@@ -747,14 +747,12 @@ describe("OpenClaw rescue message", () => {
   });
 
   it.each([
-    { role: undefined, name: undefined },
-    { role: "writer", name: undefined },
-    { role: undefined, name: "QA Writer" },
-    { role: "writer", name: "QA Writer" },
-    { role: "writer", name: "QA Writer", purpose: "Write release notes" },
+    { name: undefined },
+    { name: "QA Writer" },
+    { name: "QA Writer", purpose: "Write release notes" },
   ])(
-    "queues and applies agent creation with role $role, name $name and purpose $purpose through conversational approval",
-    async ({ role, name, purpose }) => {
+    "queues and applies agent creation with name $name and purpose $purpose through conversational approval",
+    async ({ name, purpose }) => {
       await withRescueStateDir("agent-", async () => {
         const cfg: OpenClawConfig = {};
         const deps = {
@@ -772,13 +770,13 @@ describe("OpenClaw rescue message", () => {
 
         await expect(
           runRescue(
-            `/openclaw create agent work${name ? ` name ${JSON.stringify(name)}` : ""}${role ? ` role ${role}` : ""}${purpose ? ` purpose ${JSON.stringify(purpose)}` : ""} workspace /tmp/work`,
+            `/openclaw create agent work${name ? ` name ${JSON.stringify(name)}` : ""}${purpose ? ` purpose ${JSON.stringify(purpose)}` : ""} workspace /tmp/work`,
             cfg,
             commandContext(),
             deps,
           ),
         ).resolves.toBe(
-          `Plan: create agent work with workspace /tmp/work${name ? `, name: ${JSON.stringify(name)}` : ""}${purpose ? `, purpose: ${JSON.stringify(purpose)}` : ""}${role ? ", role: Writer" : ""}. Reply /openclaw yes to apply.`,
+          `Plan: create agent work with workspace /tmp/work${name ? `, name: ${JSON.stringify(name)}` : ""}${purpose ? `, purpose: ${JSON.stringify(purpose)}` : ""}. Reply /openclaw yes to apply.`,
         );
         expect(deps.createAgent).not.toHaveBeenCalled();
         await expect(runRescue("/openclaw yes", cfg, commandContext(), deps)).resolves.toContain(
@@ -791,7 +789,6 @@ describe("OpenClaw rescue message", () => {
             id: "work",
             ...(name ? { name, identity: { name } } : {}),
           },
-          ...(role ? { role } : {}),
           ...(purpose ? { purpose } : {}),
           workspace: "/tmp/work",
           provenance: { createdVia: "agent", creatorAgentId: "openclaw" },

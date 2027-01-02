@@ -40,7 +40,7 @@ describe("SystemAgentChatEngine memory", () => {
     const reply = await engine.handle("memory import");
 
     expect(reply.text).toContain("default agent workspace does not exist");
-    expect(reply.text).toContain("Finish onboarding first with `openclaw onboard`");
+    expect(reply.text).toContain("Create the workspace with `openclaw configure`");
     expect(mocks.runSetupMemoryImportStep).not.toHaveBeenCalled();
     expect(mocks.writeWizardConfigFile).not.toHaveBeenCalled();
   });
@@ -51,7 +51,7 @@ describe("SystemAgentChatEngine memory", () => {
       ...sharedVerifiedInferenceConfig,
       agents: {
         ...sharedVerifiedInferenceConfig.agents,
-        defaults: { workspace },
+        defaults: { ...sharedVerifiedInferenceConfig.agents.defaults, workspace },
       },
     };
     const changedConfig: OpenClawConfig = {

@@ -35,7 +35,7 @@ describe("gateway wizard e2e", () => {
           bind: "loopback",
           auth: { mode: "token", token },
           controlUiEnabled: false,
-          wizardRunner: async (_opts, _runtime, prompter) => {
+          channelWizardRunner: async (_opts, _runtime, prompter) => {
             confirmations.push(
               await prompter.confirm({ message: "Continue?", initialValue: false }),
             );
@@ -50,7 +50,9 @@ describe("gateway wizard e2e", () => {
           { value: false, expected: false },
           { value: true, expected: true },
         ]) {
-          const start = await client.request<WizardStartResult>("wizard.start", { mode: "local" });
+          const start = await client.request<WizardStartResult>("wizard.start", {
+            flow: "channels",
+          });
           expect(start.step).toMatchObject({ type: "confirm", initialValue: false });
           const result = await client.request<WizardNextResult>("wizard.next", {
             sessionId: start.sessionId,
@@ -81,10 +83,6 @@ describe("gateway wizard e2e", () => {
         bind: "loopback",
         auth: { mode: "token", token: wizardToken },
         controlUiEnabled: false,
-        wizardRunner: async (_opts, runtime, prompter) => {
-          await prompter.outro("wizard complete");
-          runtime.exit(exitCode);
-        },
         channelWizardRunner: async (_opts, runtime, prompter) => {
           await prompter.outro("channel wizard complete");
           runtime.exit(exitCode);
@@ -102,28 +100,23 @@ describe("gateway wizard e2e", () => {
     });
 
     try {
-      for (const flow of ["setup", "channels"] as const) {
-        for (const nextExitCode of [0, 23] as const) {
-          exitCode = nextExitCode;
-          const status = exitCode === 0 ? "done" : "error";
-          const start = await client.request<WizardStartResult>(
-            "wizard.start",
-            flow === "channels" ? { flow } : { mode: "local" },
-          );
-          expect(start).toMatchObject({ done: false, status: "running" });
-          expect(start.step?.id).toBeTruthy();
+      for (const nextExitCode of [0, 23] as const) {
+        exitCode = nextExitCode;
+        const status = exitCode === 0 ? "done" : "error";
+        const start = await client.request<WizardStartResult>("wizard.start", { flow: "channels" });
+        expect(start).toMatchObject({ done: false, status: "running" });
+        expect(start.step?.id).toBeTruthy();
 
-          const result = await client.request<WizardNextResult>("wizard.next", {
-            sessionId: start.sessionId,
-            answer: { stepId: start.step?.id, value: null },
-          });
-          expect(result).toMatchObject({ done: true, status });
-          if (exitCode !== 0) {
-            expect(result.error).toContain(String(exitCode));
-          }
-          expect(processExit).not.toHaveBeenCalled();
-          await expect(client.request("health", {})).resolves.toBeDefined();
+        const result = await client.request<WizardNextResult>("wizard.next", {
+          sessionId: start.sessionId,
+          answer: { stepId: start.step?.id, value: null },
+        });
+        expect(result).toMatchObject({ done: true, status });
+        if (exitCode !== 0) {
+          expect(result.error).toContain(String(exitCode));
         }
+        expect(processExit).not.toHaveBeenCalled();
+        await expect(client.request("health", {})).resolves.toBeDefined();
       }
     } finally {
       processExit.mockRestore();
@@ -150,9 +143,6 @@ describe("gateway wizard e2e", () => {
           bind: "loopback",
           auth: { mode: "token", token: wizAuth },
           controlUiEnabled: false,
-          wizardRunner: async () => {
-            throw new Error("setup wizard runner must not run for flow channels");
-          },
           channelWizardRunner: async (opts, _runtime, prompter) => {
             channelRuns.push(opts.channel);
             await prompter.intro("Channel setup");

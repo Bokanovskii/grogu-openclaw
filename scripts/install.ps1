@@ -35,7 +35,7 @@ Options:
   -InstallMethod npm|git  Install method (default: npm)
   -Tag <tag|version>      OpenClaw version or dist-tag (default: latest)
   -GitDir <path>          Git checkout directory
-  -NoOnboard              Skip onboarding
+  -NoOnboard              Omit the configuration hint
   -NoGitUpdate            Skip git pull
   -DryRun                 Print actions only
   -NodeOnly               Install only a private Node.js runtime; do not change PATH
@@ -1108,23 +1108,6 @@ function Invoke-OpenClawCommand {
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) {
         throw "openclaw $($Arguments -join ' ') failed with exit code $exitCode."
-    }
-}
-
-function Invoke-InteractiveOpenClawCommand {
-    param(
-        [Parameter(ValueFromRemainingArguments = $true)]
-        [string[]]$Arguments
-    )
-
-    $commandPath = Get-OpenClawCommandPath
-    if (-not $commandPath) {
-        throw "openclaw command not found on PATH."
-    }
-
-    $process = Start-Process -FilePath $commandPath -ArgumentList $Arguments -NoNewWindow -Wait -PassThru
-    if ($process.ExitCode -ne 0) {
-        throw "openclaw $($Arguments -join ' ') failed with exit code $($process.ExitCode)."
     }
 }
 
@@ -2272,7 +2255,7 @@ function Main {
             }
         }
         if ($NoOnboard) {
-            Write-Host "[OK] Onboard: skipped" -ForegroundColor Green
+            Write-Host "[OK] Configuration hint: omitted" -ForegroundColor Green
         }
         return $true
     }
@@ -2469,16 +2452,8 @@ function Main {
 
     if ($isUpgrade) {
         Write-Host "Upgrade complete." -ForegroundColor Green
-    } else {
-        if ($NoOnboard) {
-            Write-Host "Skipping onboard (requested). Run " -NoNewline
-            Write-Host "openclaw onboard" -ForegroundColor Cyan -NoNewline
-            Write-Host " later."
-        } else {
-            Write-Host "Starting setup..." -ForegroundColor Cyan
-            Write-Host ""
-            Invoke-InteractiveOpenClawCommand onboard
-        }
+    } elseif (-not $NoOnboard) {
+        Write-Host "Run openclaw configure to set up the CLI."
     }
 
     return $true

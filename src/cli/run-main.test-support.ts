@@ -5,7 +5,6 @@ import type { ConfigSnapshotReadOptions } from "../config/io.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { GATEWAY_SERVICE_RUNTIME_PID_ENV } from "../daemon/constants.js";
 import { loggingState } from "../logging/state.js";
-import type { LocalOnboardingState } from "../state/local-onboarding-state.js";
 import { captureEnv } from "../test-utils/env.js";
 import type { RootHelpRenderOptions } from "./program/root-help.js";
 
@@ -60,7 +59,7 @@ const outputPrecomputedSubcommandHelpTextMock = vi.hoisted(() => vi.fn(() => fal
 const loadRootHelpRenderOptionsForConfigSensitivePluginsMock = vi.hoisted(() =>
   vi.fn<() => Promise<RootHelpRenderOptions | null>>(async () => null),
 );
-const tryOutputSetupOnboardConfigureHelpMock = vi.hoisted(() => vi.fn(async () => true));
+const outputConfigureHelpMock = vi.hoisted(() => vi.fn(async () => {}));
 const buildProgramMock = vi.hoisted(() => vi.fn());
 const parkCurrentLaunchAgentForMaintenanceMock = vi.hoisted(() => vi.fn(async () => true));
 const getProgramContextMock = vi.hoisted(() => vi.fn(() => null));
@@ -98,16 +97,6 @@ const readConfigFileSnapshotMock = vi.hoisted(() =>
     validConfig({ gateway: { mode: "local" } }),
   ),
 );
-const readLocalOnboardingStateMock = vi.hoisted(() =>
-  vi.fn<
-    (
-      configPath: string,
-      config: { wizard?: { securityAcknowledgedAt?: string } },
-    ) => LocalOnboardingState | undefined
-  >(() => undefined),
-);
-const setupWizardCommandMock = vi.hoisted(() => vi.fn(async () => {}));
-const runRemoteGatewayInferenceOnboardingMock = vi.hoisted(() => vi.fn(async () => {}));
 const runTuiMock = vi.hoisted(() => vi.fn<(opts: unknown) => Promise<void>>(async () => {}));
 const runTuiCliActionMock = vi.hoisted(() =>
   vi.fn<(target: string | undefined, opts: unknown) => Promise<void>>(async () => {}),
@@ -332,8 +321,9 @@ vi.mock("./root-help-live-config.js", () => ({
     loadRootHelpRenderOptionsForConfigSensitivePluginsMock,
 }));
 
-vi.mock("./setup-onboard-configure-help-fast-path.js", () => ({
-  tryOutputSetupOnboardConfigureHelp: tryOutputSetupOnboardConfigureHelpMock,
+// mock-isolation: Exercise fast-path dispatch without constructing a Commander program.
+vi.mock("./configure-help-fast-path.js", () => ({
+  outputConfigureHelp: outputConfigureHelpMock,
 }));
 
 // mock-isolation: Exercise dispatch without constructing the real Commander program.
@@ -382,16 +372,6 @@ vi.mock("../infra/net/undici-global-dispatcher.js", () => ({
 }));
 
 vi.mock("../config/config.js", () => ({ readConfigFileSnapshot: readConfigFileSnapshotMock }));
-
-vi.mock("../state/local-onboarding-state.js", () => ({
-  readLocalOnboardingStateForConfig: readLocalOnboardingStateMock,
-}));
-
-vi.mock("../commands/onboard.js", () => ({ setupWizardCommand: setupWizardCommandMock }));
-
-vi.mock("../commands/onboard-remote-gateway.js", () => ({
-  runRemoteGatewayInferenceOnboarding: runRemoteGatewayInferenceOnboardingMock,
-}));
 
 vi.mock("../commands/onboard-helpers.js", () => ({
   probeGatewayConfiguredModel: probeGatewayConfiguredModelMock,
@@ -472,7 +452,7 @@ export {
   outputPrecomputedRootHelpTextMock,
   outputPrecomputedNodesHelpTextMock,
   loadRootHelpRenderOptionsForConfigSensitivePluginsMock,
-  tryOutputSetupOnboardConfigureHelpMock,
+  outputConfigureHelpMock,
   buildProgramMock,
   parkCurrentLaunchAgentForMaintenanceMock,
   getProgramContextMock,
@@ -488,9 +468,6 @@ export {
   hasEnvHttpProxyAgentConfiguredMock,
   ensureGlobalUndiciEnvProxyDispatcherMock,
   readConfigFileSnapshotMock,
-  readLocalOnboardingStateMock,
-  setupWizardCommandMock,
-  runRemoteGatewayInferenceOnboardingMock,
   runTuiMock,
   runTuiCliActionMock,
   probeGatewayConfiguredModelMock,
@@ -541,7 +518,6 @@ export function installRunMainTestHooks(): void {
     existsSyncOverride.value = undefined;
     vi.clearAllMocks();
     readConfigFileSnapshotMock.mockResolvedValue(validConfig({ gateway: { mode: "local" } }));
-    readLocalOnboardingStateMock.mockReset().mockReturnValue(undefined);
     probeGatewayConfiguredModelMock.mockResolvedValue({ kind: "configured" });
     readActiveGatewayLockPortMock.mockReset().mockResolvedValue(undefined);
     inspectGatewayTlsCertificateMock
@@ -560,7 +536,7 @@ export function installRunMainTestHooks(): void {
     outputPrecomputedSecretsHelpTextMock.mockReturnValue(false);
     outputPrecomputedSubcommandHelpTextMock.mockReturnValue(false);
     loadRootHelpRenderOptionsForConfigSensitivePluginsMock.mockResolvedValue(null);
-    tryOutputSetupOnboardConfigureHelpMock.mockResolvedValue(true);
+    outputConfigureHelpMock.mockResolvedValue(undefined);
     hasEnvHttpProxyAgentConfiguredMock.mockReturnValue(false);
     loadConfigMock.mockReturnValue({});
     startProxyMock.mockResolvedValue(null);

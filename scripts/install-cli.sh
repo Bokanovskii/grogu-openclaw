@@ -51,8 +51,8 @@ installer_clone_error() {
   fail "Could not publish the cloned checkout: ${1}. Inspect the destination for partial files, move it or choose another --git-dir, then retry."
 }
 
-# OpenClaw CLI installer (non-interactive, no onboarding)
-# Usage: curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install-cli.sh | bash -s -- [--json] [--prefix <path>] [--version <ver>] [--node-version <ver>] [--onboard]
+# OpenClaw CLI installer (non-interactive)
+# Usage: curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install-cli.sh | bash -s -- [--json] [--prefix <path>] [--version <ver>] [--node-version <ver>]
 
 ensure_home_env() {
   if [[ -n "${HOME:-}" && "${HOME}" != "/" && -d "${HOME}" ]]; then
@@ -137,7 +137,7 @@ INSTALL_METHOD="${OPENCLAW_INSTALL_METHOD:-npm}"
 GIT_DIR="${OPENCLAW_GIT_DIR:-${OPENCLAW_EFFECTIVE_HOME}/openclaw}"
 GIT_UPDATE="${OPENCLAW_GIT_UPDATE:-1}"
 JSON=0
-RUN_ONBOARD=0
+SHOW_CONFIGURE_HINT=1
 NODE_ONLY=0
 RUNTIME_ONLY=0
 SET_NPM_PREFIX=0
@@ -158,9 +158,8 @@ Usage: install-cli.sh [options]
   --compatible-with <ver>             Refuse a CLI that cannot modify config written by <ver>
   --node-version <ver>                Node version (default: 24.22.1)
   --node-only                         Install only a private Node runtime (no system package changes)
-  --runtime-only                      Install CLI runtime without Gateway probes, service changes, or onboarding
-  --onboard                           Run "openclaw onboard" after install
-  --no-onboard                        Skip onboarding (default)
+  --runtime-only                      Install CLI runtime without Gateway probes or service changes
+  --no-onboard                        Omit the configuration hint
   --set-npm-prefix                    Force npm prefix to ~/.npm-global if current prefix is not writable (Linux)
 
 Environment variables:
@@ -431,12 +430,8 @@ parse_args() {
         GIT_UPDATE=0
         shift
         ;;
-      --onboard)
-        RUN_ONBOARD=1
-        shift
-        ;;
       --no-onboard)
-        RUN_ONBOARD=0
+        SHOW_CONFIGURE_HINT=0
         shift
         ;;
       --help|-h)
@@ -1316,7 +1311,7 @@ main() {
   GIT_DIR="$(resolve_installer_path "$GIT_DIR")"
 
   if [[ "${OPENCLAW_NO_ONBOARD:-0}" == "1" ]]; then
-    RUN_ONBOARD=0
+    SHOW_CONFIGURE_HINT=0
   fi
 
   if [[ "$INSTALL_METHOD" == "git" ]]; then
@@ -1349,7 +1344,7 @@ main() {
   fi
   commit_wrapper_backup
 
-  # Services and onboarding outlive staging; never persist its temporary path.
+  # Services outlive staging; never persist its temporary path.
   if [[ "$original_tmpdir_set" == x ]]; then
     export TMPDIR="$original_tmpdir"
   else
@@ -1363,8 +1358,8 @@ main() {
   emit_json "done" version "$installed_version"
   log "OpenClaw installed (${installed_version})."
 
-  if [[ "$RUN_ONBOARD" -eq 1 && "$RUNTIME_ONLY" -eq 0 ]]; then
-    "${PREFIX}/bin/openclaw" onboard
+  if [[ "$SHOW_CONFIGURE_HINT" -eq 1 && "$RUNTIME_ONLY" -eq 0 ]]; then
+    log "If this is a fresh installation, run openclaw configure."
   fi
 }
 

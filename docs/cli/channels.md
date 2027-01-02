@@ -137,24 +137,14 @@ openclaw channels add --channel nostr --private-key "$NOSTR_PRIVATE_KEY"
 openclaw channels remove --channel telegram --delete
 ```
 
-For a headless host, complete non-interactive onboarding first, then add each channel with explicit credential flags or its environment-backed setup option:
+On a configured headless host, add each channel with explicit credential flags or its environment variables:
 
 ```bash
-export OPENAI_API_KEY="<provider-key>"
 export TELEGRAM_BOT_TOKEN="<bot-token>"
-
-openclaw onboard --non-interactive --accept-risk --skip-health \
-  --mode local \
-  --auth-choice openai-api-key \
-  --secret-input-mode ref \
-  --skip-channels \
-  --no-install-daemon
 openclaw channels add --channel telegram --use-env
 ```
 
 `--use-env` validates the environment variables declared by the selected channel plugin before writing config. For Telegram, the command requires `TELEGRAM_BOT_TOKEN`; other plugins name their missing variables in the error. The Gateway service must receive the same environment variables as the bootstrap shell. If the Gateway is already running with config reload enabled, it watches the config write and restarts the affected channel automatically.
-
-See [CLI automation](/start/wizard-cli-automation) for additional non-interactive provider and Gateway options. Container deployments should also follow the [Docker headless bootstrap](/install/docker#headless-bootstrap) environment guidance.
 
 <Tip>
 `openclaw channels add telegram --help` or `openclaw channels add --channel telegram --help` shows only Telegram's setup flags. `openclaw channels add --help` shows only the shared command envelope.

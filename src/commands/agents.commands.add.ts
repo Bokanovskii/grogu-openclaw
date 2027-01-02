@@ -8,7 +8,6 @@ import {
   createAgent,
   validateAgentIdInput,
 } from "../agents/agent-create.js";
-import { loadAgentRole } from "../agents/agent-roles.js";
 import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
@@ -60,7 +59,6 @@ import type { ChannelChoice } from "./onboard-types.js";
 type AgentsAddOptions = {
   name?: string;
   workspace?: string;
-  role?: string;
   model?: string;
   agentDir?: string;
   bind?: string[];
@@ -90,13 +88,6 @@ export async function agentsAddCommand(
   runtime: RuntimeEnv = defaultRuntime,
   params?: { hasAutomationFlags?: boolean },
 ) {
-  if (opts.role !== undefined) {
-    try {
-      await loadAgentRole(opts.role);
-    } catch (error) {
-      throwExpectedCliError(error instanceof Error ? error.message : String(error));
-    }
-  }
   const hasAutomationFlags = params?.hasAutomationFlags === true;
   const nonInteractive = opts.nonInteractive === true || hasAutomationFlags;
   const wizardOutput = opts.json ? process.stderr : process.stdout;
@@ -116,7 +107,7 @@ export async function agentsAddCommand(
   const nameInput = opts.name?.trim();
 
   if (nonInteractive) {
-    if (!workspaceFlag && !opts.role) {
+    if (!workspaceFlag) {
       throwExpectedCliError(
         `Non-interactive agent creation requires --workspace. Re-run ${formatCliCommand("openclaw agents add <id> --workspace <path>")} or omit flags to use the wizard.`,
       );
@@ -143,7 +134,6 @@ export async function agentsAddCommand(
       return await createAgent({
         name: nameInput,
         workspace: workspaceFlag,
-        ...(opts.role ? { role: opts.role } : {}),
         ...(opts.agentDir ? { agentDir: opts.agentDir } : {}),
         ...(opts.model ? { model: opts.model } : {}),
         ...(opts.bind?.length ? { bindingSpecs: opts.bind } : {}),
@@ -245,11 +235,6 @@ export async function agentsAddCommand(
       (agent) => normalizeAgentId(agent.id) === agentId,
     );
     if (existingAgent) {
-      if (opts.role) {
-        throwExpectedCliError(
-          `Agent "${agentId}" already exists. Choose a new id to create an agent from a role.`,
-        );
-      }
       const shouldUpdate = await prompter.confirm({
         message: `Agent "${agentId}" already exists. Update it?`,
         initialValue: false,
@@ -527,7 +512,6 @@ export async function agentsAddCommand(
       const created = await withPluginLifecycleLease({}, async () => {
         return await createAgent({
           entry: { ...stagedEntry, id: agentId },
-          ...(opts.role ? { role: opts.role } : {}),
           stagedConfig: { config: nextConfig, writeSnapshot },
           transformConfig: transformConfigWithPendingPluginInstalls,
           ...(stagedAuthBatch

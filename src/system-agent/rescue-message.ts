@@ -4,7 +4,6 @@ import {
   resolveExpiresAtMsFromDurationMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { hasNonEmptyString as isNonEmptyString } from "@openclaw/normalization-core/string-coerce";
-import { listAgentRoles } from "../agents/agent-roles.js";
 import type { CommandContext } from "../auto-reply/reply/commands-types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -55,13 +54,8 @@ const RESCUE_OPERATION_FIELDS = new Map<
   ["set-default-model", { required: ["model"], optional: ["agentId"] }],
   ["config-set", { required: ["path", "value"] }],
   ["config-set-ref", { required: ["path", "source", "id"], optional: ["provider"] }],
-  ["setup", { optional: ["workspace", "model"] }],
   ["plugin-install", { required: ["spec"] }],
-  [
-    "create-agent",
-    { required: ["agentId"], optional: ["name", "purpose", "workspace", "model", "role"] },
-  ],
-  ["create-team", { optional: ["coordinatorId", "prefix", "workspaceRoot"] }],
+  ["create-agent", { required: ["agentId"], optional: ["name", "purpose", "workspace", "model"] }],
   ["gateway-start", {}],
   ["gateway-stop", {}],
   ["gateway-restart", {}],
@@ -138,11 +132,7 @@ function hasOperationFields(
   return (
     Object.hasOwn(value, "kind") &&
     required.every((key) => Object.hasOwn(value, key) && isNonEmptyString(value[key])) &&
-    optional.every((key) =>
-      key === "role"
-        ? value.role === undefined || listAgentRoles().some((role) => role === value.role)
-        : !Object.hasOwn(value, key) || isNonEmptyString(value[key]),
-    ) &&
+    optional.every((key) => !Object.hasOwn(value, key) || isNonEmptyString(value[key])) &&
     Object.keys(value).every((key) => allowed.has(key))
   );
 }

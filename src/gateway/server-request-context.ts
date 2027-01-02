@@ -84,7 +84,6 @@ type GatewayRequestContextRuntime = Pick<
   | "startChannel"
   | "stopChannel"
   | "markChannelLoggedOut"
-  | "wizardRunner"
   | "channelWizardRunner"
   | "broadcastVoiceWakeChanged"
   | "broadcastVoiceWakeRoutingChanged"
@@ -565,7 +564,6 @@ export function createGatewayRequestContext(
     startChannel: runtime.startChannel,
     stopChannel: runtime.stopChannel,
     markChannelLoggedOut: runtime.markChannelLoggedOut,
-    wizardRunner: runtime.wizardRunner,
     channelWizardRunner: runtime.channelWizardRunner,
     broadcastVoiceWakeChanged: runtime.broadcastVoiceWakeChanged,
     broadcastVoiceWakeRoutingChanged: runtime.broadcastVoiceWakeRoutingChanged,

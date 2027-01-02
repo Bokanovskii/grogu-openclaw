@@ -42,13 +42,6 @@ vi.mock("./register.status-health-sessions.js", () => ({
   },
 }));
 
-vi.mock("./register.setup.js", () => ({
-  registerSetupCommand: (program: Command) => {
-    program.command("setup");
-    program.command("crestodian", { hidden: true }); // hidden alias
-  },
-}));
-
 import { registerCoreCliByName, registerCoreCliCommands } from "./command-registry-core.js";
 import {
   getCoreCliCommandNamesCore,
@@ -77,8 +70,9 @@ describe("command-registry", () => {
 
   it("includes both agent and agents in core CLI command names", () => {
     const names = getCoreCliCommandNamesCore();
-    expect(names).toContain("setup");
-    expect(names).toContain("crestodian"); // hidden alias
+    expect(names).not.toContain("setup");
+    expect(names).not.toContain("onboard");
+    expect(names).not.toContain("crestodian");
     expect(names).toContain("mcp");
     expect(names).toContain("agent");
     expect(names).toContain("agents");

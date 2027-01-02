@@ -105,8 +105,6 @@ export type GatewayServerOptions = {
   auth?: import("../config/config.js").GatewayAuthConfig;
   /** Override gateway Tailscale exposure configuration (merges with config). */
   tailscale?: import("../config/config.js").GatewayTailscaleConfig;
-  /** Test-only: override the setup wizard runner. */
-  wizardRunner?: import("./server-methods/wizard.js").SetupWizardRunner;
   /** Test-only: override the channel-setup wizard runner (wizard.start flow "channels"). */
   channelWizardRunner?: import("./server-methods/wizard.js").ChannelSetupWizardRunner;
   sidecarStartup?: GatewaySidecarStartupMode;

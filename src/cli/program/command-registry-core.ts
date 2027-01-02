@@ -18,14 +18,6 @@ import {
 
 const coreEntrySpecs: readonly CommandGroupDescriptorSpec<[ctx: ProgramContext]>[] = [
   [
-    ["setup", "crestodian"],
-    async (program) => (await import("./register.setup.js")).registerSetupCommand(program),
-  ],
-  [
-    ["onboard"],
-    async (program) => (await import("./register.onboard.js")).registerOnboardCommand(program),
-  ],
-  [
     ["configure"],
     async (program) => (await import("./register.configure.js")).registerConfigureCommand(program),
   ],

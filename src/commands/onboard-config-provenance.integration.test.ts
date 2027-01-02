@@ -7,7 +7,7 @@ import { readConfigFileSnapshot, resetConfigRuntimeState } from "../config/io.js
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 
-const controls = vi.hoisted(() => ({ mode: "remote", drift: () => {}, preEnsureDrift: () => {} }));
+const controls = vi.hoisted(() => ({ mode: "remote", drift: () => {} }));
 
 vi.mock("../plugins/manifest-registry.js", () => ({
   loadPluginManifestRegistryCore: () => ({ plugins: [], diagnostics: [] }),
@@ -20,46 +20,6 @@ vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/doctor-contract-registry.js")>()),
   listPluginDoctorLegacyConfigRules: () => [],
   applyPluginDoctorCompatibilityMigrations: () => ({ next: null, changes: [] }),
-}));
-vi.mock("./onboard-non-interactive/config-write.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./onboard-non-interactive/config-write.js")>();
-  return {
-    commitNonInteractiveOnboardConfig: async (
-      params: Parameters<typeof actual.commitNonInteractiveOnboardConfig>[0],
-    ) => {
-      controls.drift();
-      return await actual.commitNonInteractiveOnboardConfig(params);
-    },
-  };
-});
-vi.mock("./onboard-non-interactive/local/auth-choice-inference.js", () => ({
-  inferAuthChoiceFromFlags: () => {
-    controls.preEnsureDrift();
-    return { matches: [] };
-  },
-}));
-vi.mock("../agents/agent-create.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../agents/agent-create.js")>()),
-  createAgent: async ({ entry }: { entry: { id: string; name: string; workspace: string } }) => {
-    const { mutateConfigFileWithRetry } = await import("../config/config.js");
-    const mutation = await mutateConfigFileWithRetry({
-      mutate: (draft) => {
-        draft.agents = {
-          ...draft.agents,
-          entries: { [entry.id]: { name: entry.name, workspace: entry.workspace } },
-        };
-      },
-    });
-    return {
-      status: "created",
-      agentId: entry.id,
-      name: entry.name,
-      workspace: entry.workspace,
-      agentDir: path.join(entry.workspace, "agent"),
-      bootstrapPending: true,
-      configHash: mutation.persistedHash,
-    };
-  },
 }));
 vi.mock("../config/sessions/legacy-main-session-migration.js", () => ({
   migrateLegacyMainSessionKeys: vi.fn(async () => ({ armed: false, warnings: [] })),
@@ -99,7 +59,6 @@ vi.mock("./configure.gateway.js", () => ({
 }));
 
 import { runConfigureWizard } from "./configure.wizard.js";
-import { runNonInteractiveSetup } from "./onboard-non-interactive.js";
 
 const runtime = {
   log: vi.fn(),
@@ -113,91 +72,51 @@ const runtime = {
 
 afterEach(() => {
   controls.drift = () => {};
-  controls.preEnsureDrift = () => {};
   closeOpenClawStateDatabaseForTest();
   resetConfigRuntimeState();
   vi.unstubAllEnvs();
 });
 
-describe("setup config provenance", () => {
-  it.each([
-    "noninteractive-remote",
-    "noninteractive-local",
-    "configure-remote",
-    "configure-local",
-    "noninteractive-first-local",
-    "noninteractive-legacy-local",
-  ])("preserves authored environment references through %s", async (flow) => {
-    await withTempHome(async (home) => {
-      const stateDir = path.join(home, ".openclaw");
-      const configPath = path.join(stateDir, "openclaw.json");
-      const workspace = path.join(home, "workspace");
-      vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-      vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-      vi.stubEnv("SETUP_PROVENANCE_TOKEN", "synthetic-before");
-      await fs.mkdir(stateDir, { recursive: true });
-      const firstAgent = flow === "noninteractive-first-local";
-      const legacyRoster = flow === "noninteractive-legacy-local";
-      await fs.writeFile(
-        configPath,
-        JSON.stringify({
-          agents: {
-            defaults: { workspace },
-            ...(firstAgent
-              ? {}
-              : { entries: legacyRoster ? { main: {} } : { ops: { workspace } } }),
-          },
-          gateway: { mode: "local", auth: { mode: "token", token: "${SETUP_PROVENANCE_TOKEN}" } },
-        }),
-      );
-      resetConfigRuntimeState();
-      const initial = await readConfigFileSnapshot();
-      expect(initial.valid).toBe(true);
-      expect(initial.sourceConfig.gateway?.auth?.token).toBe("synthetic-before");
-      controls.drift = () => vi.stubEnv("SETUP_PROVENANCE_TOKEN", "synthetic-after");
-      if (firstAgent || legacyRoster) {
-        controls.preEnsureDrift = () =>
-          vi.stubEnv("SETUP_PROVENANCE_TOKEN", "synthetic-during-ensure");
-      }
-      if (flow.startsWith("noninteractive")) {
-        await runNonInteractiveSetup(
-          {
-            nonInteractive: true,
-            mode: flow.endsWith("remote") ? "remote" : "local",
-            remoteUrl: "wss://gateway.example.test",
-            workspace,
-            gatewayPort: 19001,
-            ...(firstAgent || legacyRoster ? {} : { authChoice: "skip" }),
-            agentName: firstAgent ? "main" : "ops",
-            skipBootstrap: true,
-            skipHooks: true,
-            skipSkills: true,
-            skipHealth: true,
-            installDaemon: false,
-          },
-          runtime,
+describe("configure config provenance", () => {
+  it.each(["remote", "local"])(
+    "preserves authored environment references in %s mode",
+    async (mode) => {
+      await withTempHome(async (home) => {
+        const stateDir = path.join(home, ".openclaw");
+        const configPath = path.join(stateDir, "openclaw.json");
+        const workspace = path.join(home, "workspace");
+        vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+        vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+        vi.stubEnv("SETUP_PROVENANCE_TOKEN", "synthetic-before");
+        await fs.mkdir(stateDir, { recursive: true });
+        await fs.writeFile(
+          configPath,
+          JSON.stringify({
+            agents: {
+              defaults: { workspace },
+              entries: { ops: { workspace } },
+            },
+            gateway: { mode: "local", auth: { mode: "token", token: "${SETUP_PROVENANCE_TOKEN}" } },
+          }),
         );
-      } else {
-        controls.mode = flow.endsWith("remote") ? "remote" : "local";
+        resetConfigRuntimeState();
+        const initial = await readConfigFileSnapshot();
+        expect(initial.valid).toBe(true);
+        expect(initial.sourceConfig.gateway?.auth?.token).toBe("synthetic-before");
+        controls.drift = () => vi.stubEnv("SETUP_PROVENANCE_TOKEN", "synthetic-after");
+        controls.mode = mode;
         await runConfigureWizard({ sections: ["gateway"] }, runtime);
-      }
-      const persisted = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
-      expect(persisted.gateway?.auth?.token).toBe("${SETUP_PROVENANCE_TOKEN}");
-      expect(persisted.gateway?.mode).toBe(flow.endsWith("remote") ? "remote" : "local");
-      if (flow.endsWith("local")) {
-        expect(persisted.gateway?.port).toBe(19001);
-      }
-      if (!legacyRoster) {
-        expect(persisted.agents?.entries?.[firstAgent ? "main" : "ops"]?.workspace).toBe(workspace);
-      } else {
-        expect(persisted.agents?.entries).toHaveProperty("main");
-      }
-      expect(persisted.agents?.defaults).toEqual({
-        workspace,
-        ...(flow.startsWith("noninteractive") ? { skipBootstrap: true } : {}),
+        const persisted = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
+        expect(persisted.gateway?.auth?.token).toBe("${SETUP_PROVENANCE_TOKEN}");
+        expect(persisted.gateway?.mode).toBe(mode);
+        if (mode === "local") {
+          expect(persisted.gateway?.port).toBe(19001);
+        }
+        expect(persisted.agents?.entries?.ops?.workspace).toBe(workspace);
+        expect(persisted.agents?.defaults).toEqual({ workspace });
+        const reloaded = await readConfigFileSnapshot();
+        expect(reloaded.sourceConfig.gateway?.auth?.token).toBe("synthetic-after");
       });
-      const reloaded = await readConfigFileSnapshot();
-      expect(reloaded.sourceConfig.gateway?.auth?.token).toBe("synthetic-after");
-    });
-  });
+    },
+  );
 });

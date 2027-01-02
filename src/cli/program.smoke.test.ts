@@ -6,9 +6,6 @@ import {
   configureCommand,
   ensureConfigReadyMock,
   runtime,
-  setupCommandMock,
-  setupWizardCommandMock,
-  systemAgentRunMock,
   tuiRunMock,
 } from "./program.test-mocks.js";
 import { buildProgram } from "./program/build-program.js";
@@ -46,7 +43,6 @@ describe("cli program (smoke)", () => {
     program = createProgram();
     vi.clearAllMocks();
     tuiRunMock.mockResolvedValue(undefined);
-    systemAgentRunMock.mockResolvedValue(undefined);
     ensureConfigReadyMock.mockResolvedValue(undefined);
   });
 
@@ -128,19 +124,6 @@ describe("cli program (smoke)", () => {
     expect(tuiRunMock).not.toHaveBeenCalled();
   });
 
-  it("runs setup one-shot requests", async () => {
-    await runProgram(["setup", "--message", "status"]);
-    const options = firstMockArg(systemAgentRunMock) as {
-      message?: string;
-      yes?: boolean;
-      json?: boolean;
-    };
-    expect(options?.message).toBe("status");
-    expect(options?.yes).toBe(false);
-    expect(options?.json).toBe(false);
-    expect(systemAgentRunMock).toHaveBeenCalledWith(options, runtime);
-  });
-
   it("warns and ignores invalid tui timeout override", async () => {
     await runProgram(["tui", "--timeout-ms", "nope"]);
     expect(runtime.error).toHaveBeenCalledWith('warning: invalid --timeout-ms "nope"; ignoring');
@@ -175,12 +158,5 @@ describe("cli program (smoke)", () => {
 
     expect(runtime.error).toHaveBeenCalledWith("--history-limit must be at most 1000.");
     expect(tuiRunMock).not.toHaveBeenCalled();
-  });
-
-  it("runs setup wizard when wizard flags are present", async () => {
-    await runProgram(["setup", "--remote-url", "ws://example"]);
-
-    expect(setupCommandMock).not.toHaveBeenCalled();
-    expect(setupWizardCommandMock).toHaveBeenCalledTimes(1);
   });
 });

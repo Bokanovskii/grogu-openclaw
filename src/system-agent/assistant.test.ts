@@ -69,8 +69,7 @@ describe("OpenClaw assistant", () => {
   it("keeps remote Gateway mode outside both hosted chat planners", () => {
     for (const prompt of [SYSTEM_AGENT_ASSISTANT_SYSTEM_PROMPT, buildSystemAgentSystemPrompt()]) {
       expect(prompt).toContain("running the Gateway on another machine");
-      expect(prompt).toContain("`openclaw onboard` for fresh setup");
-      expect(prompt).toContain("`openclaw configure` for the mode question");
+      expect(prompt).toContain("mode selection happens outside chat via `openclaw configure`");
       expect(prompt).toContain("LOCAL Gateway's port, bind, auth, and Tailscale exposure");
     }
   });

@@ -12,7 +12,7 @@ import {
   outputPrecomputedRootHelpTextMock,
   outputPrecomputedNodesHelpTextMock,
   loadRootHelpRenderOptionsForConfigSensitivePluginsMock,
-  tryOutputSetupOnboardConfigureHelpMock,
+  outputConfigureHelpMock,
   buildProgramMock,
   getProgramContextMock,
   registerCoreCliByNameMock,
@@ -123,10 +123,10 @@ describe("runCli exit behavior", () => {
     expect(ensureGlobalUndiciEnvProxyDispatcherMock).not.toHaveBeenCalled();
   });
 
-  it("renders setup/onboard/configure help without building the full program", async () => {
-    await runCli(cliArgs("setup", "--help"));
+  it("renders configure help without building the full program", async () => {
+    await runCli(cliArgs("configure", "--help"));
 
-    expect(tryOutputSetupOnboardConfigureHelpMock).toHaveBeenCalledWith(cliArgs("setup", "--help"));
+    expect(outputConfigureHelpMock).toHaveBeenCalledWith(cliArgs("configure", "--help"));
     expect(tryRouteCliMock).not.toHaveBeenCalled();
     expect(buildProgramMock).not.toHaveBeenCalled();
     expect(registerPluginCliCommandsFromValidatedConfigMock).not.toHaveBeenCalled();

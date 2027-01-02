@@ -10,7 +10,7 @@ import type { RuntimeEnv } from "../runtime.js";
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
 import { resolveUserPath, shortenHomePath } from "../utils.js";
 import { appendSystemAgentAuditEntry } from "./audit.js";
-import { projectInferenceRoute, type DefaultInferenceRouteProjection } from "./inference-route.js";
+import { projectInferenceRoute } from "./inference-route.js";
 import type {
   SystemAgentCommandDeps,
   SystemAgentOperation,
@@ -196,7 +196,7 @@ export function getRegularAgentSetupNotice(
   if (primaryModel || !utilityModel) {
     return undefined;
   }
-  return "Your setup and utility model is ready, but this agent needs a primary model. Choose one in Model Setup or run `openclaw onboard`; you can continue setup here in the meantime.";
+  return "Your utility model is ready, but this agent needs a primary model. Choose one in Model Setup.";
 }
 
 export type ExecuteOptions = {
@@ -404,155 +404,6 @@ export async function runConfigSetOperation(params: {
     );
   }
   return { storeEntry, storeProvider: refProvider };
-}
-
-async function verifyCurrentSetupInference(
-  runtime: RuntimeEnv,
-  deps?: SystemAgentCommandDeps,
-): Promise<{
-  modelRef: string;
-  route: DefaultInferenceRouteProjection;
-  latencyMs: number;
-}> {
-  const { readConfigFileSnapshot } = await import("../config/config.js");
-  const before = await readConfigFileSnapshot();
-  if (!before.exists || !before.valid) {
-    throw new Error(
-      "OpenClaw setup requires a valid configured inference route. Run `openclaw onboard` on the machine running OpenClaw, then retry.",
-    );
-  }
-  const beforeConfig = before.runtimeConfig ?? before.config;
-  const beforeRoute = await projectInferenceRoute(beforeConfig);
-  if (!beforeRoute.route) {
-    throw new Error(
-      "OpenClaw setup requires working inference first. Run `openclaw onboard` on the machine running OpenClaw, then retry.",
-    );
-  }
-  const verifyInferenceConfig =
-    deps?.verifyInferenceConfig ??
-    (await import("./setup-inference.js")).verifySetupInferenceConfig;
-  const verification = await verifyInferenceConfig({ config: beforeConfig, runtime });
-  if (!verification.ok) {
-    throw new Error(
-      `OpenClaw setup requires working inference first. The configured route failed a live check: ${verification.error} Run \`openclaw onboard\` on the machine running OpenClaw, then retry.`,
-    );
-  }
-
-  const after = await readConfigFileSnapshot();
-  if (!after.exists || !after.valid) {
-    throw new Error(
-      "The default-agent inference route changed during setup verification, so setup was not applied. Review the current config and retry.",
-    );
-  }
-  const afterConfig = after.runtimeConfig ?? after.config;
-  const afterRoute = await projectInferenceRoute(afterConfig);
-  if (
-    !isDeepStrictEqual(beforeRoute, afterRoute) ||
-    verification.modelRef !== afterRoute.route?.modelLabel
-  ) {
-    throw new Error(
-      "The default-agent inference route changed during setup verification, so setup was not applied. Review the current model/auth/runtime settings and retry.",
-    );
-  }
-  return {
-    modelRef: verification.modelRef,
-    route: afterRoute,
-    latencyMs: verification.latencyMs,
-  };
-}
-
-export async function executeSetup(
-  operation: Extract<SystemAgentOperation, { kind: "setup" }>,
-  runtime: RuntimeEnv,
-  opts: ExecuteOptions,
-): Promise<SystemAgentOperationResult> {
-  const overview = await loadOverviewForOperation(opts.deps);
-  const setupModel = (overview.defaultModel ?? overview.setupModel)?.trim();
-  const modelRole = overview.defaultModel ? "default" : "setup";
-  if (!setupModel) {
-    throw new Error(
-      "OpenClaw setup requires working inference first. Run `openclaw onboard` on the machine running OpenClaw to configure and verify a default model, then start OpenClaw again.",
-    );
-  }
-  const requestedModel = operation.model?.trim();
-  if (requestedModel && requestedModel !== setupModel) {
-    throw new Error(
-      `OpenClaw setup will preserve the verified ${modelRole} model ${setupModel}. Staging, live-testing, and saving a different inference route is \`openclaw onboard\` on the machine running OpenClaw.`,
-    );
-  }
-  if (!opts.approved) {
-    const message = [
-      formatSystemAgentPersistentPlan(operation, opts.operatorApprovalOnly),
-      `Model choice: keep verified ${modelRole} ${setupModel}.`,
-    ].join("\n");
-    runtime.log(message);
-    return { applied: false, message };
-  }
-  const verified = await verifyCurrentSetupInference(runtime, opts.deps);
-  if (requestedModel && requestedModel !== verified.modelRef) {
-    throw new Error(
-      `The verified default model is now ${verified.modelRef}, not ${requestedModel}. Review the current route, or run \`openclaw onboard\` on the machine running OpenClaw, before retrying setup.`,
-    );
-  }
-  return await applyPersistentOperation({
-    auditOperation: "openclaw.setup",
-    operation,
-    runtime,
-    opts,
-    run: async (ctx) => {
-      const applySetup =
-        ctx.deps?.applySetup ?? (await import("./setup-apply.js")).applySystemAgentSetup;
-      const surface = ctx.deps?.setupSurface ?? "cli";
-      const recovery =
-        surface === "cli"
-          ? await (await import("./setup-recovery.js")).loadLocalSetupRecovery(operation.workspace)
-          : undefined;
-      const workspace =
-        recovery?.workspace ?? resolveUserPath(operation.workspace ?? process.cwd());
-      // Cover injected implementations at entry and carry the same synchronous
-      // authority into production setup's workspace and config owners.
-      const applied = await ctx.commit(() =>
-        applySetup(
-          {
-            workspace,
-            ...(operation.agentName ? { firstAgent: { name: operation.agentName } } : {}),
-            expectedInferenceRoute: verified.route,
-            ...recovery?.applyOptions,
-            surface,
-            runtime: ctx.runtime,
-          },
-          { beforePersistentApply: ctx.assertPersistentApply },
-        ),
-      );
-      if (!applied.workspaceReady) {
-        throw new Error("The workspace could not be prepared. Retry onboarding to finish setup.");
-      }
-      if (applied.gateway.status === "failed") {
-        throw new Error(applied.gateway.error);
-      }
-      const after =
-        (await recovery?.complete(applied.configPath, (effect) => ctx.commit(effect))) ??
-        (await readConfigFileSnapshotLazy());
-      ctx.runtime.log(`Updated ${after.path || applied.configPath || "config"}`);
-      for (const line of applied.lines) {
-        ctx.runtime.log(line);
-      }
-      ctx.runtime.log(
-        `${modelRole === "default" ? "Default" : "Setup"} model: ${verified.modelRef} (verified and kept)`,
-      );
-      return {
-        summary: "Bootstrapped setup workspace",
-        bootstrapPending: applied.bootstrapPending,
-        configPath: after.path || applied.configPath,
-        details: {
-          workspace,
-          model: verified.modelRef,
-          modelSource: `live-verified ${modelRole} model`,
-          inferenceLatencyMs: verified.latencyMs,
-        },
-      };
-    },
-  });
 }
 
 export async function executeSetDefaultModel(

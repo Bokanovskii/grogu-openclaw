@@ -31,7 +31,7 @@ import { getCoreCliParentDefaultHelpCommands } from "./program/core-command-desc
 import { getSubCliParentDefaultHelpCommands } from "./program/subcli-descriptors.js";
 
 const ROOT_HELP_ALIASES = new Set(["tools", "help"]);
-const SETUP_ONBOARD_CONFIGURE_HELP_COMMANDS = new Set(["setup", "onboard", "configure"]);
+const CONFIGURE_HELP_COMMANDS = new Set(["configure"]);
 const BARE_PARENT_DEFAULT_HELP_COMMANDS = new Set([
   ...getCoreCliParentDefaultHelpCommands(),
   ...getSubCliParentDefaultHelpCommands(),
@@ -136,14 +136,14 @@ export function shouldUseRootHelpFastPath(
   );
 }
 
-export function shouldUseSetupOnboardConfigureHelpFastPath(
+export function shouldUseConfigureHelpFastPath(
   argv: string[],
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   if (env.OPENCLAW_DISABLE_CLI_STARTUP_HELP_FAST_PATH === "1") {
     return false;
   }
-  return isSimpleCommandHelpInvocation(argv, SETUP_ONBOARD_CONFIGURE_HELP_COMMANDS);
+  return isSimpleCommandHelpInvocation(argv, CONFIGURE_HELP_COMMANDS);
 }
 
 export function shouldHandleBareRoot(argv: string[]): boolean {

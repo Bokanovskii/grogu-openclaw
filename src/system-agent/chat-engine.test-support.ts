@@ -105,6 +105,7 @@ const tempDirs: string[] = [];
 
 export const sharedVerifiedInferenceConfig = {
   agents: {
+    defaults: { models: { "openai/gpt-5.5": { agentRuntime: { id: "openclaw" } } } },
     entries: {
       main: {
         agentDir: "/tmp/openclaw-openclaw-chat-engine-agent",

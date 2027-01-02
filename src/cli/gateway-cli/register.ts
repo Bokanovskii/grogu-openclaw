@@ -42,7 +42,6 @@ const loadStabilityBundleModule = createLazyPromise(
 );
 
 const DEFAULT_GATEWAY_RPC_TIMEOUT_MS = 10_000;
-const SETUP_INFERENCE_DETECT_RPC_TIMEOUT_MS = 40_000;
 
 function gatewayCallOpts(cmd: Command): Command {
   return addGatewayClientOptions(cmd, { timeoutMs: DEFAULT_GATEWAY_RPC_TIMEOUT_MS }).option(
@@ -444,14 +443,7 @@ export function registerGatewayCli(program: Command) {
       .option("--params <json>", "JSON object string for params", "{}")
       .action(
         gatewayAction(async (method, opts, command) => {
-          // Setup detection owns a 30s worker deadline; its transport must
-          // leave enough grace for the Gateway to return the typed outcome.
-          const callOpts =
-            method === "openclaw.setup.detect" &&
-            command.getOptionValueSource("timeout") === "default"
-              ? { ...opts, timeout: String(SETUP_INFERENCE_DETECT_RPC_TIMEOUT_MS) }
-              : opts;
-          const rpcOpts = resolveGatewayRpcOptionsWithLocalPort(callOpts, command);
+          const rpcOpts = resolveGatewayRpcOptionsWithLocalPort(opts, command);
           const params = parseGatewayCallParams(String(opts.params ?? "{}"));
           const result = await callGatewayReadOnlyCli(method, rpcOpts, params);
           if (rpcOpts.json) {

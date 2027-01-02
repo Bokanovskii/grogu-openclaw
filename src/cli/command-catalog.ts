@@ -33,17 +33,9 @@ const serviceInstallStartupPolicy: CliCommandCatalogEntry["policy"] = {
 /** Command path registry used before Commander registration has loaded all plugins. */
 export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   {
-    commandPath: ["setup"],
-    policy: { configGuard: "skip", loadPlugins: "never", ensureCliPath: false },
-  },
-  {
     commandPath: ["database"],
     // Release-local database inspection must not observe default state or load runtime policy.
     policy: { ...PASSIVE_STARTUP_POLICY, hideBanner: true },
-  },
-  {
-    commandPath: ["crestodian"], // hidden alias
-    policy: { configGuard: "skip", loadPlugins: "never", ensureCliPath: false },
   },
   {
     commandPath: ["agent"],
@@ -485,18 +477,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     exact: true,
     policy: { configGuard: "skip" },
   })),
-  {
-    commandPath: ["onboard"],
-    exact: true,
-    policy: { loadPlugins: "never" },
-  },
-  ...[["recommendations"], ["recommendations", "acknowledge"], ["recommendations", "refresh"]].map(
-    (path): CliCommandCatalogEntry => ({
-      commandPath: ["onboard", ...path],
-      exact: true,
-      policy: { configGuard: "skip", loadPlugins: "never", networkProxy: "bypass" },
-    }),
-  ),
   {
     commandPath: ["channels", "add"],
     exact: true,

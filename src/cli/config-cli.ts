@@ -265,7 +265,7 @@ async function runConfigValidate(opts: { json?: boolean; runtime?: RuntimeEnv } 
       } else {
         runtime.error(danger(`Config file not found: ${shortPath}`));
         runtime.error(
-          `Create one with ${formatCliCommand("openclaw onboard")} or run ${formatCliCommand("openclaw doctor --fix")}.`,
+          `Create one with ${formatCliCommand("openclaw configure")} or run ${formatCliCommand("openclaw doctor --fix")}.`,
         );
       }
       exitCliAfterOutput(runtime, 1);

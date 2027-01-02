@@ -70,13 +70,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["openclaw.chat.history", "system-agent", "operator.admin", "2026.7"],
   ["openclaw.changes.list", "system-changes", "operator.admin", "<=2026.7"],
   ["openclaw.approval.list", "system-agent-approvals", "operator.approvals", "<=2026.7"],
-  ["openclaw.setup.detect", "system-agent", "operator.admin", "<=2026.7"],
-  // Failed activation candidates are non-mutating probes. Keep this admin-only
-  // without the shared three-write budget so the automatic ladder can finish.
-  ["openclaw.setup.activate", "system-agent", "operator.admin", "<=2026.7"],
-  ["openclaw.setup.activate.start", "system-agent", "operator.admin", "2026.8"],
-  ["openclaw.setup.auth.start", "system-agent", "operator.admin", "<=2026.7"],
-  ["openclaw.setup.prepare.start", "system-agent", "operator.admin", "<=2026.7"],
   ["wizard.start", "wizard", "operator.admin", "<=2026.7"],
   ["wizard.next", "wizard", "operator.admin", "<=2026.7"],
   ["wizard.cancel", "wizard", "operator.admin", "<=2026.7"],
@@ -461,7 +454,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   // Session checkout diff reads the session's own git worktree, matching the
   // sessions.files.* trusted-operator read domain.
   ["sessions.diff", "sessions-diff", "operator.read", "<=2026.7"],
-  ["openclaw.setup.verify", "system-agent", "operator.admin", "<=2026.7"],
   // Cloud-worker mutations depend on the loaded provider registry and owned
   // reconciler, so advertise them early but gate dispatch until sidecars are ready.
   ["environments.create", "environments", "operator.admin", "2026.7", SIDECAR_CONTROL_PLANE_WRITE],

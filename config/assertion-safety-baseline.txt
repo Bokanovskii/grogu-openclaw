@@ -718,8 +718,6 @@ src/cli/program/program-context.ts	2
 src/cli/program/register.agent-turn.ts	1
 src/cli/program/register.configure.ts	1
 src/cli/program/register.migrate.ts	7
-src/cli/program/register.onboard.ts	27
-src/cli/program/register.setup.ts	2
 src/cli/program/register.status-health-sessions.ts	9
 src/cli/run-main.ts	1
 src/cli/secrets-cli.ts	2
@@ -810,17 +808,13 @@ src/commands/gateway-presence.ts	1
 src/commands/gateway-status/helpers.ts	11
 src/commands/message-format.ts	15
 src/commands/models/list.probe.ts	1
-src/commands/onboard-agent.ts	1
 src/commands/onboard-config.ts	3
 src/commands/onboard-helpers.ts	2
-src/commands/onboard-non-interactive/local.ts	1
 src/commands/onboard-non-interactive/local/auth-choice-inference.ts	1
 src/commands/sessions-compact.ts	1
 src/commands/sessions-lifecycle.ts	3
-src/commands/setup.ts	1
 src/commands/status-all/gateway.ts	1
 src/commands/status.scan.bootstrap-shared.ts	1
-src/commands/system-agent-with-inference.ts	2
 src/commands/telemetry-exporter-summary.ts	3
 src/config/allowed-values.ts	1
 src/config/bundled-channel-config-metadata.generated.ts	1
@@ -1581,7 +1575,6 @@ src/snapshot/git-backup.ts	2
 src/snapshot/local-repository.ts	6
 src/snapshot/manifest.ts	1
 src/state/config-machine-state.ts	1
-src/state/local-onboarding-state.ts	1
 src/state/openclaw-agent-db-permissions.ts	1
 src/state/openclaw-agent-db-registry-listing.ts	2
 src/state/openclaw-agent-db-session-migrations.ts	1
@@ -1661,7 +1654,6 @@ src/wizard/setup.migration-stage.ts	7
 src/wizard/setup.plugin-config.ts	4
 src/wizard/setup.post-install-migration.ts	1
 src/wizard/setup.shared.ts	1
-src/wizard/setup.ts	1
 src/worker/inference-stream.runtime.ts	4
 src/worker/launch-descriptor.ts	5
 src/worker/node-workspace-protocol.ts	1

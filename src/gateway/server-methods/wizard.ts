@@ -8,7 +8,6 @@ import {
   validateWizardStartParams,
   validateWizardStatusParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import type { OnboardOptions } from "../../commands/onboard-types.js";
 import { createPluginCache, withPluginCache } from "../../plugins/plugin-cache.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
@@ -30,12 +29,6 @@ import {
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler, type Validator } from "./validation.js";
 
-export type SetupWizardRunner = (
-  opts: OnboardOptions,
-  runtime: RuntimeEnv,
-  prompter: WizardPrompter,
-) => Promise<void>;
-
 export type ChannelSetupWizardRunner = (
   opts: {
     channel?: string;
@@ -46,11 +39,6 @@ export type ChannelSetupWizardRunner = (
   runtime: RuntimeEnv,
   prompter: WizardPrompter,
 ) => Promise<void>;
-
-export const runDefaultSetupWizard: SetupWizardRunner = async (...args) => {
-  const { runSetupWizard } = await import("../../wizard/setup.js");
-  return runSetupWizard(...args);
-};
 
 export const runDefaultChannelSetupWizard: ChannelSetupWizardRunner = async (...args) => {
   const { runChannelsSetupWizard } = await import("../../commands/channels/add-wizard.js");
@@ -116,38 +104,34 @@ export const wizardHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateWizardStartParams, "wizard.start", respond)) {
       return;
     }
+    if (params.flow !== "channels") {
+      respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.INVALID_REQUEST, "Only channel setup can start a wizard."),
+      );
+      return;
+    }
     const sessionId = randomUUID();
-    const flow = params.flow ?? "setup";
     const createSession = () =>
       new WizardSession((prompter, _signal, wizardSession) =>
         runHostedWizard((runtime) => {
           wizardRequestScopes.set(wizardSession, getPluginRuntimeGatewayRequestScope());
-          return flow === "channels"
-            ? context.channelWizardRunner(
-                {
-                  channel: params.channel,
-                  onConfigured: (accounts) => wizardSession.setConfiguredAccounts(accounts),
-                  // Durable effects (plugin installs, config commit) must finish
-                  // even if the client cancels mid-write.
-                  beforePersistentEffect: async () => wizardSession.lockCancellation(),
-                  assertPersistentEffectCurrent: () =>
-                    wizardSession.assertPersistentEffectCurrent(),
-                },
-                runtime,
-                prompter,
-              )
-            : context.wizardRunner(
-                {
-                  mode: params.mode,
-                  workspace: params.workspace,
-                  installDaemon: params.installDaemon,
-                },
-                runtime,
-                prompter,
-              );
+          return context.channelWizardRunner(
+            {
+              channel: params.channel,
+              onConfigured: (accounts) => wizardSession.setConfiguredAccounts(accounts),
+              // Durable effects (plugin installs, config commit) must finish
+              // even if the client cancels mid-write.
+              beforePersistentEffect: async () => wizardSession.lockCancellation(),
+              assertPersistentEffectCurrent: () => wizardSession.assertPersistentEffectCurrent(),
+            },
+            runtime,
+            prompter,
+          );
         }),
       );
-    const session = await createAdmittedWizardSession(createSession, flow === "setup");
+    const session = await createAdmittedWizardSession(createSession, false);
     if (!session) {
       respondSetupAdmissionBusy(respond);
       return;

@@ -11,9 +11,9 @@ import { stripPendingPluginInstallRecords } from "../plugins/install-record-comm
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { resolveManifestProviderAuthChoices } from "../plugins/provider-auth-choices.js";
 import { createPluginCapabilityConsentPrompter } from "../wizard/plugin-capability-consent.js";
-import { createQuickstartNotePrompter } from "./setup-apply.js";
 import { listSetupInferenceAuthOptions } from "./setup-inference-auth-options.js";
 import {
+  createQuickstartNotePrompter,
   SetupInferenceActivationIndeterminateError,
   throwIfSetupInferenceCancelled,
   type StageContext,

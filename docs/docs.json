@@ -43,10 +43,6 @@
       "destination": "/tools/exec-approvals"
     },
     {
-      "source": "/start/onboarding-redesign",
-      "destination": "/cli/onboard"
-    },
-    {
       "source": "/gateway/security/shrinkwrap",
       "destination": "/gateway/security/dependency-locking"
     },
@@ -455,10 +451,6 @@
       "destination": "/channels/whatsapp"
     },
     {
-      "source": "/wizard",
-      "destination": "/start/wizard"
-    },
-    {
       "source": "/oauth",
       "destination": "/concepts/oauth"
     },
@@ -582,14 +574,7 @@
               {
                 "group": "First steps",
                 "pages": [
-                  "start/getting-started",
-                  "start/wizard"
-                ]
-              },
-              {
-                "group": "Setup guides and reference",
-                "pages": [
-                  "start/wizard-cli-automation"
+                  "start/getting-started"
                 ]
               }
             ]
@@ -1297,10 +1282,8 @@
                     "pages": [
                       "cli/backup",
                       "cli/migrate",
-                      "cli/onboard",
                       "cli/openclaw",
                       "cli/reset",
-                      "cli/setup",
                       "cli/uninstall",
                       "cli/update",
                       {

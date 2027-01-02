@@ -19,22 +19,8 @@ export function isUnconfiguredConfigSource(sourceConfig: Record<string, unknown>
   );
 }
 
-export async function shouldStartLocalOnboarding(
-  snapshot: Pick<ConfigFileSnapshot, "exists" | "valid" | "sourceConfig" | "path">,
-): Promise<boolean> {
-  if (!snapshot.exists) {
-    return true;
-  }
-  if (!snapshot.valid || snapshot.sourceConfig.gateway?.mode === "remote") {
-    return false;
-  }
-  if (isUnconfiguredConfigSource(snapshot.sourceConfig)) {
-    return true;
-  }
-  // Inference persists before setup finishes; only its owning receipt can
-  // distinguish interrupted local onboarding from an authored model-only config.
-  const { readLocalOnboardingStateForConfig } = await import("../state/local-onboarding-state.js");
-  return (
-    readLocalOnboardingStateForConfig(snapshot.path, snapshot.sourceConfig)?.status === "pending"
-  );
+export function isUnconfiguredInstance(
+  snapshot: Pick<ConfigFileSnapshot, "exists" | "valid" | "sourceConfig">,
+): boolean {
+  return !snapshot.exists || (snapshot.valid && isUnconfiguredConfigSource(snapshot.sourceConfig));
 }

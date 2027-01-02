@@ -326,6 +326,35 @@ export function invalidSetupConfigError(snapshot: {
   return `OpenClaw config ${snapshot.path} is invalid${detail}. Fix it before running setup.`;
 }
 
+export function createQuickstartNotePrompter(runtime: RuntimeEnv): WizardPrompter {
+  const unexpected = (kind: string) => {
+    throw new Error(`openclaw setup hit an interactive ${kind} prompt; quickstart must not ask`);
+  };
+  return {
+    intro: async () => {},
+    outro: async () => {},
+    note: async (message, title) => {
+      runtime.log(title ? `${title}: ${message}` : message);
+    },
+    select: async (params) =>
+      params.initialValue !== undefined ? params.initialValue : unexpected("select"),
+    multiselect: async () => unexpected("multiselect"),
+    text: async () => unexpected("text"),
+    confirm: async (params) => params.initialValue ?? true,
+    progress: (label) => {
+      runtime.log(label);
+      return {
+        update: (message) => runtime.log(message),
+        stop: (message) => {
+          if (message) {
+            runtime.log(message);
+          }
+        },
+      };
+    },
+  };
+}
+
 export async function redactSetupInferenceError(
   message: unknown,
   ...apiKeys: Array<string | undefined>

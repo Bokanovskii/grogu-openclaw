@@ -24,13 +24,13 @@ import { runProviderPluginAuthMethodUnpersisted } from "../plugins/provider-auth
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
 import { resolveProviderInstallCatalogEntry } from "../plugins/provider-install-catalog.js";
 import type { ProviderAuthResult, ProviderPlugin } from "../plugins/types.js";
-import { createQuickstartNotePrompter } from "./setup-apply.js";
 import {
   choiceMatchesCredential,
   supportsSetupManualSecret,
   supportsSetupTextInference,
 } from "./setup-inference-auth-options.js";
 import {
+  createQuickstartNotePrompter,
   type StagedCandidate,
   type StageContext,
   type StageFailure,
@@ -437,8 +437,7 @@ export async function stageProviderAuthCandidate(
     }
     if (params.isRemoteProviderAuth ?? params.surface === "gateway") {
       return {
-        error:
-          "For a custom provider, run openclaw onboard --auth-choice custom-api-key on the Gateway host, then return here and refresh connections.",
+        error: "Configure the custom provider on the Gateway host, then refresh connections here.",
       };
     }
     if (!params.prompter) {

@@ -26,7 +26,6 @@ import {
   SystemAgentInferenceUnavailableError,
   isSystemAgentInferenceUnavailableError,
 } from "./inference-error.js";
-import { buildOnboardingWelcome } from "./onboarding-welcome.js";
 import { loadOverviewForOperation } from "./operations-execution-helpers.js";
 import { executeSystemAgentOperation, type SystemAgentOperation } from "./operations.js";
 import { formatSystemAgentStartupMessage } from "./overview.js";
@@ -47,12 +46,6 @@ export type SystemAgentTuiOptions = Pick<
   "yes" | "deps" | "verifiedInference"
 > & {
   runTui?: RunTui;
-  /** "onboarding" swaps the greeting for the first-run setup proposal. */
-  welcomeVariant?: "onboarding";
-  /** Workspace override for the proposed first-run setup (from --workspace). */
-  setupWorkspace?: string;
-  /** Selected first-agent name for the proposed onboarding setup. */
-  setupAgentName?: string;
   runChannelsAdd?: (
     opts: ChannelsAddOptions,
     runtime: RuntimeEnv,
@@ -212,7 +205,7 @@ class SystemAgentTuiBackend implements TuiBackend {
   async patchSession(opts: SessionsPatchParams): Promise<SessionsPatchResult> {
     if (opts.model !== undefined) {
       throw new Error(
-        "OpenClaw cannot change the model inside its active verified session. Exit and run `openclaw onboard`, then start OpenClaw again.",
+        "OpenClaw cannot change the model inside its active verified session. Exit and run `openclaw configure`, then start OpenClaw again.",
       );
     }
     return {
@@ -362,16 +355,6 @@ async function runSetupHandoff(
   opts: SystemAgentTuiOptions,
   runtime: RuntimeEnv,
 ): Promise<void> {
-  if (
-    handoff.target !== "channels" &&
-    handoff.target !== "search" &&
-    handoff.target !== "gateway"
-  ) {
-    runtime.error(
-      "Setup cannot replace the inference route powering OpenClaw. Exit and run `openclaw onboard`, then start OpenClaw again.",
-    );
-    return;
-  }
   const beforePersistentEffect = async () => {
     const binding = opts?.verifiedInference;
     if (!binding) {
@@ -433,31 +416,14 @@ export async function runSystemAgentTui(
   // authority between the chat shell and a later host-owned wizard handoff.
   const boundOpts: SystemAgentTuiOptions = { ...opts, verifiedInference: binding };
   let nextInput: string | undefined;
-  let welcomeVariant = boundOpts.welcomeVariant;
   for (;;) {
     const route = await requireTuiVerifiedInference(boundOpts);
     // A returned agent request is single-use; a later wizard handoff must not
     // replay it when OpenClaw re-enters the chat shell.
     const initialMessage = nextInput;
     const engine = createChatEngine(boundOpts);
-    let welcome: string;
-    if (welcomeVariant === "onboarding") {
-      // The terminal renders prose only; the typed card question is web-only.
-      welcome = (
-        await buildOnboardingWelcome({
-          engine,
-          localRecovery: true,
-          ...(boundOpts.setupWorkspace ? { workspace: boundOpts.setupWorkspace } : {}),
-          ...(boundOpts.setupAgentName ? { agentName: boundOpts.setupAgentName } : {}),
-        })
-      ).text;
-    } else {
-      welcome = formatSystemAgentStartupMessage(await loadOverviewForOperation(boundOpts.deps));
-      engine.noteAssistantMessage(welcome);
-    }
-    // The onboarding greeting applies to the first shell only; re-entry after
-    // an agent handoff uses the normal repair-oriented startup message.
-    welcomeVariant = undefined;
+    const welcome = formatSystemAgentStartupMessage(await loadOverviewForOperation(boundOpts.deps));
+    engine.noteAssistantMessage(welcome);
     const backend = new SystemAgentTuiBackend(boundOpts, welcome, engine, route);
     const runTui = boundOpts.runTui ?? (await import("../tui/tui.js")).runTui;
     try {
@@ -480,7 +446,7 @@ export async function runSystemAgentTui(
     }
     if (handoff.kind === "model-setup") {
       runtime.error(
-        "OpenClaw cannot replace its active inference route. Run `openclaw onboard` outside this session, then start OpenClaw again.",
+        "OpenClaw cannot replace its active inference route. Run `openclaw configure` outside this session, then start OpenClaw again.",
       );
       return;
     }

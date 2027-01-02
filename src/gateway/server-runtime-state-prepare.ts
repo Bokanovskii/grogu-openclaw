@@ -384,11 +384,10 @@ export async function prepareGatewayKernelState(params: {
   );
   const terminalLaunchPolicy = createTerminalLaunchPolicy(cfgAtStart);
 
-  const { runDefaultChannelSetupWizard, runDefaultSetupWizard } = await startupTrace.measure(
+  const { runDefaultChannelSetupWizard } = await startupTrace.measure(
     "gateway.wizard-imports",
     () => import("./server-methods/wizard.js"),
   );
-  const wizardRunner = opts.wizardRunner ?? runDefaultSetupWizard;
   const channelWizardRunner = opts.channelWizardRunner ?? runDefaultChannelSetupWizard;
   const { wizardSessions, findRunningWizard, purgeWizardSession } = createWizardSessionTracker();
   const systemAgentSessions: GatewayRequestContext["systemAgentSessions"] = new Map();
@@ -567,7 +566,6 @@ export async function prepareGatewayKernelState(params: {
     browserAuthRateLimiter,
     nodeReapprovalCoordinator,
     terminalLaunchPolicy,
-    wizardRunner,
     channelWizardRunner,
     wizardSessions,
     findRunningWizard,

@@ -1,40 +1,25 @@
-// OpenClaw gateway tests cover activation serialization and chat sessions.
 import "./system-agent.mocks.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { applyWizardMetadata } from "../../commands/onboard-helpers.js";
-import { createConfigIO, readConfigFileSnapshot } from "../../config/config.js";
-import {
-  hashRuntimeConfigValue,
-  setRuntimeConfigAppliedHash,
-} from "../../config/runtime-snapshot.js";
+import { createConfigIO } from "../../config/config.js";
 import { defaultRuntime } from "../../runtime.js";
 import { SystemAgentChatEngine } from "../../system-agent/chat-engine.js";
 import { SystemAgentInferenceUnavailableError } from "../../system-agent/inference-error.js";
 import { detectSetupInference } from "../../system-agent/setup-inference-detect.js";
-import type { ActivateSetupInferenceParams } from "../../system-agent/setup-inference.js";
 import type { WizardPrompter } from "../../wizard/prompts.js";
-import type { WizardSession } from "../../wizard/session.js";
-import * as setupAdmission from "./setup-admission.js";
 import type { SystemAgentChatSession } from "./system-agent.js";
 import {
   callChat,
-  defaultClient,
   inferenceFallbackMocks,
   makeContext,
   makeRespond,
-  setupInferenceDetectionMocks,
-  setupInferenceMocks,
   systemAgentHandler,
-  systemAgentLane,
   transcriptStoreMocks,
   useSystemAgentGatewayTestFixture,
-  verifiedConfig,
 } from "./system-agent.test-support.js";
-import type { GatewayRequestContext } from "./types.js";
 
 const {
   systemAgentTempDirs,
@@ -44,37 +29,10 @@ const {
   seededSession,
 } = useSystemAgentGatewayTestFixture();
 
-function makeWizardContext() {
-  const wizardSessions = new Map<string, WizardSession>();
-  return {
-    wizardSessions,
-    context: {
-      wizardSessions,
-      findRunningWizard: () => undefined,
-      purgeWizardSession: (id: string) => wizardSessions.delete(id),
-    } as unknown as GatewayRequestContext,
-  };
-}
-
 const waitOneTask = () =>
   new Promise<void>((resolve) => {
     setTimeout(resolve, 0);
   });
-
-async function makeVerificationContext() {
-  const stateDir = systemAgentTempDirs.make("openclaw-setup-verification-");
-  const configPath = path.join(stateDir, "openclaw.json");
-  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-  fs.writeFileSync(configPath, "{}\n");
-  const snapshot = await readConfigFileSnapshot();
-  setRuntimeConfigAppliedHash(hashRuntimeConfigValue(snapshot.sourceConfig));
-  return {
-    configPath,
-    getRuntimeConfig: vi.fn(() => snapshot.runtimeConfig ?? snapshot.config),
-    isConfigReloadSettled: vi.fn(() => true),
-  };
-}
 
 async function runSensitiveChannelSetup(_channel: string, prompter: WizardPrompter) {
   await prompter.text({ message: "Bot token", sensitive: true });
@@ -100,152 +58,12 @@ function stubEngineOverview() {
   } as never);
 }
 
-describe("openclaw.setup", () => {
-  it.each([undefined, false, true])(
-    "uses verified client locality for custom auth (%s)",
-    async (isLocalClient) => {
-      setupInferenceMocks.activateSetupInference.mockResolvedValue({
-        ok: false,
-        status: "unavailable",
-        error: "Synthetic end of setup",
-      });
-      const { wizardSessions, context } = makeWizardContext();
-      const { calls, respond } = makeRespond();
-      const sessionId = `custom-auth-${String(isLocalClient)}`;
-      await systemAgentHandler("openclaw.setup.auth.start")({
-        params: {
-          sessionId,
-          authChoice: "custom-api-key",
-        },
-        client: { ...defaultClient, internal: { isLocalClient } },
-        context,
-        respond,
-      } as never);
-      expect(calls).toMatchObject([{ ok: true, payload: { sessionId } }]);
-      const session = expectDefined(wizardSessions.get(sessionId), "admitted setup session");
-      await session.next();
-      expect(setupInferenceMocks.activateSetupInference).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          authChoice: "custom-api-key",
-          isRemoteProviderAuth: isLocalClient !== true,
-        }),
-      );
-    },
-  );
-
-  it("delivers activation completion only after setup admission settles", async () => {
-    const taskFinished = createDeferred();
-    const admissionSettled = createDeferred();
-    const admission = vi.spyOn(setupAdmission, "runExclusiveSystemAgentSetupActivation");
-    admission.mockImplementation(async <T>(task: () => Promise<T>) => {
-      const result = await task();
-      taskFinished.resolve();
-      await admissionSettled.promise;
-      return result;
-    });
-    const result = { ok: true, modelRef: "openai/fixture", latencyMs: 1, lines: [] };
-    setupInferenceMocks.activateSetupInference.mockResolvedValue(result);
-    const { calls, respond } = makeRespond();
-    const pending = systemAgentHandler("openclaw.setup.activate")({
-      req: { type: "req", id: "setup-completion", method: "openclaw.setup.activate" },
-      params: { kind: "claude-cli" },
-      client: null,
-      isWebchatConnect: () => false,
-      context: makeContext(new Map()),
-      respond,
-    });
-    try {
-      await taskFinished.promise;
-      expect(calls).toEqual([]);
-    } finally {
-      admissionSettled.resolve();
-      await pending;
-      admission.mockRestore();
-    }
-    expect(calls).toEqual([{ ok: true, payload: result, error: undefined }]);
-  });
-
-  it("returns a retryable busy error while another activation is running", async () => {
-    const firstStarted = createDeferred();
-    const releaseFirst = createDeferred();
-    const first = setupAdmission.runExclusiveSystemAgentSetupActivation(async () => {
-      firstStarted.resolve();
-      await releaseFirst.promise;
-    });
-    await firstStarted.promise;
-
-    try {
-      const { calls, respond } = makeRespond();
-      await systemAgentHandler("openclaw.setup.activate")({
-        params: { kind: "claude-cli" },
-        respond,
-      } as never);
-
-      expect(calls).toEqual([
-        {
-          ok: false,
-          payload: undefined,
-          error: {
-            code: "UNAVAILABLE",
-            message: "OpenClaw setup is already in progress; try again when it finishes.",
-            details: { code: "SETUP_ADMISSION_BUSY" },
-            retryable: true,
-          },
-        },
-      ]);
-    } finally {
-      releaseFirst.resolve();
-      await first;
-    }
-  });
-
-  it.each([
-    ["openclaw.setup.activate.start" as const, { sessionId: "busy-activation", kind: "codex-cli" }],
-    [
-      "openclaw.setup.auth.start" as const,
-      { sessionId: "busy-auth", authChoice: "github-copilot" },
-    ],
-    ["openclaw.setup.prepare.start" as const, { sessionId: "busy-prepare", authChoice: "ollama" }],
-  ])("rejects %s before creating a wizard session when setup is busy", async (method, params) => {
-    const ownerStarted = createDeferred();
-    const releaseOwner = createDeferred();
-    const owner = setupAdmission.runExclusiveSystemAgentSetupActivation(async () => {
-      ownerStarted.resolve();
-      await releaseOwner.promise;
-    });
-    await ownerStarted.promise;
-    const { wizardSessions, context } = makeWizardContext();
-
-    try {
-      const { calls, respond } = makeRespond();
-      await systemAgentHandler(method)({ params, respond, context } as never);
-
-      expect(calls).toEqual([
-        {
-          ok: false,
-          payload: undefined,
-          error: {
-            code: "UNAVAILABLE",
-            message: "OpenClaw setup is already in progress; try again when it finishes.",
-            details: { code: "SETUP_ADMISSION_BUSY" },
-            retryable: true,
-          },
-        },
-      ]);
-      expect(wizardSessions.size).toBe(0);
-    } finally {
-      releaseOwner.resolve();
-      await owner;
-    }
-  });
-});
-
 describe("openclaw.chat", () => {
   let pendingDiscovery: Promise<void> | undefined;
 
   afterEach(async () => {
     // A timeout does not cancel the body. Join it before the outer fixture resets
-    // mocks and env, so its lazy RPC import cannot overlap the next case's import.
+    // mocks and env, so its reads cannot overlap the next case.
     if (pendingDiscovery) {
       await Promise.allSettled([pendingDiscovery]);
       pendingDiscovery = undefined;
@@ -308,7 +126,7 @@ describe("openclaw.chat", () => {
   });
 
   it.each(["none", "doctor"])(
-    "returns unchecked discovery through selected-agent detection after %s metadata",
+    "detects inference for the selected agent without writing config after %s metadata",
     (metadataCommand) => {
       pendingDiscovery = (async () => {
         const stateDir = systemAgentTempDirs.make("openclaw-native-catalog-consent-");
@@ -340,289 +158,19 @@ describe("openclaw.chat", () => {
         );
         const before = fs.readFileSync(configPath, "utf8");
         const detectInferenceBackends = vi.fn(async () => []);
-        setupInferenceDetectionMocks.detectSetupInferenceIsolated.mockImplementation(
-          async (params) =>
-            detectSetupInference(
-              {
-                detectInferenceBackends,
-                resolveManifestProviderAuthChoices: () => [],
-              },
-              params?.agentId,
-            ),
-        );
-        const { calls, respond } = makeRespond();
-        await systemAgentHandler("openclaw.setup.detect")({
-          params: { agentId: "research" },
-          respond,
-        } as never);
-        expect(calls).toMatchObject([
+        await detectSetupInference(
           {
-            ok: true,
-            payload: {
-              nativeSessionCatalogPreferenceRequired: true,
-              nativeSessionCatalogs: expect.arrayContaining([
-                expect.objectContaining({ pluginId: "anthropic" }),
-                expect.objectContaining({ pluginId: "codex" }),
-              ]),
-            },
+            detectInferenceBackends,
+            resolveManifestProviderAuthChoices: () => [],
           },
-        ]);
+          "research",
+        );
         expect(detectInferenceBackends).toHaveBeenCalledWith(
           expect.objectContaining({ agentId: "research" }),
         );
         expect(fs.readFileSync(configPath, "utf8")).toBe(before);
-        expect(setupInferenceMocks.activateSetupInference).not.toHaveBeenCalled();
       })();
       return pendingDiscovery;
-    },
-  );
-
-  it("keeps read-only setup detection outside the serialized system-agent lane", async () => {
-    const started = createDeferred();
-    const release = createDeferred();
-    setupInferenceDetectionMocks.detectSetupInferenceIsolated.mockImplementation(async () => {
-      started.resolve();
-      await release.promise;
-      return { setupComplete: false } as never;
-    });
-    const activeAtResponse: number[] = [];
-
-    const pending = systemAgentHandler("openclaw.setup.detect")({
-      params: { agentId: "research" },
-      respond: () => {
-        activeAtResponse.push(systemAgentLane().activeCount);
-      },
-    } as never);
-
-    await started.promise;
-    expect(systemAgentLane().activeCount).toBe(0);
-    release.resolve();
-    await pending;
-
-    expect(activeAtResponse).toEqual([0]);
-    const [detectOptions] =
-      setupInferenceDetectionMocks.detectSetupInferenceIsolated.mock.calls[0]!;
-    expect(detectOptions?.agentId).toBe("research");
-  });
-
-  it.each([
-    {
-      name: "working",
-      result: { ok: true as const, modelRef: "openai/gpt-5.5", latencyMs: 25 },
-    },
-    {
-      name: "unavailable",
-      result: {
-        ok: false as const,
-        status: "unavailable" as const,
-        error: "no configured model",
-      },
-    },
-  ])("returns the structured $name inference verification result", async ({ result }) => {
-    setupInferenceMocks.verifySetupInference.mockResolvedValueOnce(result);
-    const { calls, respond } = makeRespond();
-
-    const verify = systemAgentHandler("openclaw.setup.verify");
-    await verify({
-      params: { agentId: "research" },
-      respond,
-      context: await makeVerificationContext(),
-    } as never);
-
-    expect(setupInferenceMocks.verifySetupInference).toHaveBeenCalledWith({
-      agentId: "research",
-      runtime: defaultRuntime,
-    });
-    expect(calls).toEqual([{ ok: true, payload: result, error: undefined }]);
-  });
-
-  it.each([
-    { change: "unapplied revision", when: "before" },
-    { change: "unknown revision", when: "before" },
-    { change: "restart with unchanged config", when: "before" },
-    { change: "unapplied revision", when: "during" },
-    { change: "restart with unchanged config", when: "during" },
-    { change: "replaced runtime", when: "during" },
-  ])("rejects $change $when verification without false readiness", async ({ change, when }) => {
-    const context = await makeVerificationContext();
-    const changeRuntime = () => {
-      if (change === "unapplied revision") {
-        fs.writeFileSync(context.configPath, JSON.stringify({ logging: { level: "debug" } }));
-      } else if (change === "unknown revision") {
-        setRuntimeConfigAppliedHash(null);
-      } else if (change === "replaced runtime") {
-        context.getRuntimeConfig.mockReturnValue({ ...verifiedConfig });
-      } else {
-        context.isConfigReloadSettled.mockReturnValue(false);
-      }
-    };
-    if (when === "before") {
-      changeRuntime();
-    } else {
-      setupInferenceMocks.verifySetupInference.mockImplementationOnce(async () => {
-        changeRuntime();
-        return { ok: true, modelRef: "openai/gpt-5.6-luna", latencyMs: 1 };
-      });
-    }
-    const { calls, respond } = makeRespond();
-
-    await systemAgentHandler("openclaw.setup.verify")({ params: {}, respond, context } as never);
-
-    expect(calls).toEqual([
-      {
-        ok: true,
-        payload: {
-          ok: false,
-          status: "unavailable",
-          error: expect.stringContaining("not active"),
-        },
-        error: undefined,
-      },
-    ]);
-    expect(setupInferenceMocks.verifySetupInference).toHaveBeenCalledTimes(
-      when === "before" ? 0 : 1,
-    );
-  });
-
-  it.each(["applied", "restart-required", "failed"] as const)(
-    "settles setup completion without holding its lane: %s",
-    async (outcome) => {
-      const release = createDeferred();
-      const failure = new Error("activation completion failed");
-      const result = {
-        ok: true as const,
-        modelRef: "openai/gpt-5.6-luna",
-        latencyMs: 1,
-        lines: [],
-      };
-      setupInferenceMocks.activateSetupInference.mockImplementation(
-        async (params: ActivateSetupInferenceParams) => {
-          params.onActivationCompletion?.(async () => {
-            await release.promise;
-            if (outcome === "failed") {
-              throw failure;
-            }
-            return outcome === "restart-required";
-          });
-          return result;
-        },
-      );
-      const { calls, respond } = makeRespond();
-      const pending = systemAgentHandler("openclaw.setup.activate")({
-        params: { kind: "codex-cli" },
-        respond,
-      } as never);
-      try {
-        await vi.waitFor(() =>
-          expect(setupInferenceMocks.activateSetupInference).toHaveBeenCalledOnce(),
-        );
-        await waitOneTask();
-        expect(calls).toEqual([]);
-        expect(systemAgentLane().activeCount).toBe(0);
-        await systemAgentHandler("openclaw.setup.verify")({
-          params: {},
-          respond: () => {},
-          context: await makeVerificationContext(),
-        } as never);
-        expect(setupInferenceMocks.verifySetupInference).toHaveBeenCalledOnce();
-      } finally {
-        release.resolve();
-        if (outcome === "failed") {
-          await expect(pending).rejects.toBe(failure);
-        } else {
-          await pending;
-        }
-      }
-      expect(calls).toEqual(
-        outcome === "failed"
-          ? []
-          : [
-              {
-                ok: true,
-                payload:
-                  outcome === "restart-required"
-                    ? { ...result, gatewayRestartRequired: true }
-                    : result,
-                error: undefined,
-              },
-            ],
-      );
-    },
-  );
-
-  it.each([
-    { outcome: "success", modelTarget: undefined },
-    { outcome: "task error", modelTarget: undefined },
-    { outcome: "response error", modelTarget: undefined },
-    { outcome: "success", modelTarget: "utility" as const },
-  ])(
-    "keeps admitted $modelTarget setup on the gateway lane without relabeling $outcome as non-admission",
-    async ({ outcome, modelTarget }) => {
-      const failure = new Error("admitted operation failed");
-      const started = createDeferred();
-      const release = createDeferred();
-      const activationResult = {
-        ok: true as const,
-        modelRef: "openai/gpt-5.5",
-        latencyMs: 250,
-        lines: ["Default model: openai/gpt-5.5"],
-      };
-      setupInferenceMocks.activateSetupInference.mockImplementation(async () => {
-        started.resolve();
-        await release.promise;
-        if (outcome === "task error") {
-          throw failure;
-        }
-        return activationResult;
-      });
-      const { calls, respond } = makeRespond();
-      const activeAtResponse: number[] = [];
-
-      const pending = systemAgentHandler("openclaw.setup.activate")({
-        params: {
-          kind: "api-key",
-          agentId: "research",
-          ...(modelTarget ? { modelTarget } : {}),
-          modelRef: "openai/gpt-5.5",
-          authChoice: "openai-api-key",
-          apiKey: "test-key",
-          workspace: "/tmp/work",
-        },
-        respond: (ok: boolean, payload?: unknown, error?: unknown) => {
-          activeAtResponse.push(systemAgentLane().activeCount);
-          if (outcome === "response error") {
-            throw failure;
-          }
-          respond(ok, payload, error);
-        },
-      } as never);
-
-      await started.promise;
-      expect(systemAgentLane().activeCount).toBe(1);
-      release.resolve();
-      if (outcome === "success") {
-        await pending;
-      } else {
-        await expect(pending).rejects.toBe(failure);
-      }
-
-      expect(setupInferenceMocks.activateSetupInference).toHaveBeenCalledWith({
-        kind: "api-key",
-        agentId: "research",
-        ...(modelTarget ? { modelTarget } : {}),
-        modelRef: "openai/gpt-5.5",
-        authChoice: "openai-api-key",
-        apiKey: "test-key",
-        workspace: "/tmp/work",
-        surface: "gateway",
-        runtime: expect.objectContaining({ exit: expect.any(Function) }),
-        onActivationCompletion: expect.any(Function),
-      });
-      expect(calls).toEqual(
-        outcome === "success" ? [{ ok: true, payload: activationResult, error: undefined }] : [],
-      );
-      expect(activeAtResponse).toEqual(outcome === "task error" ? [] : [0]);
-      expect(systemAgentLane().activeCount).toBe(0);
     },
   );
 

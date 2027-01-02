@@ -33,7 +33,7 @@ import {
 import { resolveCliStartupPolicy as resolveCliStartupPolicyForArgv } from "./command-startup-policy.js";
 import { maybeRunCliInContainer, parseCliContainerArgs } from "./container-target.js";
 import { tryRunGatewayServiceUpdateCapabilityProbe } from "./daemon-cli/update-capability.js";
-import { shouldStartLocalOnboarding } from "./fresh-install-config.js";
+import { isUnconfiguredInstance } from "./fresh-install-config.js";
 import {
   isGatewayRunInvocationArgv,
   resolveGatewayCatalogCommandPath,
@@ -64,7 +64,7 @@ import {
   shouldLoadCliDotEnv,
   shouldStartProxyForCli,
   shouldUseRootHelpFastPath,
-  shouldUseSetupOnboardConfigureHelpFastPath,
+  shouldUseConfigureHelpFastPath,
 } from "./run-main-policy.js";
 import { tryRunUpdateAdmissionBeforeStartup } from "./run-main-update-admission.js";
 import type {
@@ -170,11 +170,17 @@ async function tryRunGatewayRunFastPath(
 async function resolveBareRootLaunchTarget(): Promise<BareRootLaunchTarget> {
   const { readConfigFileSnapshot } = await import("../config/config.js");
   const snapshot = await readConfigFileSnapshot();
-  if (await shouldStartLocalOnboarding(snapshot)) {
-    return { kind: "onboarding" };
+  if (isUnconfiguredInstance(snapshot)) {
+    return {
+      kind: "unconfigured",
+      message: "No instance is configured. To set up Alcove, follow grogu/protected/setup.md.",
+    };
   }
   if (!snapshot.valid) {
-    return { kind: "onboarding", classic: true };
+    return {
+      kind: "unconfigured",
+      message: "OpenClaw config is invalid. Run `openclaw doctor --fix`.",
+    };
   }
   return resolveConfiguredTuiLaunchTarget(snapshot.config ?? snapshot.sourceConfig, {
     hasConfiguredGateway: snapshot.sourceConfig.gateway !== undefined,
@@ -199,12 +205,18 @@ async function resolveConfiguredTuiLaunchTarget(
     }
     // The connected Gateway is authoritative. Never fall back to a model in
     // this client's local config when that server still needs inference.
-    return remote ? { kind: "remote-gateway-inference", target } : { kind: "onboarding" };
+    return {
+      kind: "unconfigured",
+      message: "The configured Gateway has no model. Configure a model before starting a chat.",
+    };
   }
   const { listAgentIds, resolveAgentEffectiveModelPrimary } =
     await import("../agents/agent-scope.js");
   if (!listAgentIds(config).some((agentId) => resolveAgentEffectiveModelPrimary(config, agentId))) {
-    return { kind: "onboarding" };
+    return {
+      kind: "unconfigured",
+      message: "No agent has a model. Configure a model before starting a chat.",
+    };
   }
   return { kind: "tui", local: true };
 }
@@ -1123,12 +1135,10 @@ async function runCliWithPreparedOutputMode(
       return;
     }
 
-    if (shouldUseSetupOnboardConfigureHelpFastPath(normalizedArgv)) {
-      const { tryOutputSetupOnboardConfigureHelp } =
-        await import("./setup-onboard-configure-help-fast-path.js");
-      if (await tryOutputSetupOnboardConfigureHelp(normalizedArgv)) {
-        return;
-      }
+    if (shouldUseConfigureHelpFastPath(normalizedArgv)) {
+      const { outputConfigureHelp } = await import("./configure-help-fast-path.js");
+      await outputConfigureHelp(normalizedArgv);
+      return;
     }
 
     // Genuine help fast paths have returned. Any remaining help/version-shaped
@@ -1167,26 +1177,12 @@ async function runCliWithPreparedOutputMode(
       : null;
 
     if (bareRootLaunchTarget) {
-      const ttyMessage =
-        bareRootLaunchTarget.kind === "remote-gateway-inference"
-          ? "Remote Gateway inference setup needs an interactive TTY. Re-run `openclaw` in a terminal connected to this Gateway."
-          : bareRootLaunchTarget.kind === "onboarding"
-            ? bareRootLaunchTarget.classic
-              ? "OpenClaw config is invalid. Run `openclaw doctor --fix` before onboarding."
-              : "Onboarding needs an interactive TTY. Use `openclaw onboard --non-interactive --accept-risk ...` for automation."
-            : TUI_REQUIRES_TTY;
-      if (!requireInteractiveTty(ttyMessage)) {
+      if (bareRootLaunchTarget.kind === "unconfigured") {
+        console.error(bareRootLaunchTarget.message);
+        process.exitCode = 1;
         return;
       }
-      if (bareRootLaunchTarget.kind === "remote-gateway-inference") {
-        const { runRemoteGatewayInferenceOnboarding } =
-          await import("../commands/onboard-remote-gateway.js");
-        await runRemoteGatewayInferenceOnboarding(bareRootLaunchTarget.target);
-        return;
-      }
-      if (bareRootLaunchTarget.kind === "onboarding") {
-        const { setupWizardCommand } = await import("../commands/onboard.js");
-        await setupWizardCommand(bareRootLaunchTarget.classic ? { classic: true } : {});
+      if (!requireInteractiveTty(TUI_REQUIRES_TTY)) {
         return;
       }
       const { runTui } = await import("../tui/tui.js");

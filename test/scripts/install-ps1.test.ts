@@ -362,16 +362,9 @@ describe("install.ps1 source contracts", () => {
     expect(gitInstallBody).not.toContain("& $pnpmCommand -C $RepoDir install");
   });
 
-  it("launches interactive onboarding outside Main's captured output", () => {
-    const interactiveCommandBody = extractFunctionBody(source, "Invoke-InteractiveOpenClawCommand");
+  it("prints configuration instructions instead of launching interactive onboarding", () => {
     const mainBody = extractFunctionBody(source, "Main");
-    expect(interactiveCommandBody).toContain("Start-Process");
-    expect(interactiveCommandBody).toContain("-NoNewWindow");
-    expect(interactiveCommandBody).toContain("-Wait");
-    expect(interactiveCommandBody).toContain("-PassThru");
-    expect(interactiveCommandBody).toContain("$process.ExitCode -ne 0");
-    expect(interactiveCommandBody).toContain("failed with exit code");
-    expect(mainBody).toContain('Write-Host "Starting setup..." -ForegroundColor Cyan');
-    expect(mainBody).toContain("Invoke-InteractiveOpenClawCommand onboard");
+    expect(mainBody).toContain('Write-Host "Run openclaw configure to set up the CLI."');
+    expect(mainBody).not.toMatch(/(?:Command|openclaw) onboard\b/);
   });
 });

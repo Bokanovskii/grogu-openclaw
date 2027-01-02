@@ -816,7 +816,7 @@ describe("CI changed Node test plan", () => {
       for (const { targets: ownerTargets, configs } of [
         { targets: [acp], configs: ["test/vitest/vitest.acp.config.ts"] },
         {
-          targets: ["src/gateway/setup-inference.first-signin.integration.test.ts"],
+          targets: ["src/gateway/sessions-resolve-store.test.ts"],
           configs: ["test/vitest/vitest.gateway-database-workers.config.ts"],
         },
         {
@@ -841,7 +841,7 @@ describe("CI changed Node test plan", () => {
           createSelectedNodeTestShardBundles(ownerTargets, { runnerBackend }),
           "precise multi-config owner selection",
         );
-        if (ownerTargets.includes("src/gateway/setup-inference.first-signin.integration.test.ts")) {
+        if (ownerTargets.includes("src/gateway/sessions-resolve-store.test.ts")) {
           expect(ownerSelection).toEqual([expect.objectContaining({ planConcurrency: 1 })]);
         }
         expect(

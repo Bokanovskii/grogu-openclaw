@@ -138,7 +138,5 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
   if (failed) {
     runtime.error("Reset incomplete. Resolve the cleanup errors above, then retry reset.");
     runtime.exit(1);
-    return;
   }
-  runtime.log(`Next: ${formatCliCommand("openclaw onboard --install-daemon")}`);
 }

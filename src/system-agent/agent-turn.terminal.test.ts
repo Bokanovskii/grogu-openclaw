@@ -163,7 +163,7 @@ describe("system-agent terminal failure cleanup", () => {
     const { binding, deps } = await createSystemAgentVerifiedInferenceTestFixture(config);
     const session = createSystemAgentSession(binding);
     session.proposalRef.current = "partial-proposal";
-    session.proposalRef.operation = { kind: "setup" };
+    session.proposalRef.operation = { kind: "gateway-restart" };
     session.cliSession = {
       routeKey: "stale-route",
       binding: { sessionId: "uncertain-cli-session" },

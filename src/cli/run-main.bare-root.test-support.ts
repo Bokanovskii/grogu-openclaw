@@ -25,7 +25,6 @@ export function registerBareRootArgumentTests({
   runCli,
   readConfigFileSnapshotMock,
   buildProgramMock,
-  setupWizardCommandMock,
   runTuiMock,
   tryRouteCliMock,
   withInteractiveTty,
@@ -34,7 +33,6 @@ export function registerBareRootArgumentTests({
   runCli: (argv: string[]) => Promise<void>;
   readConfigFileSnapshotMock: Mock;
   buildProgramMock: Mock;
-  setupWizardCommandMock: Mock;
   runTuiMock: Mock;
   tryRouteCliMock: Mock;
   withInteractiveTty: (run: () => Promise<void>) => Promise<void>;
@@ -57,7 +55,6 @@ export function registerBareRootArgumentTests({
       await withInteractiveTty(() => runCli(["node", "openclaw", "--unknown"]));
       expect(process.exitCode).toBe(1);
       expect(writeErr).toHaveBeenCalledWith(expect.stringContaining("unknown option '--unknown'"));
-      expect(setupWizardCommandMock).not.toHaveBeenCalled();
       expect(runTuiMock).not.toHaveBeenCalled();
     } finally {
       buildProgramMock.mockImplementation(previousBuildProgram ?? (() => undefined));
@@ -65,7 +62,7 @@ export function registerBareRootArgumentTests({
     }
   });
 
-  it("points noninteractive fresh bare root invocations to onboarding automation", async () => {
+  it("points noninteractive fresh bare root invocations to the Alcove setup guide", async () => {
     readConfigFileSnapshotMock.mockResolvedValueOnce({
       exists: false,
       valid: true,
@@ -73,9 +70,8 @@ export function registerBareRootArgumentTests({
     });
 
     await expectNonInteractiveBareCliError(
-      "Onboarding needs an interactive TTY. Use `openclaw onboard --non-interactive --accept-risk ...` for automation.",
+      "No instance is configured. To set up Alcove, follow grogu/protected/setup.md.",
       () => {
-        expect(setupWizardCommandMock).not.toHaveBeenCalled();
         expect(tryRouteCliMock).not.toHaveBeenCalled();
         expect(buildProgramMock).not.toHaveBeenCalled();
       },

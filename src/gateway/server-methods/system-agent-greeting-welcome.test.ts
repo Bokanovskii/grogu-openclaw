@@ -20,7 +20,6 @@ const greetingMocks = vi.hoisted(() => ({
   loadSystemAgentGreetingFacts: vi.fn(),
   resolveSystemAgentGreeting: vi.fn(),
 }));
-const onboardingWelcomeMocks = vi.hoisted(() => ({ buildOnboardingWelcome: vi.fn() }));
 
 vi.mock("../../system-agent/inference-fallback.js", () => ({
   verifySystemAgentInferenceWithFallback:
@@ -46,9 +45,6 @@ vi.mock("../../system-agent/greeting.js", () => ({
   buildSystemAgentGreetingQuestion: greetingMocks.buildSystemAgentGreetingQuestion,
   loadSystemAgentGreetingFacts: greetingMocks.loadSystemAgentGreetingFacts,
   resolveSystemAgentGreeting: greetingMocks.resolveSystemAgentGreeting,
-}));
-vi.mock("../../system-agent/onboarding-welcome.js", () => ({
-  buildOnboardingWelcome: onboardingWelcomeMocks.buildOnboardingWelcome,
 }));
 
 type FakeEngine = ReturnType<typeof makeEngine>;
@@ -141,13 +137,6 @@ beforeEach(() => {
     source: "model",
   });
   greetingMocks.buildSystemAgentGreetingQuestion.mockReturnValue(quickActions);
-  onboardingWelcomeMocks.buildOnboardingWelcome.mockImplementation(
-    async ({ engine }: { engine: { noteAssistantMessage: (text: string) => void } }) => {
-      const text = "Inference is ready. Let's finish setup.";
-      engine.noteAssistantMessage(text);
-      return { text };
-    },
-  );
 });
 
 afterEach(() => {
@@ -180,15 +169,15 @@ describe("openclaw.chat caretaker welcome", () => {
       expect(overlapping).toEqual(creation);
       expect(creation.payload).toMatchObject({
         sessionId: "retained",
-        reply: expect.stringContaining("Let's create an agent."),
+        reply: expect.stringContaining("Tell me your agent's name"),
         action: "none",
       });
       expect(creation.payload).not.toHaveProperty("question");
       const history = session.engine.historySince(0);
       expect(history.slice(0, originalHistory.length)).toEqual(originalHistory);
-      expect(history.filter((turn) => turn.text.startsWith("Let's create an agent."))).toHaveLength(
-        1,
-      );
+      expect(
+        history.filter((turn) => turn.text.startsWith("Tell me your agent's name")),
+      ).toHaveLength(1);
 
       const retry = await callChat(context, {
         sessionId: "retained",
@@ -233,7 +222,7 @@ describe("openclaw.chat caretaker welcome", () => {
         }));
       } else if (pending === "proposal") {
         vi.spyOn(session.engine, "getPendingOperatorProposal").mockReturnValue({
-          operation: { kind: "setup", workspace: "/synthetic/workspace" },
+          operation: { kind: "create-agent", agentId: "writer", workspace: "/synthetic/workspace" },
           hash: "proposal-hash",
         });
       } else {
@@ -266,14 +255,13 @@ describe("openclaw.chat caretaker welcome", () => {
         welcomeVariant: "new-agent",
       });
       expect(available.payload).toMatchObject({
-        reply: expect.stringContaining("Let's create an agent."),
+        reply: expect.stringContaining("Tell me your agent's name"),
       });
     },
   );
 
   it.each([
     { label: "caretaker", welcomeVariant: undefined },
-    { label: "onboarding", welcomeVariant: "onboarding" },
     { label: "new-agent", welcomeVariant: "new-agent" },
   ])(
     "does not replay an earlier passive $label welcome on reconnect",
@@ -373,7 +361,7 @@ describe("openclaw.chat caretaker welcome", () => {
           welcomeVariant: "new-agent",
         });
         expect(creation.payload).toMatchObject({
-          reply: expect.stringContaining("Let's create an agent."),
+          reply: expect.stringContaining("Tell me your agent's name"),
         });
         expect(greetingMocks.acknowledgeSystemAgentGreetingDelivery).not.toHaveBeenCalled();
         expect(sessions.get("audit-welcome")?.welcomeAuditSequence).toBe(42);
@@ -400,41 +388,15 @@ describe("openclaw.chat caretaker welcome", () => {
     },
   );
 
-  it("renders the onboarding welcome in the connected client's locale", async () => {
-    const { buildOnboardingWelcome } = await vi.importActual<
-      typeof import("../../system-agent/onboarding-welcome.js")
-    >("../../system-agent/onboarding-welcome.js");
-    onboardingWelcomeMocks.buildOnboardingWelcome.mockImplementationOnce(({ locale }) =>
-      buildOnboardingWelcome({
-        locale,
-        workspace: "/workspace/example",
-        engine: {
-          loadOverview: async () => ({
-            config: { exists: false, valid: true },
-            defaultModel: "example/verified-model",
-          }),
-          propose: () => undefined,
-          noteAssistantMessage: () => undefined,
-        } as never,
-      }),
-    );
-    const call = await callChat(
-      makeContext(new Map()),
-      { sessionId: "localized-onboarding", welcomeVariant: "onboarding" },
-      { ...defaultClient, connect: { ...defaultClient.connect, locale: "zh-TW" } },
-    );
+  it("rejects the retired onboarding welcome without loading a greeting", async () => {
+    const call = await callChat(makeContext(new Map()), {
+      sessionId: "retired-onboarding",
+      welcomeVariant: "onboarding",
+    });
 
-    expect(onboardingWelcomeMocks.buildOnboardingWelcome).toHaveBeenCalledOnce();
+    expect(call.ok).toBe(false);
     expect(greetingMocks.loadSystemAgentGreetingFacts).not.toHaveBeenCalled();
     expect(greetingMocks.resolveSystemAgentGreeting).not.toHaveBeenCalled();
     expect(greetingMocks.acknowledgeSystemAgentGreetingDelivery).not.toHaveBeenCalled();
-    expect(call.payload).toMatchObject({
-      reply: expect.stringContaining("你好，我是 OpenClaw — 我們來孵化你的智慧代理吧。"),
-      question: {
-        options: expect.arrayContaining([
-          expect.objectContaining({ label: "是的 — 開始設定", reply: "yes" }),
-        ]),
-      },
-    });
   });
 });

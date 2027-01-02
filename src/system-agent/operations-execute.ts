@@ -12,7 +12,6 @@ import {
   applyPersistentOperation,
   createNoExitRuntime,
   executeSetDefaultModel,
-  executeSetup,
   formatChannelDocsUrl,
   formatConfigValidationLine,
   formatGatewayStatusLine,
@@ -33,23 +32,19 @@ import { executePluginInstall } from "./plugin-install.js";
 const INTERACTIVE_SETUP_GUIDANCE = {
   "skills-setup": [
     "Skills setup needs an interactive session.",
-    "Run `openclaw setup` and say `configure skills`,",
-    "or run `openclaw configure --section skills` for the terminal wizard.",
+    "Run `openclaw configure --section skills` for the terminal wizard.",
   ],
   "search-setup": [
     "Web search setup needs an interactive session.",
-    "Run `openclaw setup` and say `configure search`,",
-    "or run `openclaw configure --section web` for the masked terminal wizard.",
+    "Run `openclaw configure --section web` for the masked terminal wizard.",
   ],
   "gateway-config-setup": [
     "Gateway configuration needs an interactive session.",
-    "Run `openclaw setup` and say `configure gateway`,",
-    "or run `openclaw configure --section gateway` for the masked terminal wizard.",
+    "Run `openclaw configure --section gateway` for the masked terminal wizard.",
   ],
   "memory-import": [
     "Memory import needs an interactive session.",
-    "Open the Memory page in the Control UI,",
-    "or run `openclaw onboard` for the terminal wizard.",
+    "Open the Memory page in the Control UI.",
   ],
 };
 
@@ -301,8 +296,7 @@ export async function executeSystemAgentOperation(
       runtime.log(
         [
           `Connecting ${operation.channel} needs an interactive session.`,
-          "Run `openclaw setup` and say `connect " + operation.channel + "`,",
-          "or run `openclaw channels add` for the terminal wizard.",
+          "Run `openclaw channels add` for the terminal wizard.",
         ].join("\n"),
       );
       return { applied: false };
@@ -324,22 +318,16 @@ export async function executeSystemAgentOperation(
       return { applied: false };
     case "open-setup": {
       const command =
-        operation.target === "guided"
-          ? "openclaw onboard"
-          : operation.target === "classic"
-            ? "openclaw onboard --classic"
-            : operation.target === "channels"
-              ? `openclaw channels add${operation.channel ? ` --channel ${operation.channel}` : ""}`
-              : operation.target === "search"
-                ? "openclaw configure --section web"
-                : "openclaw configure --section gateway";
+        operation.target === "channels"
+          ? `openclaw channels add${operation.channel ? ` --channel ${operation.channel}` : ""}`
+          : operation.target === "search"
+            ? "openclaw configure --section web"
+            : "openclaw configure --section gateway";
       runtime.log(
         `This session cannot host an interactive wizard. Run \`${command}\` on the machine running OpenClaw.`,
       );
       return { applied: false };
     }
-    case "setup":
-      return await executeSetup(operation, runtime, opts);
     case "config-unset":
       return await applyPersistentOperation({
         auditOperation: "config.unset",
@@ -477,7 +465,6 @@ export async function executeSystemAgentOperation(
                     }
                   : {}),
               },
-              ...(operation.role ? { role: operation.role } : {}),
               ...(operation.purpose ? { purpose: operation.purpose } : {}),
               ...(operation.workspace ? { workspace: operation.workspace } : {}),
               ...(ctx.assertPersistentApply
@@ -509,49 +496,6 @@ export async function executeSystemAgentOperation(
         },
       });
     }
-    case "create-team":
-      return await applyPersistentOperation({
-        auditOperation: "agents.createTeam",
-        operation,
-        runtime,
-        opts,
-        run: async (ctx) => {
-          const { createAgentTeam } = await import("../agents/agent-team.js");
-          const result = await ctx.commit(() =>
-            createAgentTeam({
-              coordinator: operation.coordinatorId,
-              prefix: operation.prefix,
-              workspaceRoot: operation.workspaceRoot,
-              beforePersistentApply: ctx.assertPersistentApply,
-              provenance: {
-                createdVia: "agent",
-                creatorAgentId: opts.requesterAgentId ?? SYSTEM_AGENT_ID,
-              },
-            }),
-          );
-          if (result.status === "error") {
-            if (result.retainedAgents?.length) {
-              const summary = `Team creation incomplete. ${result.message}`;
-              ctx.runtime.error(
-                `${summary} Retained agents appear in the Agents home and the agent switcher. Resolve the failure before creating the missing agents.`,
-              );
-              return {
-                summary,
-                details: { retainedAgentIds: result.retainedAgents.map(({ agentId }) => agentId) },
-              };
-            }
-            throw new Error(result.message);
-          }
-          ctx.runtime.log(
-            `Created team: ${result.agents.map(({ agentId }) => agentId).join(", ")}. Select chief of staff ${result.coordinatorId} in the Agents home or the agent switcher to start chatting; all four agents now appear there.`,
-          );
-          return {
-            summary: `Created team with chief of staff ${result.coordinatorId}`,
-            agentId: result.coordinatorId,
-            bootstrapPending: false,
-          };
-        },
-      });
     case "doctor": {
       const { runDoctorProcess } = await import("../commands/doctor.js");
       await runDoctorProcess(runtime);

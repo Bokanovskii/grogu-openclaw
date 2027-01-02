@@ -139,15 +139,15 @@ describe("runSystemAgent", () => {
 
     await expect(
       runSystemAgent(withoutBinding({ ...common, json: true }), runtime),
-    ).rejects.toMatchObject({ message: expect.stringContaining("openclaw onboard") });
+    ).rejects.toMatchObject({ message: expect.stringContaining("openclaw configure") });
     await expect(
       runSystemAgent(withoutBinding({ ...common, message: "please make things nicer" }), runtime),
-    ).rejects.toMatchObject({ message: expect.stringContaining("openclaw onboard") });
+    ).rejects.toMatchObject({ message: expect.stringContaining("openclaw configure") });
     await expect(
       runSystemAgent(withoutBinding({ ...common, message: "restart gateway", yes: true }), runtime),
-    ).rejects.toMatchObject({ message: expect.stringContaining("openclaw onboard") });
+    ).rejects.toMatchObject({ message: expect.stringContaining("openclaw configure") });
     await expect(runSystemAgent(withoutBinding(common), runtime)).rejects.toMatchObject({
-      message: expect.stringContaining("openclaw onboard"),
+      message: expect.stringContaining("openclaw configure"),
     });
 
     expect(loadOverview).not.toHaveBeenCalled();

@@ -20,7 +20,7 @@ import {
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
-import type { SetupWizardRunner } from "./server-methods/wizard.js";
+import type { ChannelSetupWizardRunner } from "./server-methods/wizard.js";
 import { startGatewayServer } from "./server.js";
 import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
 import { GATEWAY_STARTUP_MUTATED_ENV_KEYS } from "./test-helpers.env.js";
@@ -61,7 +61,7 @@ afterEach(() => {
 });
 
 async function withWizardGateway(
-  wizardRunner: SetupWizardRunner,
+  channelWizardRunner: ChannelSetupWizardRunner,
   releaseRunner: () => void,
   run: (fixture: {
     server: Awaited<ReturnType<typeof startGatewayServer>>;
@@ -94,7 +94,7 @@ async function withWizardGateway(
         bind: "loopback",
         auth: { mode: "token", token },
         controlUiEnabled: false,
-        wizardRunner,
+        channelWizardRunner,
       }),
     );
     try {
@@ -147,12 +147,14 @@ describe("gateway wizard cancellation lifecycle", () => {
         },
         async ({ connect }) => {
           const client = await connect();
-          const start = await client.request<WizardStartResult>("wizard.start", { mode: "local" });
+          const start = await client.request<WizardStartResult>("wizard.start", {
+            flow: "channels",
+          });
           expect(start).toMatchObject({ done: false, status: "running" });
           await expect(
             client.request("wizard.cancel", { sessionId: start.sessionId }),
           ).resolves.toMatchObject({ status: "cancelled" });
-          await expect(client.request("wizard.start", { mode: "local" })).rejects.toMatchObject({
+          await expect(client.request("wizard.start", { flow: "channels" })).rejects.toMatchObject({
             code: "UNAVAILABLE",
           });
           runnerSettled[0].resolve();
@@ -162,7 +164,7 @@ describe("gateway wizard cancellation lifecycle", () => {
               async () => {
                 try {
                   replacement = await client.request<WizardStartResult>("wizard.start", {
-                    mode: "local",
+                    flow: "channels",
                   });
                   return replacement.status;
                 } catch {
@@ -214,7 +216,9 @@ describe("gateway wizard cancellation lifecycle", () => {
         },
         async ({ connect, server }) => {
           const first = await connect();
-          const start = await first.request<WizardStartResult>("wizard.start", { mode: "local" });
+          const start = await first.request<WizardStartResult>("wizard.start", {
+            flow: "channels",
+          });
           expect(start.step?.type).toBe("text");
           await disconnectGatewayClient(first);
           expect(getActiveGatewayRootWorkCount()).toBe(1);

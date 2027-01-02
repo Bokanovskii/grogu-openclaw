@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createAgent } from "../agents/agent-create.js";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { buildAuthHealthSummary } from "../agents/auth-health.js";
 import { resolveApiKeyForProfile } from "../agents/auth-profiles/oauth.js";
@@ -13,7 +14,6 @@ import { upsertAuthProfileWithLock } from "../agents/auth-profiles/upsert-with-l
 import { fingerprintResolvedProviderAuth } from "../agents/execution-auth-binding.js";
 import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
 import { buildAllowedModelSet } from "../agents/model-selection.js";
-import { ensureOnboardingAgent } from "../commands/onboard-agent.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { clearConfigCache, readConfigFileSnapshot } from "../config/config.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
@@ -320,7 +320,7 @@ describe("setup activation credentials and configuration", () => {
   });
 
   it.each([false, true])(
-    "preserves first-team provisioning across provider activation (rejected: %s)",
+    "keeps agent provisioning separate from provider activation (rejected: %s)",
     async (rejected) => {
       const setup = await fixture({ fresh: true });
       if (rejected) {
@@ -335,40 +335,37 @@ describe("setup activation credentials and configuration", () => {
         expect(await fs.readdir(path.dirname(setup.workspace))).not.toContain("workspace");
         return;
       }
-      const created = await ensureOnboardingAgent({
-        config: activated.sourceConfig,
-        baseConfig: activated.sourceConfig,
+      const created = await createAgent({
+        name: "writer",
         workspace: setup.workspace,
-        firstAgent: { name: "coordinator", team: true },
         expectedConfigHash: activated.hash ?? null,
       });
-      expect(created.createdAgent).toBe(true);
-      expect(created.createdAgentIds).toEqual(["coordinator", "researcher", "writer", "reviewer"]);
-      for (const agentId of created.createdAgentIds ?? []) {
-        const modelId = modelRef.slice("openai/".length);
-        expect(
-          resolveModelRuntimePolicy({
-            config: created.config,
-            agentId,
-            provider: "openai",
-            modelId,
-          }).policy?.id,
-        ).toBe("openclaw");
-        expect(
-          (
-            await setup.resolveAuth({
-              provider: "openai",
-              cfg: created.config,
-              agentDir: resolveAgentDir(created.config, agentId),
-              workspaceDir: path.join(setup.workspace, agentId),
-              profileId: setup.readProfile()?.[0],
-              lockedProfile: true,
-              modelId,
-              modelApi: "openai-responses",
-            })
-          ).profileId,
-        ).toBe(setup.readProfile()?.[0]);
+      if (created.status !== "created") {
+        throw new Error(`Agent creation did not succeed: ${created.status}`);
       }
+      const modelId = modelRef.slice("openai/".length);
+      expect(
+        resolveModelRuntimePolicy({
+          config: created.config,
+          agentId: created.agentId,
+          provider: "openai",
+          modelId,
+        }).policy?.id,
+      ).toBe("openclaw");
+      expect(
+        (
+          await setup.resolveAuth({
+            provider: "openai",
+            cfg: created.config,
+            agentDir: resolveAgentDir(created.config, created.agentId),
+            workspaceDir: created.workspace,
+            profileId: setup.readProfile()?.[0],
+            lockedProfile: true,
+            modelId,
+            modelApi: "openai-responses",
+          })
+        ).profileId,
+      ).toBe(setup.readProfile()?.[0]);
       expect(
         buildAllowedModelSet({
           cfg: created.config,

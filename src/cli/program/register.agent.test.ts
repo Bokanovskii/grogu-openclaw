@@ -8,7 +8,6 @@ const mocks = vi.hoisted(() => ({
   agentCliCommandMock: vi.fn(),
   agentExecCommandMock: vi.fn(),
   agentsAddCommandMock: vi.fn(),
-  agentsTeamCreateCommandMock: vi.fn(),
   agentsBindingsCommandMock: vi.fn(),
   agentsUpdateBindingsCommandMock: vi.fn(),
   agentsDeleteCommandMock: vi.fn(),
@@ -33,10 +32,6 @@ vi.mock("../../commands/agent-exec.js", () => ({
 
 vi.mock("../../commands/agents.commands.add.js", () => ({
   agentsAddCommand: mocks.agentsAddCommandMock,
-}));
-
-vi.mock("../../commands/agents.commands.team.js", () => ({
-  agentsTeamCreateCommand: mocks.agentsTeamCreateCommandMock,
 }));
 
 vi.mock("../../commands/agents.commands.bind.js", async (importOriginal) => ({
@@ -157,12 +152,6 @@ describe("agent command registration", () => {
       hasAutomationFlags: false,
     },
     {
-      args: "editor --role writer --json".split(" "),
-      options: { name: "editor", role: "writer", json: true, nonInteractive: false },
-      workspace: undefined,
-      hasAutomationFlags: false,
-    },
-    {
       args: "beta --workspace /tmp/ws --bind telegram --bind discord:acct --non-interactive --json".split(
         " ",
       ),
@@ -212,18 +201,6 @@ describe("agent command registration", () => {
       "delete worker-a --force --json",
       mocks.agentsDeleteCommandMock,
       { id: "worker-a", force: true, json: true },
-    ],
-    [
-      "team create --preset team --coordinator lead --prefix docs --workspace-root /tmp/team --non-interactive --json",
-      mocks.agentsTeamCreateCommandMock,
-      {
-        preset: "team",
-        coordinator: "lead",
-        prefix: "docs",
-        workspaceRoot: "/tmp/team",
-        nonInteractive: true,
-        json: true,
-      },
     ],
     [
       "set-identity --agent main --workspace /tmp/ws --identity-file /tmp/ws/IDENTITY.md --from-identity --json",

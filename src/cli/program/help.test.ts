@@ -146,7 +146,9 @@ describe("configureProgramHelp", () => {
     expect(version).toBe(testProgramContext.programVersion);
     expect(options?.mode).toBe("default");
     expect(help).toContain("Examples:");
-    expect(help).toContain("openclaw setup --baseline");
+    expect(help).toContain("openclaw configure");
+    expect(help).not.toContain("openclaw setup");
+    expect(help).not.toContain("openclaw onboard");
     expect(help).toContain("https://docs.openclaw.ai/cli");
   });
 

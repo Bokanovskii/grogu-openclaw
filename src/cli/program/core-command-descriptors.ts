@@ -15,13 +15,6 @@ function command(
 }
 
 export const CORE_CLI_COMMAND_DESCRIPTORS: readonly NamedCommandDescriptor[] = [
-  command("setup", "Chat with OpenClaw; onboard when setup is incomplete", false),
-  command("crestodian", "Deprecated: use openclaw setup", false, { hidden: true }),
-  command(
-    "onboard",
-    "Guided setup for auth, models, Gateway, workspace, channels, and skills",
-    true,
-  ),
   command(
     "configure",
     "Interactive configuration for credentials, channels, gateway, and agent defaults",

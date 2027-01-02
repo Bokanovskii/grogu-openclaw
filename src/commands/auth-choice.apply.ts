@@ -53,7 +53,7 @@ export async function prepareAuthChoice(
     });
   if (deprecatedChoice) {
     throw new Error(
-      `Auth choice ${JSON.stringify(authChoice)} is no longer supported. Use ${JSON.stringify(deprecatedChoice.choiceId)} instead, or run ${formatCliCommand("openclaw onboard")} to choose interactively.`,
+      `Auth choice ${JSON.stringify(authChoice)} is no longer supported. Use ${JSON.stringify(deprecatedChoice.choiceId)} instead.`,
     );
   }
 
@@ -61,7 +61,7 @@ export async function prepareAuthChoice(
     throw new Error(
       [
         `Auth choice "${normalizedParams.authChoice}" was not matched to a provider setup flow.`,
-        `Run ${formatCliCommand("openclaw models auth login --provider <provider>")} for provider auth, or rerun ${formatCliCommand("openclaw onboard")} to choose interactively.`,
+        `Run ${formatCliCommand("openclaw models auth login --provider <provider>")} for provider authentication.`,
       ].join("\n"),
     );
   }

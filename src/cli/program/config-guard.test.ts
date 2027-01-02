@@ -406,11 +406,11 @@ describe("ensureConfigReady", () => {
     const runtime = makeRuntime();
     recoveryMocks.isInteractive.mockReturnValue(true);
     const originalArgv = process.argv;
-    process.argv = ["node", "openclaw", "onboard", "--json"];
+    process.argv = ["node", "openclaw", "agent", "--json"];
     try {
       await ensureConfigReady({
         runtime,
-        commandPath: ["onboard"],
+        commandPath: ["agent"],
         suppressDoctorStdout: true,
       });
     } finally {

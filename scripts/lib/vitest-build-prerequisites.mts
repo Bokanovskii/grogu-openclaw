@@ -53,15 +53,6 @@ const runtimeConsumers = [
     dir: "src/gateway",
   },
   {
-    file: "src/gateway/setup-inference.first-signin.integration.test.ts",
-    configs: [
-      "test/vitest/vitest.gateway-database-workers.config.ts",
-      "test/vitest/vitest.gateway.config.ts",
-    ],
-    mode: "runtime",
-    dir: "",
-  },
-  {
     file: "src/plugins/loader.test.ts",
     configs: ["test/vitest/vitest.bundled.config.ts"],
     mode: "runtime",

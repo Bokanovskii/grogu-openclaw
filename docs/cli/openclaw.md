@@ -4,34 +4,14 @@ read_when:
   - You finished inference setup and want OpenClaw to configure the rest
   - You need to inspect or repair OpenClaw with the local setup agent
   - You are designing or enabling message-channel rescue mode
-title: "OpenClaw setup agent"
+title: "OpenClaw System Agent"
 ---
 
-# `openclaw setup`
+# OpenClaw System Agent
 
-OpenClaw ships with a built-in system agent — it speaks as "OpenClaw" — for
-local setup, repair, and configuration (formerly called Crestodian). It starts only after the effective default model completes a real turn.
-Fresh installs establish inference first; malformed config stays on the
-classic doctor path.
-
-## When it starts
-
-Running `openclaw` with no subcommand routes based on config state:
-
-- Config missing, or exists with no authored settings (empty, or only `$schema`/`meta` keys): starts guided onboarding with live AI verification.
-- Config exists but fails validation: starts classic onboarding, which reports the issues and directs you to `openclaw doctor`.
-- Config exists and is valid: opens the normal agent TUI. A reachable
-  configured Gateway whose default agent has a model goes directly to that UI
-  without onboarding or OpenClaw. Use `/openclaw` inside the TUI, or run
-  `openclaw setup` directly, to reach OpenClaw later.
-
-Running `openclaw setup` first live-tests the configured default model. A passing turn starts OpenClaw. An interactive failure opens guided inference setup and hands off to OpenClaw after a candidate passes. One-shot, JSON, and other noninteractive requests fail with instructions to run [`openclaw onboard`](/cli/onboard) when inference is unavailable. `openclaw --help` and `openclaw --version` keep their normal fast paths.
-
-If inference plugin loading or owner verification fails, the error includes the underlying cause after applying OpenClaw's error redaction. One-shot text and JSON output retain that detail alongside onboarding guidance.
-
-Noninteractive bare `openclaw` (no TTY) exits with a short message instead of printing root help: it points to non-interactive onboarding on a fresh or invalid install, or to `openclaw agent --local ...` when config is valid.
-
-`openclaw onboard --modern` remains a compatibility alias for OpenClaw, but uses the same inference gate: working inference opens the chat, interactive failures start guided inference setup, and noninteractive failures exit with onboarding guidance. `openclaw onboard --classic` opens the full step-by-step wizard.
+The System Agent handles repair and configuration in a configured Gateway. It
+starts only after the effective default model completes a real turn.
+It does not set up a new instance.
 
 ## What OpenClaw shows
 
@@ -50,26 +30,13 @@ OpenClaw uses the same reference discovery as regular agents: in a Git checkout 
 
 ## Examples
 
-```bash
-openclaw
-openclaw setup
-openclaw setup --json
-openclaw setup --message "models"
-openclaw setup --message "validate config"
-openclaw setup --message "setup workspace ~/path/to/work" --yes
-openclaw setup --message "set default model openai/gpt-5.6" --yes
-openclaw onboard --modern
-```
-
-Inside the OpenClaw TUI:
+Inside the System Agent chat:
 
 ```text
 status
 health
 doctor
 validate config
-setup
-setup workspace ~/path/to/work
 config set gateway.port 19001
 config unset agents.defaults.fastModeDefault
 config set-ref gateway.auth.token env OPENCLAW_GATEWAY_TOKEN
@@ -111,7 +78,7 @@ Read-only operations run immediately: show overview, list agents, list installed
 
 Starting a guided setup flow also runs immediately: channel setup (`connect telegram`), workspace skills setup (`configure skills`), web-search provider setup (`configure web search`), and local Gateway setup (`configure gateway`). Each config-backed hosted wizard collects explicit answers and owns the resulting writes; completions append audit entries and re-validate config. A web-search provider that needs a plugin install writes config only after the install succeeds — a failed or timed-out install stops setup and reports it instead of claiming the provider is configured.
 
-`configure gateway` guides you through the local Gateway's port, bind address, token or password auth, and Tailscale exposure. It saves config without applying it to the running Gateway, because changing the active address or credential could disconnect the setup chat. Say `restart gateway` after chat setup, or run `openclaw gateway restart` after a terminal-wizard handoff. Remote mode is guidance-only: use `openclaw onboard` for a fresh setup or `openclaw configure` to change the mode.
+`configure gateway` guides you through the local Gateway's port, bind address, authentication, and Tailscale exposure. It saves configuration without applying it to the running Gateway. Say `restart gateway` after chat setup, or run `openclaw gateway restart` after a terminal wizard. To change remote mode, use `openclaw configure`.
 
 `import memory` is copy-only rather than a config write. It detects supported local agent homes, lets you choose the available sources, and copies new memory files into the existing default agent workspace without importing config, credentials, or skills. It requires completed onboarding and reports confirmed imports, nothing-to-import results, provider failures, and failures where some files may already have been copied. No Gateway restart is needed. Use the Control UI's [Import Memory page](/web/control-ui/settings#import-assistant-memory) when you need to target another agent or replace an existing import.
 
@@ -252,51 +219,9 @@ the controls there. Connecting another provider
 does not select it as the active model or require stopping the host. Model selection
 is separate; replacing credentials for a provider already in use can affect work.
 
-## Setup bootstrap
-
-`setup` configures the remaining workspace and Gateway state after guided onboarding has already established inference. It writes only through typed config operations and asks for approval first.
-
-```text
-setup
-setup workspace ~/path/to/work
-```
-
-`setup` preserves the verified effective model. It does not configure or
-replace inference.
-
-Delegated setup remains tied to the requesting run through configuration,
-workspace, and session preparation. If that run ends or loses authority,
-OpenClaw stops before starting the next persistent effect. Earlier completed
-effects remain, including an agent whose creation already finished; setup may
-still be incomplete. Check `openclaw agents list` and `status`, then request
-setup again from an active run and approve the new request, or finish directly
-with `openclaw setup` on the Gateway host. If cancellation deferred legacy
-history migration for a newly named agent, the next Gateway startup retries it;
-use `openclaw doctor --fix` on the same state/config to finish it sooner.
-
-If inference is missing or its live check fails, leave OpenClaw and run `openclaw onboard`. Guided onboarding tries the configured model first, then authenticated subscription CLIs, API keys, and remaining supported CLIs; it asks each candidate for a real reply and persists only a passing route. OpenClaw starts immediately after that boundary and can then configure the workspace, Gateway, channels, agents, plugins, and other optional features.
-
-The macOS app skips this ladder entirely when it reaches a configured Gateway
-whose default agent already has a configured model; it opens the normal agent
-UI.
-For a fresh or incomplete Gateway, the app drives the inference ladder through
-the `openclaw.setup.detect` and `openclaw.setup.activate` Gateway methods:
-detect lists every candidate backend it finds, activate live-tests one
-candidate (a real "reply with OK" completion), and only persists the model,
-credential, and provider/runtime state needed for that route after the test passes. Workspace and Gateway defaults remain for OpenClaw. A failing candidate
-never changes config; the app automatically walks down the ladder and finally
-offers a manual key/token step populated from the Gateway's active
-text-inference provider plugins. The selected provider owns its starter model
-and config, and the credential is verified the same way before it is saved.
-
-Codex supervision and other optional plugin features stay outside this
-inference activation transaction. Configure them only after inference is
-working and OpenClaw has started; existing plugin policy and explicit
-supervision opt-outs remain untouched during inference setup.
-
 ## AI conversation
 
-Interactive OpenClaw's free-form conversation runs through the same agent loop as regular OpenClaw agents, restricted to one ring-zero OpenClaw authority tool, `openclaw`, that wraps the typed operations. Read actions run freely, mutations require your conversational approval for that exact operation (see Operations and approval), and every applied write is audited and re-validated. The agent session persists, so OpenClaw has real multi-turn memory. If the verified inference route later stops working, return to `openclaw onboard` and repair it before continuing.
+The System Agent uses the same agent loop as regular agents, but it can only call the `openclaw` tool. Reads run without approval. The System Agent asks for approval of the exact change before each write. It records the write in the audit log and checks the configuration again. If the model stops responding, repair its connection in Models before continuing.
 
 A failed or timed-out turn ends that setup conversation with a visible error.
 Retrying starts a fresh conversation and live-checks the inference route again.
@@ -466,8 +391,6 @@ pnpm openclaw qa suite --scenario system-agent-ring-zero-setup
 ## Related
 
 - [CLI reference](/cli)
-- [Setup CLI](/cli/setup)
-- [Onboard](/cli/onboard)
 - [Doctor](/cli/doctor)
 - [TUI](/cli/tui)
 - [Sandbox](/cli/sandbox)

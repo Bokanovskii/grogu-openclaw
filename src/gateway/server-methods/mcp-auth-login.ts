@@ -19,10 +19,9 @@ import {
   createProviderBrowserAuthSession,
   ProviderBrowserSignInUnavailableError,
 } from "../provider-browser-auth.js";
-import { rejectExistingSetupWizardSession } from "./system-agent-setup-wizard.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
-import { startWizardLogin } from "./wizard-login.js";
+import { rejectExistingWizardLoginSession, startWizardLogin } from "./wizard-login.js";
 
 export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
   "mcp.authLogin": async ({ params, respond, context, client }) => {
@@ -35,7 +34,7 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
       reject("Connector sign-in requires an administrator connection.");
       return;
     }
-    if (rejectExistingSetupWizardSession({ sessionId: params.sessionId, context, respond })) {
+    if (rejectExistingWizardLoginSession({ sessionId: params.sessionId, context, respond })) {
       return;
     }
     const metadata = getGatewayPluginMetadataSnapshot();

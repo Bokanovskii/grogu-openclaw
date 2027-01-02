@@ -13,7 +13,7 @@ type SystemAgentInferenceGuidance =
 
 const INFERENCE_GUIDANCE: Record<SystemAgentInferenceGuidance, string> = {
   setup:
-    "OpenClaw could not reach working inference. Run `openclaw onboard` on the machine running OpenClaw to reconnect — it live-tests the route before saving it. Then try again.",
+    "OpenClaw could not reach a working model. Run `openclaw configure` on the host to reconnect the model, then retry.",
   retry:
     "The inference request failed or returned no usable reply. Try again; if it persists, check the model runtime logs.",
   timeout:

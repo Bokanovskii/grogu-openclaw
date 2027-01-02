@@ -129,14 +129,10 @@ async function runCustomSetup(scenario: Scenario) {
     "fixture-custom",
     "fixture-alias",
   ];
-  const selectAnswers = [
-    "__more",
-    "custom",
-    ...(scenario.surface === "gateway" && !scenario.isLocalGateway
+  const selectAnswers =
+    scenario.surface === "gateway" && !scenario.isLocalGateway
       ? []
-      : [...(scenario.secretRef ? ["ref", "env"] : ["plaintext"]), scenario.protocol]),
-    "skip",
-  ];
+      : [...(scenario.secretRef ? ["ref", "env"] : ["plaintext"]), scenario.protocol];
   const prompter = createWizardPrompter({
     confirm: vi.fn(async ({ message }) => {
       if (message === "Does this model support image input?") {
@@ -169,7 +165,6 @@ async function runCustomSetup(scenario: Scenario) {
   const configModule = await import("../config/config.js");
   configModule.clearConfigCache();
   const { activateSetupInference } = await import("../system-agent/setup-inference.js");
-  const { runManualStage } = await import("./onboard-guided-manual.js");
   const activationResults: unknown[] = [];
   const replaceSelectedCredential = async () => {
     const { upsertAuthProfileWithLock } = await import("../agents/auth-profiles.js");
@@ -249,30 +244,18 @@ async function runCustomSetup(scenario: Scenario) {
       spy.mockRestore();
     });
   }
-  const resultPromise = runManualStage({
-    detection: {
-      candidates: [],
-      unavailableCandidates: [],
-      recommendedInstalls: [],
-      manualProviders: [],
-      authOptions: [],
-      workspace,
-      setupComplete: true,
-    },
-    config: initialConfig,
+  const resultPromise = activateSetupInference({
+    kind: "provider-auth",
+    authChoice: "custom-api-key",
     workspace,
     prompter,
     runtime,
-    activate: async (params) => {
-      const result = await activateSetupInference({
-        ...params,
-        surface: scenario.surface ?? "cli",
-        ...(scenario.isLocalGateway ? { isRemoteProviderAuth: false } : {}),
-        signal: controller.signal,
-      });
-      activationResults.push(result);
-      return result;
-    },
+    surface: scenario.surface ?? "cli",
+    ...(scenario.isLocalGateway ? { isRemoteProviderAuth: false } : {}),
+    signal: controller.signal,
+  }).then((result) => {
+    activationResults.push(result);
+    return result;
   });
   const result =
     scenario.outcome === "prompt-cancel"
@@ -330,9 +313,10 @@ describe("guided custom provider activation", () => {
     { timeout: 300_000 },
     async (scenario) => {
       const setup = await runCustomSetup(scenario);
-      expect(setup.result, JSON.stringify(setup.activationResults)).toEqual(
-        expect.arrayContaining(["Inference verified: fixture-custom/fixture-model"]),
-      );
+      expect(setup.result).toMatchObject({
+        ok: true,
+        lines: expect.arrayContaining(["Inference verified: fixture-custom/fixture-model"]),
+      });
       expect(setup.requests).toEqual([expect.objectContaining({ stream: true, authorized: true })]);
       expect(setup.config.models?.providers?.["fixture-custom"]?.apiKey).toBeUndefined();
       expect(JSON.stringify(setup.config)).not.toContain(setup.credential);
@@ -405,7 +389,7 @@ describe("guided custom provider activation", () => {
       unavailableSecretRef: true,
     });
     expect(setup.requests).toEqual([]);
-    expect(setup.result).toBeNull();
+    expect(setup.result).toMatchObject({ ok: false });
     expect(setup.config).toEqual(setup.initialConfig);
     expect(Object.values(setup.authProfiles)).toEqual([
       expect.objectContaining({
@@ -439,7 +423,7 @@ describe("guided custom provider activation", () => {
     async (scenario) => {
       const setup = await runCustomSetup(scenario);
       expect(setup.requests).toEqual([expect.objectContaining({ stream: true, authorized: true })]);
-      expect(setup.result).toBeNull();
+      expect(setup.result).toMatchObject({ ok: false });
       expect(setup.config).toEqual(setup.initialConfig);
       expect(setup.output).not.toContain(setup.credential);
       expect(setup.activationResults).toEqual([
@@ -462,11 +446,11 @@ describe("guided custom provider activation", () => {
     const setup = await runCustomSetup({ protocol: "openai", surface: "gateway" });
     expect(setup.requests).toEqual([]);
     expect(setup.textPrompts).toEqual([]);
-    expect(setup.result).toBeNull();
+    expect(setup.result).toMatchObject({ ok: false });
     expect(setup.config).toEqual(setup.initialConfig);
-    expect(setup.output).toContain(
-      "run openclaw onboard --auth-choice custom-api-key on the Gateway host",
-    );
+    expect(setup.result).toMatchObject({
+      error: expect.stringContaining("Configure the custom provider on the Gateway host"),
+    });
   });
 });
 

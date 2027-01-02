@@ -441,7 +441,7 @@ export async function verifySetupInference(
     return {
       ok: false,
       status: "unavailable",
-      error: "No OpenClaw config exists. Run `openclaw onboard` first.",
+      error: "No OpenClaw configuration exists. Run `openclaw configure` first.",
     };
   }
   if (!snapshot.valid) {
@@ -592,7 +592,7 @@ export async function verifySetupInferenceConfig(
     return {
       ok: false,
       status: "unavailable",
-      error: "No agent model is configured. Run `openclaw onboard` first.",
+      error: "No agent model is configured. Run `openclaw configure` to select one.",
     };
   }
   const route = params.agentDir

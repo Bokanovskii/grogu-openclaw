@@ -646,7 +646,7 @@ export async function triageCommand(
       );
     }
     throw new Error(
-      `Embedded agent unavailable: ${result.reason}. Run \`openclaw onboard\` or use a suggested handoff command.`,
+      `Embedded agent unavailable: ${result.reason}. Run \`openclaw configure\` or use a suggested handoff command.`,
     );
   }
   for (const attempt of result.attempts) {

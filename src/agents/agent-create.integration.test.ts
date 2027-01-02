@@ -10,7 +10,6 @@ import {
 } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { migrateLegacyConfig } from "../commands/doctor/shared/legacy-config-migrate.js";
-import { ensureOnboardingAgent } from "../commands/onboard-agent.js";
 import {
   mutateConfigFileWithRetry,
   transformConfigFileWithRetry,
@@ -255,7 +254,7 @@ it("restores a held custom filename only after its session store configuration s
 });
 
 it.each(["missing", "un-authored"] as const)(
-  "keeps custom retained history held when onboarding finds %s config",
+  "keeps custom retained history held when bootstrap finds %s config",
   async (configState) => {
     const state = await createOpenClawTestState({ scenario: "minimal", label: "held-bootstrap" });
     try {
@@ -272,7 +271,6 @@ it.each(["missing", "un-authored"] as const)(
       }
       const workspace = state.path("onboarding-workspace");
 
-      await expect(ensureOnboardingAgent({ config, workspace })).rejects.toThrow("held databases");
       expect(await createAgent({ name: "main", workspace, bootstrapMain: true })).toMatchObject(
         configState === "missing"
           ? {

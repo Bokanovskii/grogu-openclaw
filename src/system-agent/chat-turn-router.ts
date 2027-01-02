@@ -103,13 +103,6 @@ export function redactSensitiveCommandText(text: string): string {
   return text;
 }
 
-function formatPendingOperationForAssistant(operation: SystemAgentOperation): string {
-  const description = describeSystemAgentPersistentOperation(operation);
-  return operation.kind === "setup"
-    ? `${description}. Exact setup JSON: ${JSON.stringify(operation)}. Keep the verified model unless the user explicitly asks to leave OpenClaw and reconfigure inference.`
-    : description;
-}
-
 export class ChatTurnRouter {
   private pending: SystemAgentOperation | null = null;
   private awaitingSetupChannel = false;
@@ -318,7 +311,7 @@ export class ChatTurnRouter {
       .filter(Boolean)
       .join("\n\n");
     if (
-      (operation.kind === "setup" || operation.kind === "create-agent") &&
+      operation.kind === "create-agent" &&
       result?.applied &&
       result.bootstrapPending === true &&
       verify === null
@@ -367,7 +360,7 @@ export class ChatTurnRouter {
       : "";
     const loopInput = `${resolutionMarker}${uiContextMarker}${pluginContextMarker}${
       this.pending
-        ? `[pending-proposal] Awaiting the user's approval: ${formatPendingOperationForAssistant(this.pending)}. It is already host-seeded; if they want it (or a variant), drive it through the openclaw tool yourself.\n${text}`
+        ? `[pending-proposal] Awaiting the user's approval: ${describeSystemAgentPersistentOperation(this.pending)}. It is already host-seeded; if they want it (or a variant), drive it through the openclaw tool yourself.\n${text}`
         : text
     }`;
     // The runtime already owns recovery; a terminal failure must not start another inference turn.
@@ -464,13 +457,7 @@ export class ChatTurnRouter {
       this.clearPendingProposals();
       if (this.options.surface === "gateway") {
         return {
-          text: "Open Settings to change your model or connect a channel. To change providers from a shell, run `openclaw onboard` on the machine running OpenClaw.",
-          action: "none",
-        };
-      }
-      if (!["channels", "search", "gateway"].includes(recordedOperation.target)) {
-        return {
-          text: "Setup can replace the inference route powering this session. Exit OpenClaw and run `openclaw onboard`; it saves only a route that passes a live test. Then start OpenClaw again.",
+          text: "Open Settings to change your model or connect a channel.",
           action: "none",
         };
       }

@@ -85,15 +85,10 @@ export function registerAgentsCommands(program: Command): void {
     .command("add [name]")
     .description("Add a new isolated agent")
     .option("--workspace <dir>", "Workspace directory for the new agent")
-    .option("--role <role>", "Seed a role: coordinator, researcher, writer, reviewer")
     .option("--model <id>", "Model id for this agent")
     .option("--agent-dir <dir>", "Agent state directory for this agent")
     .option("--bind <channel[:accountId]>", "Route channel binding (repeatable)", collectOption, [])
-    .option(
-      "--non-interactive",
-      "Disable prompts; requires --workspace unless --role is set",
-      false,
-    )
+    .option("--non-interactive", "Disable prompts; requires --workspace", false)
     .option("--json", "Output JSON summary", false)
     .action(async (name, opts, command): Promise<void> => {
       await runAgentsCommandAction(async (runtime) => {
@@ -106,24 +101,6 @@ export function registerAgentsCommands(program: Command): void {
         ]);
         const { agentsAddCommand } = await import("../../commands/agents.commands.add.js");
         await agentsAddCommand({ ...opts, name }, runtime, { hasAutomationFlags });
-      });
-    });
-
-  agents
-    .command("team")
-    .description("Create a coordinated team of agents")
-    .command("create")
-    .description("Create a coordinator and specialists from a bundled preset")
-    .option("--preset <name>", "Team preset (team)", "team")
-    .option("--coordinator <id>", "Coordinator agent id", "coordinator")
-    .option("--prefix <p>", "Prefix every team agent id with <p>-")
-    .option("--workspace-root <dir>", "Parent directory for separate team workspaces")
-    .option("--non-interactive", "Disable prompts", false)
-    .option("--json", "Output JSON summary", false)
-    .action(async (opts): Promise<void> => {
-      await runAgentsCommandAction(async (runtime) => {
-        const { agentsTeamCreateCommand } = await import("../../commands/agents.commands.team.js");
-        await agentsTeamCreateCommand(opts, runtime);
       });
     });
 

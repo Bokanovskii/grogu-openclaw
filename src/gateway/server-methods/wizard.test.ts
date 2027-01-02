@@ -25,6 +25,7 @@ import {
 } from "../../process/gateway-work-admission.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import type { WizardPrompter } from "../../wizard/prompts.js";
+import { WizardSession } from "../../wizard/session.js";
 import { createWizardSessionTracker } from "../server-wizard-sessions.js";
 
 const setupTargetLock = vi.hoisted(() => ({
@@ -56,12 +57,13 @@ vi.mock("../../infra/file-lock.js", async () => {
 });
 
 import {
+  createAdmittedWizardSession,
+  respondSetupAdmissionBusy,
   runExclusiveSystemAgentSetupActivation,
   whenAdmittedWizardSessionSettled,
 } from "./setup-admission.js";
-import { systemAgentHandlers } from "./system-agent.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./types.js";
-import { type SetupWizardRunner, wizardHandlers } from "./wizard.js";
+import { type ChannelSetupWizardRunner, wizardHandlers } from "./wizard.js";
 
 afterEach(() => {
   __setFsSafeTestHooksForTest(undefined);
@@ -69,14 +71,14 @@ afterEach(() => {
 
 type WizardTestContext = Pick<
   GatewayRequestContext,
-  "wizardSessions" | "wizardRunner" | "findRunningWizard" | "purgeWizardSession"
+  "wizardSessions" | "channelWizardRunner" | "findRunningWizard" | "purgeWizardSession"
 >;
 
-function createWizardContext(wizardRunner: WizardTestContext["wizardRunner"]): WizardTestContext {
+function createWizardContext(channelWizardRunner: ChannelSetupWizardRunner): WizardTestContext {
   const wizardSessions: WizardTestContext["wizardSessions"] = new Map();
   return {
     wizardSessions,
-    wizardRunner,
+    channelWizardRunner,
     findRunningWizard: () => null,
     purgeWizardSession: (sessionId: string) => wizardSessions.delete(sessionId),
   };
@@ -110,6 +112,21 @@ async function cancelWizardSessions(
   }
 }
 
+async function admitLockingWizard(
+  context: Pick<WizardTestContext, "wizardSessions">,
+  runner: (prompter: WizardPrompter) => Promise<void>,
+  respond: GatewayRequestHandlerOptions["respond"],
+) {
+  const sessionId = `admitted-${context.wizardSessions.size}`;
+  const session = await createAdmittedWizardSession(() => new WizardSession(runner));
+  if (!session) {
+    respondSetupAdmissionBusy(respond);
+    return;
+  }
+  context.wizardSessions.set(sessionId, session);
+  respond(true, { sessionId, status: session.getStatus() }, undefined);
+}
+
 describe("wizard session lookup", () => {
   it.each([
     { method: "wizard.next", params: { sessionId: "expired" } },
@@ -141,13 +158,9 @@ describe("wizard session lookup", () => {
 });
 
 describe("hosted wizard runtime isolation", () => {
-  it.each([
-    { flow: "setup", cancel: false },
-    { flow: "channels", cancel: false },
-    { flow: "channels", cancel: true },
-  ] as const)(
-    "wizard.start keeps $flow plugin resources separate from Gateway boot until the runner settles (cancel=$cancel)",
-    async ({ flow, cancel }) => {
+  it.each([false, true])(
+    "wizard.start keeps plugin resources separate from Gateway boot until the runner settles (cancel=%s)",
+    async (cancel) => {
       await using bootCache = createPluginCache({ kind: "process" });
       const metadataSnapshot = createPluginMetadataSnapshotFixture();
       bindPluginMetadataSnapshotCache(metadataSnapshot, bootCache);
@@ -180,17 +193,13 @@ describe("hosted wizard runtime isolation", () => {
         await finishPostWrite.promise;
         events.push(readWizard());
       };
-      const context = { ...tracker, wizardRunner: runner, channelWizardRunner: runner };
+      const context = { ...tracker, channelWizardRunner: runner };
 
       try {
         const start = await withPluginRuntimeGenerationScope(
           { metadataSnapshot, pluginRegistry },
           async () => {
-            const result = await invokeWizard(
-              "wizard.start",
-              flow === "channels" ? { flow } : { mode: "local" },
-              context,
-            );
+            const result = await invokeWizard("wizard.start", { flow: "channels" }, context);
             expect(getPluginCache()).toBe(bootCache);
             expect(getCurrentPluginMetadataSnapshot()).toBe(metadataSnapshot);
             expect(getPluginRuntimeGenerationRegistry()).toBe(pluginRegistry);
@@ -232,11 +241,11 @@ describe("hosted wizard runtime isolation", () => {
   );
 
   it.each([
-    { flow: "setup", exitCode: 0, status: "done" },
-    { flow: "channels", exitCode: 23, status: "error" },
+    { exitCode: 0, status: "done" },
+    { exitCode: 23, status: "error" },
   ] as const)(
-    "contains a $flow wizard exit $exitCode without exiting the Gateway",
-    async ({ flow, exitCode, status }) => {
+    "contains wizard exit $exitCode without exiting the Gateway",
+    async ({ exitCode, status }) => {
       const processExit = vi.spyOn(process, "exit").mockImplementation((code) => {
         throw new Error(`Gateway process exit ${code}`);
       });
@@ -247,8 +256,6 @@ describe("hosted wizard runtime isolation", () => {
       };
       const context = {
         ...tracker,
-        wizardRunner: async (_opts: unknown, runtime: RuntimeEnv, prompter: WizardPrompter) =>
-          runner(runtime, prompter),
         channelWizardRunner: async (
           _opts: unknown,
           runtime: RuntimeEnv,
@@ -262,7 +269,7 @@ describe("hosted wizard runtime isolation", () => {
           wizardHandlers["wizard.start"],
           "wizard.start test invariant",
         )({
-          params: flow === "channels" ? { flow } : { mode: "local" },
+          params: { flow: "channels" },
           respond: startRespond,
           context,
         } as never);
@@ -297,7 +304,7 @@ describe("hosted wizard runtime isolation", () => {
 });
 
 describe("wizard setup ownership", () => {
-  it("rejects classic setup while structured setup owns admission, then permits it", async () => {
+  it("rejects a locking wizard while structured setup owns admission, then permits it", async () => {
     const structuredStarted = createDeferred();
     const releaseStructured = createDeferred();
     const structured = runExclusiveSystemAgentSetupActivation(async () => {
@@ -306,78 +313,51 @@ describe("wizard setup ownership", () => {
     });
     await structuredStarted.promise;
     const tracker = createWizardSessionTracker();
-    const wizardRunner = vi.fn(async (_opts, _runtime, prompter: WizardPrompter) => {
+    const runner = vi.fn(async (prompter: WizardPrompter) => {
       await prompter.note("ready");
     });
-    const context = { ...tracker, wizardRunner };
 
     const blockedRespond = vi.fn();
-    await expectDefined(
-      wizardHandlers["wizard.start"],
-      "wizard.start test invariant",
-    )({
-      params: { mode: "local" },
-      respond: blockedRespond,
-      context,
-    } as never);
+    await admitLockingWizard(tracker, runner, blockedRespond);
     try {
       expect(blockedRespond).toHaveBeenCalledWith(
         false,
         undefined,
         expect.objectContaining({ code: "UNAVAILABLE", details: { code: "SETUP_ADMISSION_BUSY" } }),
       );
-      expect(wizardRunner).not.toHaveBeenCalled();
+      expect(runner).not.toHaveBeenCalled();
     } finally {
       releaseStructured.resolve();
       await structured;
     }
 
     const admittedRespond = vi.fn();
-    await expectDefined(
-      wizardHandlers["wizard.start"],
-      "wizard.start test invariant",
-    )({
-      params: { mode: "local" },
-      respond: admittedRespond,
-      context,
-    } as never);
+    await admitLockingWizard(tracker, runner, admittedRespond);
     expect(admittedRespond.mock.calls[0]?.[1]).toMatchObject({ status: "running" });
     const session = expectDefined(
       [...tracker.wizardSessions.values()][0],
-      "admitted classic setup session",
+      "admitted wizard session",
     );
     session.cancel();
     await whenAdmittedWizardSessionSettled(session);
   });
 
-  it("makes structured setup retry while a classic runner owns admission, then releases", async () => {
+  it("keeps a second locking wizard out until the first settles", async () => {
     const runnerSettled = createDeferred();
     const tracker = createWizardSessionTracker();
-    const context = {
-      ...tracker,
-      wizardRunner: async (_opts: unknown, _runtime: RuntimeEnv, prompter: WizardPrompter) => {
-        prompter.progress("working");
-        await runnerSettled.promise;
-      },
+    const runner = async (prompter: WizardPrompter) => {
+      prompter.progress("working");
+      await runnerSettled.promise;
     };
     const startRespond = vi.fn();
-    await expectDefined(
-      wizardHandlers["wizard.start"],
-      "wizard.start test invariant",
-    )({
-      params: { mode: "local" },
-      respond: startRespond,
-      context,
-    } as never);
+    await admitLockingWizard(tracker, runner, startRespond);
     expect(startRespond.mock.calls[0]?.[1]).toMatchObject({ status: "running" });
 
-    const activateRespond = vi.fn();
-    await expectDefined(
-      systemAgentHandlers["openclaw.setup.activate"],
-      "openclaw.setup.activate test invariant",
-    )({ params: { kind: "claude-cli" }, respond: activateRespond } as never);
+    const secondRespond = vi.fn();
+    const secondRunner = vi.fn(async () => {});
+    await admitLockingWizard(tracker, secondRunner, secondRespond);
     try {
-      expect(activateRespond).toHaveBeenCalledWith(
+      expect(secondRespond).toHaveBeenCalledWith(
         false,
         undefined,
         expect.objectContaining({
@@ -386,11 +366,12 @@ describe("wizard setup ownership", () => {
           details: { code: "SETUP_ADMISSION_BUSY" },
         }),
       );
+      expect(secondRunner).not.toHaveBeenCalled();
     } finally {
       runnerSettled.resolve();
       const session = expectDefined(
         [...tracker.wizardSessions.values()][0],
-        "active classic setup session",
+        "active locking wizard session",
       );
       await whenAdmittedWizardSessionSettled(session);
     }
@@ -405,7 +386,11 @@ describe("wizard setup ownership", () => {
     const tracker = createWizardSessionTracker();
     const context = {
       ...tracker,
-      wizardRunner: async (_opts: unknown, _runtime: RuntimeEnv, prompter: WizardPrompter) => {
+      channelWizardRunner: async (
+        _opts: unknown,
+        _runtime: RuntimeEnv,
+        prompter: WizardPrompter,
+      ) => {
         prompter.progress("working");
         await runnerSettled.promise;
       },
@@ -417,7 +402,7 @@ describe("wizard setup ownership", () => {
         await expectDefined(
           wizardHandlers["wizard.start"],
           "wizard.start test invariant",
-        )({ params: { mode: "local" }, respond, context } as never);
+        )({ params: { flow: "channels" }, respond, context } as never);
         expect(respond.mock.calls[0]?.[1]).toMatchObject({ status: "running" });
       });
 
@@ -436,12 +421,9 @@ describe("wizard setup ownership", () => {
     resetGatewayWorkAdmission();
     const runnerSettled = createDeferred();
     const tracker = createWizardSessionTracker();
-    const context = {
-      ...tracker,
-      wizardRunner: async (_opts: unknown, _runtime: RuntimeEnv, prompter: WizardPrompter) => {
-        prompter.progress("working");
-        await runnerSettled.promise;
-      },
+    const runner = async (prompter: WizardPrompter) => {
+      prompter.progress("working");
+      await runnerSettled.promise;
     };
     const unhandledRejections: unknown[] = [];
     const onUnhandledRejection = (reason: unknown) => {
@@ -454,10 +436,7 @@ describe("wizard setup ownership", () => {
       let sessionId = "";
       await runWithGatewayIndependentRootWorkAdmission(async () => {
         const respond = vi.fn();
-        await expectDefined(
-          wizardHandlers["wizard.start"],
-          "wizard.start test invariant",
-        )({ params: { mode: "local" }, respond, context } as never);
+        await admitLockingWizard(tracker, runner, respond);
         sessionId = String(respond.mock.calls[0]?.[1]?.sessionId ?? "");
       });
       expect(sessionId).not.toBe("");
@@ -467,7 +446,7 @@ describe("wizard setup ownership", () => {
       await expectDefined(
         wizardHandlers["wizard.cancel"],
         "wizard.cancel test invariant",
-      )({ params: { sessionId }, respond: cancelRespond, context } as never);
+      )({ params: { sessionId }, respond: cancelRespond, context: tracker } as never);
       expect(cancelRespond.mock.calls[0]?.[1]).toMatchObject({ status: "cancelled" });
 
       const releaseError = new Error("setup lock release failed");
@@ -506,7 +485,11 @@ describe("wizard setup ownership", () => {
     const tracker = createWizardSessionTracker();
     const context = {
       ...tracker,
-      wizardRunner: async (_opts: unknown, _runtime: RuntimeEnv, prompter: WizardPrompter) => {
+      channelWizardRunner: async (
+        _opts: unknown,
+        _runtime: RuntimeEnv,
+        prompter: WizardPrompter,
+      ) => {
         prompter.progress("working");
         await runnerSettled.promise;
       },
@@ -517,7 +500,7 @@ describe("wizard setup ownership", () => {
       wizardHandlers["wizard.start"],
       "wizard.start test invariant",
     )({
-      params: { mode: "local" },
+      params: { flow: "channels" },
       respond: startRespond,
       context,
     } as never);
@@ -544,7 +527,7 @@ describe("wizard setup ownership", () => {
       wizardHandlers["wizard.start"],
       "wizard.start test invariant",
     )({
-      params: { mode: "local" },
+      params: { flow: "channels" },
       respond: blockedRespond,
       context,
     } as never);
@@ -566,7 +549,7 @@ describe("wizard setup ownership", () => {
       wizardHandlers["wizard.start"],
       "wizard.start test invariant",
     )({
-      params: { mode: "local" },
+      params: { flow: "channels" },
       respond: replacementRespond,
       context,
     } as never);
@@ -587,29 +570,23 @@ describe("wizard setup ownership", () => {
     setupTargetLock.beforeRelease = releaseSetupTargetLock.promise;
     setupTargetLock.releaseReached = setupTargetLockReleaseReached.resolve;
     const tracker = createWizardSessionTracker();
-    const context = {
-      ...tracker,
-      wizardRunner: async (_opts: unknown, _runtime: RuntimeEnv, prompter: WizardPrompter) => {
-        prompter.progress("working");
-        await runnerSettled.promise;
-        if (terminal === "error") {
-          throw new Error("Provider rejected sign-in");
-        }
-      },
+    const runner = async (prompter: WizardPrompter) => {
+      prompter.progress("working");
+      await runnerSettled.promise;
+      if (terminal === "error") {
+        throw new Error("Provider rejected sign-in");
+      }
     };
     let admittedSession: import("../../wizard/session.js").WizardSession | undefined;
 
     try {
       const startRespond = vi.fn();
-      await expectDefined(
-        wizardHandlers["wizard.start"],
-        "wizard.start test invariant",
-      )({ params: { mode: "local" }, respond: startRespond, context } as never);
+      await admitLockingWizard(tracker, runner, startRespond);
       const [, start] = startRespond.mock.calls[0] ?? [];
       expect(start).toMatchObject({ status: "running" });
       admittedSession = expectDefined(
         tracker.wizardSessions.get(start.sessionId),
-        "admitted classic setup session",
+        "admitted wizard session",
       );
 
       runnerSettled.resolve();
@@ -622,18 +599,23 @@ describe("wizard setup ownership", () => {
       const replacementRespond = vi.fn();
       let replacementStart: Promise<void> | undefined;
       const statusRespond = vi.fn(() => {
-        replacementStart = Promise.resolve(
-          expectDefined(
-            wizardHandlers["wizard.start"],
-            "wizard.start test invariant",
-          )({ params: { mode: "local" }, respond: replacementRespond, context } as never),
+        replacementStart = admitLockingWizard(
+          tracker,
+          async (prompter) => {
+            await prompter.note("replacement ready");
+          },
+          replacementRespond,
         );
       });
       const statusTask = Promise.resolve(
         expectDefined(
           wizardHandlers[method],
           `${method} test invariant`,
-        )({ params: { sessionId: start.sessionId }, respond: statusRespond, context } as never),
+        )({
+          params: { sessionId: start.sessionId },
+          respond: statusRespond,
+          context: tracker,
+        } as never),
       );
 
       await Promise.resolve();
@@ -665,32 +647,27 @@ describe("wizard setup ownership", () => {
     }
   });
 
-  it.each([
-    { label: "false", params: { installDaemon: false }, expected: false },
-    { label: "true", params: { installDaemon: true }, expected: true },
-    { label: "omitted", params: {}, expected: undefined },
-  ])("projects installDaemon when $label", async ({ params, expected }) => {
-    let receivedInstallDaemon: boolean | undefined;
-    const tracker = createWizardSessionTracker();
-    const wizardRunner: SetupWizardRunner = async (opts, _runtime, prompter) => {
-      receivedInstallDaemon = opts.installDaemon;
-      await prompter.note("ready");
-    };
+  it.each([{}, { flow: "setup" }])("refuses retired guided setup: %j", async (params) => {
+    const channelWizardRunner = vi.fn();
+    const context = createWizardContext(channelWizardRunner);
     const respond = vi.fn();
 
     await expectDefined(
       wizardHandlers["wizard.start"],
       "wizard.start test invariant",
     )({
-      params: { mode: "local", ...params },
+      params,
       respond,
-      context: { ...tracker, wizardRunner },
+      context,
     } as never);
 
-    expect(receivedInstallDaemon).toBe(expected);
-    expect(respond.mock.calls[0]?.[1]).toMatchObject({ done: false, status: "running" });
-
-    await cancelWizardSessions(tracker.wizardSessions);
+    expect(respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ code: "INVALID_REQUEST" }),
+    );
+    expect(channelWizardRunner).not.toHaveBeenCalled();
+    expect(context.wizardSessions.size).toBe(0);
   });
 });
 
@@ -703,7 +680,7 @@ describe("wizard step serialization", () => {
         initialValue: "123456:REAL-SECRET",
       });
     });
-    const result = await invokeWizard("wizard.start", {}, context);
+    const result = await invokeWizard("wizard.start", { flow: "channels" }, context);
     expect(result.step).toMatchObject({ sensitive: true });
     expect(result.step).not.toHaveProperty("initialValue");
     await cancelWizardSessions(context.wizardSessions);
@@ -721,7 +698,7 @@ describe("wizard step serialization", () => {
         initialValue: "123456:REAL-SECRET",
       });
     });
-    const startResult = await invokeWizard("wizard.start", {}, context);
+    const startResult = await invokeWizard("wizard.start", { flow: "channels" }, context);
     expect(startResult.step).toMatchObject({ initialValue: "OpenClaw" });
     const sessionId = startResult.sessionId;
     expect(typeof sessionId).toBe("string");

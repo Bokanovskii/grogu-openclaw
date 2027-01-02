@@ -39,7 +39,7 @@ it.each([
       const continueProbe = createDeferredCore();
       let captureError: unknown;
       let probe: Awaited<ReturnType<typeof runSetupInferenceTurn>> | undefined;
-      context.wizardRunner = async (_opts, _runtime, prompter) => {
+      context.channelWizardRunner = async (_opts, _runtime, prompter) => {
         await prompter.confirm({ message: "Verify saved sign-in?" });
         if (progress) {
           prompter.progress("Checking saved sign-in");
@@ -143,7 +143,7 @@ it.each([
         }
       }
 
-      const start = await request("wizard.start", { mode: "local" });
+      const start = await request("wizard.start", { flow: "channels" });
       expect(start.status).toBe("running");
       const session = expectDefined(context.wizardSessions.get(start.sessionId), "wizard session");
       try {

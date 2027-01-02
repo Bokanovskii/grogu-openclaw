@@ -1,10 +1,14 @@
-import type { runRemoteGatewayInferenceOnboarding } from "../commands/onboard-remote-gateway.js";
+import type { OpenClawConfig } from "../config/config.js";
 
-export type GatewayLaunchTarget = Parameters<typeof runRemoteGatewayInferenceOnboarding>[0];
+export type GatewayLaunchTarget = GatewayProbeAuth & {
+  config: OpenClawConfig;
+  gatewayUrl: string;
+  configuredRemote?: true;
+  tlsFingerprint?: string;
+};
 
 export type BareRootLaunchTarget =
-  | { kind: "onboarding"; classic?: boolean }
-  | { kind: "remote-gateway-inference"; target: GatewayLaunchTarget }
+  | { kind: "unconfigured"; message: string }
   | { kind: "tui"; local: true }
   | ({ kind: "tui"; local: false } & GatewayLaunchTarget);
 

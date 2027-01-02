@@ -179,7 +179,6 @@ const STRIPE_FILE_SECONDS_HINTS = new Map<string, number>([
   // indivisible file when projecting the former serial groups onto two forks.
   ["src/commands/agent.acp.test.ts", 37.2],
   ["src/commands/agent.test.ts", 30.8],
-  ["src/commands/agents.roles.test.ts", 20.2],
   ["src/commands/backup-capture-privacy.test.ts", 33.1],
   ["src/commands/doctor-config-flow.billing-route.test.ts", 28.1],
   ["src/commands/doctor-config-flow.canvas-migration.test.ts", 44.5],

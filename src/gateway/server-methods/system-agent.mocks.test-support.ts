@@ -21,9 +21,6 @@ const greetingMocks = vi.hoisted(() => ({
   loadSystemAgentGreetingFacts: vi.fn(),
   resolveSystemAgentGreeting: vi.fn(),
 }));
-const onboardingWelcomeMocks = vi.hoisted(() => ({
-  buildOnboardingWelcome: vi.fn(),
-}));
 
 vi.mock("../../system-agent/setup-inference.js", () => ({
   activateSetupInference: setupInferenceMocks.activateSetupInference,
@@ -58,9 +55,6 @@ vi.mock("../../system-agent/greeting.js", async (importOriginal) => {
     resolveSystemAgentGreeting: greetingMocks.resolveSystemAgentGreeting,
   };
 });
-vi.mock("../../system-agent/onboarding-welcome.js", () => ({
-  buildOnboardingWelcome: onboardingWelcomeMocks.buildOnboardingWelcome,
-}));
 
 export {
   setupInferenceMocks,
@@ -68,5 +62,4 @@ export {
   setupInferenceDetectionMocks,
   transcriptStoreMocks,
   greetingMocks,
-  onboardingWelcomeMocks,
 };

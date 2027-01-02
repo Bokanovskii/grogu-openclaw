@@ -543,7 +543,7 @@ show_install_plan() {
         ui_kv "Dry run" "yes"
     fi
     if [[ "$NO_ONBOARD" == "1" ]]; then
-        ui_kv "Onboarding" "skipped"
+        ui_kv "Interactive upgrade checks" "disabled"
     fi
 }
 
@@ -1267,7 +1267,7 @@ Options:
   --beta                               Use beta if available, else latest
   --git-dir, --dir <path>             Checkout directory (default: ~/openclaw)
   --no-git-update                      Skip git pull for existing checkout
-  --no-onboard                          Skip onboarding (non-interactive)
+  --no-onboard                          Run upgrade checks without prompts
   --no-prompt                           Disable prompts (required in CI/automation)
   --verify                              Run a post-install smoke verify
   --dry-run                             Print what would happen (no changes)
@@ -3509,7 +3509,6 @@ main() {
         ui_info "Config already present; running doctor"
         run_doctor || return $?
         should_open_dashboard=true
-        ui_info "Config already present; skipping onboarding"
     fi
 
     if [[ "$config_present" == "true" ]]; then
@@ -3530,11 +3529,6 @@ main() {
     fi
 
     if [[ "$defer_success" == "true" ]] && ! verify_installation "$config_present"; then
-        if [[ "$config_present" != "true" && "$NO_ONBOARD" != "1" ]] && ! is_promptable; then
-            local user_claw
-            user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"
-            ui_info "No TTY; run ${user_claw} onboard to finish setup"
-        fi
         return 1
     fi
 
@@ -3578,30 +3572,9 @@ main() {
     fi
 
     if [[ "$config_present" != "true" ]]; then
-        if [[ "$NO_ONBOARD" == "1" ]]; then
-            local user_claw
-            user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"
-            ui_info "Skipping onboard (requested); run ${user_claw} onboard later"
-        else
-            ui_info "Starting setup"
-            echo ""
-            if is_promptable; then
-                local claw="${OPENCLAW_BIN:-}"
-                if [[ -z "$claw" ]]; then
-                    claw="$(resolve_installed_openclaw_bin || true)"
-                fi
-                if [[ -z "$claw" ]]; then
-                    ui_info "Skipping onboarding (openclaw not on PATH yet)"
-                    warn_openclaw_not_found
-                    return 0
-                fi
-                exec </dev/tty
-                exec "$claw" onboard
-            fi
-            local user_claw
-            user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"
-            ui_info "No TTY; run ${user_claw} onboard to finish setup"
-        fi
+        local user_claw
+        user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"
+        ui_info "Run ${user_claw} configure to set up the CLI."
     fi
 
     if [[ "$should_open_dashboard" == "true" ]]; then

@@ -502,6 +502,7 @@ describe("models.authLogin ownership", () => {
       await run();
       await release.promise;
     });
+
     hooks.login.mockImplementation(async (options: ModelsAuthLoginFlowOptions) => {
       await options.prompter.note("Waiting for acknowledgement");
       return result;
@@ -523,6 +524,26 @@ describe("models.authLogin ownership", () => {
     } finally {
       release.resolve();
     }
+  });
+
+  it("keeps model sign-in input and cancellation bound to the owning connection", async () => {
+    hooks.login.mockImplementationOnce(async (options: ModelsAuthLoginFlowOptions) => {
+      await options.prompter.note("Waiting for acknowledgement");
+      return result;
+    });
+    const h = harness();
+    await h.start();
+    const prompt = await h.next();
+    const other: GatewayClient = { ...h.client, connId: "other" };
+    for (const method of ["wizard.next", "wizard.cancel"]) {
+      expect(await h.invoke(method, { sessionId: "login" }, other)).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ message: "wizard not found" }),
+      );
+    }
+    expect(await h.next()).toEqual(prompt);
+    expect(hooks.login).toHaveBeenCalledOnce();
   });
 
   it.each(["https://gateway.example", "http://localhost:18789", undefined])(

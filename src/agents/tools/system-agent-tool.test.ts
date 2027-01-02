@@ -293,23 +293,23 @@ describe("openclaw tool", () => {
     expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
   });
 
-  it("binds setup approval to the exact verified model and workspace", async () => {
+  it("binds model change approval to the exact model and agent", async () => {
     const proposalRef: { current?: string } = {};
     const args = {
-      action: "setup",
-      workspace: "/tmp/work",
+      action: "set_default_model",
+      agentId: "editor",
       model: "openai/gpt-5.5",
     };
     const result = await createSystemAgentTool({ surface: "gateway", proposalRef }).execute(
-      "setup-proposal",
+      "model-proposal",
       args,
     );
 
     expect(toolText(result)).toContain("needs-approval");
     expect(proposalRef.current).toBe(
       hashSystemAgentOperation({
-        kind: "setup",
-        workspace: "/tmp/work",
+        kind: "set-default-model",
+        agentId: "editor",
         model: "openai/gpt-5.5",
       }),
     );
@@ -321,8 +321,8 @@ describe("openclaw tool", () => {
     ).toEqual({
       proposal: proposalRef.current,
       operation: {
-        kind: "setup",
-        workspace: "/tmp/work",
+        kind: "set-default-model",
+        agentId: "editor",
         model: "openai/gpt-5.5",
       },
     });
@@ -362,10 +362,9 @@ describe("openclaw tool", () => {
 
   it.each([
     {
-      args: { action: "create_agent", agentId: "editor", role: "writer" },
-      operation: { kind: "create-agent", agentId: "editor", role: "writer" },
+      args: { action: "create_agent", agentId: "editor", purpose: "Review drafts" },
+      operation: { kind: "create-agent", agentId: "editor", purpose: "Review drafts" },
     },
-    { args: { action: "create_team" }, operation: { kind: "create-team" } },
   ])("stages and hands off the exact creation proposal: $args", async ({ args, operation }) => {
     const proposalRef: { current?: string } = {};
     await createSystemAgentTool({ surface: "cli", proposalRef }).execute("t6a", {
@@ -393,9 +392,9 @@ describe("openclaw tool", () => {
   it("rejects unknown or underspecified actions as input errors", async () => {
     const tool = createSystemAgentTool({ surface: "cli" });
     await expect(tool.execute("t5", { action: "config_get" })).rejects.toThrow(/path/);
-    await expect(
-      tool.execute("bad-role", { action: "create_agent", agentId: "work", role: "unknown" }),
-    ).rejects.toThrow(/unknown role/);
+    await expect(tool.execute("missing-target", { action: "open_setup" })).rejects.toThrow(
+      /"target" is required/,
+    );
   });
 
   it("records interactive directives for the host without executing operations", async () => {
@@ -461,13 +460,9 @@ describe("openclaw tool", () => {
       channel: "slack",
     });
 
-    const guidedSetup = await tool.execute("t8", {
-      action: "open_setup",
-      target: "guided",
-    });
-    expect(toolText(guidedSetup)).toContain("cannot run inside OpenClaw");
-    expect(toolText(guidedSetup)).toContain("openclaw onboard");
-    expect(directiveRef.current).toEqual({ kind: "open-setup", target: "guided" });
+    await expect(tool.execute("t8", { action: "open_setup", target: "guided" })).rejects.toThrow(
+      'unknown setup target "guided"',
+    );
 
     const gatewaySetup = await tool.execute("t9", {
       action: "open_setup",
@@ -557,9 +552,9 @@ describe("openclaw tool", () => {
     expect(
       resolveSystemAgentDirectiveTransition({
         args: { action: "open_setup", target: "classic" },
-        resultText: "directive: classic setup cannot run inside OpenClaw; run openclaw onboard.",
+        resultText: "directive: open the classic wizard.",
       }),
-    ).toEqual({ kind: "open-setup", target: "classic" });
+    ).toBeNull();
     expect(
       resolveSystemAgentDirectiveTransition({
         args: { action: "open_setup", target: "search" },

@@ -10,6 +10,7 @@ import {
   CatalogDiscoveryRequestError,
   searchClawHubCatalogKeywords,
 } from "../../plugins/catalog-discovery.js";
+import { listManagedPlugins } from "../../plugins/management-service.js";
 import { resolveSkillsAgentWorkspace } from "./skills-workspace-handler.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler, type Validator } from "./validation.js";
@@ -46,9 +47,11 @@ function defineCatalogHandler<P extends { agentId?: string }>(
         respond(false, undefined, workspace.error);
         return;
       }
+      const config = context.getRuntimeConfig();
       const result = await run({
         request: params,
-        config: context.getRuntimeConfig(),
+        config,
+        listInstalledPlugins: () => listManagedPlugins({ config }),
         ...(workspace ? { agentId: workspace.agentId, workspaceDir: workspace.workspaceDir } : {}),
       });
       respond(true, result, undefined);

@@ -98,7 +98,7 @@ describe("SystemAgentChatEngine facade", () => {
       runAgentTurn: (params) => {
         failedSession = params.session;
         params.session.proposalRef.current = "unfinished-proposal";
-        params.session.proposalRef.operation = { kind: "setup" };
+        params.session.proposalRef.operation = { kind: "gateway-restart" };
         params.session.cliSession = { routeKey: "old", binding: { sessionId: "old" } };
         return runSystemAgentTurnWithDeps(params, {
           ...inference.deps,
@@ -172,29 +172,18 @@ describe("SystemAgentChatEngine facade", () => {
     expect(runConfigSet).not.toHaveBeenCalled();
   });
 
-  it("rejects a setup write without a verified inference binding", async () => {
+  it("rejects a chat engine without a verified inference binding", () => {
     useTempStateDir();
-    const applySetup = vi.fn(async () => ({
-      configPath: "/tmp/openclaw.json",
-      configHashBefore: null,
-      configHashAfter: "after",
-      bootstrapPending: false,
-      workspaceReady: true,
-      gateway: { status: "ready" as const, action: "reused" as const },
-      lines: ["Workspace: /tmp/work"],
-    }));
     expect(
       () =>
         new RuntimeSystemAgentChatEngine({
           surface: "cli",
           runAgentTurn: async () => null,
           deps: {
-            applySetup,
             loadOverview: fakeOverviewLoader(),
           },
         } as unknown as SystemAgentChatEngineOptions),
-    ).toThrow("openclaw onboard");
-    expect(applySetup).not.toHaveBeenCalled();
+    ).toThrow("openclaw configure");
   });
 
   it("does not expose an agent reply after its inference owner drifts", async () => {

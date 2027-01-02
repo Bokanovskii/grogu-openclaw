@@ -82,7 +82,6 @@ const TRAIN_2026_8_METHODS = [
   "diagnostics.lanes",
   "plugins.inspect",
   "device.pair.setupStatus",
-  "openclaw.setup.activate.start",
   "exec.approval.grants.list",
   "exec.approval.grants.revoke",
   "models.authOrderSet",

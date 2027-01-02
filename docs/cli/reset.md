@@ -54,12 +54,10 @@ imports remain owned by Doctor; reset does not recursively delete session direct
 - Session cleanup failures do not skip other agent stores or the independent config and OAuth directory cleanup. Failed stores retain any history whose removal was refused.
 - Without `--scope`, `openclaw reset` prompts interactively for the scope to remove.
 - `--non-interactive` is only valid when both `--scope` and `--yes` are set.
-- `config+creds+sessions` and `full` print `Next: openclaw onboard --install-daemon` when done.
-- Failed removals or session-directory inspection exit nonzero. Resolve the reported errors, then retry the reset; incomplete resets do not print the onboarding completion hint.
+- Failed removals or session-directory inspection exit nonzero. Resolve the reported errors, then retry the reset.
 
 ## Related
 
 - [CLI reference](/cli)
 - [`openclaw backup`](/cli/backup) — archive state before resetting it
-- [`openclaw onboard`](/cli/onboard) — set the install up again after a reset
 - [`openclaw uninstall`](/cli/uninstall) — remove the install instead of resetting it

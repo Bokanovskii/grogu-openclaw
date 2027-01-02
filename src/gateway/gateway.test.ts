@@ -793,7 +793,7 @@ module.exports = {
           bind: "loopback",
           auth: { mode: "token", token: wizardToken },
           controlUiEnabled: false,
-          wizardRunner: async (_opts, _runtime, prompter) => {
+          channelWizardRunner: async (_opts, _runtime, prompter) => {
             await prompter.intro("Wizard E2E");
             await prompter.note("write token");
             const token = await prompter.text({ message: "token" });
@@ -821,7 +821,7 @@ module.exports = {
             type: "note" | "select" | "text" | "confirm" | "multiselect" | "progress";
           };
           error?: string;
-        }>("wizard.start", { mode: "local" });
+        }>("wizard.start", { flow: "channels" });
         const sessionId = start.sessionId;
         expect(typeof sessionId).toBe("string");
 

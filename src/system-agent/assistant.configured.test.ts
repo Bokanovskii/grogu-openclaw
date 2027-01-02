@@ -201,7 +201,7 @@ describe("OpenClaw configured-model planner", () => {
         verifiedInference: undefined as never,
         deps: { readConfigFileSnapshot, runCliAgent, runEmbeddedAgent },
       }),
-    ).rejects.toMatchObject({ message: expect.stringContaining("openclaw onboard") });
+    ).rejects.toMatchObject({ message: expect.stringContaining("openclaw configure") });
 
     expect(readConfigFileSnapshot).not.toHaveBeenCalled();
     expect(runCliAgent).not.toHaveBeenCalled();

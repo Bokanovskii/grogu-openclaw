@@ -203,24 +203,20 @@ describe("SystemAgentChatEngine approval", () => {
     },
   );
 
-  it("stays in setup when post-write verification flags the config", async () => {
+  it("stays in the System Agent when post-write verification flags the config", async () => {
     useTempStateDir();
-    const verifyInferenceConfig = vi.fn(async () => ({
-      ok: true as const,
-      modelRef: "openai/gpt-5.5",
-      latencyMs: 100,
-    }));
     let applied = false;
-    const applySetup = vi.fn(async () => {
+    const createAgent = vi.fn(async () => {
       applied = true;
       return {
+        status: "created" as const,
+        agentId: "writer",
+        name: "writer",
+        workspace: "/tmp/hatch-work",
+        agentDir: "/tmp/agent-writer",
+        config: {},
         configPath: "/tmp/openclaw.json",
-        configHashBefore: "before",
-        configHashAfter: "after",
         bootstrapPending: true,
-        workspaceReady: true,
-        gateway: { status: "ready" as const, action: "reused" as const },
-        lines: ["Workspace: /tmp/hatch-work"],
       };
     });
     // The written config turns out invalid: post-write verification must hold
@@ -241,16 +237,15 @@ describe("SystemAgentChatEngine approval", () => {
       runAgentTurn: async () => ({ text: "repair suggestion" }),
       classifyApproval: async ({ message }) => (message === "yes" ? "approve" : "other"),
       deps: {
-        applySetup,
-        verifyInferenceConfig,
+        createAgent,
         loadOverview: fakeOverviewLoader({ defaultModel: "openai/gpt-5.5" }),
       },
     });
-    engine.propose({ kind: "setup", workspace: "/tmp/hatch-work" });
+    engine.propose({ kind: "create-agent", agentId: "writer", workspace: "/tmp/hatch-work" });
 
     const reply = await engine.handle("yes");
 
-    expect(applySetup).toHaveBeenCalledOnce();
+    expect(createAgent).toHaveBeenCalledOnce();
     expect(reply.action).toBe("none");
     expect(reply.agentDraft).toBeUndefined();
     expect(reply.handoff).toBeUndefined();
@@ -335,11 +330,11 @@ describe("SystemAgentChatEngine approval", () => {
     expect(runAgentTurn.mock.calls[1]?.[0].input).not.toContain("host-seeded");
   });
 
-  it("keeps a host setup proposal across approval reads and follow-up questions", async () => {
+  it("keeps a host creation proposal across approval reads and follow-up questions", async () => {
     const operation = {
-      kind: "setup",
+      kind: "create-agent",
+      agentId: "writer",
       workspace: "/tmp/work",
-      model: "openai/gpt-5.5",
     } as const;
     const proposal = { operation, hash: hashSystemAgentOperation(operation) };
     const runAgentTurn = vi.fn(async (_params: Parameters<SystemAgentTurnRunner>[0]) => ({
@@ -357,8 +352,8 @@ describe("SystemAgentChatEngine approval", () => {
     await router.resolveTurn("what does workspace mean?");
 
     expect(router.getPendingOperatorProposal()).toEqual(proposal);
-    expect(runAgentTurn.mock.calls[0]?.[0].input).toContain('"model":"openai/gpt-5.5"');
-    expect(runAgentTurn.mock.calls[0]?.[0].input).toContain("Keep the verified model");
+    expect(runAgentTurn.mock.calls[0]?.[0].input).toContain("create agent writer");
+    expect(runAgentTurn.mock.calls[0]?.[0].input).toContain("already host-seeded");
 
     await router.resolveTurn("yes");
 

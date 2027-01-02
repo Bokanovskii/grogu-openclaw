@@ -19,9 +19,9 @@ afterEach(async () => {
   );
 });
 
-describe("classic onboarding process", () => {
+describe("Clack prompt process", () => {
   it("exits through wizard cancellation when Ctrl-D ends stdin at the first prompt", async () => {
-    const home = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-onboard-eof-"));
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-prompt-eof-"));
     homes.add(home);
     // oxlint-disable-next-line no-warning-comments -- remove after the upstream Bun fix ships.
     // TODO(bun): Run node-pty from Bun after https://github.com/oven-sh/bun/issues/25822.

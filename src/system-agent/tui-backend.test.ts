@@ -144,7 +144,7 @@ describe("runSystemAgentTui", () => {
     Reflect.deleteProperty(options, "verifiedInference");
 
     await expect(runSystemAgentTui(options, createRuntime())).rejects.toMatchObject({
-      message: expect.stringContaining("openclaw onboard"),
+      message: expect.stringContaining("openclaw configure"),
     });
 
     expect(loadOverview).not.toHaveBeenCalled();
@@ -577,7 +577,6 @@ describe("runSystemAgentTui", () => {
       await runSystemAgentTui(
         {
           ...verified,
-          setupWorkspace: "/tmp/custom-workspace",
           runTui: async (opts) => {
             const backend = opts.backend as unknown as {
               sendChat: (opts: { message: string }) => Promise<{ runId: string }>;

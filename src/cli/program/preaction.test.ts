@@ -374,19 +374,7 @@ describe("registerPreActionHooks", () => {
     expect(emitCliBannerMock).not.toHaveBeenCalled();
   });
 
-  it("keeps setup alias and channels add manifest-first", async () => {
-    await runPreAction({
-      parseArgv: ["onboard"],
-    });
-
-    expect(ensureConfigReadyMock).toHaveBeenCalledWith({
-      runtime: runtimeMock,
-      measure: expect.any(Function),
-      commandPath: ["onboard"],
-    });
-    expect(ensurePluginRegistryLoadedMock).not.toHaveBeenCalled();
-
-    vi.clearAllMocks();
+  it("keeps channels add manifest-first", async () => {
     await runPreAction({
       parseArgv: ["channels", "add"],
     });

@@ -75,10 +75,10 @@ describe("system agent setup-flow operations", () => {
       "use the setup wizard",
       "use the wizard",
     ]) {
-      expect(parseSystemAgentOperation(input)).toEqual({ kind: "open-setup", target: "guided" });
+      expect(parseSystemAgentOperation(input).kind).toBe("none");
     }
     for (const input of ["open classic wizard", "open classic setup wizard", "classic setup"]) {
-      expect(parseSystemAgentOperation(input)).toEqual({ kind: "open-setup", target: "classic" });
+      expect(parseSystemAgentOperation(input).kind).toBe("none");
     }
     expect(parseSystemAgentOperation("open channel wizard")).toEqual({
       kind: "open-setup",
@@ -105,8 +105,6 @@ describe("system agent setup-flow operations", () => {
     const { runtime, lines } = createSystemAgentTestRuntime();
 
     for (const operation of [
-      { kind: "open-setup", target: "guided" } as const,
-      { kind: "open-setup", target: "classic" } as const,
       { kind: "open-setup", target: "channels", channel: "slack" } as const,
       { kind: "open-setup", target: "search" } as const,
       { kind: "open-setup", target: "gateway" } as const,
@@ -116,8 +114,6 @@ describe("system agent setup-flow operations", () => {
     }
 
     const output = lines.join("\n");
-    expect(output).toContain("openclaw onboard`");
-    expect(output).toContain("openclaw onboard --classic");
     expect(output).toContain("openclaw channels add --channel slack");
     expect(output).toContain("openclaw configure --section web");
     expect(output).toContain("openclaw configure --section gateway");
@@ -142,7 +138,6 @@ describe("system agent setup-flow operations", () => {
     await executeSystemAgentOperation({ kind: "memory-import" }, runtime);
 
     expect(lines.join("\n")).toContain("Memory page in the Control UI");
-    expect(lines.join("\n")).toContain("openclaw onboard");
   });
 
   it("directs one-shot model setup to protected Models controls without a write", async () => {

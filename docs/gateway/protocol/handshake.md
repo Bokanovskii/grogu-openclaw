@@ -152,14 +152,6 @@ hello snapshot and discard it when that connection closes. If the managed Serve
 route exits or is replaced, the Gateway closes connections that received its
 identity URL with code `1012`; reconnect to discover the current route.
 
-`openclaw.setup.verify` additionally checks the Gateway's current application and
-restart state before and after its live inference check. It returns
-`{ ok: false, status: "unavailable", error }` while saved settings are not active,
-restart work remains, or the verified runtime changes during the check. Clients
-should preserve the selected model and retry after application or restart finishes.
-Standalone CLI verification still tests saved configuration without requiring a
-running Gateway.
-
 While the gateway is still finishing startup sidecars, `connect` can return a
 retryable `UNAVAILABLE` error with `details.reason: "startup-sidecars"` and
 `retryAfterMs`. Retry within your connection budget instead of treating it as

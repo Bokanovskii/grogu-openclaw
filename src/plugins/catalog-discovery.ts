@@ -453,6 +453,7 @@ const CATALOG_SEARCH_CONCURRENCY = 4;
 
 type CatalogScope = {
   config: OpenClawConfig;
+  listInstalledPlugins: () => Promise<PluginsListResult>;
   agentId?: string;
   workspaceDir?: string;
 };
@@ -466,11 +467,7 @@ async function prepareCatalogLocalState(
   kinds: readonly CatalogKind[],
 ): Promise<CatalogLocalState> {
   const [plugins, skills] = await Promise.all([
-    kinds.includes("plugin")
-      ? import("./management-service.js").then(({ listManagedPlugins }) =>
-          listManagedPlugins({ config: scope.config }),
-        )
-      : undefined,
+    kinds.includes("plugin") ? scope.listInstalledPlugins() : undefined,
     kinds.includes("skill")
       ? import("../skills/discovery/status.js").then(async ({ prepareWorkspaceSkillStatus }) => {
           if (!scope.agentId || !scope.workspaceDir) {

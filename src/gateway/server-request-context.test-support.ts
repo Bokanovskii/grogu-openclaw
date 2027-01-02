@@ -139,7 +139,6 @@ export function makeContextParams(
       startChannel: vi.fn(async () => new Map()),
       stopChannel: vi.fn(async () => undefined),
       markChannelLoggedOut: vi.fn(),
-      wizardRunner: vi.fn(async () => undefined),
       channelWizardRunner: vi.fn(async () => undefined),
       broadcastVoiceWakeChanged: vi.fn(),
       broadcastVoiceWakeRoutingChanged: vi.fn(),

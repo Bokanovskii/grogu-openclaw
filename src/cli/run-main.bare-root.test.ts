@@ -10,9 +10,6 @@ import {
   tryRouteCliMock,
   buildProgramMock,
   readConfigFileSnapshotMock,
-  readLocalOnboardingStateMock,
-  setupWizardCommandMock,
-  runRemoteGatewayInferenceOnboardingMock,
   runTuiMock,
   runTuiCliActionMock,
   probeGatewayConfiguredModelMock,
@@ -166,7 +163,7 @@ describe("runCli exit behavior", () => {
 
   it.each([
     {
-      name: "resumes onboarding when an interrupted first run only persisted risk acknowledgement",
+      name: "refuses an interrupted first run that only persisted risk acknowledgement",
       snapshot: validConfig({
         meta: { updatedBy: "fixture" },
         wizard: { securityAcknowledgedAt: "2026-07-13T00:00:00.000Z" },
@@ -174,51 +171,19 @@ describe("runCli exit behavior", () => {
     },
   ])("$name", async ({ snapshot }) => {
     readConfigFileSnapshotMock.mockResolvedValueOnce(snapshot);
-    await expect(runBareCli()).resolves.toBeUndefined();
+    await expectNonInteractiveBareCliError(
+      "No instance is configured. To set up Alcove, follow grogu/protected/setup.md.",
+    );
 
     expect(readConfigFileSnapshotMock).toHaveBeenCalledOnce();
-    expect(readLocalOnboardingStateMock).not.toHaveBeenCalled();
-    expect(setupWizardCommandMock).toHaveBeenCalledWith({});
     expect(tryRouteCliMock).not.toHaveBeenCalled();
     expect(buildProgramMock).not.toHaveBeenCalled();
-  });
-
-  it("resumes pending local onboarding after inference persisted its model", async () => {
-    const configPath = "/tmp/openclaw.json";
-    const securityAcknowledgedAt = "2026-08-02T00:00:00.000Z";
-    const sourceConfig = {
-      agents: { defaults: { model: { primary: "openai/gpt-5.6-luna" } } },
-      wizard: { securityAcknowledgedAt },
-    };
-    readConfigFileSnapshotMock.mockResolvedValueOnce({
-      exists: true,
-      valid: true,
-      path: configPath,
-      sourceConfig,
-    });
-    readLocalOnboardingStateMock.mockReturnValueOnce({
-      version: 1,
-      status: "pending",
-      runId: "pending-onboarding",
-      configPath,
-      workspace: "/tmp/workspace",
-      securityAcknowledgedAt,
-      startedAtMs: 1,
-    });
-
-    await runBareCli();
-
-    expect(readLocalOnboardingStateMock).toHaveBeenCalledWith(configPath, sourceConfig);
-    expect(setupWizardCommandMock).toHaveBeenCalledWith({});
-    expect(probeGatewayConfiguredModelMock).not.toHaveBeenCalled();
-    expect(runTuiMock).not.toHaveBeenCalled();
   });
 
   registerBareRootArgumentTests({
     runCli: (argv) => runCli(argv),
     readConfigFileSnapshotMock,
     buildProgramMock,
-    setupWizardCommandMock,
     runTuiMock,
     tryRouteCliMock,
     withInteractiveTty,
@@ -226,7 +191,7 @@ describe("runCli exit behavior", () => {
   });
 
   it.each(["ws://127.0.0.1:18789"])(
-    "configures missing inference on the selected remote Gateway: %s",
+    "refuses chat when the selected remote Gateway has no model: %s",
     async (url) => {
       const sourceConfig = {
         agents: { defaults: { model: { primary: "openai/local-only-model" } } },
@@ -249,14 +214,15 @@ describe("runCli exit behavior", () => {
             },
       );
 
-      await runBareCli();
+      await expectNonInteractiveBareCliError(
+        "The configured Gateway has no model. Configure a model before starting a chat.",
+      );
 
-      expect(setupWizardCommandMock).not.toHaveBeenCalled();
-      expect(readLocalOnboardingStateMock).not.toHaveBeenCalled();
-      expect(runRemoteGatewayInferenceOnboardingMock).toHaveBeenCalledWith({
+      expect(probeGatewayConfiguredModelMock).toHaveBeenCalledWith({
         config: sourceConfig,
-        gatewayUrl: url,
+        url,
         configuredRemote: true,
+        originScopedDeviceAuth: true,
         token: "missing-inference-remote-auth",
         tlsFingerprint: TLS_FINGERPRINT,
       });
@@ -276,11 +242,7 @@ describe("runCli exit behavior", () => {
       detail: "Gateway default agent has no configured model",
     });
     await expectNonInteractiveBareCliError(
-      "Remote Gateway inference setup needs an interactive TTY. Re-run `openclaw` in a terminal connected to this Gateway.",
-      () => {
-        expect(setupWizardCommandMock).not.toHaveBeenCalled();
-        expect(runRemoteGatewayInferenceOnboardingMock).not.toHaveBeenCalled();
-      },
+      "The configured Gateway has no model. Configure a model before starting a chat.",
     );
   });
 
@@ -400,7 +362,6 @@ describe("runCli exit behavior", () => {
 
     await runBareCli();
 
-    expect(setupWizardCommandMock).not.toHaveBeenCalled();
     expectBoundTui({ url: "ws://100.64.0.10:18789", token: "local-token" });
   });
 
@@ -425,10 +386,9 @@ describe("runCli exit behavior", () => {
         detail: "Gateway default agent has no configured model",
       });
 
-    await runBareCli();
-
-    expect(setupWizardCommandMock).toHaveBeenCalledWith({});
-    expect(runTuiMock).not.toHaveBeenCalled();
+    await expectNonInteractiveBareCliError(
+      "The configured Gateway has no model. Configure a model before starting a chat.",
+    );
   });
 
   it("keeps a reachable unverified Gateway ahead of local inference fallback", async () => {
@@ -444,7 +404,6 @@ describe("runCli exit behavior", () => {
 
     await runBareCli();
 
-    expect(setupWizardCommandMock).not.toHaveBeenCalled();
     expectBoundTui({ url, configuredRemote: true, token: "unverified-remote-auth" });
   });
 
@@ -460,12 +419,10 @@ describe("runCli exit behavior", () => {
 
     await runBareCli();
 
-    expect(setupWizardCommandMock).not.toHaveBeenCalled();
-    expect(runRemoteGatewayInferenceOnboardingMock).not.toHaveBeenCalled();
     expectBoundTui({ url, configuredRemote: true, token: "restart-remote-auth" });
   });
 
-  it("routes an explicit roster with no configured inference to onboarding", async () => {
+  it("refuses chat when an explicit roster has no model", async () => {
     primeBareRootConfig({
       agents: {
         ownership: "explicit",
@@ -477,10 +434,9 @@ describe("runCli exit behavior", () => {
       detail: "offline",
     });
 
-    await runBareCli();
-
-    expect(setupWizardCommandMock).toHaveBeenCalledWith({});
-    expect(runTuiMock).not.toHaveBeenCalled();
+    await expectNonInteractiveBareCliError(
+      "No agent has a model. Configure a model before starting a chat.",
+    );
   });
 
   it.each([{ label: "LAN IP", url: "ws://192.168.1.10:18789" }])(
@@ -497,11 +453,12 @@ describe("runCli exit behavior", () => {
       });
 
       await withEnvAsync({ OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: undefined }, async () => {
-        await runBareCli();
+        await expectNonInteractiveBareCliError(
+          "No agent has a model. Configure a model before starting a chat.",
+        );
       });
 
       expect(probeGatewayConfiguredModelMock).not.toHaveBeenCalled();
-      expect(setupWizardCommandMock).toHaveBeenCalledWith({});
       expect(runTuiMock).not.toHaveBeenCalled();
     },
   );
@@ -558,7 +515,6 @@ describe("runCli exit behavior", () => {
       config,
       ...auth,
     });
-    expect(setupWizardCommandMock).not.toHaveBeenCalled();
     expectBoundTui({ url, configuredRemote: true, ...auth });
   });
 
@@ -576,26 +532,23 @@ describe("runCli exit behavior", () => {
       sourceConfig: { gateway: { mode: "local" } },
     });
 
-    await runBareCli();
-
-    expect(readLocalOnboardingStateMock).not.toHaveBeenCalled();
-    expect(setupWizardCommandMock).toHaveBeenCalledWith({ classic: true });
-    expect(runTuiMock).not.toHaveBeenCalled();
+    await expectNonInteractiveBareCliError(
+      "OpenClaw config is invalid. Run `openclaw doctor --fix`.",
+    );
   });
 
-  it("points noninteractive invalid config to doctor before onboarding", async () => {
+  it("points noninteractive invalid config to Doctor", async () => {
     readConfigFileSnapshotMock.mockResolvedValueOnce({
       exists: true,
       valid: false,
       sourceConfig: { gateway: { mode: "local" } },
     });
     await expectNonInteractiveBareCliError(
-      "OpenClaw config is invalid. Run `openclaw doctor --fix` before onboarding.",
-      () => expect(setupWizardCommandMock).not.toHaveBeenCalled(),
+      "OpenClaw config is invalid. Run `openclaw doctor --fix`.",
     );
   });
 
-  it("keeps a completed model-only onboarding on its existing local TUI path", async () => {
+  it("keeps an authored model-only configuration on its existing local TUI path", async () => {
     const configPath = "/tmp/openclaw.json";
     const securityAcknowledgedAt = "2026-08-02T00:00:00.000Z";
     const sourceConfig = {
@@ -608,22 +561,10 @@ describe("runCli exit behavior", () => {
       path: configPath,
       sourceConfig,
     });
-    readLocalOnboardingStateMock.mockReturnValueOnce({
-      version: 1,
-      status: "completed",
-      runId: "completed-onboarding",
-      configPath,
-      workspace: "/tmp/workspace",
-      securityAcknowledgedAt,
-      startedAtMs: 1,
-      completedAtMs: 2,
-    });
     probeGatewayConfiguredModelMock.mockResolvedValueOnce({ kind: "unreachable" });
 
     await runBareCli();
 
-    expect(readLocalOnboardingStateMock).toHaveBeenCalledWith(configPath, sourceConfig);
-    expect(setupWizardCommandMock).not.toHaveBeenCalled();
     expect(runTuiMock).toHaveBeenCalledWith({
       deliver: false,
       local: true,

@@ -246,37 +246,14 @@ describe("parseSystemAgentOperation", () => {
   it("parses agent creation requests", () => {
     expect(
       parseSystemAgentOperation(
-        'create agent qa-writer name "QA Writer" role writer workspace /tmp/qa-writer',
+        'create agent qa-writer name "QA Writer" purpose "Write release notes" workspace /tmp/qa-writer',
       ),
     ).toEqual({
       kind: "create-agent",
       agentId: "qa-writer",
       name: "QA Writer",
-      role: "writer",
+      purpose: "Write release notes",
       workspace: "/tmp/qa-writer",
-    });
-    expect(
-      parseSystemAgentOperation("create agent editor role writer workspace /tmp/editor"),
-    ).toEqual({
-      kind: "create-agent",
-      agentId: "editor",
-      role: "writer",
-      workspace: "/tmp/editor",
-    });
-    expect(parseSystemAgentOperation("create agent editor role unknown")).toMatchObject({
-      kind: "none",
-      message: expect.stringContaining("Unknown agent role"),
-    });
-    expect(parseSystemAgentOperation("create team")).toEqual({ kind: "create-team" });
-    expect(
-      parseSystemAgentOperation(
-        'create team coordinator lead prefix docs workspace "/tmp/my team"',
-      ),
-    ).toEqual({
-      kind: "create-team",
-      coordinatorId: "lead",
-      prefix: "docs",
-      workspaceRoot: "/tmp/my team",
     });
     expect(
       parseSystemAgentOperation("create agent Work workspace /tmp/work model openai/gpt-5.2"),
@@ -290,14 +267,16 @@ describe("parseSystemAgentOperation", () => {
       kind: "create-agent",
       agentId: "ops",
     });
-    expect(parseSystemAgentOperation("setup workspace /tmp/work model openai/gpt-5.5")).toEqual({
-      kind: "setup",
-      workspace: "/tmp/work",
-      model: "openai/gpt-5.5",
-    });
     expect(parseSystemAgentOperation("setup agent ops")).toEqual({
       kind: "create-agent",
       agentId: "ops",
     });
   });
+
+  it.each(["create team", "create agent editor role writer", "setup workspace /tmp/work"])(
+    "does not parse the retired command %s",
+    (command) => {
+      expect(parseSystemAgentOperation(command)).toMatchObject({ kind: "none" });
+    },
+  );
 });

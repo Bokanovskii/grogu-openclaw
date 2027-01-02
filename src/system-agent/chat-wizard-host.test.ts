@@ -6,6 +6,7 @@ import {
   useTempStateDir,
   configSnapshot,
   createAmbientVerifiedBinding,
+  sharedVerifiedInferenceConfig,
   SystemAgentChatEngine,
   CANCEL_HINT,
   countCancelHints,
@@ -196,32 +197,6 @@ describe("SystemAgentChatEngine wizard", () => {
     expect(handoff.action).toBe("none");
     expect(handoff.handoff).toBeUndefined();
     expect(handoff.text).toContain("Which channel");
-  });
-
-  it("routes inference setup out of both CLI and gateway sessions", async () => {
-    const common = {
-      runAgentTurn: async () => null,
-      deps: { loadOverview: fakeOverviewLoader() },
-    };
-    const cli = new SystemAgentChatEngine({ ...common, surface: "cli" });
-    for (const command of ["open setup wizard", "open classic wizard"]) {
-      const cliReply = await cli.handle(command);
-      expect(cliReply.action).toBe("none");
-      expect(cliReply.handoff).toBeUndefined();
-      expect(cliReply.text).toContain("run `openclaw onboard`");
-    }
-
-    const gateway = new SystemAgentChatEngine({ ...common, surface: "gateway" });
-    const gatewayReply = await gateway.handle("open setup wizard");
-    expect(gatewayReply.action).toBe("none");
-    expect(gatewayReply.handoff).toBeUndefined();
-    // The gateway surface has real setup screens, so the reply names them
-    // rather than sending the reader to a terminal they may not have.
-    expect(gatewayReply.text).toContain("Settings");
-    expect(gatewayReply.text).toContain("change providers from a shell");
-    expect(gatewayReply.text).toContain("machine running OpenClaw");
-    expect(gatewayReply.text).not.toContain("does the same job");
-    expect(gatewayReply.text).not.toContain("Exit OpenClaw");
   });
 
   it("keeps hosted-wizard validation errors on the current prompt", async () => {
@@ -469,19 +444,7 @@ describe("SystemAgentChatEngine wizard", () => {
 
   it("cancels the local hosted wizard after its inference binding drifts", async () => {
     useTempStateDir();
-    const baseConfig = {
-      agents: { defaults: { model: "openai/gpt-5.5" } },
-      models: {
-        providers: {
-          openai: {
-            baseUrl: "https://api.openai.com/v1",
-            apiKey: "test-key",
-            auth: "api-key",
-            models: [],
-          },
-        },
-      },
-    } satisfies OpenClawConfig;
+    const baseConfig = sharedVerifiedInferenceConfig;
     const changedConfig = {
       agents: { defaults: { model: "anthropic/claude-opus-4-8" } },
     } satisfies OpenClawConfig;

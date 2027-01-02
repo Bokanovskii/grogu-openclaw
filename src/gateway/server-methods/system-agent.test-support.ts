@@ -25,7 +25,6 @@ import { systemAgentHandlers, type SystemAgentChatSession } from "./system-agent
 import {
   greetingMocks,
   inferenceFallbackMocks,
-  onboardingWelcomeMocks,
   setupInferenceMocks,
   transcriptStoreMocks,
 } from "./system-agent.mocks.test-support.js";
@@ -79,7 +78,12 @@ export const defaultClient = {
 } as GatewayClient;
 
 export const verifiedConfig: OpenClawConfig = {
-  agents: { defaults: { model: "openai/gpt-5.5@openai:verified" } },
+  agents: {
+    defaults: {
+      model: "openai/gpt-5.5@openai:verified",
+      models: { "openai/gpt-5.5": { agentRuntime: { id: "openclaw" } } },
+    },
+  },
   auth: { profiles: { "openai:verified": { provider: "openai", mode: "api_key" } } },
 };
 export function useSystemAgentGatewayTestFixture() {
@@ -174,9 +178,6 @@ export function useSystemAgentGatewayTestFixture() {
     greetingMocks.resolveSystemAgentGreeting.mockReset().mockResolvedValue({
       text: "I'm OpenClaw. All systems nominal.",
       source: "model",
-    });
-    onboardingWelcomeMocks.buildOnboardingWelcome.mockReset().mockResolvedValue({
-      text: "Inference is ready. Let's finish setup.",
     });
   });
 

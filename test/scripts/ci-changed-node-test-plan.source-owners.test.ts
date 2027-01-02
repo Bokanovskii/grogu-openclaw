@@ -425,7 +425,7 @@ describe("CI changed Node test plan", () => {
     const contract = "src/config/owner-contract.test.ts";
     const directReader = "src/other/direct-reader.test.ts";
     const unrelated = "src/other/unrelated-contract.test.ts";
-    const protectedConsumer = "src/state/local-onboarding-state.test.ts";
+    const protectedConsumer = "src/state/agent-deletion-cleanup.test.ts";
     expect(PR_PROTECTED_RUNTIME_TEST_FILES).toContain(protectedConsumer);
     expect(PR_PROTECTED_RUNTIME_TEST_FILES).not.toContain(unrelated);
     for (const [file, content] of Object.entries({

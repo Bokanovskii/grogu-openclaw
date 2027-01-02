@@ -28,7 +28,7 @@ Both desktop apps can provision a local Gateway during first-run setup, or conne
 
 ## Recommended: installer script
 
-The fastest way to install. It detects your OS, installs Node if needed, installs OpenClaw, and launches onboarding.
+The installer detects your OS, installs Node if needed, and installs the CLI. For a fresh CLI installation, run `openclaw configure` afterward. To set up the Alcove service, follow the [protected setup guide](../../grogu/protected/setup.md) instead.
 
 <Note>
 Windows desktop users can also install the native [Windows Hub](https://github.com/openclaw/openclaw/blob/main/docs/platforms/windows.md#recommended-windows-hub) companion app, which includes setup, tray status, chat, node mode, and local MCP mode.
@@ -43,21 +43,6 @@ Windows desktop users can also install the native [Windows Hub](https://github.c
   <Tab title="Windows (PowerShell)">
     ```powershell
     iwr -useb https://openclaw.ai/install.ps1 | iex
-    ```
-  </Tab>
-</Tabs>
-
-To install without running onboarding:
-
-<Tabs>
-  <Tab title="macOS / Linux / WSL2">
-    ```bash
-    curl -fsSL https://openclaw.ai/install.sh | bash -s -- --no-onboard
-    ```
-  </Tab>
-  <Tab title="Windows (PowerShell)">
-    ```powershell
-    & ([scriptblock]::Create((iwr -useb https://openclaw.ai/install.ps1))) -NoOnboard
     ```
   </Tab>
 </Tabs>
@@ -92,7 +77,7 @@ If you already manage Node yourself:
 
     ```bash
     npm install -g openclaw@latest --allow-scripts=openclaw
-    openclaw onboard --install-daemon
+    openclaw configure
     ```
 
     On npm 11.15 and earlier, use the same command without
@@ -122,7 +107,7 @@ If you already manage Node yourself:
   <Tab title="pnpm">
     ```bash
     pnpm add -g --allow-build=openclaw openclaw@latest
-    openclaw onboard --install-daemon
+    openclaw configure
     ```
 
     <Note>
@@ -133,15 +118,14 @@ If you already manage Node yourself:
   <Tab title="bun">
     ```bash
     bun add -g --trust openclaw@latest
-    bun run --bun openclaw onboard --install-daemon --daemon-runtime bun
+    bun run --bun openclaw configure
     ```
 
     <Note>
     `--trust` allows OpenClaw's package lifecycle scripts for this install. Bun
     1.4 or newer can also run OpenClaw's CLI, local agent, and Gateway. Node
     remains the primary runtime, so the plain `openclaw` executable keeps its
-    Node shebang. `bun run --bun` forces the Bun runtime, while
-    `--daemon-runtime bun` installs the managed Gateway under Bun.
+    Node shebang. `bun run --bun` selects the Bun runtime.
     </Note>
 
   </Tab>
@@ -157,7 +141,7 @@ cd openclaw
 corepack enable
 pnpm install && pnpm build && pnpm ui:build
 pnpm add --global "openclaw@link:$PWD"
-openclaw onboard --install-daemon
+openclaw configure
 ```
 
 `pnpm add --global "openclaw@link:$PWD"` links the CLI to this checkout without changing its package files. If pnpm reports that its global bin directory is not on `PATH`, run `pnpm setup`, reopen your shell, and retry.
@@ -211,15 +195,15 @@ openclaw gateway status # verify the Gateway is running
 
 If you want managed startup after install:
 
-- macOS: LaunchAgent via `openclaw onboard --install-daemon` or `openclaw gateway install`
+- macOS: LaunchAgent via `openclaw gateway install`
 - Linux/WSL2: systemd user service via the same commands
 - Native Windows: Scheduled Task first, with a per-user Startup-folder login item fallback if task creation is denied
 
-## Next: run onboarding and connect a channel
+## Next: configure the CLI
 
 <CardGroup cols={2}>
   <Card title="Getting started" href="/start/getting-started" icon="rocket">
-    Run onboarding, install the Gateway service, and open the dashboard.
+    Find the Alcove service setup and development guides.
   </Card>
   <Card title="Connect a channel" href="/channels" icon="message-square">
     Message your agent from Telegram, Discord, Slack, WhatsApp, and more.

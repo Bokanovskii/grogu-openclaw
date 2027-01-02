@@ -103,19 +103,20 @@ describe("SystemAgentChatEngine operations", () => {
 
   it.each([
     {
-      args: { action: "create_agent", agentId: "coordinator", role: "coordinator" },
-      operation: { kind: "create-agent", agentId: "coordinator", role: "coordinator" },
-      description: "Chief of staff",
+      args: { action: "create_agent", agentId: "writer", name: "Draft Writer" },
+      operation: { kind: "create-agent", agentId: "writer", name: "Draft Writer" },
+      description: 'name: "Draft Writer"',
+      requesterAgentId: undefined,
     },
     {
-      args: { action: "create_team", prefix: "docs" },
-      operation: { kind: "create-team", prefix: "docs" },
-      description: "team of 4: chief of staff, researcher, writer, reviewer",
+      args: { action: "create_agent", agentId: "reviewer", purpose: "Review drafts" },
+      operation: { kind: "create-agent", agentId: "reviewer", purpose: "Review drafts" },
+      description: 'purpose: "Review drafts"',
+      requesterAgentId: "planner",
     },
   ])(
     "requires operator approval for the model's $args.action choice",
-    async ({ args, operation, description }) => {
-      const requesterAgentId = args.action === "create_team" ? "planner" : undefined;
+    async ({ args, operation, description, requesterAgentId }) => {
       const executeOperation = vi.fn(async () => ({ applied: true }));
       const router = createRouterHarness(
         {
@@ -136,14 +137,15 @@ describe("SystemAgentChatEngine operations", () => {
       );
       await router.resolveTurn("I want that option");
       const proposal = expectDefined(router.getPendingOperatorProposal(), "creation proposal");
-      expect(proposal.operation).toEqual(operation);
+      const expectedOperation = { ...operation, ...(requesterAgentId ? { requesterAgentId } : {}) };
+      expect(proposal.operation).toEqual(expectedOperation);
       expect(describeSystemAgentPersistentOperation(proposal.operation)).toContain(description);
       expect(executeOperation).not.toHaveBeenCalled();
       expect(await router.resolveOperatorApproval("allow-once", proposal.hash)).toMatchObject({
         applied: true,
       });
       expect(executeOperation).toHaveBeenCalledWith(
-        operation,
+        expectedOperation,
         expect.anything(),
         expect.objectContaining({
           approved: true,
@@ -268,19 +270,18 @@ describe("SystemAgentChatEngine operations", () => {
     expect(reply.text).toContain("wizard exploded");
   });
 
-  it("routes an inference-setup directive out of the agent loop", async () => {
+  it("routes a model provider setup directive to Settings", async () => {
     const router = createRouterHarness({
       surface: "cli",
       runAgentTurn: async () => ({
-        text: "Opening the menu wizard.",
-        directive: { kind: "open-setup" as const, target: "guided" as const },
+        text: "Showing provider settings.",
+        directive: { kind: "model-setup" as const },
       }),
     });
-    const reply = await router.resolveTurn("I would rather use menus");
+    const reply = await router.resolveTurn("Connect a model provider for me");
     expect(reply.action).toBe("none");
     expect(reply.handoff).toBeUndefined();
-    expect(reply.text).toContain("Opening the menu wizard");
-    expect(reply.text).toContain("run `openclaw onboard`");
+    expect(reply.text).toContain("Settings");
   });
 
   it("starts the channel wizard from an agent-loop directive", async () => {
@@ -932,47 +933,5 @@ describe("SystemAgentChatEngine handoff", () => {
     expect(reply.text).toBe(
       "Opening a chat with your agent. You can return through Settings → Ask OpenClaw.",
     );
-  });
-
-  it("hatches into the agent after a fresh setup applies", async () => {
-    useTempStateDir();
-    const verifyInferenceConfig = vi.fn(async () => ({
-      ok: true as const,
-      modelRef: "openai/gpt-5.5",
-      latencyMs: 100,
-    }));
-    const applySetup = vi.fn(async () => ({
-      configPath: "/tmp/openclaw.json",
-      configHashBefore: "before",
-      configHashAfter: "after",
-      bootstrapPending: true,
-      workspaceReady: true,
-      gateway: { status: "ready" as const, action: "reused" as const },
-      lines: ["Workspace: /tmp/hatch-work"],
-    }));
-    const engine = new SystemAgentChatEngine({
-      surface: "gateway",
-      runAgentTurn: async () => null,
-      classifyApproval: async ({ message }) => (message === "yes" ? "approve" : "other"),
-      deps: {
-        applySetup,
-        verifyInferenceConfig,
-        loadOverview: fakeOverviewLoader({ defaultModel: "openai/gpt-5.5" }),
-      },
-    });
-    engine.propose({ kind: "setup", workspace: "/tmp/hatch-work" });
-
-    const reply = await engine.handle("yes");
-
-    expect(applySetup).toHaveBeenCalledOnce();
-    expect(reply.action).toBe("open-tui");
-    expect(reply.agentDraft).toBe("hatch");
-    expect(reply.handoff).toMatchObject({
-      kind: "open-tui",
-      workspace: "/tmp/hatch-work",
-      agentDraft: "hatch",
-    });
-    expect(reply.text).toContain("Your agent is hatching");
-    expect(reply.text).toContain("You can return through Settings → Ask OpenClaw.");
   });
 });

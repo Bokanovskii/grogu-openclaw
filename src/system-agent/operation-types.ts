@@ -2,8 +2,6 @@
 // gateway server types can reference it without pulling the system-agent
 // runtime graph (operations-parse -> overview -> config -> gateway) into a
 // type-only import cycle.
-import type { AgentRoleId } from "../agents/agent-roles.js";
-
 /** Parsed OpenClaw operation before approval/execution. */
 export type SystemAgentOperation =
   | { kind: "none"; message: string }
@@ -26,7 +24,6 @@ export type SystemAgentOperation =
       /** Value the owner supplied; stored as secret-store entry `id` before the ref is written. */
       secret?: string;
     }
-  | { kind: "setup"; workspace?: string; model?: string; agentName?: string }
   | SystemAgentNavigationOperation
   | { kind: "channel-list" }
   | { kind: "channel-info"; channel: string }
@@ -47,12 +44,10 @@ export type SystemAgentOperation =
       agentId: string;
       name?: string;
       purpose?: string;
-      role?: AgentRoleId;
       workspace?: string;
       model?: string;
       requesterAgentId?: string;
     }
-  | { kind: "create-team"; coordinatorId?: string; prefix?: string; workspaceRoot?: string }
   | { kind: "set-default-model"; model: string; agentId?: string };
 
 /** Interactive actions owned by the host chat, never by delegated model turns. */
@@ -66,7 +61,7 @@ export type SystemAgentNavigationOperation =
   | { kind: "memory-import" }
   | {
       kind: "open-setup";
-      target: "guided" | "classic" | "channels" | "search" | "gateway";
+      target: "channels" | "search" | "gateway";
       channel?: string;
     }
   | { kind: "open-tui"; agentId?: string; workspace?: string; agentDraft?: "hatch" };

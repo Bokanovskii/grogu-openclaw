@@ -1,4 +1,3 @@
-import { listAgentRoles } from "../agents/agent-roles.js";
 import { parseConfigSetPath } from "../cli/config-cli-path.js";
 import type { ConfigSetOptions } from "../cli/config-set-input.js";
 import { DEFAULT_SECRET_PROVIDER_ALIAS } from "../config/types.secrets.js";
@@ -69,7 +68,6 @@ export type SystemAgentCommandDeps = {
   }) => Promise<TuiResult | void>;
   /** Where setup side effects run; hosted lifecycle actions require the exact host capability. */
   setupSurface?: "cli" | "gateway";
-  applySetup?: typeof import("./setup-apply.js").applySystemAgentSetup;
   verifyInferenceConfig?: typeof import("./setup-inference.js").verifySetupInferenceConfig;
   listChannelSetupPlugins?: typeof import("../channels/plugins/setup-registry.js").listChannelSetupPlugins;
   resolveChannelSetupEntries?: typeof import("../commands/channel-setup/discovery.js").resolveChannelSetupEntries;
@@ -91,20 +89,12 @@ const CONFIG_SET_REF_ARGS_RE = new RegExp(
   String.raw`^(?:(?<source>env|file|exec|store)\s+)?(?<id>\S+)(?:\s+provider\s+(?<provider>[A-Za-z0-9_-]+))?$`,
   "i",
 );
-const SETUP_RE = new RegExp(
-  String.raw`^(?:setup|set\s+me\s+up|set\s+up\s+openclaw|onboard(?:\s+me)?|bootstrap|first\s+run)(?:\s+workspace\s+(?<workspace>${ARG_WORD}))?(?:\s+model\s+(?<model>\S+))?$`,
-  "i",
-);
 const MODEL_SETUP_RE = new RegExp(
   String.raw`^(?:configure\s+(?:a\s+)?model\s+provider|set\s*up\s+(?:a\s+)?model\s+provider|model\s+setup)(?:\s+workspace\s+(?<workspace>${ARG_WORD}))?$`,
   "i",
 );
 const CREATE_AGENT_RE = new RegExp(
-  String.raw`^(?:create|add|set\s*up|new)\s+(?:(?:an?|new|my)\s+)?agent\s+(?<agent>[a-z0-9_-]+)(?:\s+name\s+(?<name>${ARG_WORD}))?(?:\s+role\s+(?<role>\S+))?(?:\s+purpose\s+(?<purpose>${ARG_WORD}))?(?:\s+workspace\s+(?<workspace>${ARG_WORD}))?(?:\s+model\s+(?<model>\S+))?$`,
-  "i",
-);
-const CREATE_TEAM_RE = new RegExp(
-  String.raw`^create\s+team(?:\s+coordinator\s+(?<coordinatorId>\S+))?(?:\s+prefix\s+(?<prefix>\S+))?(?:\s+workspace\s+(?<workspaceRoot>${ARG_WORD}))?$`,
+  String.raw`^(?:create|add|set\s*up|new)\s+(?:(?:an?|new|my)\s+)?agent\s+(?<agent>[a-z0-9_-]+)(?:\s+name\s+(?<name>${ARG_WORD}))?(?:\s+purpose\s+(?<purpose>${ARG_WORD}))?(?:\s+workspace\s+(?<workspace>${ARG_WORD}))?(?:\s+model\s+(?<model>\S+))?$`,
   "i",
 );
 // "talk to agent for ~/Projects/work" is a documented selector; "for|in" are
@@ -130,7 +120,7 @@ const CHANNEL_INFO_RE =
 const OPEN_CHANNEL_SETUP_RE = /^open\s+channel\s+wizard(?:\s+for\s+(?<channel>[a-z0-9_-]+))?$/i;
 
 const NO_MATCH_MESSAGE =
-  "I can run doctor/status/health, check or restart Gateway, configure gateway settings, list agents/models, configure skills or web search, import memory, set default model, connect channels (`connect telegram`), show `channel info <channel>`, open the setup wizard, show audit, or switch to your agent TUI.";
+  "I can run doctor/status/health, check or restart Gateway, configure gateway settings, list agents/models, configure skills or web search, import memory, set default model, connect channels (`connect telegram`), show `channel info <channel>`, show audit, or switch to your agent TUI.";
 
 const SIMPLE_COMMANDS: ReadonlyArray<readonly [readonly string[] | RegExp, SystemAgentOperation]> =
   [
@@ -161,14 +151,6 @@ const SIMPLE_COMMANDS: ReadonlyArray<readonly [readonly string[] | RegExp, Syste
       { kind: "gateway-config-setup" },
     ],
     [/^(?:import\s+memor(?:y|ies)|memory\s+import)$/i, { kind: "memory-import" }],
-    [
-      /^(?:open\s+setup\s+wizard|setup\s+wizard|menu\s+setup|use\s+the\s+(?:setup\s+)?wizard)$/i,
-      { kind: "open-setup", target: "guided" },
-    ],
-    [
-      /^(?:open\s+classic(?:\s+setup)?\s+wizard|classic\s+setup)$/i,
-      { kind: "open-setup", target: "classic" },
-    ],
     [/^open\s+(?:web\s+)?search\s+wizard$/i, { kind: "open-setup", target: "search" }],
     [/^open\s+gateway\s+wizard$/i, { kind: "open-setup", target: "gateway" }],
   ];
@@ -350,16 +332,6 @@ export function parseSystemAgentOperation(input: string): SystemAgentOperation {
       ...(channel ? { channel } : {}),
     };
   }
-  const setupMatch = trimmed.match(SETUP_RE);
-  if (setupMatch) {
-    const workspace = trimShellishToken(setupMatch.groups?.workspace);
-    const model = setupMatch.groups?.model;
-    return {
-      kind: "setup",
-      ...(workspace ? { workspace } : {}),
-      ...(model ? { model } : {}),
-    };
-  }
   const gatewayMatch = trimmed.match(GATEWAY_RE);
   if (gatewayMatch) {
     const action = (gatewayMatch.groups?.sub ?? gatewayMatch.groups?.verb ?? "").toLowerCase();
@@ -376,13 +348,6 @@ export function parseSystemAgentOperation(input: string): SystemAgentOperation {
   }
   const createMatch = trimmed.match(CREATE_AGENT_RE);
   if (createMatch?.groups?.agent) {
-    const role = listAgentRoles().find((candidate) => candidate === createMatch.groups?.role);
-    if (createMatch.groups.role && !role) {
-      return {
-        kind: "none",
-        message: `Unknown agent role. Choose ${listAgentRoles().join(", ")}.`,
-      };
-    }
     const workspace = trimShellishToken(createMatch.groups.workspace);
     const name = trimShellishToken(createMatch.groups.name);
     const purpose = trimShellishToken(createMatch.groups.purpose);
@@ -392,21 +357,8 @@ export function parseSystemAgentOperation(input: string): SystemAgentOperation {
       agentId: normalizeExplicitSystemAgentId(createMatch.groups.agent),
       ...(name ? { name } : {}),
       ...(purpose ? { purpose } : {}),
-      ...(role ? { role } : {}),
       ...(workspace ? { workspace } : {}),
       ...(model ? { model } : {}),
-    };
-  }
-  const teamMatch = trimmed.match(CREATE_TEAM_RE);
-  if (teamMatch) {
-    const coordinatorId = teamMatch.groups?.coordinatorId;
-    const prefix = teamMatch.groups?.prefix;
-    const workspaceRoot = trimShellishToken(teamMatch.groups?.workspaceRoot);
-    return {
-      kind: "create-team",
-      ...(coordinatorId ? { coordinatorId } : {}),
-      ...(prefix ? { prefix } : {}),
-      ...(workspaceRoot ? { workspaceRoot } : {}),
     };
   }
   const talkMatch = trimmed.match(TALK_AGENT_RE);
@@ -455,11 +407,9 @@ export function isPersistentSystemAgentOperation(operation: SystemAgentOperation
     operation.kind === "config-set" ||
     operation.kind === "config-unset" ||
     operation.kind === "config-set-ref" ||
-    operation.kind === "setup" ||
     operation.kind === "plugin-install" ||
     operation.kind === "plugin-activate-artifact" ||
     operation.kind === "plugin-uninstall" ||
-    operation.kind === "create-team" ||
     (operation.kind === "create-agent" &&
       !operation.model?.trim() &&
       !isReservedSystemAgentId(operation.agentId)) ||
@@ -488,8 +438,6 @@ export function describeSystemAgentPersistentOperation(operation: SystemAgentOpe
       return operation.secret === undefined
         ? `set config ${redactSystemAgentConfigPath(operation.path)} to ${operation.source} SecretRef <redacted>`
         : `save the provided secret in the secret store and point config ${redactSystemAgentConfigPath(operation.path)} at it`;
-    case "setup":
-      return `bootstrap OpenClaw setup for workspace ${shortenHomePath(resolveUserPath(operation.workspace ?? process.cwd()))}`;
     case "model-setup":
       return "configure a model provider and default model";
     case "doctor-fix":
@@ -505,21 +453,7 @@ export function describeSystemAgentPersistentOperation(operation: SystemAgentOpe
         `create agent ${operation.agentId} with workspace ${operation.workspace ? shortenHomePath(resolveUserPath(operation.workspace)) : "the default for this agent"}`,
         operation.name ? `name: ${JSON.stringify(operation.name)}` : undefined,
         operation.purpose ? `purpose: ${JSON.stringify(operation.purpose)}` : undefined,
-        operation.role
-          ? `role: ${operation.role === "coordinator" ? "Chief of staff" : operation.role.charAt(0).toUpperCase() + operation.role.slice(1)}`
-          : undefined,
         operation.requesterAgentId ? `requested by agent ${operation.requesterAgentId}` : undefined,
-      ]
-        .filter(Boolean)
-        .join(", ");
-    case "create-team":
-      return [
-        "create team of 4: chief of staff, researcher, writer, reviewer",
-        operation.coordinatorId ? `coordinator id: ${operation.coordinatorId}` : undefined,
-        operation.prefix ? `prefix: ${operation.prefix}` : undefined,
-        operation.workspaceRoot
-          ? `workspace root: ${shortenHomePath(resolveUserPath(operation.workspaceRoot))}`
-          : undefined,
       ]
         .filter(Boolean)
         .join(", ");
@@ -538,7 +472,7 @@ export const SYSTEM_AGENT_OPERATOR_APPROVAL_HANDOFF =
   "The host applies the requesting session's permission policy to this exact proposal and returns the final outcome. Do not request conversational approval or claim the change was applied before that outcome.";
 
 export const SYSTEM_AGENT_OPERATOR_NAVIGATION_HANDOFF =
-  "Channel, model, and setup flows need a human operator in the OpenClaw app; they cannot run from a delegated agent request. Open `openclaw dashboard` or run `openclaw setup` on the Gateway host.";
+  "Channel, model, and setup flows need a human operator in the OpenClaw app; they cannot run from a delegated agent request. Run `openclaw dashboard` on the Gateway host.";
 
 export function formatSystemAgentPersistentPlan(
   operation: SystemAgentOperation,

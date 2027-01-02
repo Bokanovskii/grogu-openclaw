@@ -9,6 +9,22 @@ import {
 } from "./setup-admission.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 
+export function rejectExistingWizardLoginSession(params: {
+  sessionId: string;
+  context: GatewayRequestContext;
+  respond: RespondFn;
+}): boolean {
+  if (!params.context.wizardSessions.has(params.sessionId)) {
+    return false;
+  }
+  params.respond(
+    false,
+    undefined,
+    errorShape(ErrorCodes.INVALID_REQUEST, "wizard session already exists"),
+  );
+  return true;
+}
+
 export async function startWizardLogin(params: {
   client: GatewayClient;
   context: GatewayRequestContext;

@@ -239,7 +239,7 @@ export function formatSystemAgentOverview(overview: SystemAgentOverview): string
     `AI: ${
       overview.defaultModel || overview.setupModel
         ? `conversation runs on ${overview.defaultModel ?? overview.setupModel}`
-        : "inference unavailable; run openclaw onboard before starting OpenClaw"
+        : "inference unavailable; run openclaw configure before starting OpenClaw"
     }`,
     `Docs: ${overview.references.docsPath ?? overview.references.docsUrl}`,
     overview.references.sourcePath
@@ -256,15 +256,15 @@ export function formatSystemAgentOverview(overview: SystemAgentOverview): string
 
 function recommendSystemAgentNextStep(overview: SystemAgentOverview): string {
   if (!overview.config.exists) {
-    return 'run "openclaw onboard" to establish inference';
+    return 'run "openclaw configure" to connect a model';
   }
   if (!overview.config.valid) {
     return 'run "validate config" or "doctor" to inspect the config';
   }
   if (!overview.defaultModel) {
     return overview.setupModel
-      ? 'continue setup here; run "openclaw onboard" to choose your regular agent model'
-      : 'run "openclaw onboard" to establish inference';
+      ? "continue setup here; choose a primary model in Model Setup"
+      : 'run "openclaw configure" to connect a model';
   }
   if (!overview.gateway.reachable) {
     return 'run "gateway status" or "restart gateway"';
@@ -277,10 +277,10 @@ function formatStartupAction(overview: SystemAgentOverview): string | undefined 
     return "Config needs attention. Run `doctor` to inspect it.";
   }
   if (!overview.defaultModel && !overview.setupModel) {
-    return "Inference is unavailable. Run `openclaw onboard` and complete a live model check.";
+    return "Inference is unavailable. Run `openclaw configure` to connect a model.";
   }
   if (!overview.defaultModel) {
-    return "Setup and utility inference are ready. Choose a regular agent model in Model Setup or run `openclaw onboard`.";
+    return "Setup and utility inference are ready. Choose a primary model in Model Setup.";
   }
   return undefined;
 }

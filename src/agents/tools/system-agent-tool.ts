@@ -25,7 +25,6 @@ import {
   type SystemAgentProposalRef,
 } from "../../system-agent/operator-approval.js";
 import { validateSystemAgentPluginInstallSpec } from "../../system-agent/plugin-install-spec.js";
-import { listAgentRoles } from "../agent-roles.js";
 import { stringEnum } from "../schema/typebox.js";
 import { textResult, ToolInputError, readToolStringParam, type AnyAgentTool } from "./common.js";
 
@@ -165,13 +164,11 @@ const SYSTEM_AGENT_TOOL_ACTIONS = [
   "open_agent",
   "open_setup",
   // Mutating actions below stage an exact proposal for host authorization.
-  "setup",
   "set_default_model",
   "config_set",
   "config_unset",
   "config_set_ref",
   "create_agent",
-  "create_team",
   "gateway_start",
   "gateway_stop",
   "gateway_restart",
@@ -217,25 +214,14 @@ const SystemAgentToolSchema = Type.Object({
       description: "Operating purpose for a custom agent, saved in its workspace AGENTS.md",
     }),
   ),
-  role: Type.Optional(
-    stringEnum(listAgentRoles(), {
-      description: "Bundled role for create_agent; coordinator is the chief of staff",
-    }),
-  ),
-  coordinatorId: Type.Optional(Type.String({ description: "Chief of staff id for create_team" })),
-  prefix: Type.Optional(Type.String({ description: "Prefix for every create_team member id" })),
-  workspaceRoot: Type.Optional(
-    Type.String({ description: "Parent directory for separate create_team workspaces" }),
-  ),
   channel: Type.Optional(
     Type.String({
       description: "Channel id for connect_channel, channel_info, or open_setup channels",
     }),
   ),
   target: Type.Optional(
-    stringEnum(["guided", "classic", "channels", "search", "gateway"], {
-      description:
-        "Setup target for open_setup. channels/search/gateway open masked terminal flows; guided/classic require exiting OpenClaw and running openclaw onboard.",
+    stringEnum(["channels", "search", "gateway"], {
+      description: "Required target for open_setup. Opens a masked terminal wizard.",
     }),
   ),
   query: Type.Optional(Type.String({ description: "Search query for plugin_search" })),
@@ -257,17 +243,9 @@ function requireParam(params: Record<string, unknown>, name: string): string {
   return value;
 }
 
-function readSetupTarget(
-  params: Record<string, unknown>,
-): "guided" | "classic" | "channels" | "search" | "gateway" {
-  const target = readToolStringParam(params, "target") ?? "guided";
-  if (
-    target === "guided" ||
-    target === "classic" ||
-    target === "channels" ||
-    target === "search" ||
-    target === "gateway"
-  ) {
+function readSetupTarget(params: Record<string, unknown>): "channels" | "search" | "gateway" {
+  const target = requireParam(params, "target");
+  if (target === "channels" || target === "search" || target === "gateway") {
     return target;
   }
   throw new ToolInputError(`openclaw: unknown setup target "${target}"`);
@@ -358,8 +336,6 @@ function operationForAction(params: Record<string, unknown>): SystemAgentOperati
       }
       return { kind: "plugin-activate-artifact", path: artifactPath, sha256 };
     }
-    case "setup":
-      return { kind: "setup", ...optionalStrings("workspace", "model") };
     case "set_default_model": {
       const optional = optionalStrings("agentId");
       return {
@@ -369,10 +345,6 @@ function operationForAction(params: Record<string, unknown>): SystemAgentOperati
       };
     }
     case "create_agent": {
-      const role = listAgentRoles().find((candidate) => candidate === params.role);
-      if (params.role !== undefined && !role) {
-        throw new ToolInputError(`openclaw: unknown role; choose ${listAgentRoles().join(", ")}`);
-      }
       const workspace = optionalStrings("workspace");
       const identity = optionalStrings("name", "purpose");
       const model = optionalStrings("model");
@@ -380,16 +352,10 @@ function operationForAction(params: Record<string, unknown>): SystemAgentOperati
         kind: "create-agent",
         agentId: requireParam(params, "agentId"),
         ...identity,
-        ...(role ? { role } : {}),
         ...workspace,
         ...model,
       };
     }
-    case "create_team":
-      return {
-        kind: "create-team",
-        ...optionalStrings("coordinatorId", "prefix", "workspaceRoot"),
-      };
     case "config_unset":
       return { kind: "config-unset", path: requireParam(params, "path") };
     case "config_set":
@@ -441,7 +407,7 @@ export function createSystemAgentTool(options: SystemAgentToolOptions): AnyAgent
       "Read now: status, models, agents, channels, channel_info, config_get, config_schema, gateway_status, plugin_list, plugin_search, validate_config, doctor, audit.",
       "Handoff: connect_channel, configure_skills, configure_search (web search), configure_gateway, import_memory; open_setup target=channels|search|gateway; open_agent. These open interactive setup flows.",
       "Model providers: configure_model_provider returns Settings → Models sign-in guidance for provider accounts and OAuth. Personal accounts: manage_model_accounts opens the account controls.",
-      "Write: setup, set_default_model (agentId optional; live-tested), config_set, config_unset, config_set_ref, create_agent (optional role), create_team, gateway_*, plugin_install, plugin_activate_artifact, plugin_uninstall. Submit the exact proposal first. Direct chat: exact user approval, then approved=true. Delegated requests: host applies session permission policy and returns the final outcome. Host applies after turn; rechecks inference owner.",
+      "Write: set_default_model (agentId optional; live-tested), config_set, config_unset, config_set_ref, create_agent, gateway_*, plugin_install, plugin_activate_artifact, plugin_uninstall. Submit the exact proposal first. Direct chat: exact user approval, then approved=true. Delegated requests: host applies session permission policy and returns the final outcome. Host applies after turn; rechecks inference owner.",
       "plugin_install: ClawHub/bundled/official only. Arbitrary source: exit, trusted shell.",
       "plugin_activate_artifact: for a task-authored plugin built with openclaw plugins pack, pass its absolute archive path and sha256. Copies and reviews exact bytes before proposing; approval includes trusted backend code, declared capabilities, and native UI. No dependency fetching. Backend activation requires Gateway restart. Native UI separately requires enabling Settings > Labs > Custom plugin UI, then Gateway restart and browser reload; artifact approval does not enable Labs.",
       "Unknown config: config_schema first. Remove a setting with config_unset and path; setting null is not deletion. Config writes are proposed, approved, then checked by the canonical config validator and writer. Validation or write errors return to you; propose one correction for fresh approval. Config writes do not test whether a model route or API key works. API keys and tokens the user gives you: config_set_ref with path and secret saves the value in the secret store and points that key at it (for example models.providers.<id>.apiKey, memory.search.remote.apiKey, or a web search provider's apiKey); config_set_ref with envVar points it at an environment variable instead. Never echo secret values. Memory embeddings are memory.search.* (config_set), not web search. set_default_model is the shortcut for switching the primary model.",
@@ -486,9 +452,7 @@ export function createSystemAgentTool(options: SystemAgentToolOptions): AnyAgent
                           ? `${SYSTEM_AGENT_DIRECTIVE_PREFIX} the host now opens channel setup${directive.channel ? ` for ${directive.channel}` : ""}. Tell the user the channel setup questions come next.`
                           : directive.target === "search"
                             ? `${SYSTEM_AGENT_DIRECTIVE_PREFIX} the host now opens masked terminal web search setup. Tell the user the terminal wizard comes next.`
-                            : directive.target === "gateway"
-                              ? `${SYSTEM_AGENT_DIRECTIVE_PREFIX} the host now opens masked terminal Gateway setup. Tell the user the terminal wizard comes next.`
-                              : `${SYSTEM_AGENT_DIRECTIVE_PREFIX} ${directive.target} setup cannot run inside OpenClaw because it may change the active inference route. Tell the user to exit OpenClaw and run \`openclaw onboard\`.`,
+                            : `${SYSTEM_AGENT_DIRECTIVE_PREFIX} the host now opens masked terminal Gateway setup. Tell the user the terminal wizard comes next.`,
           {},
         );
       }

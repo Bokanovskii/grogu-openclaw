@@ -504,7 +504,7 @@ describe("runSystemAgentTurn", () => {
       });
       runCliAgent.mockImplementationOnce(async () => {
         session.proposalRef.current = "unfinished-proposal";
-        session.proposalRef.operation = { kind: "setup" };
+        session.proposalRef.operation = { kind: "gateway-restart" };
         return {
           payloads: [{ text: "I'll check the gateway." }],
           meta: {
@@ -921,7 +921,7 @@ describe("runSystemAgentTurn", () => {
         runEmbeddedAgent: runEmbeddedAgent as never,
         readConfigFileSnapshot: readConfigFileSnapshot as never,
       }),
-    ).rejects.toMatchObject({ message: expect.stringContaining("openclaw onboard") });
+    ).rejects.toMatchObject({ message: expect.stringContaining("openclaw configure") });
     expect(readConfigFileSnapshot).not.toHaveBeenCalled();
     expect(runCliAgent).not.toHaveBeenCalled();
     expect(runEmbeddedAgent).not.toHaveBeenCalled();

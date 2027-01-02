@@ -82,13 +82,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "scripts/crabbox-staging.mts",
     ],
   },
-  ...[
-    "src/commands/agents.roles.test.ts",
-    "src/commands/onboard-non-interactive/local.default-agent.test.ts",
-  ].map((testFile): PolicyTestWatch => ({
-    testFile,
-    watchGlobs: ["docs/reference/templates/roles/**"],
-  })),
   {
     testFile: "src/system-agent/setup-inference.groq-external.integration.test.ts",
     watchGlobs: [],
@@ -1068,7 +1061,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: ["src/plugin-sdk/provider-entry.ts", "src/plugin-sdk/provider-model-metadata.ts"],
   },
   {
-    testFile: "src/system-agent/setup-lifetime.test.ts",
+    testFile: "src/agents/workspace-templates.test.ts",
     watchGlobs: [
       "docs/reference/templates/AGENTS.md",
       "docs/reference/templates/BOOTSTRAP.md",
@@ -1354,14 +1347,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "src/config/sessions/session-cold-storage-worker.ts",
       "src/config/sessions/session-accessor.sqlite-archive.worker.ts",
       "src/config/sessions/session-transcript-reconcile.worker.ts",
-    ],
-  },
-  {
-    testFile: "src/gateway/setup-inference.first-signin.integration.test.ts",
-    watchGlobs: [
-      "extensions/github-copilot/index.ts",
-      "extensions/github-copilot/login.ts",
-      "extensions/github-copilot/starter-model.ts",
     ],
   },
   ...[

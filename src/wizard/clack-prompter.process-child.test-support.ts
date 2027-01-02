@@ -1,8 +1,12 @@
-import { runInteractiveOnboarding } from "../commands/onboard-interactive-runner.js";
-import { defaultRuntime } from "../runtime.js";
 import { createClackPrompter } from "./clack-prompter.js";
+import { WizardCancelledError } from "./prompts.js";
 
 const prompter = createClackPrompter();
-await runInteractiveOnboarding(async () => {
+try {
   await prompter.confirm({ message: "Continue?", initialValue: false });
-}, defaultRuntime);
+} catch (error) {
+  if (!(error instanceof WizardCancelledError)) {
+    throw error;
+  }
+  process.exitCode = 1;
+}

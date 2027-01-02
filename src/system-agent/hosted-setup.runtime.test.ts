@@ -427,8 +427,7 @@ describe("SystemAgentChatEngine runtime", () => {
     const reply = await engine.handle("configure gateway");
 
     expect(reply.text).toContain("manages only a local Gateway");
-    expect(reply.text).toContain("`openclaw onboard` for fresh setup");
-    expect(reply.text).toContain("`openclaw configure` for the mode question");
+    expect(reply.text).toContain("select local mode in `openclaw configure`");
     expect(reply.text).not.toContain("Gateway port");
     expect(mocks.writeWizardConfigFile).not.toHaveBeenCalled();
   });
@@ -625,7 +624,7 @@ describe("SystemAgentChatEngine runtime", () => {
   it("rechecks inference authority immediately before a hosted channel write", async () => {
     useTempStateDir();
     const baseConfig: OpenClawConfig = {
-      agents: { defaults: { model: { primary: "openai/gpt-5.5" } } },
+      agents: structuredClone(sharedVerifiedInferenceConfig.agents),
       auth: { profiles: { "openai:main": { provider: "openai", mode: "api_key" } } },
       models: {
         providers: {
@@ -686,7 +685,7 @@ describe("SystemAgentChatEngine runtime", () => {
   it("rechecks inference authority before hosted channel post-write hooks", async () => {
     useTempStateDir();
     const baseConfig: OpenClawConfig = {
-      agents: { defaults: { model: { primary: "openai/gpt-5.5" } } },
+      agents: structuredClone(sharedVerifiedInferenceConfig.agents),
       auth: { profiles: { "openai:main": { provider: "openai", mode: "api_key" } } },
       models: {
         providers: {

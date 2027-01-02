@@ -1,6 +1,7 @@
 import { createHash, createPublicKey, randomBytes, verify, type webcrypto } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/user-profile-writes.js";
+import { UserProfileNotFoundError } from "../../src/state/user-profiles-schema.js";
 import { ProtectedError } from "./errors.js";
 import {
   protectedOwnerStorageHeader,
@@ -30,7 +31,12 @@ export type VerifiedProtectedIdentity = {
 
 export type ProtectedIdentityVerifier = (
   request: Request,
-  options?: { existingMemberOnly: true },
+  options?: {
+    existingMemberOnly?: true;
+    beforeMemberBinding?: (
+      identity: Pick<VerifiedProtectedIdentity, "issuer" | "subject" | "assertCurrent">,
+    ) => Promise<void>;
+  },
 ) => Promise<VerifiedProtectedIdentity>;
 export type VerifiedProtectedSetupIdentity = VerifiedProtectedIdentity & {
   kind: "human";
@@ -59,6 +65,8 @@ class IdentityUnavailable extends ProtectedError {
     process.stderr.write(`Protected Access check unavailable: ${reason}.\n`);
   }
 }
+
+class MemberBindingGuardError extends Error {}
 
 /** Fetches from Access. A network error, timeout, rate limit or server error is unavailable, not a refusal. */
 async function accessFetch(
@@ -241,7 +249,7 @@ export function createCloudflareAccessVerifier(options: {
   const verifyRequest = async (
     request: Request,
     mode: "member" | "setup",
-    existingMemberOnly = false,
+    { existingMemberOnly, beforeMemberBinding }: Parameters<ProtectedIdentityVerifier>[1] = {},
   ) => {
     try {
       let token = request.headers.get("cf-access-jwt-assertion");
@@ -388,6 +396,14 @@ export function createCloudflareAccessVerifier(options: {
             boundEmails.delete(subject);
           }
           if (!allowed || boundEmails.get(subject) !== email) {
+            if (beforeMemberBinding && lastRemoteRevalidationAt === undefined) {
+              assertCurrent();
+              try {
+                await beforeMemberBinding({ issuer: issuer.origin, subject, assertCurrent });
+              } catch (cause) {
+                throw new MemberBindingGuardError("Member binding guard refused.", { cause });
+              }
+            }
             const bound = await options.bindVerifiedIdentity(
               { issuer: issuer.origin, subject, email },
               assertTokenCurrent,
@@ -436,6 +452,9 @@ export function createCloudflareAccessVerifier(options: {
         revalidate,
       };
     } catch (error) {
+      if (error instanceof MemberBindingGuardError) {
+        throw error.cause;
+      }
       if (error instanceof IdentityUnavailable) {
         throw error;
       }
@@ -464,7 +483,7 @@ export function createCloudflareAccessVerifier(options: {
     }
   };
   const verifier: ProtectedIdentityVerifier = (request, requestOptions) =>
-    verifyRequest(request, "member", requestOptions?.existingMemberOnly);
+    verifyRequest(request, "member", requestOptions);
   return Object.assign(verifier, {
     async verifySetupIdentity(request: Request): Promise<VerifiedProtectedSetupIdentity> {
       const identity = await verifyRequest(request, "setup");
@@ -494,20 +513,35 @@ export function createCloudflareAccessVerifier(options: {
 
 /** Resolves the storage profile by default; `principal` resolves the acting member's profile. */
 export async function resolveProtectedProfile(
-  identity: VerifiedProtectedIdentity,
-  options: { env: NodeJS.ProcessEnv; assertCurrent: () => void },
+  identity: Pick<
+    VerifiedProtectedIdentity,
+    "issuer" | "subject" | "storageSubject" | "displayName" | "assertCurrent"
+  >,
+  options: { env: NodeJS.ProcessEnv; assertCurrent: () => void; expectedProfileId?: string },
   role: "storage" | "principal" = "storage",
 ) {
   identity.assertCurrent();
-  const profile = await ensureCanonicalUserProfileForVerifiedIdentity(
-    {
-      issuer: identity.issuer,
-      subject:
-        role === "storage" ? (identity.storageSubject ?? identity.subject) : identity.subject,
-      displayName: identity.displayName,
-    },
-    options,
-  );
-  options.assertCurrent();
-  return profile;
+  try {
+    const profile = await ensureCanonicalUserProfileForVerifiedIdentity(
+      {
+        issuer: identity.issuer,
+        subject:
+          role === "storage" ? (identity.storageSubject ?? identity.subject) : identity.subject,
+        displayName: identity.displayName,
+        expectedProfileId: options.expectedProfileId,
+      },
+      options,
+    );
+    options.assertCurrent();
+    return profile;
+  } catch (error) {
+    if (options.expectedProfileId !== undefined && error instanceof UserProfileNotFoundError) {
+      throw new ProtectedError(
+        403,
+        "profile_mismatch",
+        "Confirm the signed-in account before trying again.",
+      );
+    }
+    throw error;
+  }
 }

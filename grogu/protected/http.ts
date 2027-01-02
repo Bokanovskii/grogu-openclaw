@@ -11310,10 +11310,31 @@ export function createProtectedHttp(options: {
       const readRunStream =
         method === "GET" ? /^\/chats\/([^/]+)\/runs\/([^/]+)\/stream$/u.exec(pathname) : null;
       const joinStarted = readRunStream ? performance.now() : 0;
+      const expectedProfileId = request.headers.get("x-grogu-profile");
+      const resolveRequestProfile = (
+        identity: Parameters<typeof resolveProtectedProfile>[0],
+        assertCurrent = identity.assertCurrent,
+      ) =>
+        timing.admissionStep("profile", () =>
+          resolveProtectedProfile(identity, {
+            env: chats.env,
+            assertCurrent,
+            expectedProfileId: expectedProfileId ?? undefined,
+          }),
+        );
+      let checkedProfile: Awaited<ReturnType<typeof resolveProtectedProfile>> | undefined;
       const identity = await timing.admissionStep("identity", () =>
         options.verifyIdentity(
           request,
-          readChatActivity || readRunStream ? { existingMemberOnly: true } : undefined,
+          readChatActivity || readRunStream
+            ? { existingMemberOnly: true }
+            : expectedProfileId !== null
+              ? {
+                  async beforeMemberBinding(memberIdentity) {
+                    checkedProfile = await resolveRequestProfile(memberIdentity);
+                  },
+                }
+              : undefined,
         ),
       );
       timing.at("identityVerified");
@@ -11327,20 +11348,33 @@ export function createProtectedHttp(options: {
         }
       };
       rawCurrent();
+      const isOwner =
+        identity.issuer === options.accessIssuer &&
+        options.ownerSubject !== undefined &&
+        identity.subject === options.ownerSubject;
+      if (isOwner && identity.ownerTestLane) {
+        testRequests.add(request);
+      }
+      if ((readChatActivity || readRunStream) && expectedProfileId === null) {
+        return unauthorized();
+      }
+      const profile = checkedProfile ?? (await resolveRequestProfile(identity, rawCurrent));
+      const requireProfile = (message = "Reload before using a device credential.") => {
+        if (expectedProfileId === null) {
+          throw new ProtectedError(403, "profile_mismatch", message);
+        }
+      };
       if (readChatActivity || readRunStream) {
         // Recovery uses the admitted session binding without writing last activity.
-        const profileId = request.headers.get("x-grogu-profile");
+        const profileId = profile.id;
         const assertCurrent = () => {
           request.signal.throwIfAborted();
           shutdown.signal.throwIfAborted();
           rawCurrent();
-          if (profileId && deniedProfiles.has(profileId)) {
+          if (deniedProfiles.has(profileId)) {
             unauthorized();
           }
         };
-        if (!profileId) {
-          return unauthorized();
-        }
         const revalidate = async () => {
           assertCurrent();
           if (readRunStream) {
@@ -11473,15 +11507,8 @@ export function createProtectedHttp(options: {
           `${JSON.stringify({ event: "protected-request", testLane: identity.candidateLane ? "candidate" : "owner", testProfile: identity.storageSubject !== undefined, at: Date.now() })}\n`,
         );
       }
-      const isOwner =
-        identity.issuer === options.accessIssuer &&
-        options.ownerSubject !== undefined &&
-        identity.subject === options.ownerSubject;
       const isHumanOwner = isOwner && identity.kind === "human";
       const ownerPushTest = isHumanOwner && !identity.ownerTestLane;
-      const profile = await timing.admissionStep("profile", () =>
-        resolveProtectedProfile(identity, { env: chats.env, assertCurrent: rawCurrent }),
-      );
       // Owner test profile: owner principal and permissions, the test member's storage.
       const principal = identity.storageSubject
         ? await resolveProtectedProfile(
@@ -11548,9 +11575,6 @@ export function createProtectedHttp(options: {
       timing.at("accessAdmitted");
       timing.at("accessBound");
       assertCurrent();
-      if (isOwner && identity.ownerTestLane) {
-        testRequests.add(request);
-      }
       const usesNativeChatWarm =
         identity.kind === "human" && options.turns.requestNativeChatWarm !== undefined;
       const traceNativeSdk =
@@ -12285,9 +12309,7 @@ export function createProtectedHttp(options: {
         if (!ownerPushTest) {
           throw new ProtectedError(403, "owner_required", "Owner access is required.");
         }
-        if (request.headers.get("x-grogu-profile") !== profile.id) {
-          throw new ProtectedError(403, "profile_mismatch", "Reload before sending a test.");
-        }
+        requireProfile("Reload before sending a test.");
         await body(request, true, 0);
         await revalidate();
         if (ownerPushTestPending || performance.now() < nextOwnerPushTestAt) {
@@ -13329,11 +13351,6 @@ export function createProtectedHttp(options: {
         }
         return json({ queued: true });
       }
-      const requireProfile = (message = "Reload before using a device credential.") => {
-        if (request.headers.get("x-grogu-profile") !== profile.id) {
-          throw new ProtectedError(403, "profile_mismatch", message);
-        }
-      };
       const seatsAeroConnection = "/personal-connections/seats-aero";
       if (pathname === seatsAeroConnection || seatsAeroCallback) {
         if (
@@ -16077,7 +16094,6 @@ export function createProtectedHttp(options: {
             ? {
                 authorizeContextChange() {
                   assertCurrent();
-                  requireProfile("Reload the automation before changing its access.");
                 },
               }
             : {}),
@@ -17280,9 +17296,6 @@ export function createProtectedHttp(options: {
             : validFilename(selectedFile[2])) &&
         method === "GET"
       ) {
-        if (request.headers.has("x-grogu-profile")) {
-          requireProfile();
-        }
         const [, chatId, filename] = selectedFile;
         await holdOrdinaryOwnerRead(chatId);
         await revalidate();
@@ -17710,9 +17723,6 @@ export function createProtectedHttp(options: {
         widgetIdPattern.test(privateWidget[2]) &&
         method === "GET"
       ) {
-        if (request.headers.has("x-grogu-profile")) {
-          requireProfile();
-        }
         await holdOrdinaryOwnerRead(privateWidget[1]);
         return await widgetResponse(privateWidget[1], privateWidget[2]);
       }

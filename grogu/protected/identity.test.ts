@@ -544,6 +544,19 @@ void test("verified email binds new admission and is cached only while admission
   await identity.revalidate();
   assert.equal(bindings, 1);
   verify.invalidateSubject(subject);
+  const mismatch = new Error("Synthetic profile mismatch.");
+  const guarded: string[] = [];
+  await assert.rejects(
+    verify(request, {
+      async beforeMemberBinding(memberIdentity) {
+        memberIdentity.assertCurrent();
+        guarded.push(memberIdentity.subject);
+        throw mismatch;
+      },
+    }),
+    (error) => error === mismatch,
+  );
+  assert.deepEqual(guarded, [subject]);
   await verify(request, { existingMemberOnly: true });
   assert.equal(bindings, 1);
   await identity.revalidate();

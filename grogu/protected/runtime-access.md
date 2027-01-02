@@ -10,6 +10,28 @@ title: "Runtime access and policy"
 
 # Protected Alcove runtime
 
+## Send the expected account
+
+Start or refresh the app session with `GET /api/protected/v1/me` without
+`X-Grogu-Profile`. Send that response's `user.id` as `X-Grogu-Profile` on every
+later signed-in `/api/protected/v1` request tied to that app session. Use the
+ID of the account that started the request, including background reads and
+retries. Do not replace that ID with the ID from a newer sign-in. For a shared
+chat or an admin action, send the caller's ID, not the chat owner's or the
+target member's ID.
+
+If the header names a different profile or is empty, the host returns HTTP
+`403` with `error.code: "profile_mismatch"` before the route runs. The failure
+record contains the route template, not either profile ID. Stop work for the
+old account and call `/me` again without the header. If the account changed,
+discard the old account's view, cached data, and pending writes. Do not replay
+those writes under the new account. Ignore late replies for the old account.
+
+Without the header, each route keeps its existing rules. Public endpoints,
+Access proof and invite setup do not use the header. Owner test tools first
+call `/me` with the same test and storage headers as their later requests. Use
+the resulting `user.id`, which names the selected storage profile.
+
 The Alcove API listens on loopback. It is not a Gateway or an administrator
 endpoint. Run it under the dedicated unprivileged `groguProtected` account,
 with a private `HOME` and state directory. Forward the hostname's traffic to

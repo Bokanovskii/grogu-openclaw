@@ -209,7 +209,7 @@ void test("personal connection status is member-scoped and fenced by removal", a
         headers: {
           origin,
           "x-test-subject": subject,
-          ...(profileId ? { "x-grogu-profile": profileId } : {}),
+          ...(profileId === undefined ? {} : { "x-grogu-profile": profileId }),
           ...(data ? { "content-type": "application/json" } : {}),
         },
         ...(data ? { body: JSON.stringify(data) } : {}),
@@ -297,14 +297,38 @@ void test("personal connection status is member-scoped and fenced by removal", a
     assert.equal(result.status, 404);
     assert.deepEqual(result.body, { error: { code: "not_found", message: "Not found." } });
   }
-  const wrongMember = await capture(await call(owner, statusPath, { profileId: memberProfile }));
-  assert.equal(wrongMember.status, 403);
-  assert.deepEqual(wrongMember.body, {
+  const mismatch = {
     error: {
       code: "profile_mismatch",
-      message: "Reload before viewing the current account's personal connections.",
+      message: "Confirm the signed-in account before trying again.",
     },
-  });
+  };
+  const rejectWrongMember = async (route: string) => {
+    const result = await capture(await call(owner, route, { profileId: memberProfile }));
+    assert.equal(result.status, 403, route);
+    assert.deepEqual(result.body, mismatch, route);
+    assert.equal(result.headers["x-alcove-private-api-reason"], "profile_mismatch", route);
+    return result;
+  };
+  const wrongMember = await rejectWrongMember(statusPath);
+  for (const route of [
+    "/chats",
+    "/chat-activity",
+    "/automations/inbox",
+    "/storage/chats",
+    "/account/model-defaults",
+    "/admin/people",
+    "/me",
+  ]) {
+    await rejectWrongMember(route);
+  }
+  const emptyProfile = await capture(await call(owner, "/chats", { profileId: "" }));
+  assert.equal(emptyProfile.status, 403);
+  assert.deepEqual(emptyProfile.body, mismatch);
+  assert.equal((await call(owner, "/chats")).status, 200);
+  const confirmedOwner = await capture(await call(owner, "/me"));
+  assert.ok(Value.Check(ProtectedMeSchema, confirmedOwner.body));
+  assert.equal(confirmedOwner.body.user.id, ownerMe.user.id);
   const denied = await capture(
     await call("not-admitted", statusPath, { profileId: memberProfile }),
   );

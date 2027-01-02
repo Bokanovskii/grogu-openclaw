@@ -136,6 +136,7 @@ function ensureProfileForProviderIdentity(params: {
   subject: string;
   initialDisplayName: string | null;
   rejectMerged?: boolean;
+  expectedProfileId?: string;
   options: UserProfileMutationOptions;
 }): UserProfile {
   const options = params.options;
@@ -167,6 +168,9 @@ function ensureProfileForProviderIdentity(params: {
       return undefined;
     }
     const profile = requireResolvedUserProfileMetadataById(reader, identity.profile_id);
+    if (params.expectedProfileId !== undefined && profile.id !== params.expectedProfileId) {
+      return undefined;
+    }
     if (params.rejectMerged && profile.id !== identity.profile_id) {
       throw new UserProfileNotFoundError(identity.profile_id);
     }
@@ -174,6 +178,9 @@ function ensureProfileForProviderIdentity(params: {
   });
   if (existing) {
     return existing;
+  }
+  if (params.expectedProfileId !== undefined) {
+    throw new UserProfileNotFoundError(params.expectedProfileId);
   }
 
   const now = Date.now();
@@ -226,7 +233,7 @@ function ensureProfileForProviderIdentity(params: {
 
 /** Verified external subjects never inherit an account through matching email text. */
 export function ensureProfileForVerifiedIdentity(
-  identity: { issuer: string; subject: string; displayName?: string },
+  identity: { issuer: string; subject: string; displayName?: string; expectedProfileId?: string },
   options: UserProfileMutationOptions = {},
 ): UserProfile {
   const issuer = new URL(identity.issuer);
@@ -245,6 +252,7 @@ export function ensureProfileForVerifiedIdentity(
     subject: identity.subject,
     initialDisplayName: normalizeInitialDisplayName(identity.displayName),
     rejectMerged: true,
+    expectedProfileId: identity.expectedProfileId,
     options,
   });
 }

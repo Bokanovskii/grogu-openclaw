@@ -9504,11 +9504,11 @@ void test("chat activity and controls follow the profile across Access sessions"
       { id: run.id },
     );
     assert.deepEqual(await ok(await call("outsider", "/chat-activity")), outsider);
-    assert.equal(
-      (await call("outsider", "/chat-activity", { headers: { "x-grogu-profile": id("owner") } }))
-        .status,
-      401,
-    );
+    const staleProfile = await call("outsider", "/chat-activity", {
+      headers: { "x-grogu-profile": id("owner") },
+    });
+    assert.equal(staleProfile.status, 403);
+    assert.equal((await staleProfile.json()).error.code, "profile_mismatch");
     assert.deepEqual((await ok(await call("recipient", "/chat-activity"))).running, []);
     const control = `${route}/runs/${run.id}`;
     const steerRequest = {

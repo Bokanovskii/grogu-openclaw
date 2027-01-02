@@ -14,7 +14,7 @@ the nearest scoped instructions before editing. Read the
 | Shared client types and validators                                           | [`packages/gateway-protocol/`](../packages/gateway-protocol/) and its [package contract](../packages/gateway-protocol/README.md)                                 |
 | Protected macOS installation and fixed service helpers                       | [`grogu/deploy/protected-bootstrap-macos.sh`](deploy/protected-bootstrap-macos.sh) and the [protected deployment runbook](protected/release-entry.md#entrypoint) |
 | Host cleanup                                                                 | [Grogu maintenance](README.md)                                                                                                                                   |
-| Member script worker feasibility and offline native boot prototype           | [Member script foundation](protected/member-script-foundation.md), not an enabled runtime                                                                        |
+| Disposable member worker build and relay proofs                              | [Disposable member worker proofs](protected/member-script-foundation.md)                                                                                         |
 
 This backend started from OpenClaw `v2026.10.7` (`157d8c2bc3ea2fa183afdc11088e69690bf8e64e`).
 The [OpenClaw license](../LICENSE) remains in the repository. No job syncs upstream releases.

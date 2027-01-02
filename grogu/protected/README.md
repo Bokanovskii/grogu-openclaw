@@ -66,7 +66,7 @@ Find the operating guide or API contract for the task at hand.
 - [Install and recover the member worker](member-worker-installation.md).
 - [Update the installed member worker](member-worker-runtime-updates.md).
 - [Understand the worker relay](member-worker-relay.md).
-- [Read the worker prototype and proof limits](member-script-foundation.md).
+- [Build and prove disposable worker media](member-script-foundation.md).
 
 ## Older installations
 
